@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::{
     ApiState,
-    access::{Routes, collection, function_call, record},
+    access::{Routes, callable_function, collection, function_call, record},
     admission,
     control::functions as control,
 };
@@ -72,7 +72,8 @@ async fn answers(
     Path(target): Path<String>,
     Json(mut request): Json<AnswersRequest>,
 ) -> Result<Json<Vec<Answer>>> {
-    let function = state.call(control::Find { target }).await?;
+    let caller = state.caller()?.clone();
+    let (function, readable) = state.call(control::Find { target, caller }).await?;
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
     loop {
         let mut changes = state.commits.calls(function);
@@ -80,6 +81,7 @@ async fn answers(
             .call(control::Answers {
                 function,
                 request: request.clone(),
+                readable: readable.clone(),
             })
             .await?;
         if !answers.is_empty() || request.calls.is_empty() || Instant::now() >= deadline {
@@ -96,7 +98,15 @@ async fn cancel(
     Path(target): Path<String>,
     Json(request): Json<CancelRequest>,
 ) -> Result<Json<()>> {
-    state.reply(control::Cancel { target, request }).await
+    let caller = state.caller()?.clone();
+    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    state
+        .reply(control::Cancel {
+            function,
+            request,
+            readable,
+        })
+        .await
 }
 
 async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
@@ -105,6 +115,7 @@ async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Cal
 
 pub(crate) fn routes() -> Routes {
     let function = || record(ObjectKind::Function);
+    let callable = || callable_function().act();
     Routes::new()
         .route(
             route::FUNCTIONS,
@@ -116,10 +127,10 @@ pub(crate) fn routes() -> Routes {
         .route(route::FUNCTION_REMOVE, function(), post(remove))
         .route(
             route::FUNCTION_CALLS,
-            function().act(),
+            callable(),
             post(submit.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
         )
-        .route(route::FUNCTION_ANSWERS, function().output(), post(answers))
-        .route(route::FUNCTION_CANCEL, function().act(), post(cancel))
+        .route(route::FUNCTION_ANSWERS, callable(), post(answers))
+        .route(route::FUNCTION_CANCEL, callable(), post(cancel))
         .route(route::CALL, function_call(), get(find_call))
 }

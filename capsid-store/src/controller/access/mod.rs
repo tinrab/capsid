@@ -636,6 +636,31 @@ impl ControllerStore {
         self.resolve_record(ObjectKind::Function, Resource::Call, CALL, target)
     }
 
+    // A function of the project itself, or the project when one above shares a
+    // function with it: who may act on the functions here may call it.
+    pub fn resolve_callable(&self, target: &str) -> Result<Resolved> {
+        let function = self.find_callable_function(target)?;
+        Ok(
+            if projects::visible(&self.connection, self.scope, function.project)? {
+                Resolved {
+                    object: Object {
+                        kind: ObjectKind::Function,
+                        id: function.id.to_string(),
+                    },
+                    project: Some(function.project),
+                    name: function.name.to_string(),
+                }
+            } else {
+                let project = self.project();
+                Resolved {
+                    object: Object::project(project),
+                    project: Some(project),
+                    name: function.name.to_string(),
+                }
+            },
+        )
+    }
+
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
         self.resolve_record(ObjectKind::Pool, Resource::Pool, CLAIM, target)
     }

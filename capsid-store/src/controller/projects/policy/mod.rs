@@ -1,7 +1,11 @@
+use std::collections::BTreeSet;
+
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    EgressPolicy, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources, Runtime,
+    EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
+    Runtime,
     cluster::Labels,
+    gpu::Kinds,
     placement::Priority,
     profile::{self, Ceiling, Terms},
     workload::Template,
@@ -9,7 +13,7 @@ use capsid_model::{
 use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
 
-use crate::controller::projects::{terms, terms_for};
+use crate::controller::projects::{terms, terms_for, usage};
 
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
@@ -19,6 +23,8 @@ pub(crate) struct Shape<'a> {
     egress: &'a EgressPolicy,
     priority: Priority,
     tolerate: Option<&'a Labels>,
+    // Zero before the image is known.
+    image_mib: u64,
 }
 
 impl<'a> From<&'a InstanceSpec> for Shape<'a> {
@@ -30,6 +36,7 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
             egress: &spec.egress,
             priority: spec.priority,
             tolerate: Some(&spec.placement.tolerate),
+            image_mib: spec.image_mib,
         }
     }
 }
@@ -43,6 +50,7 @@ impl<'a> From<&'a Launch> for Shape<'a> {
             egress: &launch.egress,
             priority: launch.priority,
             tolerate: Some(&launch.placement.tolerate),
+            image_mib: 0,
         }
     }
 }
@@ -97,6 +105,7 @@ pub(crate) fn check<'a>(
 fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
     let resources = shape.resources;
     for (ceiling, value) in [
+        (Ceiling::ImageMib, shape.image_mib),
         (Ceiling::InstanceVcpus, u64::from(resources.vcpus)),
         (Ceiling::InstanceMemoryMib, u64::from(resources.memory_mib)),
         (
@@ -121,8 +130,30 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
         ));
     }
 
-    if resources.gpu.is_some() && !policy.gpus {
-        return Err(refuse(terms, "does not allow GPUs", "--gpus-allowed true"));
+    if let Some(request) = &resources.gpu {
+        if policy.gpu_kinds == Kinds::NONE {
+            return Err(refuse(terms, "does not allow GPUs", "--gpu-kinds all"));
+        }
+
+        if let Some(kind) = request
+            .kinds
+            .iter()
+            .find(|kind| !policy.gpu_kinds.contains(kind))
+        {
+            return Err(refuse(
+                terms,
+                &format!("allows the GPU kinds {}, not {kind}", policy.gpu_kinds),
+                &format!("--gpu-kinds {kind}"),
+            ));
+        }
+
+        if !policy.gpu_runtimes.contains(&choice) {
+            return Err(refuse(
+                terms,
+                &format!("does not allow GPUs in the {choice} runtime"),
+                &format!("--gpu-runtimes {choice}"),
+            ));
+        }
     }
 
     for port in shape.ports {
@@ -186,6 +217,52 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(crate) fn network_mib(connection: &Connection, project: ProjectId) -> Result<u32> {
+    Ok(terms(connection, project)?.policy().network_mib)
+}
+
+// The kinds of GPU that a project may use now: those its policy allows, without
+// the ones it has as many of as it may. `restarting` gives its own back first.
+pub(crate) fn gpu_kinds(
+    connection: &Connection,
+    project: ProjectId,
+    resources: &Resources,
+    restarting: Option<InstanceId>,
+) -> Result<Kinds> {
+    let Some(request) = &resources.gpu else {
+        return Ok(Kinds::ALL);
+    };
+    let terms = terms(connection, project)?;
+    let mut full = BTreeSet::new();
+    let mut reason = None;
+    for (level, at) in terms.levels.iter().enumerate() {
+        let limits = terms.level_gpu_kinds(level);
+        if limits.is_empty() {
+            continue;
+        }
+
+        let used = usage::gpus_by_kind(connection, at.project, restarting)?;
+        for (kind, bound) in limits {
+            let used = used.get(kind).copied().unwrap_or_default();
+            if used + u64::from(request.count) > bound.value {
+                reason = Some(terms.describe_gpu_kind(level, kind, used, bound.value));
+                full.insert(kind.clone());
+            }
+        }
+    }
+
+    let allowed = terms.policy().gpu_kinds.narrow(&Kinds::Except(full));
+    let possible = match (&allowed, request.kinds.as_slice()) {
+        (Kinds::Only(kinds), []) => !kinds.is_empty(),
+        (Kinds::Except(_), []) => true,
+        (allowed, kinds) => kinds.iter().any(|kind| allowed.contains(kind)),
+    };
+    match reason {
+        Some(reason) if !possible => Err(StoreError::quota_exceeded(reason)),
+        _ => Ok(allowed),
+    }
 }
 
 // The candidates that carry the project's placement labels. A worker named

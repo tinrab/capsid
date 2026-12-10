@@ -1,0 +1,79 @@
+---
+title: Use GPUs
+description: Give a Capsid sandbox an NVIDIA GPU under gVisor or Docker, choose its kind, allow GPUs in a project, and take a GPU out of service.
+---
+
+A sandbox can have one or more NVIDIA GPUs of its worker, and has them alone until it stops.
+In this guide, you check which GPUs your cluster has, run a program on one, and let a customer's project use them.
+
+## Check what you have
+
+The worker needs NVIDIA's driver and `nvidia-smi`.
+For the `gvisor` runtime it also needs `runsc`, and for `docker` the NVIDIA Container Toolkit with its CDI files.
+
+```sh
+capsid node gpus
+```
+
+The list shows each GPU with its kind, such as `h100-80gb`, the runtimes that can use it, and the instance that has it.
+Below it are the reasons why a GPU can't be used.
+
+## Run a program
+
+```sh
+capsid run --rm --runtime gvisor --gpu any --memory-mib 8192 \
+  docker.io/library/python:3.13-slim -- \
+  python3 -c 'import ctypes; print(ctypes.CDLL("libcuda.so.1").cuInit(0))'
+```
+
+A `0` means that CUDA works.
+The image doesn't need the driver's libraries: Capsid adds those of the worker.
+
+| Option                         | What you get                           |
+| ------------------------------ | -------------------------------------- |
+| `--gpu any`                    | One GPU of any kind                    |
+| `--gpu h100-80gb:2`            | Two of this kind                       |
+| `--gpu h100-80gb,a100-80gb`    | An H100, or an A100 if no H100 is free |
+| `--gpu any --gpu-memory 40GiB` | One with at least 40 GiB               |
+
+If no GPU is free, the run waits, and `capsid pending` says for what.
+In a file, use [`[resources.gpu]`](/docs/reference/manifest#gpus).
+
+## Choose a runtime
+
+With `gvisor`, the program doesn't talk to the host's kernel, except for the calls to NVIDIA's driver, which gVisor checks and passes on.
+A hole in the driver can still let a program out.
+So Capsid gives GPUs to gVisor sandboxes only if all of this is true:
+
+- The driver has the fixes of NVIDIA's latest security bulletin that this version of Capsid knows.
+- `runsc` supports exactly this driver.
+- The driver clears a GPU's memory before someone else gets it.
+
+`--gpu-driver-list FILE` on the daemon or worker replaces the list of fixed drivers.
+If you only run code you trust, `--accept-gpu-driver VERSION` skips the first two checks for one version.
+
+With `docker`, there are no such checks, because a container shares the host's kernel anyway.
+A stopped Docker container keeps its GPU until you remove it, and one under gVisor gives it back when it stops.
+
+## Let a project use them
+
+Projects other than `default` can't use GPUs until their profile says so:
+
+```sh
+capsid profile set pro --gpu-kinds h100-80gb,l4-23gb --gpus 8 --gpus h100-80gb=2
+```
+
+A project with this profile can have 8 GPUs at a time, of which 2 can be H100s.
+It can use them under gVisor only, unless you add `--gpu-runtimes gvisor,docker`.
+
+## Take a GPU out of service
+
+```sh
+capsid node withdraw-gpu GPU-UUID --reason "fan is loud"
+capsid node return-gpu GPU-UUID
+```
+
+What runs on a withdrawn GPU goes on, and nothing new starts there.
+
+Workers look at their GPUs every 30 seconds.
+A GPU that the driver no longer reports takes no new work either.

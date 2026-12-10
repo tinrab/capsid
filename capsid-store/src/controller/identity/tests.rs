@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_host::secret::Keyring;
 use capsid_identity::workload::{Expected, verify_token};
-use capsid_model::RequestId;
+use capsid_model::{RequestId, workload::WORKLOAD_ENVIRONMENT};
 
 use super::*;
 use crate::testing::{self, new_instance, spec};
@@ -12,8 +12,9 @@ fn fixture() -> Result<(ControllerStore, SealingKey, Instance)> {
     let mut store = testing::store()?;
     let root = testing::keyring(&mut store)?.root()?;
     let mut spec = spec("api-1");
+    // What an instance says in its environment names nothing.
     spec.environment
-        .insert(WORKLOAD_ENVIRONMENT.to_owned(), "api".to_owned());
+        .insert(WORKLOAD_ENVIRONMENT.to_owned(), "admin".to_owned());
     let instance = store
         .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
@@ -93,7 +94,7 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
     assert_eq!(
         claims.sub,
         format!(
-            "spiffe://{}/project/{}/workload/api",
+            "spiffe://{}/project/{}/instance/api-1",
             settings.trust_domain, claims.capsid.project_path
         )
     );
@@ -249,7 +250,7 @@ fn test_a_certificate_names_the_spiffe_id_with_every_published_authority() -> Re
         NOW,
     )?;
     let settings = store.identity_settings()?;
-    assert!(certificate.spiffe_id.ends_with("/workload/api"));
+    assert!(certificate.spiffe_id.ends_with("/instance/api-1"));
     assert!(
         certificate
             .spiffe_id

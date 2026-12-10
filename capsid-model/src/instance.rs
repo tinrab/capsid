@@ -241,6 +241,9 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_kind: Option<gpu::Kind>,
 
+    // The network speed, each way, that its project had at its last start.
+    pub network_mib: u32,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<WorkloadId>,
 

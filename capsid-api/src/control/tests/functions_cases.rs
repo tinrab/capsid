@@ -51,22 +51,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             ),
         );
         cases.hidden(
-            &[route::FUNCTION_ANSWERS],
+            &[route::FUNCTION_ANSWERS, route::FUNCTION_CANCEL],
             dispatch(
                 functions::Find {
-                    target: target.clone(),
-                },
-                &mut world.core,
-            ),
-        );
-        cases.hidden(
-            &[route::FUNCTION_CANCEL],
-            dispatch(
-                functions::Cancel {
                     target,
-                    request: function::CancelRequest {
-                        calls: BTreeSet::from([world.call.id]),
-                    },
+                    caller: world.caller.clone(),
                 },
                 &mut world.core,
             ),

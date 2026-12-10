@@ -4,13 +4,14 @@ use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, CallId, FunctionId, Instance, ProjectId,
+    access::Principal,
     function::{
         Call, CallState, Content, Counts, DEFAULT_KEEP_MS, EXPIRED_RETENTION_MS, Function,
         MAX_LOSSES, MAX_SANDBOX_AGE_MS, MAX_START_FAILURES, MAX_UNFINISHED_CALLS, NewCall, Next,
         Outcome, Place, Report, Revision, Runner, RunnerState, State, Stored, SubmitRequest,
         Submitted, Verdict, Work,
     },
-    project::queue_refusal,
+    project::{queue_refusal, queue_share},
     time::{Backoff, UnixMillis},
 };
 use capsid_protocol::ContentDigest;
@@ -19,10 +20,9 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use crate::{
     controller::{
         ControllerStore,
-        functions::{find, retire, revision, runners, update},
+        functions::{find, find_callable, retire, revision, runners, update},
         projects::quota,
     },
-    named,
     scope::{Scope, in_scope},
 };
 
@@ -62,6 +62,11 @@ const QUEUED: &str = "
 const RUNNING: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'running' AND revision = ?2";
+
+const UNFINISHED_FROM: &str = "
+    SELECT COUNT(*) FROM function_calls
+    WHERE project = ?1 AND state IN ('queued', 'running')
+        AND json_extract(record, '$.from') = ?2";
 
 const UNFINISHED: &str = concat!(
     "
@@ -186,12 +191,43 @@ fn requeue(tx: &Connection, mut call: Call, now: UnixMillis) -> Result<()> {
     save(tx, &call, 0)
 }
 
+// Who sends a call.
+pub(crate) enum Sender {
+    Schedule,
+
+    Caller {
+        caller: Option<Principal>,
+        from: ProjectId,
+    },
+}
+
+// Whose calls a reader may see: a caller without `function.output` sees only
+// the ones it sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readable {
+    All,
+
+    From(ProjectId),
+
+    Own(Principal),
+}
+
+impl Readable {
+    fn includes(&self, call: &Call) -> bool {
+        match self {
+            Self::All => true,
+            Self::From(project) => call.from == *project,
+            Self::Own(principal) => call.caller.as_ref() == Some(principal),
+        }
+    }
+}
+
 pub(crate) fn insert(
     tx: &Connection,
     function: &Function,
     new: &NewCall<Stored>,
     keep_ms: Option<u64>,
-    scheduled: bool,
+    sender: &Sender,
     now: UnixMillis,
 ) -> Result<()> {
     let call = Call {
@@ -202,7 +238,15 @@ pub(crate) fn insert(
         revision: function.revision,
         submitted_at: now,
         keep_ms: keep_ms.unwrap_or(DEFAULT_KEEP_MS),
-        scheduled,
+        caller: match sender {
+            Sender::Caller { caller, .. } => caller.clone(),
+            Sender::Schedule => None,
+        },
+        from: match sender {
+            Sender::Caller { from, .. } => *from,
+            Sender::Schedule => function.project,
+        },
+        scheduled: matches!(sender, Sender::Schedule),
         state: CallState::Queued { not_before: None },
         errors: 0,
         losses: 0,
@@ -289,9 +333,19 @@ fn on_runner(connection: &Connection, attempt: AttemptId) -> Result<Vec<Call>> {
     records::list(connection, ON_RUNNER, [attempt])
 }
 
-fn admit(tx: &Connection, project: ProjectId, new: u64) -> Result<()> {
+fn admit(tx: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Result<()> {
     if new == 0 {
         return Ok(());
+    }
+
+    // One customer of a shared function leaves room in its queue for others.
+    if from != project
+        && records::count(tx, UNFINISHED_FROM, params![project, from])? + new
+            > queue_share(queue_share(MAX_UNFINISHED_CALLS))
+    {
+        return Err(StoreError::busy(
+            "the project has as many unfinished calls to shared functions as it may",
+        ));
     }
 
     let held = records::count(tx, UNFINISHED, [Scope::Project(project).glob()])?;
@@ -348,11 +402,16 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Submitted> {
         let tx = self.connection.write()?;
-        let mut function: Function = named::find_named(&tx, self.scope, target)?;
+        let mut function = find_callable(&tx, self.scope, target)?;
         if function.state != State::Active {
             return Err(StoreError::conflict("the function is being removed"));
         }
 
+        let from = self.scope.project().unwrap_or(function.project);
+        let sender = Sender::Caller {
+            caller: self.actor.clone(),
+            from,
+        };
         let mut new = Vec::new();
         for call in &request.calls {
             match records::get::<Call>(&tx, CALL, params![call.id, Scope::All.glob()])? {
@@ -368,11 +427,14 @@ impl ControllerStore {
 
         if !new.is_empty() {
             quota::check_starts(&tx, function.project)?;
+            if from != function.project {
+                quota::check_starts(&tx, from)?;
+            }
         }
 
-        admit(&tx, function.project, len_u64(new.len()))?;
+        admit(&tx, function.project, from, len_u64(new.len()))?;
         for call in &new {
-            insert(&tx, &function, call, request.keep_ms, false, now)?;
+            insert(&tx, &function, call, request.keep_ms, &sender, now)?;
         }
 
         // Someone asks again, so the sandboxes get another chance to start.
@@ -404,12 +466,13 @@ impl ControllerStore {
         &self,
         function: FunctionId,
         ids: &BTreeSet<CallId>,
+        readable: &Readable,
     ) -> Result<Vec<(CallId, Option<Call>)>> {
         let tx = self.connection.snapshot()?;
         let mut ended = Vec::new();
         for &id in ids {
-            let call = records::get::<Call>(&tx, CALL, params![id, self.scope.glob()])?
-                .filter(|call| call.function == function);
+            let call = records::get::<Call>(&tx, CALL, params![id, Scope::All.glob()])?
+                .filter(|call| call.function == function && readable.includes(call));
             if !call.as_ref().is_some_and(|call| call.state.unfinished()) {
                 ended.push((id, call));
             }
@@ -418,15 +481,22 @@ impl ControllerStore {
     }
 
     // Drops the results that their caller has.
-    pub fn forget_calls(&mut self, function: FunctionId, ids: &BTreeSet<CallId>) -> Result<()> {
+    pub fn forget_calls(
+        &mut self,
+        function: FunctionId,
+        ids: &BTreeSet<CallId>,
+        readable: &Readable,
+    ) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
         for &id in ids {
-            let call: Option<Call> = records::get(&tx, CALL, params![id, self.scope.glob()])?;
-            if call.is_some_and(|call| call.function == function && !call.state.unfinished()) {
+            let call: Option<Call> = records::get(&tx, CALL, params![id, Scope::All.glob()])?;
+            if call.is_some_and(|call| {
+                call.function == function && readable.includes(&call) && !call.state.unfinished()
+            }) {
                 records::execute(&tx, DELETE, [id])?;
             }
         }
@@ -437,14 +507,15 @@ impl ControllerStore {
         &mut self,
         function: FunctionId,
         ids: &BTreeSet<CallId>,
+        readable: &Readable,
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut calls = Vec::new();
         for &id in ids {
             calls.extend(
-                records::get::<Call>(&tx, CALL, params![id, self.scope.glob()])?
-                    .filter(|call| call.function == function),
+                records::get::<Call>(&tx, CALL, params![id, Scope::All.glob()])?
+                    .filter(|call| call.function == function && readable.includes(call)),
             );
         }
 

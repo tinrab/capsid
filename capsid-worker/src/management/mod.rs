@@ -319,6 +319,7 @@ impl Controller {
                     runtime: boot.runtime,
                 },
                 network: Default::default(),
+                network_mib: instance.network_mib,
                 project: instance.project,
                 instance: instance.id,
                 attempt,

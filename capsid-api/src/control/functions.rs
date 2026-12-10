@@ -2,15 +2,17 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     CallId, FunctionId, Validate as _,
+    access::{Action, Object, ObjectKind, Verb},
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
         SubmitRequest, Submitted, Summary,
     },
 };
+use capsid_store::Readable;
 use capsid_worker as worker;
 use capsid_workload::functions;
 
-use crate::control::secrets::require_no_restart;
+use crate::{control::secrets::require_no_restart, tokens::Caller};
 
 pub(crate) struct Deploy {
     pub request: DeployRequest,
@@ -99,15 +101,38 @@ impl Request for Submit {
     }
 }
 
+// A function that the caller may call, and which of its calls it may see.
 pub(crate) struct Find {
     pub target: String,
+
+    pub caller: Caller,
 }
 
 impl Request for Find {
-    type Reply = FunctionId;
+    type Reply = (FunctionId, Readable);
 
-    fn run(self, context: Context<'_>) -> Result<FunctionId> {
-        Ok(context.store.find_function(&self.target)?.id)
+    fn run(self, context: Context<'_>) -> Result<(FunctionId, Readable)> {
+        let function = context.store.find_callable_function(&self.target)?;
+        let output = Action::new(ObjectKind::Function, Verb::Output);
+        let object = Object {
+            kind: ObjectKind::Function,
+            id: function.id.to_string(),
+        };
+        let caller = &self.caller;
+        let (store, now) = (&*context.store, context.wall);
+        let readable = if caller.holds(store, output, &object, Some(function.project), now)? {
+            Readable::All
+        } else {
+            match caller.acting() {
+                Some(project)
+                    if project != function.project && caller.holds_here(store, output, now)? =>
+                {
+                    Readable::From(project)
+                }
+                _ => Readable::Own(caller.principal.clone()),
+            }
+        };
+        Ok((function.id, readable))
     }
 }
 
@@ -115,6 +140,8 @@ pub(crate) struct Answers {
     pub function: FunctionId,
 
     pub request: AnswersRequest,
+
+    pub readable: Readable,
 }
 
 impl Request for Answers {
@@ -126,15 +153,18 @@ impl Request for Answers {
             context.store,
             self.function,
             &self.request,
+            &self.readable,
             context.wall,
         )
     }
 }
 
 pub(crate) struct Cancel {
-    pub target: String,
+    pub function: FunctionId,
 
     pub request: CancelRequest,
+
+    pub readable: Readable,
 }
 
 impl Request for Cancel {
@@ -142,10 +172,12 @@ impl Request for Cancel {
 
     fn run(self, context: Context<'_>) -> Result<()> {
         self.request.validate()?;
-        let function = context.store.find_function(&self.target)?.id;
-        Ok(context
-            .store
-            .cancel_calls(function, &self.request.calls, context.wall)?)
+        Ok(context.store.cancel_calls(
+            self.function,
+            &self.request.calls,
+            &self.readable,
+            context.wall,
+        )?)
     }
 }
 

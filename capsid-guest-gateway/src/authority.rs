@@ -17,7 +17,7 @@ use capsid_protocol::{
     identity::{CertificateRequest, TokenRequest},
     network::PROXY_ADDRESS,
 };
-use capsid_store::{ControllerStore, EventFilter, Scope};
+use capsid_store::{ControllerStore, EventFilter, Readable, Scope};
 use capsid_workload::functions;
 use tokio::time::{self, Instant};
 
@@ -196,12 +196,24 @@ fn function(
         }
         FunctionOperation::Answers { function, request } => {
             let function = callable(store, instance, *function)?;
-            GuestReply::Answers(functions::answers(root, store, function, request, now)?)
+            GuestReply::Answers(functions::answers(
+                root,
+                store,
+                function,
+                request,
+                &Readable::From(instance.project),
+                now,
+            )?)
         }
         FunctionOperation::Cancel { function, request } => {
             let function = callable(store, instance, *function)?;
             request.validate()?;
-            store.cancel_calls(function, &request.calls, now)?;
+            store.cancel_calls(
+                function,
+                &request.calls,
+                &Readable::From(instance.project),
+                now,
+            )?;
             GuestReply::Done
         }
     })
@@ -225,7 +237,7 @@ fn callable(
         return Err(refused());
     }
 
-    let function = store.find_function(target)?;
+    let function = store.find_callable_function(target)?;
     if !instance.spec.functions.contains(&function.name) {
         return Err(refused());
     }

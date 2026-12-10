@@ -27,6 +27,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         require_existing_disk: false,
         purpose: Purpose::Application,
         network: Default::default(),
+        network_mib: 8,
         project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
         attempt,

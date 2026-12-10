@@ -9,9 +9,11 @@ use capsid_database::StoreError;
 use capsid_model::{
     EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
+    gpu::Kind,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
+    testing::gpu,
     time::UnixMillis,
 };
 use capsid_placement::{
@@ -127,12 +129,25 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
     assert!(denied(create(&mut store, docker))?.contains("--runtimes "));
 
     let mut gpu = testing::small_spec("gpu");
+    gpu.runtime = Runtime::Gvisor;
     gpu.resources.gpu = Some("any".parse()?);
-    assert!(denied(create(&mut store, gpu.clone()))?.contains("--gpus-allowed true"));
+    assert!(denied(create(&mut store, gpu.clone()))?.contains("--gpu-kinds all"));
     update(
         &mut store,
         PolicyUpdate {
-            gpus: Some(true),
+            gpu_kinds: Some("l4-23gb".parse()?),
+            gpu_runtimes: Some(BTreeSet::new()),
+            ..PolicyUpdate::default()
+        },
+    )?;
+    let mut other = gpu.clone();
+    other.resources.gpu = Some("l4-23gb,h100-80gb".parse()?);
+    assert!(denied(create(&mut store, other))?.contains("not h100-80gb"));
+    assert!(denied(create(&mut store, gpu.clone()))?.contains("--gpu-runtimes gvisor"));
+    update(
+        &mut store,
+        PolicyUpdate {
+            gpu_runtimes: Some(BTreeSet::from([Runtime::Gvisor])),
             ..PolicyUpdate::default()
         },
     )?;
@@ -323,5 +338,56 @@ fn test_the_priority_ceiling_refuses_higher_priorities() -> Result {
     assert!(
         denied(create(&mut store, testing::small_spec("default")))?.contains("instance_priority")
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Result {
+    let mut store = testing::store()?;
+    project(&mut store)?;
+    store.put_profile(
+        None,
+        "plan",
+        &ProfileUpdate {
+            limits: LimitsUpdate {
+                gpu_kinds: vec![(Kind::create("h100-80gb")?, Some(1))],
+                ..LimitsUpdate::default()
+            },
+            policy: PolicyUpdate {
+                gpu_kinds: Some("h100-80gb,l4-23gb".parse()?),
+                ..PolicyUpdate::default()
+            },
+            ..ProfileUpdate::default()
+        },
+    )?;
+    let mut worker = worker(&[])?;
+    worker.report.runtimes = BTreeSet::from([Runtime::Gvisor]);
+    worker.report.capacity.gpus = vec![
+        gpu("a", "a100-80gb"),
+        gpu("h1", "h100-80gb"),
+        gpu("h2", "h100-80gb"),
+        gpu("l", "l4-23gb"),
+    ];
+    let workers = [worker];
+    let mut place = |name: &str, request: &str| -> Result<_> {
+        let mut spec = testing::small_spec(name);
+        spec.runtime = Runtime::Gvisor;
+        spec.resources.gpu = Some(request.parse()?);
+        Ok(store
+            .create_instance(new_instance(RequestId::new(), spec).scheduled(&workers))
+            .map(|created| created.instance.gpu_kind.map(|kind| kind.to_string())))
+    };
+    assert_eq!(place("one", "h100-80gb")??.as_deref(), Some("h100-80gb"));
+    let Err(refused) = place("two", "h100-80gb")? else {
+        return Err("the limit of a kind admitted another".into());
+    };
+    assert_eq!(refused.category(), Category::QuotaExceeded);
+    assert!(refused.to_string().contains("uses 1 of 1 h100-80gb GPUs"));
+    assert_eq!(
+        place("three", "h100-80gb,l4-23gb")??.as_deref(),
+        Some("l4-23gb")
+    );
+    // The policy leaves out the kind that has room.
+    assert!(place("four", "any")?.is_err());
     Ok(())
 }

@@ -310,6 +310,9 @@ pub struct AttemptClaims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload: Option<String>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+
     pub instance: InstanceId,
 
     pub instance_name: String,
@@ -321,18 +324,17 @@ pub struct AttemptClaims {
 }
 
 impl AttemptClaims {
-    // `spiffe://<domain>/project/<path>/workload/<name>`, or `/instance/<name>`
-    // outside a workload.
+    // `spiffe://<domain>/project/<path>/workload/<name>`, `/function/<name>`, or
+    // `/instance/<name>` for what belongs to neither.
     pub fn spiffe_id(&self, trust_domain: &str) -> String {
-        match &self.workload {
-            Some(workload) => format!(
-                "spiffe://{trust_domain}/project/{}/workload/{workload}",
-                self.project_path
-            ),
-            None => format!(
-                "spiffe://{trust_domain}/project/{}/instance/{}",
-                self.project_path, self.instance_name
-            ),
-        }
+        let (kind, name) = match (&self.workload, &self.function) {
+            (Some(workload), _) => ("workload", workload),
+            (None, Some(function)) => ("function", function),
+            (None, None) => ("instance", &self.instance_name),
+        };
+        format!(
+            "spiffe://{trust_domain}/project/{}/{kind}/{name}",
+            self.project_path
+        )
     }
 }

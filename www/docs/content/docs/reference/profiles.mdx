@@ -26,7 +26,7 @@ How much a project can have at one time.
 | ------------------- | ------------------------------------------------- | --------------- |
 | `--vcpus`           | vCPUs of its instances                            | No limit        |
 | `--memory`          | Memory of its instances                           | No limit        |
-| `--gpus`            | GPUs                                              | No limit        |
+| `--gpus`            | GPUs, in all or of one kind                       | No limit        |
 | `--instances`       | Instances                                         | No limit        |
 | `--disk`            | Volumes and writable disks                        | No limit        |
 | `--snapshots`       | Backups and checkpoints                           | No limit        |
@@ -48,6 +48,11 @@ The project named `default` can use all of it.
 
 `--unset NAME` clears a limit.
 
+`--gpus 8` limits GPUs of all kinds together, and `--gpus h100-80gb=4` those of one kind.
+You can give both, and repeat the option for more kinds.
+`--gpus h100-80gb=none` clears the limit of a kind.
+A request that names several kinds gets the first one that the project still has room for.
+
 ## Ceilings
 
 The largest single thing a project can create, as `--ceiling NAME=VALUE`.
@@ -58,9 +63,13 @@ Without a value, `--ceiling NAME` clears it.
 | `instance_vcpus`        | 255                     |
 | `instance_memory_mib`   | 16,777,216, 16 TiB      |
 | `instance_writable_mib` | 16,777,216, 16 TiB      |
-| `instance_gpus`         | 255                     |
+| `instance_gpus`         | 64                      |
 | `instance_priority`     | 100                     |
+| `image_mib`             | 65,536, 64 GiB unpacked |
 | `workload_replicas`     | 256                     |
+| `function_sandboxes`    | 256                     |
+| `function_warm`         | 256                     |
+| `function_timeout_ms`   | 86,400,000, a day       |
 | `job_timeout_ms`        | 86,400,000, a day       |
 | `job_attempts`          | 16                      |
 | `script_cpu_ms`         | 300,000                 |
@@ -84,13 +93,19 @@ What a project may do.
 | Option                 | Values                                                                  | `default` profile       | `unrestricted` profile |
 | ---------------------- | ----------------------------------------------------------------------- | ----------------------- | ---------------------- |
 | `--runtimes`           | `firecracker`, `gvisor`, `docker`, `host`                               | `firecracker`, `gvisor` | All but `host`         |
-| `--gpus-allowed`       | `true`, `false`                                                         | `false`                 | `true`                 |
+| `--gpu-kinds`          | `all`, `none`, or kinds such as `h100-80gb,l4-23gb`                     | `none`                  | `all`                  |
+| `--gpu-runtimes`       | Where an instance can have a GPU: `gvisor`, `docker`                    | `gvisor`                | `gvisor`, `docker`     |
 | `--host-ports`         | A range such as `20000-20999`, or `none`                                | `none`                  | All                    |
 | `--public-bind`        | Whether ports can be published on addresses other than loopback         | `false`                 | `true`                 |
 | `--egress`             | `none`, `policies`, or `public`                                         | `public`                | `public`               |
+| `--network-speed`      | What an instance can send, and receive, in a second, up to `1GiB`       | `8MiB`                  | `1GiB`                 |
 | `--placement`          | Labels that workers must have                                           | None                    | None                   |
 | `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                 | `none`                  | `any`                  |
 | `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT` | Nowhere                 | `any`                  |
+
+A new network speed applies to each instance from its next start.
+
+If a change stops a function from starting sandboxes, its calls wait until the profile allows them again, and `capsid function inspect` says why.
 
 With a list of tolerations, all instances of the project tolerate those taints without asking.
 

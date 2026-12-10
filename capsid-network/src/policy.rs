@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
 
 use capsid_attempt::network::BLOCKED;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use serde::Deserialize;
 
@@ -28,10 +29,9 @@ pub struct Budget {
     pub max_connections: u32,
     pub new_connections_per_second: u32,
     pub new_connection_burst: u32,
-    pub packets_per_second: u32,
-    pub packet_burst: u32,
-    pub bytes_per_second: u32,
-    pub byte_burst_extra: u32,
+    pub packets_per_mib: u32,
+    pub packet_burst_per_mib: u32,
+    pub byte_burst_per_mib: u32,
     pub dns_tcp_workers: u32,
     pub dns_address_space_mib: u32,
     pub dns_descriptors: u32,
@@ -45,7 +45,8 @@ impl Budget {
             .map_err(|_| Error::internal("embedded network limits are invalid"))
     }
 
-    fn render(&self, template: &str) -> String {
+    fn render(&self, template: &str, mib_per_second: u32) -> String {
+        let scaled = |each: u64| (each * u64::from(mib_per_second)).to_string();
         render(
             template,
             &[
@@ -58,10 +59,10 @@ impl Budget {
                     "NEW_CONNECTION_BURST",
                     &self.new_connection_burst.to_string(),
                 ),
-                ("PACKETS_PER_SECOND", &self.packets_per_second.to_string()),
-                ("PACKET_BURST", &self.packet_burst.to_string()),
-                ("BYTES_PER_SECOND", &self.bytes_per_second.to_string()),
-                ("BYTE_BURST_EXTRA", &self.byte_burst_extra.to_string()),
+                ("PACKETS_PER_SECOND", &scaled(self.packets_per_mib.into())),
+                ("PACKET_BURST", &scaled(self.packet_burst_per_mib.into())),
+                ("BYTES_PER_SECOND", &scaled(MIB)),
+                ("BYTE_BURST_EXTRA", &scaled(self.byte_burst_per_mib.into())),
             ],
         )
     }
@@ -121,6 +122,7 @@ pub(crate) struct Instance<'a> {
     pub proxy: bool,
     pub services: bool,
     pub protected: &'a BTreeSet<Ipv4Addr>,
+    pub mib_per_second: u32,
 }
 
 impl Instance<'_> {
@@ -129,7 +131,7 @@ impl Instance<'_> {
         let mut parts = Vec::new();
         if self.public {
             parts.push(BLOCKED.to_owned());
-            parts.push(budget.render(EGRESS));
+            parts.push(budget.render(EGRESS, self.mib_per_second));
             parts.push(render(
                 EGRESS_PROTECTED,
                 &[("PROTECTED", &elements(self.protected))],
@@ -142,7 +144,7 @@ impl Instance<'_> {
                 parts.push(EGRESS_SERVICES.to_owned());
             }
         } else {
-            parts.push(budget.render(PRIVATE));
+            parts.push(budget.render(PRIVATE, self.mib_per_second));
             if self.proxy {
                 parts.push(PRIVATE_PROXY.to_owned());
             }
@@ -190,10 +192,12 @@ mod tests {
                     proxy: true,
                     services: true,
                     protected: &protected,
+                    mib_per_second: 64,
                 }
                 .render()?,
             );
         }
+        assert!(rendered[3].contains("limit rate over 67108864 bytes/second"));
         for text in rendered {
             assert!(!text.contains("@CAPSID_"), "{text}");
         }

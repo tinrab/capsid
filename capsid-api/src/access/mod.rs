@@ -61,6 +61,9 @@ pub(crate) enum Param {
 
     // A function call, reached through its function.
     Call,
+
+    // A function of the project, or one that a project above shares with it.
+    Callable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +138,12 @@ pub(crate) const CLUSTER_WIDE: Entry = on_cluster(ObjectKind::Cluster);
 // A pool claim, checked on its pool.
 pub(crate) const fn pool_claim() -> Entry {
     on(ObjectKind::Pool, Some(Param::Claim))
+}
+
+// A function to call. One that a project above shares is checked on the project
+// that the request acts in.
+pub(crate) const fn callable_function() -> Entry {
+    on(ObjectKind::Function, Some(Param::Callable))
 }
 
 // A function call, checked on its function.

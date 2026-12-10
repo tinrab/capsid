@@ -57,6 +57,9 @@ pub struct SupervisorConfig {
     #[serde(default)]
     pub network: NetworkOptions,
 
+    // The speed of its network, each way, in a second.
+    pub network_mib: u32,
+
     pub project: ProjectId,
 
     pub instance: InstanceId,

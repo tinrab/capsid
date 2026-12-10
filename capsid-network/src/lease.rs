@@ -89,6 +89,8 @@ impl Uplink {
 pub struct NetworkPlan {
     pub options: NetworkOptions,
 
+    pub mib_per_second: u32,
+
     pub uplink: Uplink,
 
     pub private: Option<private_network::Context>,
@@ -122,6 +124,7 @@ pub struct LeaseRecord {
     pub(crate) supervisor: ProcessIdentity,
     pub(crate) slot: u16,
     pub options: NetworkOptions,
+    pub(crate) mib_per_second: u32,
     pub uplink: Uplink,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_context: Option<private_network::Context>,
@@ -234,6 +237,7 @@ impl NetworkLease {
             supervisor: capsid_host::process_identity(process::id())?,
             slot: slot.number,
             options: plan.options,
+            mib_per_second: plan.mib_per_second,
             uplink: plan.uplink,
             private_context: plan.private,
             node_addresses: Vec::new(),
@@ -289,6 +293,7 @@ impl NetworkLease {
             proxy: self.record.uplink.authority().is_some(),
             services: self.record.private_context.is_some(),
             protected: &protected,
+            mib_per_second: self.record.mib_per_second,
         }
         .render()?;
         command::nft(Namespace::Current, &policy)?;

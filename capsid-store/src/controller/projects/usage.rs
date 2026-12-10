@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
 use capsid_core::units::MIB;
 use capsid_database::{Result, records};
 use capsid_model::{
-    Instance, ProjectId, RequestId,
+    Instance, InstanceId, ProjectId, RequestId,
     checkpoint::{self, Checkpoint},
+    gpu::Kind,
     project::{Limit, Usage},
     run::{self, RunIntent},
     volume::{self, Volume, backup::Backup},
@@ -126,6 +129,31 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
     } else {
         usage.add(&quota::kept(&instance.spec));
     }
+}
+
+// The GPUs of each kind that a subtree has, without those of one instance.
+pub(crate) fn gpus_by_kind(
+    connection: &Connection,
+    project: ProjectId,
+    without: Option<InstanceId>,
+) -> Result<BTreeMap<Kind, u64>> {
+    let mut kinds = BTreeMap::new();
+    for instance in
+        records::list::<Instance>(connection, INSTANCES, [Scope::Subtree(project).glob()])?
+    {
+        if Some(instance.id) == without {
+            continue;
+        }
+
+        let mut usage = Usage::default();
+        instance_usage(&mut usage, &instance);
+        if let Some(kind) = instance.gpu_kind
+            && usage.gpus > 0
+        {
+            *kinds.entry(kind).or_default() += usage.gpus;
+        }
+    }
+    Ok(kinds)
 }
 
 // What the project and every project below it hold.

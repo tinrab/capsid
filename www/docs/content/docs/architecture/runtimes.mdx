@@ -52,6 +52,15 @@ That has no size limit, and volumes don't work there.
 `/proc/meminfo` in a sandbox shows the host's memory.
 A program that sizes itself by it has to be told its limit.
 
+### GPUs
+
+For a sandbox with a GPU, the launcher adds the GPU's device files and the driver's libraries, and turns on gVisor's `nvproxy`.
+`nvproxy` knows the calls of each driver version, and passes on those that compute needs.
+The driver itself runs in the host's kernel, so its bugs are within reach of the sandbox.
+That's why a worker checks the driver's version before it [offers a GPU](/docs/guides/use-gpus#choose-a-runtime) to this runtime.
+
+The worker picks the GPUs and writes them to its journal before the sandbox starts, so no two sandboxes get the same one, even if the daemon restarts in between.
+
 ## Docker
 
 Here Capsid asks the Docker Engine to run a container.
@@ -80,7 +89,8 @@ The rest of Capsid doesn't care which runtime you picked.
 The supervisor prepares it, starts it, waits for it, and kills it, and everything in between goes through the guest agent.
 
 Some features do depend on the runtime.
-Checkpoints and forks need Firecracker, shared workspaces do too, and GPUs need Docker.
+Checkpoints and forks need Firecracker, and shared workspaces do too.
+GPUs need gVisor or Docker.
 
 ## Where the code is
 

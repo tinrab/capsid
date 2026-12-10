@@ -3,12 +3,14 @@ use std::{collections::BTreeSet, slice};
 use capsid_core::testing::Result;
 use capsid_model::{
     CallId, DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind,
-    RequestId, RunSpec,
+    ProjectId, RequestId, RunSpec, TokenId,
+    access::Principal,
     function::{
         Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, IDLE_MS, MAX_LOSSES,
         NewCall, Next, Outcome, Report, Runner, RunnerState, Spec, Stored, SubmitRequest, Verdict,
         Work,
     },
+    profile::{PolicyUpdate, ProfileUpdate},
     run::RunSource,
     time::UnixMillis,
 };
@@ -385,9 +387,11 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
     // The results outlive the function.
     let wanted = ids.iter().copied().collect();
     let id = fixture.function.id;
-    let ended = fixture.store.ended_calls(id, &wanted)?;
+    let ended = fixture.store.ended_calls(id, &wanted, &Readable::All)?;
     assert!(ended.iter().all(|(_, call)| call.is_some()));
-    fixture.store.forget_calls(id, &BTreeSet::from([ids[1]]))?;
+    fixture
+        .store
+        .forget_calls(id, &BTreeSet::from([ids[1]]), &Readable::All)?;
     assert!(fixture.store.find_call(ids[1]).is_err());
     fixture.now = fixture.now.after(DEFAULT_KEEP_MS);
     fixture.store.expire_calls(fixture.now)?;
@@ -471,5 +475,134 @@ fn test_a_suspended_project_queues_no_calls() -> Result {
         keep_ms: None,
     };
     fixture.store.submit_calls("square", &again, now)?;
+    Ok(())
+}
+
+fn create_project(store: &mut ControllerStore, path: &str, now: UnixMillis) -> Result<ProjectId> {
+    let request = serde_json::from_value(serde_json::json!({
+        "request_id": RequestId::new(), "path": path,
+    }))?;
+    Ok(store.create_project(&request, now)?.id)
+}
+
+fn one_call() -> SubmitRequest<Stored> {
+    SubmitRequest {
+        calls: vec![NewCall {
+            id: CallId::new(),
+            input: stored(b"1"),
+        }],
+        keep_ms: None,
+    }
+}
+
+#[test]
+fn test_projects_below_call_what_a_project_shares_and_see_their_own_calls() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    let provider = create_project(&mut store, "provider", now)?;
+    let customer = create_project(&mut store, "provider/customer", now)?;
+    let shop = create_project(&mut store, "provider/customer/shop", now)?;
+    let other = create_project(&mut store, "provider/other", now)?;
+    let outside = create_project(&mut store, "outside", now)?;
+    store.set_scope(Scope::Project(provider));
+    let (request, sandbox) = definition(|_| {})?;
+    let manifest = ContentDigest::of(b"manifest");
+    store.deploy_function(&request, manifest.clone(), sandbox.clone(), now)?;
+    store.set_scope(Scope::Project(shop));
+    assert!(store.submit_calls("square", &one_call(), now).is_err());
+
+    store.set_scope(Scope::Project(provider));
+    let (request, sandbox) = definition(|spec| spec.shared = true)?;
+    let function = store.deploy_function(&request, manifest, sandbox, now)?;
+    let call = one_call();
+    store.set_scope(Scope::Project(shop));
+    store.submit_calls("square", &call, now)?;
+    // It may be called, not read.
+    assert!(store.find_function("square").is_err());
+    store.set_scope(Scope::Project(outside));
+    assert!(store.submit_calls("square", &one_call(), now).is_err());
+    assert!(store.submit_calls(function.id, &one_call(), now).is_err());
+
+    store.set_scope(Scope::All);
+    let id = call.calls[0].id;
+    let sent = store.find_call(id)?;
+    assert_eq!((sent.project, sent.from), (provider, shop));
+    let wanted = BTreeSet::from([id]);
+    for (project, seen) in [(other, false), (customer, false), (shop, true)] {
+        store.cancel_calls(function.id, &wanted, &Readable::From(project), now)?;
+        assert_eq!(!store.find_call(id)?.state.unfinished(), seen);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_caller_reads_only_the_calls_it_sent() -> Result {
+    let mut fixture = Fixture::create(|_| {})?;
+    let principal = |name: &str| Principal::Token {
+        id: TokenId::new(),
+        name: name.into(),
+    };
+    let (one, two) = (principal("one"), principal("two"));
+    fixture.store.set_actor(Some(one.clone()));
+    let id = fixture.submit(1)?[0];
+    let function = fixture.function.id;
+    let wanted = BTreeSet::from([id]);
+    let now = fixture.now;
+    let store = &mut fixture.store;
+    store.cancel_calls(function, &wanted, &Readable::Own(two.clone()), now)?;
+    assert!(store.find_call(id)?.state.unfinished());
+    store.cancel_calls(function, &wanted, &Readable::Own(one.clone()), now)?;
+    let ended = store.ended_calls(function, &wanted, &Readable::Own(two.clone()))?;
+    assert!(ended.iter().all(|(_, call)| call.is_none()));
+    store.forget_calls(function, &wanted, &Readable::Own(two))?;
+    let ended = store.ended_calls(function, &wanted, &Readable::Own(one))?;
+    assert!(ended.iter().all(|(_, call)| call.is_some()));
+    Ok(())
+}
+
+#[test]
+fn test_calls_wait_with_a_reason_while_the_project_may_not_run_them() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    store.put_profile(None, "plan", &ProfileUpdate::default())?;
+    let request = serde_json::from_value(serde_json::json!({
+        "request_id": RequestId::new(), "path": "team", "profile": "plan",
+    }))?;
+    let team = store.create_project(&request, now)?.id;
+    store.set_scope(Scope::Project(team));
+    let (request, sandbox) = definition(|_| {})?;
+    let function = store.deploy_function(&request, ContentDigest::of(b"manifest"), sandbox, now)?;
+    let mut fixture = Fixture {
+        store,
+        function,
+        now,
+    };
+    let id = fixture.submit(1)?[0];
+    let allow = |store: &mut ControllerStore, runtimes: BTreeSet<_>| -> Result {
+        let policy = PolicyUpdate {
+            runtimes: Some(runtimes),
+            ..PolicyUpdate::default()
+        };
+        store.put_profile(
+            None,
+            "plan",
+            &ProfileUpdate {
+                policy,
+                ..ProfileUpdate::default()
+            },
+        )?;
+        Ok(())
+    };
+    allow(&mut fixture.store, BTreeSet::new())?;
+    for _ in 0..10 {
+        assert_eq!(fixture.size()?, []);
+        fixture.now = fixture.now.after(60_000);
+    }
+    assert!(fixture.call(id)?.state.unfinished());
+    let blocked = fixture.store.find_function("square")?.blocked;
+    assert!(blocked.ok_or("no reason")?.contains("--runtimes"));
+
+    allow(&mut fixture.store, BTreeSet::from([Default::default()]))?;
+    assert_eq!(fixture.size()?.len(), 1);
     Ok(())
 }

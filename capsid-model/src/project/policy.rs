@@ -7,6 +7,7 @@ use crate::{
     EgressPolicy, Runtime,
     cluster::Labels,
     error::{Error, Result},
+    gpu::Kinds,
     placement::Tolerations,
 };
 
@@ -65,7 +66,11 @@ impl FromStr for PortRange {
 pub struct Policy {
     pub runtimes: BTreeSet<Runtime>,
 
-    pub gpus: bool,
+    // The kinds of GPU that instances may ask for, and the runtimes they may
+    // have one in.
+    pub gpu_kinds: Kinds,
+
+    pub gpu_runtimes: BTreeSet<Runtime>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_ports: Option<PortRange>,
@@ -73,6 +78,9 @@ pub struct Policy {
     pub public_bind: bool,
 
     pub egress: EgressMode,
+
+    // How much one instance may send, and how much receive, in a second.
+    pub network_mib: u32,
 
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub placement: Labels,
@@ -86,6 +94,10 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub issuer_destinations: BTreeSet<String>,
 }
+
+pub const DEFAULT_NETWORK_MIB: u32 = 8;
+
+pub const MAX_NETWORK_MIB: u32 = 1024;
 
 pub const ANY_DESTINATION: &str = "any";
 
@@ -124,10 +136,12 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             runtimes: BTreeSet::from([Runtime::Firecracker, Runtime::Gvisor]),
-            gpus: false,
+            gpu_kinds: Kinds::NONE,
+            gpu_runtimes: BTreeSet::from([Runtime::Gvisor]),
             host_ports: None,
             public_bind: false,
             egress: EgressMode::Public,
+            network_mib: DEFAULT_NETWORK_MIB,
             placement: Labels::default(),
             tolerations: Tolerations::default(),
             issuer_destinations: BTreeSet::new(),
@@ -153,10 +167,12 @@ impl Policy {
                 .intersection(&child.runtimes)
                 .copied()
                 .collect(),
-            gpus: self.gpus && child.gpus,
+            gpu_kinds: self.gpu_kinds.narrow(&child.gpu_kinds),
+            gpu_runtimes: &self.gpu_runtimes & &child.gpu_runtimes,
             host_ports,
             public_bind: self.public_bind && child.public_bind,
             egress: self.egress.min(child.egress),
+            network_mib: self.network_mib.min(child.network_mib),
             placement: self.placement.under(&child.placement),
             tolerations: self.tolerations.narrow(&child.tolerations),
             issuer_destinations: child
@@ -185,13 +201,15 @@ impl Policy {
     pub(crate) fn unrestricted() -> Self {
         Self {
             runtimes: BTreeSet::from([Runtime::Firecracker, Runtime::Gvisor, Runtime::Docker]),
-            gpus: true,
+            gpu_kinds: Kinds::ALL,
+            gpu_runtimes: BTreeSet::from([Runtime::Gvisor, Runtime::Docker]),
             host_ports: Some(PortRange {
                 first: 1,
                 last: u16::MAX,
             }),
             public_bind: true,
             egress: EgressMode::Public,
+            network_mib: MAX_NETWORK_MIB,
             placement: Labels::default(),
             tolerations: Tolerations::Any,
             issuer_destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),

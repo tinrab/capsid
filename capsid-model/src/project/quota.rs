@@ -1,4 +1,4 @@
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use capsid_core::{is_default, len_u64, named_enum};
 use capsid_protocol::{session, workspace};
@@ -9,6 +9,7 @@ use crate::{
     ProjectId, access, durable,
     error::{Error, Result},
     function,
+    gpu::Kind,
     job::group,
     ledger, pool, private_network,
     profile::Terms,
@@ -34,6 +35,10 @@ pub struct Quota {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus: Option<u32>,
 
+    // The most GPUs of one kind.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub gpu_kinds: BTreeMap<Kind, u32>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instances: Option<u32>,
 
@@ -55,6 +60,7 @@ pub struct Quota {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pools: Option<u32>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub functions: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]

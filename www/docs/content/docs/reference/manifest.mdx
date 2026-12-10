@@ -62,19 +62,38 @@ Each replica also gets `CAPSID_WORKLOAD`, `CAPSID_REPLICA`, and `CAPSID_REPLICA_
 
 ### `[resources]`
 
-| Field          | Default                 | Range                      |
-| -------------- | ----------------------- | -------------------------- |
-| `vcpus`        | 1                       | 1 to 255, and 32 in a VM   |
-| `memory_mib`   | 512                     | 128 and up                 |
-| `writable_mib` | 2,048                   | 32 and up                  |
-| `gpus`         | 0                       | Needs the `docker` runtime |
-| `shm_mib`      | 64, or 1,024 with a GPU | 1 to `memory_mib`          |
+| Field          | Default                 | Range                    |
+| -------------- | ----------------------- | ------------------------ |
+| `vcpus`        | 1                       | 1 to 255, and 32 in a VM |
+| `memory_mib`   | 512                     | 128 and up               |
+| `writable_mib` | 2,048                   | 32 and up                |
+| `gpu`          | none                    | See [GPUs](#gpus)        |
+| `shm_mib`      | 64, or 1,024 with a GPU | 1 to `memory_mib`        |
 
 An instance can be as large as your largest worker, within the [ceilings](/docs/reference/profiles) of the project.
 
 `shm_mib` is the size of `/dev/shm` in a `gvisor` or `docker` container.
 What's in it counts as memory.
 In a VM, `/dev/shm` can take up to half of the memory, and you can't set it.
+
+### GPUs
+
+```toml
+runtime = "gvisor"
+
+[resources.gpu]
+kinds = ["h100-80gb", "a100-80gb"]
+count = 2
+```
+
+| Field        | Default | Meaning                                      |
+| ------------ | ------- | -------------------------------------------- |
+| `kinds`      | any     | Kinds of GPU, the one you'd like most first  |
+| `count`      | 1       | How many, up to 64. All are of the same kind |
+| `memory_mib` | none    | The least memory that each must have         |
+
+A kind is the GPU's model and memory. `capsid node gpus` lists the ones you have.
+GPUs need the `gvisor` or `docker` runtime, and a [profile](/docs/reference/profiles#policy) that allows the kind.
 
 ### Runtime
 

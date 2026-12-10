@@ -8,6 +8,7 @@
     "---Sandboxes---",
     "run-docker-image-in-microvm",
     "run-untrusted-code",
+    "use-gpus",
     "run-image-locally",
     "checkpoint-and-fork",
     "keep-sandboxes-warm",

@@ -45,7 +45,9 @@ pub const MAX_RETRIES: u16 = 10;
 
 pub const MAX_CALLS_PER_SANDBOX: u16 = 64;
 
-const MAX_TIMEOUT_MS: u64 = DAY_MS;
+pub const MIN_TIMEOUT_MS: u64 = 100;
+
+pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
 pub const DEFAULT_KEEP_MS: u64 = DAY_MS;
 
@@ -109,6 +111,10 @@ pub struct Spec {
     #[serde(default = "default_max_sandboxes")]
     pub max_sandboxes: u16,
 
+    // Lets the projects below call it. Its own project pays.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
 
@@ -140,7 +146,11 @@ impl Schedule {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        range::check("function timeout_ms", self.timeout_ms, 100..=MAX_TIMEOUT_MS)?;
+        range::check(
+            "function timeout_ms",
+            self.timeout_ms,
+            MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS,
+        )?;
         range::check("function retries", self.retries, 0..=MAX_RETRIES)?;
         range::check(
             "function calls_per_sandbox",
@@ -296,6 +306,9 @@ pub struct Function {
 
     // The revision that new calls get.
     pub revision: u32,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<Lease>,
@@ -490,6 +503,12 @@ pub struct Call {
 
     // How long the result stays after the call finished.
     pub keep_ms: u64,
+
+    // Who sent it, and the project that they sent it from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Principal>,
+
+    pub from: ProjectId,
 
     // Sent by the function's schedule.
     #[serde(default, skip_serializing_if = "is_default")]

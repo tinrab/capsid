@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     str::FromStr,
 };
 
@@ -161,6 +162,101 @@ impl Validate for Request {
     }
 }
 
+// Some of all kinds of GPU, written `all`, `none`, or kinds with commas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kinds {
+    Only(BTreeSet<Kind>),
+
+    Except(BTreeSet<Kind>),
+}
+
+impl Kinds {
+    pub const ALL: Self = Self::Except(BTreeSet::new());
+
+    pub const NONE: Self = Self::Only(BTreeSet::new());
+
+    pub fn contains(&self, kind: &Kind) -> bool {
+        match self {
+            Self::Only(kinds) => kinds.contains(kind),
+            Self::Except(kinds) => !kinds.contains(kind),
+        }
+    }
+
+    // What is in both.
+    pub fn narrow(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Except(left), Self::Except(right)) => Self::Except(left | right),
+            (Self::Only(kinds), filter) | (filter, Self::Only(kinds)) => Self::Only(
+                kinds
+                    .iter()
+                    .filter(|kind| filter.contains(kind))
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl Default for Kinds {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl FromStr for Kinds {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        Ok(match text {
+            "all" => Self::ALL,
+            "none" => Self::NONE,
+            kinds => Self::Only(kinds.split(',').map(Kind::create).collect::<Result<_>>()?),
+        })
+    }
+}
+
+impl fmt::Display for Kinds {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list =
+            |kinds: &BTreeSet<Kind>| kinds.iter().map(Kind::as_str).collect::<Vec<_>>().join(",");
+        match self {
+            Self::Only(kinds) if kinds.is_empty() => formatter.write_str("none"),
+            Self::Only(kinds) => formatter.write_str(&list(kinds)),
+            Self::Except(kinds) if kinds.is_empty() => formatter.write_str("all"),
+            Self::Except(kinds) => write!(formatter, "all except {}", list(kinds)),
+        }
+    }
+}
+
+// How many GPUs a project may have: `8` in all, or `h100-80gb=4` of one kind.
+// `none` instead of a number clears the limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limit {
+    pub kind: Option<Kind>,
+
+    pub count: Option<u32>,
+}
+
+impl FromStr for Limit {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let (kind, count) = match text.split_once('=') {
+            Some((kind, count)) => (Some(Kind::create(kind)?), count),
+            None => (None, text),
+        };
+        let count = match count {
+            "none" => None,
+            count => Some(count.parse().map_err(|error| {
+                Error::invalid("a GPU limit is a number, or KIND=NUMBER such as h100-80gb=4")
+                    .with_source(error)
+            })?),
+        };
+        Ok(Self { kind, count })
+    }
+}
+
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub enum Vendor {
@@ -275,6 +371,22 @@ mod tests {
         for invalid in ["", "H100", "-h100", "h100-", "h100 80gb"] {
             assert!(Kind::create(invalid).is_err(), "{invalid}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_sets_of_kinds_only_narrow() -> Result {
+        let (one, two): (Kinds, Kinds) = ("h100-80gb,l4-23gb".parse()?, "l4-23gb".parse()?);
+        assert_eq!(one.narrow(&two), two);
+        assert_eq!(Kinds::ALL.narrow(&one), one);
+        assert_eq!(one.narrow(&Kinds::NONE), Kinds::NONE);
+        let except = Kinds::Except(BTreeSet::from([Kind::create("l4-23gb")?]));
+        assert_eq!(one.narrow(&except), "h100-80gb".parse()?);
+        assert!(
+            !Kinds::ALL
+                .narrow(&except)
+                .contains(&Kind::create("l4-23gb")?)
+        );
         Ok(())
     }
 

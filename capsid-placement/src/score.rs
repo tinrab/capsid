@@ -9,7 +9,7 @@ use capsid_model::{
     Runtime, WorkloadId,
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
-    gpu::{Gpu, Kind},
+    gpu::{Gpu, Kind, Kinds},
     placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
 use capsid_protocol::ContentDigest;
@@ -49,6 +49,9 @@ pub struct Demand {
     // The kind of GPU that placement chose, once it has.
     #[serde(default)]
     pub gpu_kind: Option<Kind>,
+    // The kinds that its project may use now.
+    #[serde(default)]
+    pub gpu_kinds: Kinds,
     // Volumes the first placement of a stateful replica creates on the worker.
     #[serde(default)]
     pub volumes_mib: u64,
@@ -70,6 +73,7 @@ impl From<&InstanceSpec> for Demand {
             image: Some(spec.image.clone()),
             image_mib: spec.image_mib,
             gpu_kind: None,
+            gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
             priority: spec.priority,
             preemptible: spec.preemptible,
@@ -89,6 +93,7 @@ impl From<&Launch> for Demand {
             image: None,
             image_mib: 0,
             gpu_kind: None,
+            gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
             priority: launch.priority,
             preemptible: launch.preemptible,
@@ -640,7 +645,7 @@ fn suitable<'a>(
         .capacity
         .gpus
         .iter()
-        .filter(|gpu| gpu.offered(demand.runtime))
+        .filter(|gpu| gpu.offered(demand.runtime) && demand.gpu_kinds.contains(&gpu.kind))
         .filter_map(|gpu| {
             let wanted = demand.resources.gpu.as_ref()?;
             let preference = wanted.preference(&gpu.kind, gpu.memory_mib)?;

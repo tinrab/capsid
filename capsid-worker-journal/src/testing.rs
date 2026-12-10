@@ -10,6 +10,7 @@ use capsid_model::{
     ObservedState, OperationId, ProjectId, Resources, Runtime, StartupStage,
     cluster::{Role, WorkerSession},
     execution::{Command, Delivery},
+    project::DEFAULT_NETWORK_MIB,
     restart::Control,
     versions,
 };
@@ -97,6 +98,7 @@ impl Fixture {
             job_group: None,
             worker: session.node,
             gpu_kind: None,
+            network_mib: DEFAULT_NETWORK_MIB,
             publisher: None,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),

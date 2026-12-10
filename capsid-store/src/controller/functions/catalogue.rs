@@ -16,8 +16,11 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore, bundles, egress,
-        functions::{calls, find, retire, revision, runners, update},
-        projects::{policy, quota},
+        functions::{
+            calls::{self, Sender},
+            find, find_callable, retire, revision, runners, update,
+        },
+        projects::{policy, quota, terms_for},
     },
     named,
     scope::in_scope,
@@ -141,6 +144,14 @@ impl ControllerStore {
         named::find_named(&self.connection, self.scope, target)
     }
 
+    // The same, or else the nearest one that a project above shares.
+    pub fn find_callable_function(
+        &self,
+        target: impl Into<Target<FunctionId>>,
+    ) -> Result<Function> {
+        find_callable(&self.connection, self.scope, target)
+    }
+
     pub fn function_revision(&self, function: &Function) -> Result<Revision> {
         revision(&self.connection, function.id, function.revision)
     }
@@ -167,6 +178,7 @@ impl ControllerStore {
         let spec = &request.spec;
         let tx = self.connection.write()?;
         policy::check(&tx, self.home, project, &sandbox)?;
+        terms_for(&tx, project, self.home)?.check_function(spec)?;
         bundles::check(&tx, project, &spec.launch.bundles)?;
         egress::validate_selection(&tx, project, spec.launch.egress)?;
         let lease = request.lease_ms.map(|length_ms| Lease {
@@ -184,6 +196,7 @@ impl ControllerStore {
                     .ok_or_else(|| StoreError::conflict("the function was deployed too often"))?;
             }
 
+            function.shared = spec.shared;
             function.lease = lease;
             function.failures = 0;
             function.retry_at = None;
@@ -199,6 +212,7 @@ impl ControllerStore {
                 name: spec.name.clone(),
                 state: State::Active,
                 revision: 1,
+                shared: spec.shared,
                 lease,
                 schedule: scheduled(spec, None, now)?,
                 failures: 0,
@@ -346,7 +360,7 @@ impl ControllerStore {
                     content: Content::Inline(schedule.input.data.clone()),
                 },
             };
-            calls::insert(&tx, &function, &call, None, true, now)?;
+            calls::insert(&tx, &function, &call, None, &Sender::Schedule, now)?;
             state.pending = false;
             state.started += 1;
         }

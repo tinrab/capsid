@@ -78,8 +78,18 @@ fn test_routes_need_the_action_their_method_implies() {
     );
     assert_eq!(
         rule(&Method::POST, route::CLAIM_RELEASE),
-        Some(act(ObjectKind::Pool, Verb::Write, Some(Param::Claim)))
+        Some(act(ObjectKind::Pool, Verb::Act, Some(Param::Claim)))
     );
+    for pattern in [
+        route::FUNCTION_CALLS,
+        route::FUNCTION_ANSWERS,
+        route::FUNCTION_CANCEL,
+    ] {
+        assert_eq!(
+            rule(&Method::POST, pattern),
+            Some(act(ObjectKind::Function, Verb::Act, Some(Param::Callable)))
+        );
+    }
     assert_eq!(
         rule(&Method::POST, route::CLUSTER_RECOVER),
         Some(Rule::Internal)

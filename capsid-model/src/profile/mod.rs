@@ -1,17 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_core::{is_default, named_enum};
+use capsid_core::{is_default, named_enum, units::KIB};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ProjectId, Runtime, Validate,
     cluster::Labels,
     error::{Error, Result},
+    function,
+    gpu::{self, Kind, Kinds},
     job,
     name::NameRule,
     placement::{Priority, Tolerations},
     project::{
-        Budget, EgressMode, Limit, Policy, PortRange, Quota, Shortfall, present,
+        Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
         validate_issuer_destinations,
     },
     runtime, script, workload,
@@ -27,6 +29,9 @@ pub const UNRESTRICTED: &str = "unrestricted";
 
 pub const MAX_PROFILES: u64 = 256;
 
+// The largest image that any runtime unpacks.
+const MAX_IMAGE_MIB: u64 = 64 * KIB;
+
 pub const PROFILE_NAME: NameRule = NameRule::dns_label(
     "profile names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
 );
@@ -40,7 +45,11 @@ named_enum! {
         InstanceWritableMib = "instance_writable_mib",
         InstanceGpus = "instance_gpus",
         InstancePriority = "instance_priority",
+        ImageMib = "image_mib",
         WorkloadReplicas = "workload_replicas",
+        FunctionSandboxes = "function_sandboxes",
+        FunctionWarm = "function_warm",
+        FunctionTimeoutMs = "function_timeout_ms",
         JobTimeoutMs = "job_timeout_ms",
         JobAttempts = "job_attempts",
         ScriptCpuMs = "script_cpu_ms",
@@ -59,9 +68,12 @@ impl Ceiling {
             Self::InstanceVcpus => u64::from(runtime::MAX_VCPUS),
             Self::InstanceMemoryMib => u64::from(runtime::MAX_MEMORY_MIB),
             Self::InstanceWritableMib => u64::from(runtime::MAX_WRITABLE_MIB),
-            Self::InstanceGpus => u64::from(u8::MAX),
+            Self::InstanceGpus => u64::from(gpu::MAX_COUNT),
             Self::InstancePriority => u64::from(Priority::MAXIMUM),
+            Self::ImageMib => MAX_IMAGE_MIB,
             Self::WorkloadReplicas => u64::from(workload::MAX_REPLICAS),
+            Self::FunctionSandboxes | Self::FunctionWarm => u64::from(function::MAX_SANDBOXES),
+            Self::FunctionTimeoutMs => function::MAX_TIMEOUT_MS,
             Self::JobTimeoutMs => job::MAX_TIMEOUT_MS,
             Self::JobAttempts => u64::from(job::MAX_ATTEMPTS),
             Self::ScriptCpuMs => script::MAX_CPU_MS,
@@ -79,12 +91,16 @@ impl Ceiling {
             Self::InstanceWritableMib => u64::from(runtime::MIN_WRITABLE_MIB),
             Self::ScriptMemoryMib => u64::from(script::MIN_MEMORY_MIB),
             Self::JobTimeoutMs => job::MIN_TIMEOUT_MS,
+            Self::FunctionTimeoutMs => function::MIN_TIMEOUT_MS,
             Self::InstanceGpus
+            | Self::FunctionWarm
             | Self::InstancePriority
             | Self::ScriptSubrequests
             | Self::ScriptWaitUntilMs => 0,
             Self::InstanceVcpus
+            | Self::ImageMib
             | Self::WorkloadReplicas
+            | Self::FunctionSandboxes
             | Self::JobAttempts
             | Self::ScriptCpuMs
             | Self::ScriptWallMs => 1,
@@ -252,6 +268,12 @@ impl Validate for Profile {
     fn validate(&self) -> Result<()> {
         PROFILE_NAME.validate(&self.name)?;
         validate_issuer_destinations(&self.policy.issuer_destinations)?;
+        if !(1..=MAX_NETWORK_MIB).contains(&self.policy.network_mib) {
+            return Err(Error::invalid(format!(
+                "a network speed is 1 MiB to {MAX_NETWORK_MIB} MiB a second"
+            )));
+        }
+
         self.quota.validate_budgets()?;
         self.ceilings.validate()?;
         for (ceiling, value) in self.defaults.iter() {
@@ -307,6 +329,10 @@ pub struct LimitsUpdate {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<(Limit, Option<u64>)>,
 
+    // The same for one kind of GPU each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gpu_kinds: Vec<(Kind, Option<u32>)>,
+
     // Replaces every budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budgets: Option<Vec<Budget>>,
@@ -327,6 +353,13 @@ impl LimitsUpdate {
     pub fn apply(&self, quota: &mut Quota, ceilings: &mut Ceilings) -> Result<()> {
         for (limit, value) in &self.limits {
             quota.set(*limit, *value)?;
+        }
+
+        for (kind, count) in &self.gpu_kinds {
+            match count {
+                Some(count) => quota.gpu_kinds.insert(kind.clone(), *count),
+                None => quota.gpu_kinds.remove(kind),
+            };
         }
 
         if let Some(budgets) = &self.budgets {
@@ -355,7 +388,13 @@ pub struct PolicyUpdate {
     pub runtimes: Option<BTreeSet<Runtime>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gpus: Option<bool>,
+    pub gpu_kinds: Option<Kinds>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_runtimes: Option<BTreeSet<Runtime>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_mib: Option<u32>,
 
     // `Some(None)` closes host ports.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
@@ -384,8 +423,16 @@ impl PolicyUpdate {
             policy.runtimes.clone_from(runtimes);
         }
 
-        if let Some(gpus) = self.gpus {
-            policy.gpus = gpus;
+        if let Some(kinds) = &self.gpu_kinds {
+            policy.gpu_kinds.clone_from(kinds);
+        }
+
+        if let Some(runtimes) = &self.gpu_runtimes {
+            policy.gpu_runtimes.clone_from(runtimes);
+        }
+
+        if let Some(speed) = self.network_mib {
+            policy.network_mib = speed;
         }
 
         if let Some(host_ports) = self.host_ports {
@@ -555,6 +602,57 @@ impl Terms {
         (0..self.levels.len())
             .filter_map(|level| self.level_limit(level, limit))
             .min_by_key(|bound| bound.value)
+    }
+
+    // What `level` itself sets for each kind of GPU, which bounds its subtree.
+    pub fn level_gpu_kinds(&self, level: usize) -> BTreeMap<&Kind, Bound> {
+        let mut bounds = BTreeMap::new();
+        let Some(at) = self.levels.get(level) else {
+            return bounds;
+        };
+        let profile = at
+            .profile
+            .iter()
+            .flat_map(|profile| &profile.quota.gpu_kinds)
+            .map(|limit| (Layer::Profile, limit));
+        let restriction = at
+            .restriction
+            .quota
+            .gpu_kinds
+            .iter()
+            .map(|limit| (Layer::Restriction, limit));
+        for (layer, (kind, count)) in profile.chain(restriction) {
+            let bound = Bound::at(u64::from(*count), layer, level);
+            let lowest = bounds.entry(kind).or_insert(bound);
+            if bound.value < lowest.value {
+                *lowest = bound;
+            }
+        }
+        bounds
+    }
+
+    fn gpu_kind_limits(&self) -> BTreeMap<Kind, Effective> {
+        let mut limits: BTreeMap<Kind, Bound> = BTreeMap::new();
+        for level in 0..self.levels.len() {
+            for (kind, bound) in self.level_gpu_kinds(level) {
+                let lowest = limits.entry(kind.clone()).or_insert(bound);
+                if bound.value < lowest.value {
+                    *lowest = bound;
+                }
+            }
+        }
+        limits
+            .into_iter()
+            .map(|(kind, bound)| (kind, self.effective(bound)))
+            .collect()
+    }
+
+    // Why a project gets no more GPUs of a kind.
+    pub fn describe_gpu_kind(&self, level: usize, kind: &Kind, used: u64, maximum: u64) -> String {
+        match self.levels.get(level).and_then(|at| at.path.as_ref()) {
+            Some(path) => format!("project {path} uses {used} of {maximum} {kind} GPUs"),
+            None => format!("a parent project has no room for more {kind} GPUs"),
+        }
     }
 
     pub fn limit(&self, limit: Limit) -> Option<u64> {
@@ -762,6 +860,12 @@ impl Terms {
         Ok(())
     }
 
+    pub fn check_function(&self, spec: &function::Spec) -> Result<()> {
+        self.check(Ceiling::FunctionSandboxes, u64::from(spec.max_sandboxes))?;
+        self.check(Ceiling::FunctionWarm, u64::from(spec.warm))?;
+        self.check(Ceiling::FunctionTimeoutMs, spec.timeout_ms)
+    }
+
     // Why a change that needs `shortfall` more is refused, naming who can
     // raise the limit. A level above the caller's own project shows neither
     // its name nor its usage.
@@ -833,6 +937,9 @@ impl Terms {
                 .copied()
                 .filter_map(|limit| Some((limit, self.effective(self.limit_from(limit)?))))
                 .collect(),
+            gpu_kinds: self.policy().gpu_kinds,
+            network_mib: self.policy().network_mib,
+            gpu_limits: self.gpu_kind_limits(),
             ceilings: Ceiling::ALL
                 .iter()
                 .copied()
@@ -889,6 +996,15 @@ pub struct LayeredBudget {
 pub struct Summary {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub limits: BTreeMap<Limit, Effective>,
+
+    // MiB a second, each way, for one instance.
+    pub network_mib: u32,
+
+    // The kinds of GPU that the project may use, and how many of one kind.
+    pub gpu_kinds: Kinds,
+
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub gpu_limits: BTreeMap<Kind, Effective>,
 
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub ceilings: BTreeMap<Ceiling, Effective>,

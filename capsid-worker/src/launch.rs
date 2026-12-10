@@ -164,6 +164,7 @@ impl Worker {
             require_existing_disk: self.root.stored_instance(instance.id).try_exists()?,
             purpose: Purpose::Application,
             network: self.network.clone(),
+            network_mib: instance.network_mib,
             project: instance.project,
             instance: instance.id,
             attempt: instance.attempt,

@@ -1,3 +1,4 @@
+use capsid_core::{Category, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     FunctionId, Instance, InstanceId, Name, RequestId,
@@ -14,6 +15,7 @@ use crate::controller::{
     functions::{calls, find, revision},
     instances::{INSTANCE_BY_CREATION, get_intent},
     placement,
+    projects::policy,
     runs::OwnedLaunch,
 };
 
@@ -21,6 +23,9 @@ use crate::controller::{
 const NAME_STEM: usize = 46;
 
 const RANDOM_PART: usize = 16;
+
+// How long a function whose project may not run it waits to look again.
+const REFUSED_MS: u64 = 30 * SECOND_MS;
 
 const LIST: &str = "SELECT record FROM function_runners WHERE function = ?1 ORDER BY rowid";
 
@@ -250,6 +255,7 @@ impl ControllerStore {
             function.blocked.is_some() && function.retry_at.is_none_or(|at| !at.reached_by(now));
         let mut retired = 0;
         let mut added = Vec::new();
+        let mut refusal = None;
         for (number, waiting) in queued {
             let current = revision(&tx, id, number)?;
             let supply = Supply::of(&tx, &function, &current, &runners, waiting)?;
@@ -279,8 +285,18 @@ impl ControllerStore {
                 }
             }
 
-            if paused {
+            if paused || supply.missing == 0 {
                 continue;
+            }
+
+            // The project's rules may have changed since the deploy. The calls
+            // wait until they allow the sandbox again.
+            match policy::check(&tx, None, function.project, &current.sandbox) {
+                Err(error) if error.category() == Category::PermissionDenied => {
+                    refusal = Some(error.to_string());
+                    continue;
+                }
+                checked => checked?,
             }
 
             for _ in 0..supply.missing {
@@ -318,7 +334,19 @@ impl ControllerStore {
             }
         }
 
-        if retired > 0 || !added.is_empty() {
+        let refused = refusal.is_some();
+        if let Some(reason) = refusal {
+            super::update(
+                &tx,
+                &Function {
+                    blocked: Some(reason),
+                    retry_at: Some(now.after(REFUSED_MS)),
+                    ..function
+                },
+            )?;
+        }
+
+        if retired > 0 || !added.is_empty() || refused {
             tx.commit()?;
         }
         Ok(added)

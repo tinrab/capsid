@@ -10,13 +10,12 @@ use capsid_model::{
         RotateRequest, Settings, SettingsUpdate, Status,
     },
     time::UnixMillis,
-    workload::WORKLOAD_ENVIRONMENT,
 };
 use capsid_protocol::identity::{Certificate, CertificateRequest, Token, TokenRequest};
 use rusqlite::{Connection, params, types::Type};
 use uuid::Uuid;
 
-use crate::controller::{ControllerStore, projects};
+use crate::controller::{ControllerStore, functions, projects, workloads};
 
 // A new key is published this long before it signs, so verifiers that cache
 // the key set see it first.
@@ -352,7 +351,12 @@ impl ControllerStore {
         Ok(AttemptClaims {
             project: project.id,
             project_path: project.path,
-            workload: instance.spec.environment.get(WORKLOAD_ENVIRONMENT).cloned(),
+            // Its environment would say whatever its spec does.
+            workload: workloads::owner(&self.connection, instance.id)?
+                .map(|workload| workload.name),
+            function: functions::owning_runner(&self.connection, instance.id)?
+                .map(|runner| functions::name(&self.connection, runner.function))
+                .transpose()?,
             instance: instance.id,
             instance_name: instance.spec.name.as_str().to_owned(),
             attempt: instance.attempt,

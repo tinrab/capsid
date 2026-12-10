@@ -512,6 +512,7 @@ impl Creator {
             job_group: job_groups::group_for_launch(tx, request)?,
             worker,
             gpu_kind: choice.gpu,
+            network_mib: policy::network_mib(tx, project)?,
             publisher,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),

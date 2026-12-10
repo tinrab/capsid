@@ -22,7 +22,7 @@ The **runtime** decides what the environment is made of.
 | ------------- | --------------------------------------------------- | --------------------------------------- |
 | `firecracker` | A small VM with its own kernel. The default         | Anything, and always for untrusted code |
 | `gvisor`      | A container with a kernel of its own, in user space | Untrusted code on hosts without KVM     |
-| `docker`      | A container on the host's kernel                    | GPUs, and images you trust              |
+| `docker`      | A container on the host's kernel                    | Images you trust                        |
 | `host`        | A normal process                                    | Your own tools on your own machine      |
 
 Pick one with `--runtime`.

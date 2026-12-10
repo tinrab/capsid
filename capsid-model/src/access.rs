@@ -252,6 +252,9 @@ const PROJECT_KINDS: [ObjectKind; 18] = [
     ObjectKind::Egress,
 ];
 
+// Calls functions and reads the results of its own calls.
+pub const CALLER: &str = "caller";
+
 pub const VIEWER: &str = "viewer";
 
 pub const MEMBER: &str = "member";
@@ -333,7 +336,9 @@ impl Role {
             ActionPattern::of(ObjectKind::Hook),
         ];
         let everything = vec![ActionPattern::ANY];
+        let caller = vec![ActionPattern::exact(ObjectKind::Function, Verb::Act)];
         [
+            (CALLER, caller),
             (VIEWER, viewer),
             (MEMBER, member),
             (ADMIN, admin),

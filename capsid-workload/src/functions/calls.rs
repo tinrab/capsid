@@ -13,7 +13,7 @@ use capsid_model::{
     },
     time::UnixMillis,
 };
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Readable};
 
 // How long the other controllers may take to send a file that this one lacks.
 const COPY_TIME_MS: u64 = MINUTE_MS;
@@ -49,13 +49,14 @@ pub fn answers(
     store: &mut ControllerStore,
     function: FunctionId,
     request: &AnswersRequest,
+    readable: &Readable,
     now: UnixMillis,
 ) -> Result<Vec<Answer>> {
     request.validate()?;
-    store.forget_calls(function, &request.received)?;
+    store.forget_calls(function, &request.received, readable)?;
     let mut answers = Vec::new();
     let mut bytes = 0;
-    for (id, call) in store.ended_calls(function, &request.calls)? {
+    for (id, call) in store.ended_calls(function, &request.calls, readable)? {
         let Some(answer) = answer(root, id, call, now)? else {
             continue;
         };

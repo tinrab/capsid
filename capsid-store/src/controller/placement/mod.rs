@@ -103,12 +103,14 @@ struct Prepared<'a> {
     inputs: Inputs<'a>,
     tolerate: Labels,
     avoid: Vec<WorkloadId>,
+    demand: Demand,
 }
 
 impl Subject<'_> {
     fn prepare<'a>(
         &self,
         connection: &Connection,
+        demand: Demand,
         mounts: &[VolumeMount],
         candidates: impl IntoIterator<Item = &'a Candidate>,
     ) -> Result<Prepared<'a>> {
@@ -124,10 +126,16 @@ impl Subject<'_> {
             )?;
             avoid.extend(id);
         }
+        let gpu_kinds =
+            policy::gpu_kinds(connection, self.project, &demand.resources, self.restarting)?;
         Ok(Prepared {
             inputs,
             tolerate,
             avoid,
+            demand: Demand {
+                gpu_kinds,
+                ..demand
+            },
         })
     }
 
@@ -201,7 +209,8 @@ pub(crate) fn select(
         mut inputs,
         tolerate,
         avoid,
-    } = subject.prepare(connection, &spec.mounts, candidates)?;
+        demand,
+    } = subject.prepare(connection, Demand::from(spec), &spec.mounts, candidates)?;
     let pool = pools::member_pool(connection, request)?;
     if let Some(pool) = pool {
         inputs.siblings = Some(pools::by_worker(connection, pool)?);
@@ -217,7 +226,7 @@ pub(crate) fn select(
             name: spec.name.to_string(),
             class: Class::Urgent,
         }),
-        demand: Demand::from(spec),
+        demand,
         rules: spec.placement.clone(),
         tolerate,
         avoid,
@@ -447,9 +456,9 @@ pub(crate) fn select_with_volumes<'a>(
         mut inputs,
         tolerate,
         avoid,
-    } = subject.prepare(connection, &spec.mounts, candidates)?;
+        mut demand,
+    } = subject.prepare(connection, Demand::from(spec), &spec.mounts, candidates)?;
     inputs.siblings = siblings;
-    let mut demand = Demand::from(spec);
     demand.volumes_mib = volumes.size_mib;
     let request = subject.request(&demand, &tolerate, &avoid);
     placement::score(&inputs, &request)
@@ -483,9 +492,13 @@ pub(crate) fn admit_restart(
         restarting: Some(instance.id),
         rules: &instance.spec.placement,
     };
-    let prepared = subject.prepare(connection, &instance.spec.mounts, candidates)?;
-    let demand = Demand::from(&instance.spec);
-    let request = subject.request(&demand, &prepared.tolerate, &prepared.avoid);
+    let prepared = subject.prepare(
+        connection,
+        Demand::from(&instance.spec),
+        &instance.spec.mounts,
+        candidates,
+    )?;
+    let request = subject.request(&prepared.demand, &prepared.tolerate, &prepared.avoid);
     placement::score(&prepared.inputs, &request).map_err(StoreError::unplaced)
 }
 
@@ -517,9 +530,15 @@ pub(crate) fn preview(
         mut inputs,
         tolerate,
         avoid,
-    } = subject.prepare(connection, mounts, candidates.iter().copied())?;
+        demand,
+    } = subject.prepare(
+        connection,
+        demand.clone(),
+        mounts,
+        candidates.iter().copied(),
+    )?;
     spare(connection, project, &mut inputs)?;
-    let request = subject.request(demand, &tolerate, &avoid);
+    let request = subject.request(&demand, &tolerate, &avoid);
     let mut placed = Vec::with_capacity(replacing.len());
     for &old in replacing {
         if stop_first {

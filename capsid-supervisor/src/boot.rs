@@ -554,6 +554,7 @@ impl Attempt<'_> {
         };
         let plan = NetworkPlan {
             options: config.network.clone(),
+            mib_per_second: config.network_mib,
             uplink: Uplink::new(public_egress, config.restricted_context.clone()),
             private: config.private_context.clone(),
             link,

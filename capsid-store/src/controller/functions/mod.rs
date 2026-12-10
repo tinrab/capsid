@@ -2,7 +2,7 @@ mod calls;
 mod catalogue;
 mod runners;
 
-use capsid_database::{Resource, Result, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     FunctionId,
     function::{Function, Revision, State},
@@ -10,11 +10,12 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
+    controller::projects::path_to,
     named::{self, Named},
-    scope::in_scope,
+    scope::{Scope, in_scope},
 };
 
-pub use self::calls::Interruption;
+pub use self::calls::{Interruption, Readable};
 pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting};
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
@@ -47,6 +48,33 @@ impl Named for Function {
 
 fn find(connection: &Connection, id: FunctionId) -> Result<Function> {
     named::find_id::<Function>(connection, &id)
+}
+
+pub(crate) fn name(connection: &Connection, id: FunctionId) -> Result<String> {
+    Ok(find(connection, id)?.name.to_string())
+}
+
+// A function in scope, or the nearest one that a project above shares.
+fn find_callable(
+    connection: &Connection,
+    scope: Scope,
+    target: impl Into<Target<FunctionId>>,
+) -> Result<Function> {
+    let target = target.into();
+    if let Some(function) = named::get_named(connection, scope, &target)? {
+        return Ok(function);
+    }
+
+    if let Some(project) = scope.project() {
+        for above in path_to(connection, project)?.iter().rev() {
+            let found: Option<Function> =
+                named::get_named(connection, Scope::Project(above.id), &target)?;
+            if let Some(function) = found.filter(|function| function.shared) {
+                return Ok(function);
+            }
+        }
+    }
+    Err(StoreError::missing(Resource::Function, target.to_string()))
 }
 
 fn update(connection: &Connection, function: &Function) -> Result<()> {

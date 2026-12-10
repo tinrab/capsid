@@ -17,8 +17,8 @@ use crate::{
 
 pub use self::{
     policy::{
-        ANY_DESTINATION, EgressMode, PUBLIC_DESTINATION, Policy, PortRange,
-        validate_issuer_destinations,
+        ANY_DESTINATION, DEFAULT_NETWORK_MIB, EgressMode, MAX_NETWORK_MIB, PUBLIC_DESTINATION,
+        Policy, PortRange, validate_issuer_destinations,
     },
     quota::{
         Budget, DEFAULT_SHARE, Limit, MAX_BUDGETS, Overrun, Period, Quota, Shortfall, Usage,

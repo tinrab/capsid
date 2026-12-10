@@ -95,9 +95,13 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::POOL, record(ObjectKind::Pool), get(inspect))
         .route(route::POOL_MUTATE, record(ObjectKind::Pool), post(mutate))
-        .route(route::POOL_CLAIM, record(ObjectKind::Pool), post(claim))
+        .route(
+            route::POOL_CLAIM,
+            record(ObjectKind::Pool).act(),
+            post(claim),
+        )
         .route(route::CLAIM, pool_claim(), get(inspect_claim))
-        .route(route::CLAIM_CANCEL, pool_claim(), post(cancel_claim))
-        .route(route::CLAIM_RENEW, pool_claim(), post(renew))
-        .route(route::CLAIM_RELEASE, pool_claim(), post(release))
+        .route(route::CLAIM_CANCEL, pool_claim().act(), post(cancel_claim))
+        .route(route::CLAIM_RENEW, pool_claim().act(), post(renew))
+        .route(route::CLAIM_RELEASE, pool_claim().act(), post(release))
 }

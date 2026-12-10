@@ -34,11 +34,12 @@ writable_mib = 512
 | `calls_per_sandbox` | 1                | 1 to 64         | Calls that a sandbox has at the same time. Needs `reuse` |
 | `warm`              | 0                | 0 to the next   | Sandboxes that wait for calls, on top of the busy ones   |
 | `max_sandboxes`     | 32               | 1 to 256        | The most at one time                                     |
+| `shared`            | `false`          |                 | Lets the [projects below](#shared-functions) call it     |
 | `[schedule]`        | none             |                 | [Calls it at set times](#schedule)                       |
 | `environment`       | empty            |                 | A table of variables                                     |
 | `egress`            | `none`           |                 | As in a [manifest](/docs/reference/manifest#network)     |
 | `functions`         | none             |                 | Functions that its sandboxes may call                    |
-| `[resources]`       | as in a manifest |                 | `vcpus`, `memory_mib`, and `writable_mib`                |
+| `[resources]`       | as in a manifest |                 | As in a [manifest](/docs/reference/manifest#resources)   |
 | `[placement]`       | any worker       |                 | As in a [manifest](/docs/reference/manifest#placement)   |
 
 Secrets, bundles, and identity work as in a [manifest](/docs/reference/manifest).
@@ -77,6 +78,7 @@ On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/archit
 | The function raised an error, crashed, or ran out of time    | Uses up a retry                                                             |
 | Its worker was lost, drained, or needed for more urgent work | Runs again without using up a retry, up to 10 times                         |
 | A sandbox didn't start                                       | Waits for another. After 5 in a row, the waiting calls fail with the reason |
+| The project's profile no longer allows the sandbox           | Waits until it does. `capsid function inspect` shows the reason             |
 
 So a call can run more than once, even with `retries = 0`.
 If that's a problem, let the function check whether the work is already done.
@@ -85,6 +87,15 @@ If that's a problem, let the function check whether the work is already done.
 
 A deploy that changes what the sandboxes run makes a new revision.
 A call keeps the revision that it was sent to, so calls on their way finish with the old code.
+
+## Shared functions
+
+With `shared = true`, all projects below the function's own can call it by its name.
+If a project has a function with that name itself, it gets its own.
+
+The sandboxes run in the project that owns the function, with its secrets, and count there.
+The callers see only the calls that came from their project.
+One project below can have 6,250 unfinished calls in the functions that a project shares.
 
 ## Schedule
 
