@@ -1,0 +1,147 @@
+---
+title: Route
+description: Every option of routes, API keys, and edges in Capsid, and what clients get back.
+---
+
+```sh
+capsid route put chat --service chat --port 8000 --concurrency 32
+capsid route ls
+capsid route rm chat
+```
+
+`put` creates a route, or replaces the one with that name.
+
+## Options
+
+| Option                | Default              | Meaning                                                                                     |
+| --------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
+| `--service`, `--port` |                      | Where requests go. The service has the port in `exposed_ports`                              |
+| `--function`          |                      | Calls a function instead                                                                    |
+| `--host`              | the project's domain | A full name in lowercase                                                                    |
+| `--path`              | `/`                  | Takes this path and those below it. The longest one that fits wins                          |
+| `--public`            | off                  | Lets anyone call. The [profile](/docs/reference/profiles#policy) must allow it              |
+| `--sticky-header`     | none                 | Requests with the same value of this header go to the same replica while it has room        |
+| `--concurrency`       | 64                   | Requests that one replica gets at once, 1 to 1,024                                          |
+| `--waiting`           | 128                  | Requests that wait at each edge, up to 1,024. For a function, those that have no answer yet |
+| `--wait-timeout`      | `5m`                 | How long a request waits for a replica                                                      |
+| `--idle-timeout`      | `5m`                 | How long both sides may be silent                                                           |
+| `--request-timeout`   | none                 | How long the whole request may take                                                         |
+| `--body`              | 32                   | The largest request body in MiB, up to 1,024                                                |
+
+Without `--host`, the route's name goes in front of the project's domain, or of `localhost` if the project can use any name.
+
+A host belongs to one project.
+Two routes of that project can share it with different paths.
+The path isn't cut off, so a route for `/v1` sends `/v1/models` to the service.
+
+If several routes lead to one port, the lowest `--concurrency` counts for all of them.
+
+A sticky header helps with models: a conversation that stays on one replica finds its prompt in the cache.
+
+## Keys
+
+```sh
+capsid key create phone-app --route chat --ttl 90d --requests-per-minute 600
+```
+
+| Option                  | Default | Meaning                                        |
+| ----------------------- | ------- | ---------------------------------------------- |
+| `--route`               | all     | A route that the key opens. Repeat for several |
+| `--ttl`                 | none    | How long it works                              |
+| `--requests-per-minute` | none    | Counted at each edge on its own                |
+
+A key opens routes and nothing else.
+For the Capsid API, use a [token](/docs/reference/roles#tokens).
+
+Members of a project can manage its routes.
+Keys take the role `admin`.
+
+## What your program gets
+
+Requests arrive as HTTP/1.1, whatever the client speaks.
+
+| Header              | Value                                                               |
+| ------------------- | ------------------------------------------------------------------- |
+| `host`              | The route's host                                                    |
+| `x-forwarded-for`   | The client's address                                                |
+| `x-forwarded-host`  | The route's host                                                    |
+| `x-forwarded-proto` | `https` or `http`                                                   |
+| `capsid-caller`     | `key=NAME` or `instance=NAME`. Missing if a public route got no key |
+
+The edge removes everything else that starts with `capsid-`, and the key or token that let the request in.
+On a public route, an `Authorization` header that isn't Capsid's reaches your program.
+
+When a client leaves, the edge closes the connection to the replica, so a model can stop writing.
+WebSockets, other upgrades, and server-sent events work.
+
+## Functions
+
+| Request                                      | Does                                                         |
+| -------------------------------------------- | ------------------------------------------------------------ |
+| `POST` to the route's path                   | Calls the function, and answers with what it returns         |
+| `POST` to `/NAME` below it                   | Calls that method of a class                                 |
+| The same with `Accept: text/event-stream`    | Sends each value the function yields as an event             |
+| The same with `Accept: application/x-ndjson` | Sends each as a line of JSON                                 |
+| The same with `Prefer: respond-async`        | Answers 202 at once, with the result's address in `Location` |
+| `GET /calls/ID` below it                     | That result, or 202 while the call runs                      |
+| `DELETE /calls/ID` below it                  | Cancels the call                                             |
+
+The body is a JSON object with the keyword arguments, up to 100 MiB, or empty.
+The answer has the call's ID in `capsid-call`.
+
+A caller can read only the calls it made.
+A public route's callers all count as one, so whoever has the ID can read the result.
+Results stay for a day.
+
+If the client leaves while it waits, the call is cancelled.
+
+If the function raises an exception, the client gets a 500 without the details.
+You find them with `capsid function inspect`.
+
+## Errors
+
+When the edge answers itself, the body is `{"error": {"message": "…"}}`.
+
+| Status | Means                                                                                 |
+| ------ | ------------------------------------------------------------------------------------- |
+| 400    | The request is malformed, or a function's arguments aren't a JSON object              |
+| 401    | The key is missing, wrong, or expired, or it's for other routes                       |
+| 404    | No route has this host and path, or a call or its result is gone                      |
+| 410    | The call was cancelled                                                                |
+| 413    | The body is larger than the route or the project allows                               |
+| 429    | The key has made too many requests, or the project's budget for requests is used up   |
+| 500    | The function raised an exception                                                      |
+| 502    | The replica closed the connection, or the call failed                                 |
+| 503    | Too many requests wait, or nothing runs and nothing can be started. Has `Retry-After` |
+| 504    | A replica or an answer took too long                                                  |
+
+The edge sends a request to one replica only.
+If that one fails, the client decides whether to try again.
+
+## Edges
+
+These are options of `capsid daemon` and `capsid worker`:
+
+| Option                    | Meaning                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `--edge ADDRESS`          | Serves routes there, such as `0.0.0.0:443`                                                |
+| `--edge-certificates DIR` | A directory with `NAME.crt` and `NAME.key` files in PEM. Without it, the edge speaks HTTP |
+| `--edge-behind-tls`       | A load balancer ends TLS on port 443, and is the only one that can reach the edge         |
+
+The edge picks the certificate whose names fit the host, and wildcards work.
+It looks for new files every 5 seconds, so a renewal needs no restart.
+If a new file is broken, it goes on with the old one.
+
+With `--edge-behind-tls`, the edge believes the last address in the load balancer's `X-Forwarded-For`.
+
+The daemon's own edge works at once.
+Another worker first needs your permission, because an edge gets the routes and key hashes of every project:
+
+```sh
+capsid node allow-edge NODE
+capsid node deny-edge NODE
+```
+
+It reaches replicas on other hosts through their workers, which need an `--ingress-endpoint`.
+
+Capsid doesn't get certificates by itself.

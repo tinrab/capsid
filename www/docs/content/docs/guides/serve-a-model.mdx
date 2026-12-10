@@ -110,6 +110,34 @@ capsid function scale chat-chat --warm 1
 
 This holds until the next deploy, so also add `warm=1` to the class.
 
+## Let others call it over HTTP
+
+Programs without the SDK can call the class through a [route](/docs/concepts/routes).
+The daemon needs an edge, such as with `--edge 127.0.0.1:8000`.
+
+```sh
+capsid route put chat --function chat-chat
+capsid key create website
+```
+
+The name of the method goes at the end of the address:
+
+```sh
+curl http://chat.localhost:8000/answer \
+  -H "Authorization: Bearer csk_…" \
+  -d '{"question": "What is a microVM?"}'
+```
+
+To read the answer while it's written, call `tell` and ask for events:
+
+```sh
+curl -N http://chat.localhost:8000/tell \
+  -H "Authorization: Bearer csk_…" -H "Accept: text/event-stream" \
+  -d '{"question": "What is a microVM?"}'
+```
+
+If you already have a server that speaks OpenAI's API, such as vLLM, run it as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-keys-and-tls) and make a route to its port.
+
 ## Offer several sizes
 
 ```python

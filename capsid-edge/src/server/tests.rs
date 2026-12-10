@@ -9,6 +9,7 @@ use std::{
 
 use capsid_core::{sync::lock, testing::Result};
 use capsid_host::net::Framed;
+use capsid_identity::workload::{generate_token_key, jwk, sign_token};
 use capsid_model::{
     ApiKeyId, AttemptId, CallId, FunctionId, InstanceId, NodeId, ProjectId, RouteId, WorkloadId,
     edge::{
@@ -16,7 +17,9 @@ use capsid_model::{
         calls::{Reply, RouteCall, Step},
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
+    identity::{AttemptClaims, Claims, Jwks},
     private_network::Endpoint,
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use http_body_util::{BodyExt as _, Full};
@@ -736,5 +739,53 @@ async fn test_requests_are_counted_until_the_budget_is_used_up() -> Result {
     });
     let spent = world.send(&request).await?;
     assert!(spent.starts_with("HTTP/1.1 429"), "{spent}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_sandbox_calls_with_its_identity_made_for_the_host() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let key = generate_token_key()?;
+    let keys = vec![jwk("k1", &key.public)?];
+    world.change(|table| table.identity = Jwks { keys });
+    let now = UnixMillis::now().as_secs();
+    let instance = InstanceId::new();
+    let token = |project, audience: &str| {
+        let capsid = AttemptClaims {
+            project,
+            project_path: "acme".into(),
+            workload: None,
+            function: None,
+            instance,
+            instance_name: "worker".into(),
+            attempt: AttemptId::new(),
+            node: None,
+        };
+        let claims = Claims {
+            iss: "https://issuer.example".into(),
+            sub: capsid.spiffe_id("cluster.example"),
+            aud: audience.into(),
+            iat: now,
+            nbf: now,
+            exp: now + 600,
+            jti: "1".into(),
+            capsid,
+        };
+        sign_token(&key.private, "k1", &claims)
+    };
+    let call = async |token: String| -> Result<String> {
+        let headers = format!("authorization: Bearer {token}\r\n");
+        world.get("web.example", "/", &headers).await
+    };
+    let seen = call(token(world.project, "https://web.example")?).await?;
+    assert!(seen.contains("capsid-caller: instance=worker"), "{seen}");
+    assert!(!seen.contains("authorization"), "{seen}");
+    for (project, audience) in [
+        (world.project, "https://open.example"),
+        (ProjectId::new(), "https://web.example"),
+    ] {
+        let refused = call(token(project, audience)?).await?;
+        assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    }
     Ok(())
 }

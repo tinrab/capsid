@@ -137,6 +137,29 @@ Capsid keeps the data for 35 days, so don't wait longer than that.
 
 Customers can see their own usage with `capsid usage --cost`.
 
+## Give customers addresses
+
+With a domain in the plan, customers can put their services on the internet:
+
+```sh
+capsid profile set team --hosts apps.example --routes 20 --api-keys 50
+```
+
+Let `*.apps.example` lead to your [edges](/docs/reference/route#edges).
+The customer `acme` gets the names below `acme.apps.example`.
+A certificate's wildcard covers only one level, so you need one for `*.acme.apps.example` too.
+
+If a customer has their own domain, first make sure it's theirs, for example with a DNS record that you ask them to set.
+Then allow it:
+
+```sh
+capsid project set acme --domain chat.acme.example
+```
+
+`--remove-domain` takes it away, together with the routes that use it.
+
+Requests and bytes are in the usage export as `route_requests` and `route_mib`, so you can give them a price or a budget.
+
 ## Suspend a customer
 
 ```sh

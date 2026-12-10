@@ -222,16 +222,21 @@ That needs a function without `reuse`.
 | `cancel()`          | Stops it                                                                             |
 | `logs()`            | What it has printed. Not from inside a sandbox                                       |
 
-### `@app.web(...)`
+### `@app.endpoint(...)`
 
-Turns a function that serves HTTP into a service.
+Turns a function that serves HTTP into a service with a [route](/docs/reference/route).
+An edge has to run, such as with `capsid daemon --edge 127.0.0.1:8080`.
 
-| Argument    | Default    | Meaning                                                            |
-| ----------- | ---------- | ------------------------------------------------------------------ |
-| `port`      | 8000       | The port your function listens on                                  |
-| `path`      | `"/"`      | A path that answers when it's ready                                |
-| `replicas`  | 1          |                                                                    |
-| `host_port` | a free one | The port on the host. Set it if the daemon runs on another machine |
+| Argument        | Default              | Meaning                                                                        |
+| --------------- | -------------------- | ------------------------------------------------------------------------------ |
+| `port`          | 8000                 | The port your function listens on                                              |
+| `path`          | `"/"`                | A path that answers when it's ready                                            |
+| `host`          | the project's domain | The route's host                                                               |
+| `public`        | `False`              | Lets clients call it without a key                                             |
+| `min`           | 1                    | Sandboxes that always run. With 0, the first request starts one                |
+| `max`           | `min`                | The most sandboxes                                                             |
+| `concurrency`   | 64                   | Requests that one sandbox gets at once. More sandboxes start when all are full |
+| `setup_timeout` | 60                   | Seconds until `path` has to answer, up to 600                                  |
 
 It also takes the arguments of `@app.function` from `image` to `priority`, with 1,024 for `writable_mib`.
 After `app.run()` or `app.deploy()`, the address is in `f.url`.

@@ -196,33 +196,7 @@ One replica takes up to 128 connections.
 When every replica is full, new connections are closed.
 The leader's host and each `capsid proxy serve` count for themselves.
 
-Services with `[http]` have their own `max_connections`, and can't have this table.
-Like `[http]`, it can't change later: remove the service and deploy it again.
-
-### `[http]`
-
-Makes the published ports speak HTTP/1.1, so that Capsid can count requests, and hold them while a replica starts.
-`capsid proxy serve` does the same for a service with this table.
-WebSockets and other upgrades work.
-
-| Field                   | Default | Range                  |
-| ----------------------- | ------- | ---------------------- |
-| `max_connections`       | 256     | 1 to 1,024             |
-| `max_waiting`           | 32      | 1 to 1,024             |
-| `max_active`            | 256     | 1 to 1,024             |
-| `header_bytes`          | 16,384  | 8,192 to 65,536        |
-| `body_bytes`            | 1 MiB   | up to 8 MiB            |
-| `buffer_bytes`          | 8 MiB   | `body_bytes` to 16 MiB |
-| `header_timeout_ms`     | 10,000  | up to an hour          |
-| `body_timeout_ms`       | 30,000  | up to an hour          |
-| `activation_timeout_ms` | 60,000  | up to an hour          |
-| `upstream_timeout_ms`   | 30,000  | up to an hour          |
-| `response_timeout_ms`   | 300,000 | up to an hour          |
-
-`buffer_bytes` is for the bodies of all requests that no replica has answered yet.
-When it or `max_waiting` is used up, or no worker has room for a replica, the client gets a 503 with `Retry-After`.
-After `activation_timeout_ms`, it gets a 504.
-A request is sent to one replica only, and isn't repeated if that fails.
+This table can't change later: remove the service and deploy it again.
 
 ## Storage
 
@@ -327,7 +301,7 @@ Changing only this table doesn't start an update.
 ### System workloads
 
 With `kind = "system"`, `[placement]` takes only `labels` and `tolerate`.
-These aren't allowed: `replicas`, `[autoscale]`, `[volumes]`, `[http]`, and published ports.
+These aren't allowed: `replicas`, `[autoscale]`, `[volumes]`, and published ports.
 
 If no worker matches, the workload's state is `no-workers`, and it starts when one does.
 A worker that matches but is full gets its replica when there's room.
@@ -357,7 +331,7 @@ System workloads also stop the old replica first.
 
 | Field                  | Default | Meaning                                                  |
 | ---------------------- | ------- | -------------------------------------------------------- |
-| `min_replicas`         | 1       | With 0, the next connection or report wakes it           |
+| `min_replicas`         | 1       | With 0, the next connection, request, or report wakes it |
 | `max_replicas`         | 2       | Up to 256                                                |
 | `cpu_percent`          | none    | Adds replicas when theirs are busier than this. 1 to 100 |
 | `scale_up_window_ms`   | 5,000   | How long the load must be high. 0 to a day               |
@@ -365,11 +339,11 @@ System workloads also stop the old replica first.
 
 `[autoscale.source]` says what to measure:
 
-| `kind`        | Fields                                                                                |
-| ------------- | ------------------------------------------------------------------------------------- |
-| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8. Counts private calls too  |
-| `http`        | `concurrency_per_replica`, 1 to 1,024. Needs `[http]`                                 |
-| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length |
+| `kind`        | Fields                                                                                                                 |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8. Counts private calls too                                   |
+| `http`        | `concurrency_per_replica`, 1 to 1,024. Counts requests of [routes](/docs/reference/route), so it needs `exposed_ports` |
+| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length                                  |
 
 The count follows the load: 20 connections with 8 for each replica need 3 replicas.
 It at most doubles every 15 seconds, or grows by 4 if that's more, and at most halves in the same time.

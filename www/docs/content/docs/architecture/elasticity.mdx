@@ -87,11 +87,11 @@ A claim does the opposite and takes from the worker that has the most.
 
 ## Following the load
 
-A service can have its connections accepted in several places: by the leader's host, and by each `capsid proxy serve`.
+A service can have its connections accepted in several places: by the leader's host, by each `capsid proxy serve`, and by each [edge](/docs/architecture/edge).
 Whoever accepts a connection counts it, and reports its totals to the leader a few times a second.
 Totals are safer than changes: if a report is lost, the next one makes up for it.
 
-[Private calls](/docs/architecture/private-services) are counted by workers: the caller's while a call waits for a replica, and the replica's own once it's connected.
+[Private calls](/docs/architecture/private-services) and requests through routes are counted by workers: the caller's or the edge's while one waits for a replica, and the replica's own once it's connected.
 
 The leader keeps the reports in memory and stores only its decisions.
 A new leader starts without any, so it has to be careful with what it doesn't know.
@@ -122,11 +122,11 @@ First its route is withdrawn, so nothing new gets to the replica.
 Then the replica finishes what it has, and stops.
 
 A request that comes after the first step finds no replica.
-Whoever accepted it, the leader's host or a proxy, holds it and reports it as waiting, and the leader starts a new replica.
+Whoever accepted it, the leader's host, a proxy, or an edge, holds it and reports it as waiting, and the leader starts a new replica.
 So there's no moment at which a request can fall through, but one that comes just too late waits for a fresh start.
 
-For HTTP, the request is read before it's held, up to a limit.
-For other services nothing is read: the bytes stay in the socket until there's a replica to send them to.
+An edge reads the headers of a request, to know where it goes.
+Everything else stays in the socket until there's a replica to send it to.
 
 Requests can be held without a leader, and the next leader finds them in the first reports.
 They only run out of time if that takes more than a minute.

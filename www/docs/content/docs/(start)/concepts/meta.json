@@ -11,6 +11,7 @@
     "storage",
     "datasets",
     "networking",
+    "routes",
     "durable-sandboxes",
     "scripts",
     "clusters",

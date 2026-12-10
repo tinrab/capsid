@@ -1,0 +1,97 @@
+---
+title: The edge
+description: How a request from the internet reaches a replica in Capsid, how limits hold across several edges, and why edges keep serving without a controller.
+---
+
+An edge takes HTTP requests for the routes of all projects and passes them to replicas and functions.
+It's a part of the worker, in the crate `capsid-edge`, and it uses the same paths between workers as [private services](/docs/architecture/private-services).
+
+## Following one request
+
+```mermaid
+flowchart LR
+  c["Client"] -->|"TLS"| e["Edge"]
+  e -->|"mutual TLS"| w["Replica's worker"]
+  w -->|"vsock"| r["Replica"]
+```
+
+1. The edge finds the route by host and path, and checks the key or the identity token.
+2. It picks the ready replica with the fewest of its own requests, and connects to that replica's worker.
+3. The worker checks that the caller is an allowed edge and that a route leads to this port.
+   It also checks whether the replica has a free slot.
+4. The edge sends the request, and streams both bodies.
+
+Nothing has been sent before the third step is over.
+So if a worker doesn't answer, or says that the replica is full, the edge tries the next one.
+After that, the request is never sent again.
+
+## One limit, several edges
+
+An edge knows only its own requests.
+The replica's worker sees those of all edges, so it has the last word on `--concurrency`.
+
+A request that finds every replica full waits at the edge.
+The edge tries again when one of its own requests ends, when the routes change, and every 100 milliseconds for slots that other edges have freed.
+
+## The table
+
+The leader writes everything an edge needs into one table: routes, ready replicas, hashes of keys, and the public keys that sign identity tokens.
+It sends the table over when something in it has changed.
+
+The edge keeps it on disk and decides from it alone.
+So requests to running replicas go on without a leader, also after the edge restarts.
+Until a leader is back, a removed key keeps working, and no replicas are started.
+
+Each worker gets a second, smaller list: its own ports that routes lead to, and the edges that may connect.
+
+## Who may be an edge
+
+The table covers every project.
+If any worker could have it, one compromised host would be enough to learn all names and reach every routed port.
+That's why a worker only offers to be an edge, and an operator allows it by name.
+Workers next to a controller are allowed already, since a controller knows all this anyway.
+
+Even an edge has only hashes of the keys.
+But it sees the keys that clients send, and it can open a connection to each routed port.
+Treat its host with the same care as a controller's.
+
+## Requests that don't agree with themselves
+
+HTTP lets a request say the same thing twice, and two servers may read it differently.
+An attacker can use that to hide one request in another.
+
+The edge refuses what isn't clear: two hosts, two lengths, a length next to chunks, or a path with encoded slashes and dots.
+After such a request, it closes the connection.
+It opens a new connection to the replica for each request, so nothing left over can reach someone else's.
+
+## Waking and growing
+
+A waiting request is reported to the leader like a waiting connection, and [autoscaling](/docs/architecture/elasticity#following-the-load) does the rest.
+The replica's worker reports how many requests are open there.
+
+The request itself stays unread at the edge, except for its headers.
+A body of several gigabytes isn't taken in for a service that may never start.
+
+## Functions
+
+Calls of a function are in the [store](/docs/architecture/elasticity#calls-of-a-function), so the edge has to ask the leader.
+It names the route with every step, and the leader checks that the route leads to the function.
+Whoever makes the request is recorded as the caller, and can read only their own calls.
+
+The edge makes up the call's ID.
+If the leader changes in the middle, it repeats the step, and the call runs once.
+
+## Counting
+
+Edges count requests and bytes for each route, and send them to the leader every 10 seconds in numbered batches.
+The leader counts each number once, so a repeated batch does no harm.
+If an edge crashes, up to 10 seconds of traffic are missing from the bill.
+
+## Where the code is
+
+| Crate            | What it holds                                                        |
+| ---------------- | -------------------------------------------------------------------- |
+| `capsid-edge`    | The HTTP server, admission, streaming, and calls of functions        |
+| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/` |
+| `capsid-store`   | Routes, keys, and the table, in `src/controller/edge/`               |
+| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`   |

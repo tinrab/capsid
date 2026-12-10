@@ -11,6 +11,7 @@
     "pool",
     "function",
     "script",
+    "route",
     "egress-policy",
     "---Projects---",
     "profiles",

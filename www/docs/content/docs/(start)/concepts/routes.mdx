@@ -1,0 +1,86 @@
+---
+title: Routes
+description: How clients on the internet reach your services and functions by name, with API keys and TLS.
+---
+
+A **route** gives a service or a function a host name that clients can call.
+
+```sh
+capsid route put chat --service chat --port 8000 --host chat.acme.example
+capsid key create phone-app
+```
+
+```sh
+curl https://chat.acme.example/v1/models -H "Authorization: Bearer csk_…"
+```
+
+The requests arrive at an **edge**.
+That's a worker, or the daemon on a single server, that you start with `--edge ADDRESS`.
+One edge serves the routes of all projects, and you can run several.
+
+## Who may call
+
+A route needs a key, unless you make it with `--public`.
+
+A key belongs to a project and opens all of its routes, or only those you name.
+Capsid shows the secret once and stores its hash.
+When you remove a key, it stops working within a second or two, as long as the edges can reach the leader.
+
+Clients send the key as `Authorization: Bearer`, so programs written for OpenAI's API work without changes.
+
+Sandboxes of the same project need no key.
+They send an [identity token](/docs/guides/verify-sandbox-identity) made for `https://` and the route's host.
+
+Your program never sees the key or the token.
+It gets the header `capsid-caller` instead, such as `key=phone-app`.
+Clients can't set that header themselves.
+
+## To a service
+
+The service lists the port under `exposed_ports`.
+It doesn't have to publish it on a host.
+
+The edge sends each request to the ready replica with the fewest.
+A replica never gets more than `--concurrency` requests at once, also with several edges.
+The rest wait at the edge.
+
+Waiting requests are also what makes a service grow, or start when it has no replicas.
+
+## To a function
+
+```sh
+capsid route put embed --function embed
+curl https://embed.acme.example -H "Authorization: Bearer csk_…" -d '{"text": "hello"}'
+```
+
+The fields of the JSON object are the function's arguments, and the answer is what it returns.
+It can also stream, or run while nobody waits.
+See the [reference](/docs/reference/route#functions).
+
+## Names
+
+On your own machine, a route without `--host` gets a name like `chat.localhost`.
+Browsers and `curl` send such names to the machine they run on.
+
+If you run Capsid for customers, give each [plan](/docs/reference/profiles#policy) a domain:
+
+```sh
+capsid profile set team --hosts apps.example
+```
+
+The project `acme` can then use `acme.apps.example` and everything below it, and no other names.
+Its route `chat` is at `chat.acme.apps.example` without asking for it.
+
+When a customer brings a domain, check that it's theirs, and then give it to the project:
+
+```sh
+capsid project set acme --domain chat.acme.example
+```
+
+## Routes, published ports, and private services
+
+| Use                                                | For                                                 |
+| -------------------------------------------------- | --------------------------------------------------- |
+| A route                                            | HTTP from clients anywhere, with names and keys     |
+| A [published port](/docs/concepts/networking#in)   | Other protocols, or a quick test on one host        |
+| A [private service](/docs/guides/connect-services) | Calls between instances that nobody else should see |

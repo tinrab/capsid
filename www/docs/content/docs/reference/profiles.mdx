@@ -42,6 +42,8 @@ How much a project can have at one time.
 | `--workloads`       | Workloads, without the jobs of job groups         | 512             |
 | `--job-groups`      | Job groups                                        | 16              |
 | `--workspaces`      | Workspaces                                        | 64              |
+| `--routes`          | Routes                                            | 512             |
+| `--api-keys`        | API keys for routes                               | 2,048           |
 | `--tokens`          | API tokens                                        | 512             |
 | `--projects`        | Projects below it, at all levels                  | 2,048           |
 
@@ -96,18 +98,24 @@ It works for `job_timeout_ms` and the `script_` names above.
 
 What a project may do.
 
-| Option                 | Values                                                                  | `default` profile       | `unrestricted` profile |
-| ---------------------- | ----------------------------------------------------------------------- | ----------------------- | ---------------------- |
-| `--runtimes`           | `firecracker`, `gvisor`, `docker`, `host`                               | `firecracker`, `gvisor` | All but `host`         |
-| `--gpu-kinds`          | `all`, `none`, or kinds such as `h100-80gb,l4-24gb`                     | `none`                  | `all`                  |
-| `--gpu-runtimes`       | Where an instance can have a GPU: `gvisor`, `docker`                    | `gvisor`                | `gvisor`, `docker`     |
-| `--host-ports`         | A range such as `20000-20999`, or `none`                                | `none`                  | All                    |
-| `--public-bind`        | Whether ports can be published on addresses other than loopback         | `false`                 | `true`                 |
-| `--egress`             | `none`, `policies`, or `public`                                         | `public`                | `public`               |
-| `--network-speed`      | What an instance can send, and receive, in a second, up to `1GiB`       | `8MiB`                  | `1GiB`                 |
-| `--placement`          | Labels that workers must have                                           | None                    | None                   |
-| `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                 | `none`                  | `any`                  |
-| `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT` | Nowhere                 | `any`                  |
+| Option                 | Values                                                                          | `default` profile       | `unrestricted` profile |
+| ---------------------- | ------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
+| `--runtimes`           | `firecracker`, `gvisor`, `docker`, `host`                                       | `firecracker`, `gvisor` | All but `host`         |
+| `--gpu-kinds`          | `all`, `none`, or kinds such as `h100-80gb,l4-24gb`                             | `none`                  | `all`                  |
+| `--gpu-runtimes`       | Where an instance can have a GPU: `gvisor`, `docker`                            | `gvisor`                | `gvisor`, `docker`     |
+| `--host-ports`         | A range such as `20000-20999`, or `none`                                        | `none`                  | All                    |
+| `--public-bind`        | Whether ports can be published on addresses other than loopback                 | `false`                 | `true`                 |
+| `--egress`             | `none`, `policies`, or `public`                                                 | `public`                | `public`               |
+| `--network-speed`      | What an instance can send, and receive, in a second, up to `1GiB`               | `8MiB`                  | `1GiB`                 |
+| `--placement`          | Labels that workers must have                                                   | None                    | None                   |
+| `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                         | `none`                  | `any`                  |
+| `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT`         | Nowhere                 | `any`                  |
+| `--hosts`              | Names for its [routes](/docs/concepts/routes#names): `any`, `none`, or a domain | `none`                  | `any`                  |
+| `--public-routes`      | Whether a route can work without a key                                          | `true`                  | `true`                 |
+
+With `--hosts DOMAIN`, each project gets its own name below the domain, such as `acme.apps.example`, and a project below that one gets `shop.acme.apps.example`.
+For a domain that belongs to one customer, use `capsid project set acme --domain NAME`.
+Only the project above can do that, and only with a domain that it has itself.
 
 A new network speed applies to each instance from its next start.
 
@@ -144,6 +152,8 @@ capsid profile set team \
 | `snapshot_mib_seconds` | Backups and checkpoints                                                       |
 | `dataset_mib_seconds`  | Datasets, equal files of a project once, however many hosts have them         |
 | `function_calls`       | Calls that functions accepted                                                 |
+| `route_requests`       | Requests that a route passed on                                               |
+| `route_mib`            | The bodies of those requests and their answers                                |
 | `script_invocations`   | Script requests                                                               |
 | `script_cpu_ms`        | CPU time of scripts                                                           |
 | `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-events#prices) |
@@ -153,7 +163,7 @@ Everything else still starts.
 With `cost`, that means nothing starts.
 
 With `:stop`, the project is also suspended until the next period begins or the budget is raised.
-For the script meters, the script hosts answer 429 until the next period.
+For the script meters, the script hosts answer 429 until the next period, and for the route meters, the edges do.
 
 Days and months are in UTC.
 Usage is added up once a minute, so a project can go over by about that much.
