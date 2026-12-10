@@ -10,8 +10,12 @@ use std::{
 use capsid_core::{sync::lock, testing::Result};
 use capsid_host::net::Framed;
 use capsid_model::{
-    ApiKeyId, AttemptId, InstanceId, NodeId, ProjectId, RouteId, WorkloadId,
-    edge::{Access, Destination, KEY_PREFIX, KeyGrant, Limits, Table, TableKey, TableRoute},
+    ApiKeyId, AttemptId, CallId, FunctionId, InstanceId, NodeId, ProjectId, RouteId, WorkloadId,
+    edge::{
+        Access, Destination, KEY_PREFIX, KeyGrant, Limits, Table, TableKey, TableRoute,
+        calls::{Reply, RouteCall, Step},
+    },
+    function::{Answer, Format, Outcome, Payload, StreamPage},
     private_network::Endpoint,
 };
 use capsid_protocol::ContentDigest;
@@ -24,7 +28,7 @@ use tokio::{
 };
 
 use super::*;
-use crate::{Connected, Connecting, Waiting};
+use crate::{Calling, Connected, Connecting, Waiting};
 
 const SECRET: &str = "csk_test";
 
@@ -38,6 +42,72 @@ struct Fake {
     waiting: Arc<AtomicU32>,
     // Replicas whose slots other edges have taken.
     full: Mutex<Vec<AttemptId>>,
+    steps: Mutex<Vec<RouteCall>>,
+}
+
+impl Fake {
+    // A function that says its input, in two pieces if it is a stream. One
+    // whose input has `hang` never ends, and one with `raise` fails.
+    fn step(&self, call: RouteCall) -> Result<Reply, Error> {
+        let mut steps = lock(&self.steps);
+        steps.push(call.clone());
+        let sent = |id: CallId| {
+            steps.iter().find_map(|old| match &old.step {
+                Step::Submit(new) if new.id == id && old.caller == call.caller => {
+                    Some(String::from_utf8_lossy(&new.input.data).into_owned())
+                }
+                _ => None,
+            })
+        };
+        let answer = |id: CallId| {
+            let outcome = sent(id).map(|input| {
+                let value = Payload {
+                    format: Format::Json,
+                    data: input.clone().into_bytes(),
+                    parts: Vec::new(),
+                };
+                if input.contains("raise") {
+                    Outcome::Raised { error: value }
+                } else {
+                    Outcome::Returned { value }
+                }
+            });
+            Answer {
+                call: id,
+                outcome,
+                place: None,
+            }
+        };
+        let hangs = |id| sent(id).is_some_and(|input| input.contains("hang"));
+        Ok(match &call.step {
+            Step::Answer { call, .. } if hangs(*call) => Reply::Answer(None),
+            Step::Answer { call, .. } => Reply::Answer(Some(Box::new(answer(*call)))),
+            Step::Stream(request) => {
+                let data: &[u8] = match request.offset {
+                    0 => b"1\n\"t",
+                    4 => b"wo\"\n",
+                    _ => b"",
+                };
+                let ended = data.is_empty() && !hangs(request.call);
+                Reply::Stream(StreamPage {
+                    attempt: None,
+                    offset: request.offset + data.len() as u64,
+                    data: data.to_vec(),
+                    ended: ended.then(|| answer(request.call)),
+                })
+            }
+            _ => Reply::Done,
+        })
+    }
+
+    async fn until_cancelled(&self) {
+        while !lock(&self.steps)
+            .iter()
+            .any(|call| matches!(call.step, Step::Cancel { .. }))
+        {
+            time::sleep(Duration::from_millis(2)).await;
+        }
+    }
 }
 
 struct Counted(Arc<AtomicU32>);
@@ -82,6 +152,13 @@ impl Upstream for Fake {
     fn wait(&self, _workload: WorkloadId) -> Waiting {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         Box::new(Counted(Arc::clone(&self.waiting)))
+    }
+
+    fn call(&self, call: RouteCall) -> Calling<'_> {
+        Box::pin(async move {
+            time::sleep(Duration::from_millis(1)).await;
+            self.step(call)
+        })
     }
 }
 
@@ -147,8 +224,18 @@ impl World {
             host: "other.example".into(),
             ..route.clone()
         };
+        let function = TableRoute {
+            id: RouteId::new(),
+            name: "say".parse()?,
+            host: "say.example".into(),
+            path: "/say".into(),
+            to: Destination::Function {
+                function: FunctionId::new(),
+            },
+            ..route.clone()
+        };
         let table = Table {
-            routes: vec![route, open, foreign],
+            routes: vec![route.clone(), open, foreign, function],
             keys: [(digest(SECRET), key(project, KeyGrant::default())?)].into(),
             ..Table::default()
         };
@@ -159,6 +246,7 @@ impl World {
             held: Arc::default(),
             waiting: Arc::default(),
             full: Mutex::default(),
+            steps: Mutex::default(),
         });
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
@@ -511,5 +599,104 @@ async fn test_a_conversation_stays_at_its_replica_while_that_has_room() -> Resul
     let answer = world.get("open.example", "/", header).await?;
     assert_eq!(status(&answer), "200");
     assert_ne!(replica(&answer), home);
+    Ok(())
+}
+
+fn post(path: &str, headers: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nhost: say.example\r\nauthorization: Bearer {SECRET}\r\n\
+         connection: close\r\ncontent-length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    )
+}
+
+#[tokio::test]
+async fn test_a_request_calls_a_function_and_gets_what_it_returns() -> Result {
+    let world = World::create(0, Limits::default()).await?;
+    let said = world.send(&post("/say", "", r#"{"text":"hi"}"#)).await?;
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+    assert!(
+        said.ends_with(r#"{"method":null,"kwargs":{"text":"hi"}}"#),
+        "{said}"
+    );
+    let said = world.send(&post("/say/loud", "", "")).await?;
+    assert!(said.ends_with(r#"{"method":"loud","kwargs":{}}"#), "{said}");
+
+    let failed = world
+        .send(&post("/say", "", r#"{"raise":"a secret"}"#))
+        .await?;
+    assert!(failed.starts_with("HTTP/1.1 500"), "{failed}");
+    assert!(!failed.contains("a secret"), "{failed}");
+    let wrong = world.send(&post("/say", "", "[1]")).await?;
+    assert!(wrong.starts_with("HTTP/1.1 400"), "{wrong}");
+    let unknown = world.get("say.example", "/say", "").await?;
+    assert!(unknown.starts_with("HTTP/1.1 401"), "{unknown}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_call_that_nobody_waits_for_is_read_later_by_its_caller() -> Result {
+    let world = World::create(0, Limits::default()).await?;
+    world.change(|table| {
+        if let Ok(other) = key(world.project, KeyGrant::default()) {
+            table.keys.insert(digest("csk_other"), other);
+        }
+    });
+    let sent = world
+        .send(&post("/say", "prefer: respond-async\r\n", r#"{"n":1}"#))
+        .await?;
+    assert!(sent.starts_with("HTTP/1.1 202"), "{sent}");
+    let location = sent
+        .lines()
+        .find_map(|line| line.strip_prefix("location: "))
+        .ok_or("no location")?;
+    let read = |secret: &str| format!("authorization: Bearer {secret}\r\n");
+    let found = world.get("say.example", location, &read(SECRET)).await?;
+    assert!(
+        found.ends_with(r#"{"method":null,"kwargs":{"n":1}}"#),
+        "{found}"
+    );
+    let foreign = world
+        .get("say.example", location, &read("csk_other"))
+        .await?;
+    assert!(foreign.starts_with("HTTP/1.1 404"), "{foreign}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_stream_is_sent_as_events_and_cancelled_when_its_reader_leaves() -> Result {
+    let world = World::create(0, Limits::default()).await?;
+    let events = "accept: text/event-stream\r\n";
+    let sent = world.send(&post("/say", events, "{}")).await?;
+    assert!(sent.contains("content-type: text/event-stream"), "{sent}");
+    assert!(sent.contains("data: 1\n\ndata: \"t"), "{sent}");
+    assert!(sent.contains("wo\"\n\n"), "{sent}");
+
+    let mut stream = world.open(&post("/say", events, r#"{"hang":1}"#)).await?;
+    let mut start = [0; 16];
+    stream.read_exact(&mut start).await?;
+    drop(stream);
+    time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_call_is_cancelled_when_its_client_leaves_or_waits_too_long() -> Result {
+    let world = World::create(0, Limits::default()).await?;
+    let stream = world.open(&post("/say", "", r#"{"hang":1}"#)).await?;
+    while lock(&world.fake.steps).len() < 2 {
+        time::sleep(Duration::from_millis(2)).await;
+    }
+    drop(stream);
+    time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
+
+    let limits = Limits {
+        idle_timeout_ms: 1_000,
+        ..Limits::default()
+    };
+    let world = World::create(0, limits).await?;
+    let late = world.send(&post("/say", "", r#"{"hang":1}"#)).await?;
+    assert!(late.starts_with("HTTP/1.1 504"), "{late}");
+    time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
     Ok(())
 }

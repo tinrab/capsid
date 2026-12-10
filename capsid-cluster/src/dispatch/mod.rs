@@ -34,7 +34,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chunks::{ArtifactSource, UploadTarget};
 
 use crate::{
-    edge::Share,
+    edge::{
+        Share,
+        calls::{self, Decision, RouteCallRequest},
+    },
     egress_authority::{self, EgressCall},
     private_services::RouteTable,
     workspaces::{self, WorkspaceDataRequest},
@@ -410,6 +413,29 @@ impl WorkerCall for GuestCallRequest {
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<GuestReply> {
         guest(worker, self, keyring)
+    }
+}
+
+impl WorkerCall for RouteCallRequest {
+    type Reply = Decision;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Decision> {
+        let Worker {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+        } = worker;
+        let controllers = registry.controller_nodes()?;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            let node = self.session.node;
+            if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
+                return Err(Error::denied("the worker may not be an edge"));
+            }
+            calls::decide(root, store, &self.call, now.wall)
+        })
     }
 }
 

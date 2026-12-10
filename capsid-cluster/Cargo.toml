@@ -55,6 +55,7 @@ capsid-transfer.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
 capsid-worker-journal.workspace = true
+capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
@@ -87,7 +88,6 @@ capsid-publication.workspace = true
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 capsid-worker = { workspace = true, features = ["testing"] }
-capsid-workload.workspace = true
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

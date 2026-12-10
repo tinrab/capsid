@@ -32,7 +32,7 @@ use capsid_workspace_host::gateway as workspace;
 pub use host::HostWorker;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
-use tokio::time;
+use tokio::{sync::watch, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -560,6 +560,8 @@ impl Agent {
 // The worker's long-running services, each following the current controller session.
 struct Services {
     edge: Option<Edge>,
+    // For the edge, which asks the leader to call functions.
+    session: watch::Sender<Option<WorkerSession>>,
     link: MemberLink,
     worker: Enrolled,
     egress: capsid_egress_authority::Authority,
@@ -644,15 +646,17 @@ impl Services {
                 PeerIngress::start(root.clone(), network, data.then(direct), serving)
             })
             .transpose()?;
+        let session = watch::Sender::new(None);
         let edge = match edge {
             Some(listen) => {
-                let replicas = Replicas::new(shares, calls);
+                let replicas = Replicas::new(shares, calls, link.clone(), session.subscribe());
                 Some(Edge::start(listen, Arc::new(replicas)).await?)
             }
             None => None,
         };
         Ok(Self {
             edge,
+            session,
             link,
             worker,
             egress,
@@ -692,6 +696,7 @@ impl Services {
         self.egress.source().update(session);
         self.workspace_gateway.update(session);
         self.guest_gateway.update(session);
+        self.session.send_replace(session);
     }
 
     fn execution_error(&self) -> Option<String> {

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_core::Category;
 use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
 use capsid_model::{
     ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
@@ -18,6 +19,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
+        functions::find_callable,
         projects::{self, quota, terms, terms_for},
     },
     named::{self, Named},
@@ -401,19 +403,36 @@ impl ControllerStore {
         }))
     }
 
+    // The function that a route leads to now, and the project that calls it.
+    pub fn routed_function(&self, id: RouteId) -> Result<(ProjectId, Function)> {
+        let route: Route = named::get_id(&self.connection, &id)?
+            .ok_or_else(|| StoreError::missing(Resource::Route, id.to_string()))?;
+        match &route.spec.target {
+            Target::Function { function } => Ok((
+                route.project,
+                find_callable(
+                    &self.connection,
+                    Scope::Project(route.project),
+                    function.as_str(),
+                )?,
+            )),
+            Target::Service { .. } => Err(StoreError::denied("the route leads to a service")),
+        }
+    }
+
     fn destination(&self, route: &Route) -> Result<Destination> {
         match &route.spec.target {
             Target::Function { function } => {
-                let found: Option<Function> = records::get(
-                    &self.connection,
-                    Function::BY_NAME,
-                    params![function.as_str(), Scope::Project(route.project).glob()],
-                )?;
-                Ok(
-                    found.map_or(Destination::Missing, |function| Destination::Function {
+                let scope = Scope::Project(route.project);
+                match find_callable(&self.connection, scope, function.as_str()) {
+                    Ok(function) => Ok(Destination::Function {
                         function: function.id,
                     }),
-                )
+                    Err(error) if error.category() == Category::NotFound => {
+                        Ok(Destination::Missing)
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Target::Service { service, port } => {
                 let found: Option<Workload> = records::get(

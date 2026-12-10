@@ -55,7 +55,7 @@ pub(crate) fn name(connection: &Connection, id: FunctionId) -> Result<String> {
 }
 
 // A function in scope, or the nearest one that a project above shares.
-fn find_callable(
+pub(crate) fn find_callable(
     connection: &Connection,
     scope: Scope,
     target: impl Into<Target<FunctionId>>,

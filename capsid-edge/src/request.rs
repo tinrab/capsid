@@ -3,7 +3,8 @@ use std::{net::SocketAddr, sync::Arc};
 use capsid_core::units::MIB;
 use capsid_host::net::{self, Framed, hop};
 use capsid_model::{
-    edge::Table,
+    access::Principal,
+    edge::{Destination, Table},
     private_network::{CALLER_HEADER, normalize_path},
     time::UnixMillis,
 };
@@ -24,6 +25,7 @@ use crate::{
     body::{Download, ResponseBody, Upload},
     callers::Callers,
     clock::Clock,
+    function::{self, Called, Memory},
     refusal::Refusal,
     upstream::Upstream,
 };
@@ -45,6 +47,7 @@ pub(crate) struct Context {
     pub upstream: Arc<dyn Upstream>,
     pub admission: Admission,
     pub callers: Callers,
+    pub memory: Memory,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +101,19 @@ async fn handle(
         return Err(Refusal::TooLarge);
     }
 
+    let clock = Clock::start(route.limits.idle_timeout(), route.limits.request_timeout());
+    if let Destination::Function { function } = route.to {
+        let anyone = || Principal::Route { id: route.id };
+        let called = Called {
+            route,
+            function,
+            caller: caller.map_or_else(anyone, |caller| caller.principal),
+            path: &path,
+            clock,
+        };
+        return function::answer(context, called, request).await;
+    }
+
     let protocol = hop::take_upgrade(request.headers_mut());
     let upgraded = protocol.is_some().then(|| upgrade::on(&mut request));
     let sticky = route
@@ -105,7 +121,6 @@ async fn handle(
         .as_ref()
         .and_then(|name| request.headers().get(name))
         .map(|value| value.as_bytes().to_vec());
-    let clock = Clock::start(route.limits.idle_timeout(), route.limits.request_timeout());
     let Admitted { stream, lease } = context
         .admission
         .enter(
@@ -123,7 +138,8 @@ async fn handle(
         .parse::<Uri>()
         .map_err(|_| Refusal::Invalid)?;
     parts.version = Version::HTTP_11;
-    prepare(&mut parts.headers, &host, client, caller.as_deref())?;
+    let caller = caller.as_ref().map(|caller| caller.header.as_str());
+    prepare(&mut parts.headers, &host, client, caller)?;
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }

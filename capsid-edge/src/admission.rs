@@ -68,7 +68,7 @@ impl Drop for Lease {
     }
 }
 
-struct Queued {
+pub(crate) struct Queued {
     shared: Arc<Shared>,
     route: RouteId,
 }
@@ -179,7 +179,7 @@ impl Admission {
         })
     }
 
-    fn queue(&self, route: &TableRoute) -> Result<Queued, Refusal> {
+    pub(crate) fn queue(&self, route: &TableRoute) -> Result<Queued, Refusal> {
         let mut counts = lock(&self.0.counts);
         let waiting = counts.waiting.entry(route.id).or_default();
         if *waiting >= route.limits.max_waiting {

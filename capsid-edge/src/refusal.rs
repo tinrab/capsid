@@ -14,6 +14,7 @@ const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Invalid,
+    Arguments,
     NoRoute,
     Unauthorized,
     Rate,
@@ -22,12 +23,14 @@ pub(crate) enum Refusal {
     Unavailable,
     Failed,
     TimedOut,
+    Raised,
+    Cancelled,
 }
 
 impl Refusal {
     pub(crate) fn status(self) -> StatusCode {
         match self {
-            Self::Invalid => StatusCode::BAD_REQUEST,
+            Self::Invalid | Self::Arguments => StatusCode::BAD_REQUEST,
             Self::NoRoute => StatusCode::NOT_FOUND,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Rate => StatusCode::TOO_MANY_REQUESTS,
@@ -35,13 +38,18 @@ impl Refusal {
             Self::Busy | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Failed => StatusCode::BAD_GATEWAY,
             Self::TimedOut => StatusCode::GATEWAY_TIMEOUT,
+            Self::Raised => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Cancelled => StatusCode::GONE,
         }
     }
 
     // As OpenAI's clients read an error.
-    fn body(self) -> &'static str {
+    pub(crate) fn body(self) -> &'static str {
         match self {
             Self::Invalid => r#"{"error":{"message":"the request is invalid"}}"#,
+            Self::Arguments => {
+                r#"{"error":{"message":"the request body has to be a JSON object with the arguments"}}"#
+            }
             Self::NoRoute => r#"{"error":{"message":"there is nothing at this address"}}"#,
             Self::Unauthorized => r#"{"error":{"message":"the route needs a valid API key"}}"#,
             Self::Rate => r#"{"error":{"message":"the API key has made too many requests"}}"#,
@@ -50,6 +58,8 @@ impl Refusal {
             Self::Unavailable => r#"{"error":{"message":"the service is not running"}}"#,
             Self::Failed => r#"{"error":{"message":"the service closed the connection"}}"#,
             Self::TimedOut => r#"{"error":{"message":"the service took too long"}}"#,
+            Self::Raised => r#"{"error":{"message":"the function failed"}}"#,
+            Self::Cancelled => r#"{"error":{"message":"the call was cancelled"}}"#,
         }
     }
 

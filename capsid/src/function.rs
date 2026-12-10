@@ -443,8 +443,7 @@ fn show(outcome: Option<Outcome<Payload>>, output: Output) -> Result<ExitCode> {
     }
 }
 
-// Prints the lines that the runner of an SDK sends: text as it is, and anything
-// else as JSON.
+// Prints what the function yields: text as it is, and anything else as JSON.
 async fn follow(
     client: &Client,
     function: FunctionId,
@@ -467,10 +466,7 @@ async fn follow(
         rest.extend_from_slice(&page.data);
         while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = rest.drain(..=end).collect();
-            let part: Value = serde_json::from_slice(&line)?;
-            let value = part.get("value").ok_or_else(|| {
-                Error::unsupported("the function yields Python objects; read them in Python")
-            })?;
+            let value: Value = serde_json::from_slice(&line)?;
             match value.as_str() {
                 Some(text) if !output.json => write!(out, "{text}")?,
                 _ => writeln!(out, "{value}")?,

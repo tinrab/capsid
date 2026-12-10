@@ -19,6 +19,7 @@ use crate::{
     admission::Admission,
     callers::Callers,
     certificates::Certificates,
+    function::Memory,
     request::{self, Client, Context, MAX_HEADER_BYTES},
     upstream::Upstream,
 };
@@ -83,6 +84,7 @@ impl Edge {
             upstream,
             admission: Admission::default(),
             callers: Callers::default(),
+            memory: Memory::default(),
         });
         let task = ServiceTask::spawn("edge", move |stop| async move {
             let refreshing = refresh(Arc::clone(&context), certificates, stop.clone());

@@ -4,7 +4,7 @@ use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
+    ApiKeyId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, TokenId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -782,6 +782,12 @@ pub enum Principal {
     Token { id: TokenId, name: String },
 
     Guest { instance: InstanceId },
+
+    // Through a route.
+    ApiKey { id: ApiKeyId, name: String },
+
+    // Anyone, through a public route.
+    Route { id: RouteId },
 }
 
 impl fmt::Display for Principal {
@@ -790,6 +796,8 @@ impl fmt::Display for Principal {
             Self::Root => formatter.write_str("root"),
             Self::Token { id, name } => write!(formatter, "token {name} ({id})"),
             Self::Guest { instance } => write!(formatter, "instance {instance}"),
+            Self::ApiKey { id, name } => write!(formatter, "API key {name} ({id})"),
+            Self::Route { id } => write!(formatter, "public route {id}"),
         }
     }
 }

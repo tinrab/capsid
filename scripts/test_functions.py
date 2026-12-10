@@ -11,6 +11,7 @@ installed, which needs public egress and so root; run it in the test VM.
 1,000 inputs while one worker and the leading controller are lost.
 """
 
+import contextlib
 import http.client
 import json
 import os
@@ -21,11 +22,12 @@ import time
 from functools import partial
 
 from acceptance_arguments import suite_parser
+from acceptance_http import unused_port
 from acceptance_network import stop
 from acceptance_process import terminal, wait_until
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from cluster_fixture import free_endpoint, join, start_worker
+from cluster_fixture import free_endpoint, join, start_worker, stop_attempts
 from committed_image import commit
 from terminal_session import interactive
 
@@ -274,6 +276,14 @@ class Model:
     def blocks(self, count):
         for number in range(count):
             yield bytes([number]) * 300_000
+
+    @capsid.method
+    def turn(self, text):
+        return text[::-1]
+
+    @capsid.method
+    def refuse(self):
+        raise ValueError("only for the project")
 
     @capsid.method
     def stuck(self):
@@ -671,6 +681,105 @@ def holder(session, function, call):
     return None
 
 
+def check_route(report, session):
+    """Call a class over HTTP, as a client without an SDK does."""
+    route = ["--function", "served-model", "--host", "model.example", "--path", "/m"]
+    session.command("route", "put", "model", *route)
+    key = session.json("key", "create", "client")["secret"]
+    other = session.json("key", "create", "other")["secret"]
+
+    def send(method, path, body=None, secret=key, **headers):
+        client = http.client.HTTPConnection("127.0.0.1", session.edge, timeout=90)
+        sent = {"Host": "model.example", "Authorization": f"Bearer {secret}"}
+        sent |= {name.replace("_", "-"): value for name, value in headers.items()}
+        data = None if body is None else json.dumps(body)
+        client.request(method, path, body=data, headers=sent)
+        return client, client.getresponse()
+
+    def ask(*arguments, **options):
+        client, response = send(*arguments, **options)
+        with contextlib.closing(client):
+            return response.status, response.read().decode(), response.headers
+
+    session.wait(lambda: ask("POST", "/m/where", {})[0] == 200, 60)
+    status, body, _ = ask("POST", "/m/turn", {"text": "abc"})
+    report.check(
+        "a route calls a method with the fields of a JSON object",
+        (status, json.loads(body)) == (200, "cba"),
+    )
+    text = "0123456789" * 300_000
+    status, body, _ = ask("POST", "/m/turn", {"text": text})
+    report.check(
+        "values of 3 MB go through a route",
+        status == 200 and json.loads(body) == text[::-1],
+    )
+    status, body, _ = ask("POST", "/m/refuse", {})
+    report.check(
+        "a function's error stays in its project",
+        status == 500 and "only for" not in body,
+    )
+
+    status, _, headers = ask(
+        "POST", "/m/turn", {"text": "later"}, Prefer="respond-async"
+    )
+    place = headers["Location"]
+    ended = session.wait(
+        lambda: (found := ask("GET", place))[0] != 202 and found[:2], 60
+    )
+    report.check(
+        "only the caller reads the result of a call that it sent off",
+        (status, ended) == (202, (200, '"retal"'))
+        and ask("GET", place, secret=other)[0] == 404,
+    )
+
+    client, response = send(
+        "POST", "/m/words", {"count": 3, "seconds": 1}, Accept="text/event-stream"
+    )
+    arrived = []
+    with contextlib.closing(client):
+        while line := response.readline():
+            if line.strip():
+                arrived.append((time.monotonic(), line.decode().strip()))
+    report["events"] = arrived
+    report.check(
+        "what a method yields arrives as events while it runs",
+        [line for _, line in arrived] == [f'data: "w{n} "' for n in range(3)]
+        and arrived[-1][0] - arrived[0][0] > 1,
+    )
+
+    client, response = send(
+        "POST", "/m/words", {"count": 99, "seconds": 0.5}, Accept="text/event-stream"
+    )
+    call = response.headers["capsid-call"]
+    assert response.readline()
+    # Both hold the connection.
+    response.close()
+    client.close()
+
+    def outcome():
+        for entry in session.json("function", "inspect", "served-model")["calls"]:
+            if entry["id"] == call:
+                return entry["state"]
+        return None
+
+    ended = session.wait(
+        lambda: (
+            (state := outcome()) is None
+            or state["kind"] == "finished"
+            and state["outcome"]
+        ),
+        5,
+    )
+    report["left"] = ended
+    report.check(
+        "a call ends when its client leaves",
+        ended is True or ended["kind"] == "cancelled",
+    )
+    session.command("route", "rm", "model")
+    for name in ("client", "other"):
+        session.command("key", "rm", name)
+
+
 def check_models(report, session, args):
     """Classes that hold state between calls."""
     project = report.root / "project"
@@ -717,6 +826,8 @@ def check_models(report, session, args):
             "a call that returns publishes the version it wrote",
             seen["trained"] == [4, "bad"] and len(versions) == 1,
         )
+
+    check_route(report, session)
 
     # A stopped sandbox gives back what it can't finish.
     name = "served-model"
@@ -818,13 +929,18 @@ def check_models(report, session, args):
 
 def single(args, report):
     root = report.root
+    edge = unused_port()
     session = CliSession(
         args.capsid.resolve(),
         root,
         report.directory,
         args.diagnostic_unjailed,
         args.assets.resolve(),
+        daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
+    session.edge = edge
+    # After the daemon, which would start them again.
+    report.defer(lambda: stop_attempts(root))
     report.defer(session.stop_daemon)
     session.start()
     session.command("pull", args.image, timeout=900)

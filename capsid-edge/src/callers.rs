@@ -4,6 +4,7 @@ use capsid_core::rates::Buckets;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::{
     ApiKeyId,
+    access::Principal,
     edge::{Access, KEY_PREFIX, Table, TableRoute},
     time::UnixMillis,
 };
@@ -14,12 +15,18 @@ use crate::refusal::Refusal;
 
 const SCHEME: &str = "bearer ";
 
+pub(crate) struct Caller {
+    // What the replica is told.
+    pub header: String,
+    pub principal: Principal,
+}
+
 // Who makes the requests of a route, and how often.
 #[derive(Default)]
 pub(crate) struct Callers(Buckets<ApiKeyId>);
 
 impl Callers {
-    // What the replica is told about the caller. A credential that let the
+    // A credential that let the
     // request in is removed from it, so that a service never sees the keys of
     // those who call it. One that Capsid doesn't know stays on a public route,
     // where it's the service's own.
@@ -29,7 +36,7 @@ impl Callers {
         route: &TableRoute,
         headers: &mut HeaderMap,
         now: UnixMillis,
-    ) -> Result<Option<String>, Refusal> {
+    ) -> Result<Option<Caller>, Refusal> {
         let caller = match bearer(headers) {
             Some(secret) if secret.starts_with(KEY_PREFIX) => {
                 Some(self.key(table, route, &secret, now)?)
@@ -53,7 +60,7 @@ impl Callers {
         route: &TableRoute,
         secret: &str,
         now: UnixMillis,
-    ) -> Result<String, Refusal> {
+    ) -> Result<Caller, Refusal> {
         let digest = ContentDigest::of(secret.as_bytes());
         let key = table
             .keys
@@ -69,7 +76,13 @@ impl Callers {
                 .take(&[(key.id, rate.get())], Instant::now())
                 .map_err(|_| Refusal::Rate)?;
         }
-        Ok(format!("key={}", key.name))
+        Ok(Caller {
+            header: format!("key={}", key.name),
+            principal: Principal::ApiKey {
+                id: key.id,
+                name: key.name.to_string(),
+            },
+        })
     }
 
     pub(crate) fn forget_removed(&self, table: &Table) {
@@ -92,13 +105,17 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 }
 
 // A sandbox of the route's project, with a token made for this host.
-fn identity(table: &Table, route: &TableRoute, token: &str, now: UnixMillis) -> Option<String> {
+fn identity(table: &Table, route: &TableRoute, token: &str, now: UnixMillis) -> Option<Caller> {
     let audience = format!("https://{}", route.host);
     let expected = Expected {
         issuer: None,
         audience: Some(&audience),
     };
     let claims = verify_token(token, &table.identity, &expected, now).ok()?;
-    (claims.capsid.project == route.project)
-        .then(|| format!("instance={}", claims.capsid.instance_name))
+    (claims.capsid.project == route.project).then(|| Caller {
+        header: format!("instance={}", claims.capsid.instance_name),
+        principal: Principal::Guest {
+            instance: claims.capsid.instance,
+        },
+    })
 }

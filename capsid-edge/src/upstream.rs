@@ -2,10 +2,19 @@ use std::{num::NonZeroU16, pin::Pin, sync::Arc};
 
 use capsid_client::Attachment;
 use capsid_error::Result;
-use capsid_model::{WorkloadId, edge::Table, private_network::Endpoint};
+use capsid_model::{
+    WorkloadId,
+    edge::{
+        Table,
+        calls::{Reply, RouteCall},
+    },
+    private_network::Endpoint,
+};
 use tokio::sync::watch;
 
 pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Connected>> + Send + 'a>>;
+
+pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
 
 // Counts a request as waiting until it is dropped.
 pub type Waiting = Box<dyn Send + Sync>;
@@ -28,4 +37,7 @@ pub trait Upstream: Send + Sync + 'static {
 
     // Tells the controller that a request waits for a replica of the service.
     fn wait(&self, workload: WorkloadId) -> Waiting;
+
+    // Takes a step of a call to a function, which only a leader can.
+    fn call(&self, call: RouteCall) -> Calling<'_>;
 }

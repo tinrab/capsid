@@ -1,3 +1,5 @@
+pub mod calls;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},

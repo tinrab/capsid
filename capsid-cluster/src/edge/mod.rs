@@ -1,3 +1,5 @@
+pub(crate) mod calls;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
@@ -8,17 +10,17 @@ use std::{
 use capsid_client::Stream;
 use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
 use capsid_core::{IgnoreNotFound as _, len_u64};
-use capsid_edge::{Connected, Connecting, Upstream, Waiting};
+use capsid_edge::{Calling, Connected, Connecting, Upstream, Waiting};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
     net::{self, read_frame, write_frame},
 };
-use capsid_membership::{load_membership, p2p};
+use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
     NodeId, WorkloadId,
-    cluster::Role,
-    edge::{Destination, Exposed, Table},
+    cluster::{Role, WorkerSession},
+    edge::{Destination, Exposed, Table, calls::RouteCall},
     private_network::Endpoint,
     time::UnixMillis,
 };
@@ -30,10 +32,13 @@ use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch, task};
 use tokio_rustls::server;
 
-use crate::private_calls::CallCounter;
+use crate::{edge::calls::RouteCallRequest, private_calls::CallCounter};
 
 // How long a replica's worker may take before the edge tries another replica.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
+
+// The leader holds a question for at most `MAX_DECISION_WAIT` of it.
+const LEADER_TIMEOUT: Duration = Duration::from_secs(15);
 
 // Beside the private routes, which may take as much, in the reply to a poll.
 const MAX_SHARE_BYTES: usize = EXECUTION_BODY_LIMIT / 4;
@@ -212,11 +217,23 @@ enum Answer {
 pub(crate) struct Replicas {
     shares: Shares,
     calls: CallCounter,
+    link: MemberLink,
+    session: watch::Receiver<Option<WorkerSession>>,
 }
 
 impl Replicas {
-    pub(crate) fn new(shares: Shares, calls: CallCounter) -> Self {
-        Self { shares, calls }
+    pub(crate) fn new(
+        shares: Shares,
+        calls: CallCounter,
+        link: MemberLink,
+        session: watch::Receiver<Option<WorkerSession>>,
+    ) -> Self {
+        Self {
+            shares,
+            calls,
+            link,
+            session,
+        }
     }
 
     async fn dial(&self, call: Call) -> Result<Connected> {
@@ -264,6 +281,17 @@ impl Upstream for Replicas {
 
     fn wait(&self, workload: WorkloadId) -> Waiting {
         Box::new(self.calls.wait_at_edge(workload))
+    }
+
+    fn call(&self, call: RouteCall) -> Calling<'_> {
+        let deciding = async move {
+            let session = (*self.session.borrow())
+                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            self.link.call(&RouteCallRequest { session, call }).await
+        };
+        Box::pin(async move {
+            capsid_host::with_deadline(LEADER_TIMEOUT, "call through a route", deciding).await?
+        })
     }
 }
 

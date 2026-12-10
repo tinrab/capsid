@@ -178,13 +178,18 @@ class _Stream:
     The worker holds it for the caller, and takes no more when that is behind.
     """
 
-    def __init__(self, call, deadline):
+    def __init__(self, call, plain, deadline):
         self.path = f"/calls/{call}/stream"
+        # A caller that sent JSON reads JSON; the SDK also takes pickled values.
+        self.plain = plain
         self.deadline = deadline
         self.offset = 0
 
     def send(self, value):
-        line = {"value": value} if _plain(value) else {"pickle": _pickled(value)}
+        if self.plain:
+            line = value
+        else:
+            line = {"value": value} if _plain(value) else {"pickle": _pickled(value)}
         data = json.dumps(line).encode() + b"\n"
         for start in range(0, len(data), STREAM_BYTES):
             self._send(data[start : start + STREAM_BYTES], False)
@@ -366,7 +371,8 @@ class Runner:
             value = iter((value,))
         if not work.get("stream"):
             return list(value)
-        stream = _Stream(work["call"], deadline)
+        plain = work["input"]["format"] == "json"
+        stream = _Stream(work["call"], plain, deadline)
         for part in value:
             stream.send(part)
         stream.close()
