@@ -70,6 +70,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
     let report = Report {
         restore: None,
         peer_network: None,
+        edge: None,
         ingress: None,
         scheduling: None,
         capabilities: [Capability::Execution].into(),

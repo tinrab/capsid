@@ -3,6 +3,7 @@ use std::{convert::Infallible, io, net::SocketAddr, path::PathBuf, sync::Arc, ti
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net, net::Accept};
+use capsid_model::edge::{Entrance, HTTPS_PORT};
 use hyper::service::service_fn;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
@@ -45,14 +46,18 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 pub struct Listen {
     pub address: SocketAddr,
 
-    // Without one, the edge speaks plain HTTP, for a load balancer in front of
-    // it that ends TLS.
+    // Without one, the edge speaks plain HTTP.
     pub certificates: Option<PathBuf>,
+
+    // A load balancer takes the clients' connections and ends TLS, so it says
+    // who they are.
+    pub behind_tls: bool,
 }
 
 // The HTTP entrance for the routes of every project.
 pub struct Edge {
     address: SocketAddr,
+    entrance: Entrance,
     task: ServiceTask<Error>,
 }
 
@@ -80,6 +85,7 @@ impl Edge {
             .map(|config| TlsAcceptor::from(Arc::new(config)));
         let listener = TcpListener::bind(listen.address).await?;
         let address = listener.local_addr()?;
+        let behind_tls = listen.behind_tls;
         let context = Arc::new(Context {
             upstream,
             admission: Admission::default(),
@@ -93,16 +99,42 @@ impl Edge {
                 MAX_CONNECTIONS,
                 stop,
                 "edge connection",
-                move |(stream, address)| accept(stream, address, tls.clone(), Arc::clone(&context)),
+                move |(stream, address)| {
+                    let client = Client {
+                        address: address.ip(),
+                        tls: tls.is_some(),
+                        fronted: behind_tls,
+                    };
+                    accept(stream, client, tls.clone(), Arc::clone(&context))
+                },
             );
             let (served, ()) = tokio::join!(serving, refreshing);
             Ok(served?)
         });
-        Ok(Self { address, task })
+        let entrance = if behind_tls {
+            Entrance {
+                port: HTTPS_PORT,
+                secure: true,
+            }
+        } else {
+            Entrance {
+                port: address.port(),
+                secure: listen.certificates.is_some(),
+            }
+        };
+        Ok(Self {
+            address,
+            entrance,
+            task,
+        })
     }
 
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    pub fn entrance(&self) -> Entrance {
+        self.entrance
     }
 
     pub fn check(&self) -> Result<()> {
@@ -136,15 +168,11 @@ async fn refresh(
 
 async fn accept(
     stream: TcpStream,
-    address: SocketAddr,
+    client: Client,
     tls: Option<TlsAcceptor>,
     context: Arc<Context>,
 ) -> Result<()> {
     net::configure_socket(&stream)?;
-    let client = Client {
-        address,
-        tls: tls.is_some(),
-    };
     match tls {
         Some(tls) => {
             // Anyone can connect and say nothing, or something else.

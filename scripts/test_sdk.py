@@ -770,14 +770,20 @@ class Sdk(unittest.TestCase):
 
     def test_an_endpoint_is_a_service_that_may_call_the_functions(self):
         module = self.module("tasks", TASKS)
-        declared = module.app.web(port=9000, env={"QUOTED": 'a "b"'})(
-            module.add.function
-        )
+        declared = module.app.endpoint(
+            port=9000, min=0, max=3, concurrency=8, env={"QUOTED": 'a "b"'}
+        )(module.add.function)
         module.app._prepare()
-        definition = tomllib.loads(declared._definition(8123))
+        definition = tomllib.loads(declared._definition())
         self.assertIsInstance(declared, endpoint.Endpoint)
         self.assertEqual(definition["kind"], "service")
-        self.assertEqual(definition["published_ports"], ["127.0.0.1:8123:9000"])
+        self.assertEqual(definition["exposed_ports"], [9000])
+        scaled = definition["autoscale"]
+        self.assertEqual((scaled["min_replicas"], scaled["max_replicas"]), (0, 3))
+        self.assertEqual(scaled["source"]["concurrency_per_replica"], 8)
+        self.assertNotIn("--public", declared._route())
+        with self.assertRaises(ValueError):
+            module.app.endpoint(min=2, max=1)
         self.assertEqual(definition["environment"]["QUOTED"], 'a "b"')
         self.assertIn("tests-size", definition["functions"])
 

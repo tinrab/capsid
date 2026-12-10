@@ -5,6 +5,7 @@ use capsid_model::{
     ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime,
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
+    edge::Entrance,
     gpu::Gpu,
     time::{BootId, UnixMillis},
     versions,
@@ -44,9 +45,6 @@ pub enum Capability {
     PrivateNetworks,
 
     RestrictedEgress,
-
-    // Runs an edge, if an operator lets it.
-    Edge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +61,10 @@ pub struct Report {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress: Option<Ingress>,
+
+    // It runs an edge, which serves once an operator lets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Entrance>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<Scheduling>,

@@ -8,7 +8,7 @@ use capsid_model::{
     Name,
     access::ObjectKind,
     api::route,
-    edge::{ApiKey, CreateKey, CreatedKey, PutRoute, Route},
+    edge::{ApiKey, CreateKey, CreatedKey, Entrance, PutRoute, Route},
 };
 
 use crate::{
@@ -17,25 +17,48 @@ use crate::{
     control::edge as control,
 };
 
+// Adds where clients find the routes, as an edge that is online says. Without
+// one, they have no address yet.
+async fn entrance(state: &ApiState) -> Option<Entrance> {
+    let nodes = state.cluster.nodes().await.ok()?;
+    nodes
+        .iter()
+        .filter(|node| node.serves(&[]))
+        .filter_map(|node| node.report.as_ref()?.edge)
+        .max_by_key(|entrance| entrance.secure)
+}
+
+fn locate(route: &mut Route, entrance: Option<Entrance>) {
+    route.url = entrance.map(|entrance| entrance.url(&route.host, &route.spec.path));
+}
+
+async fn located(state: &ApiState, mut route: Route) -> Route {
+    locate(&mut route, entrance(state).await);
+    route
+}
+
 async fn put(
     state: ApiState,
     Path(name): Path<Name>,
     Json(request): Json<PutRoute>,
 ) -> Result<Json<Route>> {
-    state
-        .reply(control::Put {
-            name,
-            spec: request.spec,
-        })
-        .await
+    let spec = request.spec;
+    let put = state.call(control::Put { name, spec }).await?;
+    Ok(Json(located(&state, put).await))
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Route>>> {
-    state.reply(control::List).await
+    let mut routes = state.call(control::List).await?;
+    let entrance = entrance(&state).await;
+    for route in &mut routes {
+        locate(route, entrance);
+    }
+    Ok(Json(routes))
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {
-    state.reply(control::Get { target }).await
+    let found = state.call(control::Get { target }).await?;
+    Ok(Json(located(&state, found).await))
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {

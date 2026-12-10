@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve web endpoints declared with `@app.web` in real Firecracker guests.
+"""Serve web endpoints declared with `@app.endpoint` in real Firecracker guests.
 
 The suite writes a small project that imports the SDK from `sdk/python` and
 drives it against a disposable daemon: `app.run()` deploys an endpoint as a
@@ -20,6 +20,7 @@ import time
 import urllib.request
 
 from acceptance_arguments import suite_parser
+from acceptance_http import unused_port
 from acceptance_network import stop
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
@@ -67,11 +68,13 @@ if PACKAGES:
         return {{"version": six.__version__, "instance": capsid.identity()["instance"]}}
 
 
-@app.web(
+@app.endpoint(
     image=IMAGE,
     port=8000,
     path="/health",
-    replicas=2,
+    host="127.0.0.1",
+    public=True,
+    min=2,
     memory_mib=256,
     writable_mib=256,
 )
@@ -211,6 +214,7 @@ def main():
             output,
             args.diagnostic_unjailed,
             args.assets.resolve(),
+            daemon_args=("--edge", f"127.0.0.1:{unused_port()}"),
         )
         report.defer(session.stop_daemon)
         project = root / "project"
@@ -324,6 +328,7 @@ def main():
             redeployed["serve"] == url and versions == {"v2"},
         )
 
+        session.command("route", "rm", "site-serve")
         session.command("workload", "rm", "site-serve", timeout=120)
         session.command("function", "rm", "site-square")
         session.wait(lambda: session.json("ps") == [], 120)

@@ -68,6 +68,7 @@ impl Fixture {
         let report = Report {
             restore: None,
             peer_network: None,
+            edge: None,
             ingress: None,
             capabilities: [
                 Capability::Management,

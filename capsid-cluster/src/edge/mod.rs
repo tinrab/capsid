@@ -90,7 +90,12 @@ impl Share {
         };
         let edges: BTreeSet<NodeId> = nodes
             .iter()
-            .filter(|node| present(node, &[Capability::Edge]))
+            .filter(|node| present(node, &[]))
+            .filter(|node| {
+                node.report
+                    .as_ref()
+                    .is_some_and(|report| report.edge.is_some())
+            })
             .map(|node| node.id)
             .filter(|id| allowed.contains(id) || controllers.contains(id))
             .collect();

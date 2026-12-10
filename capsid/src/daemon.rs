@@ -187,6 +187,14 @@ struct LabelArgs {
         help = "A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP"
     )]
     edge_certificates: Option<PathBuf>,
+
+    #[arg(
+        long,
+        requires = "edge",
+        conflicts_with = "edge_certificates",
+        help = "A load balancer ends TLS on port 443 and passes requests to the edge; only it may reach the edge"
+    )]
+    edge_behind_tls: bool,
 }
 
 impl LabelArgs {
@@ -197,6 +205,7 @@ impl LabelArgs {
             edge: self.edge.map(|address| Listen {
                 address,
                 certificates: self.edge_certificates,
+                behind_tls: self.edge_behind_tls,
             }),
         })
     }

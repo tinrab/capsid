@@ -261,6 +261,7 @@ impl World {
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
             certificates: None,
+            behind_tls: false,
         };
         let upstream: Arc<dyn Upstream> = Arc::<Fake>::clone(&fake);
         Ok(Self {

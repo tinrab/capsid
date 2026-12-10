@@ -86,6 +86,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
         report: Report {
             restore: None,
             peer_network: None,
+            edge: None,
             ingress: None,
             capabilities: [Capability::Volumes, Capability::Execution].into(),
             id: node,

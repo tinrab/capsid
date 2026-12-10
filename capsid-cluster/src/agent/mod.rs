@@ -513,9 +513,7 @@ impl Agent {
             report.capabilities.insert(Capability::DirectAttachments);
         }
 
-        if services.edge.is_some() {
-            report.capabilities.insert(Capability::Edge);
-        }
+        report.edge = services.edge.as_ref().map(Edge::entrance);
 
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&self.settings.labels);

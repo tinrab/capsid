@@ -152,6 +152,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
         report: Report {
             restore: None,
             peer_network: None,
+            edge: None,
             ingress: None,
             capabilities: [Capability::Execution].into(),
             id: node,

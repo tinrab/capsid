@@ -6,8 +6,8 @@ use capsid_model::{
     ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
     cluster::Labels,
     edge::{
-        self, Access, ApiKey, Destination, Exposed, Hosts, Route, RouteSpec, Table, TableKey,
-        TableRoute, Target, Traffic,
+        self, Access, ApiKey, Destination, Exposed, Hosts, LOCAL_DOMAIN, Route, RouteSpec, Table,
+        TableKey, TableRoute, Target, Traffic,
     },
     function::Function,
     private_network::{Canary, Endpoint},
@@ -202,7 +202,8 @@ fn host(
     let host = match (&spec.host, &hosts) {
         (Some(host), _) => host.clone(),
         (None, Hosts::Below(domain)) => format!("{name}.{domain}"),
-        (None, _) => {
+        (None, Hosts::Any) => format!("{name}.{LOCAL_DOMAIN}"),
+        (None, Hosts::None) => {
             return Err(StoreError::invalid(
                 "the project has no domain, so the route needs a host, such as chat.acme.example",
             ));
@@ -257,6 +258,7 @@ impl ControllerStore {
             project,
             name: name.clone(),
             host,
+            url: None,
             created_at: old.map_or(now, |old| old.created_at),
             spec,
         };

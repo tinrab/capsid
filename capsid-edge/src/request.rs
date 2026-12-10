@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::IpAddr, sync::Arc};
 
 use capsid_core::units::MIB;
 use capsid_host::net::{self, Framed, hop};
@@ -53,8 +53,10 @@ pub(crate) struct Context {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Client {
-    pub address: SocketAddr,
+    pub address: IpAddr,
     pub tls: bool,
+    // Through a load balancer, whose headers about the client count.
+    pub fronted: bool,
 }
 
 pub(crate) async fn answer(
@@ -277,10 +279,22 @@ fn prepare(
     let value = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::Invalid);
     headers.insert(header::HOST, value(host)?);
     headers.insert(FORWARDED_HOST, value(host)?);
-    headers.insert(FORWARDED_FOR, value(&client.address.ip().to_string())?);
+    // A load balancer adds the client at the end of what the client sent, which
+    // could be anything.
+    let told = headers
+        .get_all(FORWARDED_FOR)
+        .iter()
+        .next_back()
+        .filter(|_| client.fronted)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|value| value.trim().parse().ok());
+    let address: IpAddr = told.unwrap_or(client.address);
+    headers.insert(FORWARDED_FOR, value(&address.to_string())?);
+    let secure = client.tls || client.fronted;
     headers.insert(
         FORWARDED_PROTO,
-        HeaderValue::from_static(if client.tls { "https" } else { "http" }),
+        HeaderValue::from_static(if secure { "https" } else { "http" }),
     );
     if let Some(caller) = caller {
         headers.insert(CALLER_HEADER, value(caller)?);

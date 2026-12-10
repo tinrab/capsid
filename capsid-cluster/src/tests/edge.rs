@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, num::NonZeroU16};
 
+use capsid_cluster_protocol::sessions::Node;
 use capsid_core::testing::Result;
 use capsid_model::{
     ApiKeyId, AttemptId, InstanceId, NodeId, ProjectId, RequestId, Valid,
-    edge::{ApiKey, Exposed, KeyGrant, RouteSpec},
+    edge::{ApiKey, Entrance, Exposed, KeyGrant, RouteSpec},
     private_network::Endpoint,
     time::UnixMillis,
 };
-use capsid_placement::node::Capability;
 use capsid_store::testing;
 
 use crate::{
@@ -17,6 +17,17 @@ use crate::{
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
+
+fn serving(id: NodeId, port: u16) -> Node {
+    let mut node = node(id, port, &[]);
+    if let Some(report) = &mut node.report {
+        report.edge = Some(Entrance {
+            port: 443,
+            secure: true,
+        });
+    }
+    node
+}
 
 #[test]
 fn test_only_an_allowed_worker_gets_the_routes_and_keys_of_every_project() -> Result {
@@ -37,9 +48,9 @@ fn test_only_an_allowed_worker_gets_the_routes_and_keys_of_every_project() -> Re
 
     let (edge, plain, controller) = (NodeId::new(), NodeId::new(), NodeId::new());
     let nodes = [
-        node(edge, 1, &[Capability::Edge]),
+        serving(edge, 1),
         node(plain, 2, &[]),
-        node(controller, 3, &[Capability::Edge]),
+        serving(controller, 3),
     ];
     let controllers = BTreeSet::from([controller]);
     let keys = |store: &_, at| -> Result<Option<usize>> {

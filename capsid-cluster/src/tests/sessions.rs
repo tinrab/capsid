@@ -94,6 +94,7 @@ impl Fixture {
             report: Report {
                 restore: None,
                 peer_network: None,
+                edge: None,
                 ingress: None,
                 scheduling: None,
                 capabilities: [Capability::Execution].into(),

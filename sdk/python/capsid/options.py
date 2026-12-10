@@ -15,6 +15,7 @@ CODE = "/srv/capsid"
 RUNNER = ["python3", "-m", "capsid.runner"]
 
 ANSWER_INTERVAL = 0.2
+ANSWER_TIMEOUT = 30
 STOP_TIMEOUT = 60
 # How long a pull, or a step of an image, may take.
 BUILD_TIMEOUT = 1800
@@ -100,25 +101,14 @@ def _deployed_name(app, function, run=None):
     return f"{stem[: MAX_NAME - 1 - len(run)].rstrip('-')}-{run}"
 
 
-def _published_url(cli, workload):
-    from capsid.host import CliError
+class Serving(NamedTuple):
+    """How an endpoint is served."""
 
-    try:
-        inspection = cli.json("workload", "inspect", workload)
-    except CliError:
-        return None
-    if inspection["workload"]["state"]["kind"] != "active":
-        return None
-    ports = inspection["revision"]["spec"].get("published_ports", [])
-    if not ports:
-        return None
-    address, host, _ = ports[0].split(":")
-    return f"http://{address}:{host}"
-
-
-def _free_port():
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    port: int
+    path: str
+    host: str | None
+    public: bool
+    min: int
+    max: int
+    concurrency: int
+    setup_timeout: float

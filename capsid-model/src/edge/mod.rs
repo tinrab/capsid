@@ -31,6 +31,14 @@ pub const MAX_API_KEYS: u64 = 16_384;
 // Sets a key apart from an API token and from an identity token.
 pub const KEY_PREFIX: &str = "csk_";
 
+// What the host of a route ends in if nothing else is said. Clients send such
+// names to their own machine.
+pub const LOCAL_DOMAIN: &str = "localhost";
+
+pub const HTTPS_PORT: u16 = 443;
+
+const HTTP_PORT: u16 = 80;
+
 const MAX_HOST_BYTES: usize = 253;
 
 const MAX_LABEL_BYTES: usize = 63;
@@ -321,6 +329,10 @@ pub struct Route {
     // The one it asked for, or the one it got.
     pub host: String,
 
+    // Where clients find it, in answers while an edge runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+
     pub spec: RouteSpec,
 
     pub created_at: UnixMillis,
@@ -408,6 +420,31 @@ pub struct CreatedKey {
     pub key: ApiKey,
 
     pub secret: String,
+}
+
+// How clients reach an edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entrance {
+    pub port: u16,
+
+    pub secure: bool,
+}
+
+impl Entrance {
+    pub fn url(self, host: &str, path: &str) -> String {
+        let (scheme, usual) = if self.secure {
+            ("https", HTTPS_PORT)
+        } else {
+            ("http", HTTP_PORT)
+        };
+        let port = if self.port == usual {
+            String::new()
+        } else {
+            format!(":{}", self.port)
+        };
+        format!("{scheme}://{host}{port}{}", path.trim_end_matches('/'))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

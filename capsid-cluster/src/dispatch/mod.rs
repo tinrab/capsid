@@ -642,7 +642,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             }
         }
         let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;
-        routed |= report.has(Capability::Edge) || report.serves_ingress();
+        routed |= report.edge.is_some() || report.serves_ingress();
         match share.digest() {
             Ok(digest) if request.edge.as_ref() == Some(&digest) => {}
             Ok(_) => polled.edge = Some(share),

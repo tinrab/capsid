@@ -33,6 +33,7 @@ from capsid.endpoint import Endpoint
 from capsid.function import Function
 from capsid.image import Image, build
 from capsid.options import (
+    Serving,
     CODE,
     DEFAULT_IMAGE,
     LEASE_SECONDS,
@@ -44,7 +45,6 @@ from capsid.options import (
     Running,
     _deployed_name,
     _gpu,
-    _published_url,
 )
 
 if TYPE_CHECKING:
@@ -286,13 +286,17 @@ class App:
 
         return declare
 
-    def web(
+    def endpoint(
         self,
         *,
         port: int = 8000,
         path: str = "/",
-        replicas: int = 1,
-        host_port: int | None = None,
+        host: str | None = None,
+        public: bool = False,
+        min: int = 1,
+        max: int | None = None,
+        concurrency: int = 64,
+        setup_timeout: float = 60,
         image: "str | Image | None" = None,
         cpus: int = 1,
         memory_mib: int = 512,
@@ -309,14 +313,22 @@ class App:
     ) -> Callable[[Callable[..., Any]], Endpoint]:
         """Declare a web endpoint: a function that serves HTTP on `port` and does not return.
 
-        `app.run()` deploys it as a service of `replicas` sandboxes behind one
-        host port, ready once `path` answers, and removes it on exit;
-        `app.deploy()` keeps it. `host_port` defaults to a free port on this
-        host, so pass one when the daemon runs elsewhere. The endpoint calls
-        the app's functions as any other program does.
+        It runs as a service of `min` to `max` sandboxes, each with at most
+        `concurrency` requests at once, and each ready once `path` answers,
+        within `setup_timeout` seconds. With `min=0`, the first request starts
+        one. Clients reach it through a route, so an edge has to run. `host`
+        defaults to a name in the project's domain. Callers need an API key
+        unless the endpoint is `public`.
+
+        `app.run()` removes it on exit, and `app.deploy()` keeps it. The
+        endpoint calls the app's functions as any other program does.
         """
-        if replicas < 1:
-            raise ValueError("replicas takes 1 or more")
+        most = (min or 1) if max is None else max
+        if not 0 <= min <= most or most < 1:
+            raise ValueError("an endpoint has 0 <= min <= max and 1 <= max")
+        serving = Serving(
+            port, path, host, public, min, most, concurrency, setup_timeout
+        )
         options = self._options(
             image,
             cpus,
@@ -334,9 +346,7 @@ class App:
         )
 
         def declare(function):
-            endpoint = Endpoint(
-                self, function, options, port, path, replicas, host_port
-            )
+            endpoint = Endpoint(self, function, options, serving)
             self.endpoints[function.__qualname__] = endpoint
             return endpoint
 
@@ -364,14 +374,13 @@ class App:
         cli = cli or Cli.default()
         prefix = _deployed_name(name, "") + "-"
         urls = {}
-        for workload in cli.json("workload", "ls"):
-            if workload["state"]["kind"] != "active" or not workload["name"].startswith(
-                prefix
+        for route in cli.json("route", "ls"):
+            if (
+                route["spec"]["target"]["kind"] == "service"
+                and route["name"].startswith(prefix)
+                and route.get("url")
             ):
-                continue
-            url = _published_url(cli, workload["name"])
-            if url:
-                urls[workload["name"][len(prefix) :]] = url
+                urls[route["name"][len(prefix) :]] = route["url"]
         return urls
 
     @contextlib.contextmanager
