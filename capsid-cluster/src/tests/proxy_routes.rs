@@ -1,5 +1,6 @@
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64, time::Instant};
 
+use capsid_authority::FRESH;
 use capsid_cluster_protocol::relay;
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_core::{Category, files, testing::Result};
@@ -153,10 +154,21 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
     assert!(fixture.publication()?.bound);
     fixture.send(&poll)?;
-    let mut conflicting = poll.clone();
-    conflicting.observation = Observation::Pending;
-    assert!(fixture.send(&conflicting).is_err());
-    assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
+    let changes = fixture.store.commits().changes();
+    poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
+    poll.observation = Observation::Serving {
+        epoch: fixture.epoch,
+        route: fixture.route.clone(),
+        connections: BTreeMap::from([(old, 4)]),
+    };
+    fixture.send(&poll)?;
+    assert_eq!(fixture.publication()?.connections.get(&old), Some(&4));
+    assert!(!changes.has_changed()?, "new counts were written");
+    let mut overtaken = poll.clone();
+    overtaken.sequence = NonZeroU64::MIN;
+    overtaken.observation = Observation::Pending;
+    assert!(fixture.send(&overtaken).is_err());
+    assert_eq!(fixture.publication()?.connections.get(&old), Some(&4));
     fixture.route.generation = 2;
     save_route(
         &StateRoot::new(fixture.cluster.path())
@@ -165,7 +177,7 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
         &fixture.route,
     )?;
     assert!(!fixture.publication()?.bound);
-    poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
+    poll.sequence = NonZeroU64::new(4).ok_or("sequence")?;
     poll.observation = Observation::Serving {
         epoch: fixture.epoch,
         route: fixture.route.clone(),
@@ -381,6 +393,11 @@ fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_
     Ok(())
 }
 
+// Late enough that the proxy's last poll says nothing about it any more.
+fn later() -> Instant {
+    Instant::now() + FRESH
+}
+
 fn fencing_request(snapshot: &fencing::Ownership) -> fencing::FenceRequest {
     fencing::FenceRequest {
         expected_sha256: snapshot.sha256.clone(),
@@ -397,18 +414,29 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     fixture.send(&poll)?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     let old = fencing::inspect(&mut registry, fixture.node)?;
+    assert!(old.reporting);
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     fixture.send(&poll)?;
     assert_eq!(
-        fencing::fence(&mut registry, fixture.node, fencing_request(&old))
-            .err()
-            .ok_or("stale fence accepted")?
-            .category(),
+        fencing::fence(
+            &mut registry,
+            fixture.node,
+            fencing_request(&old),
+            Instant::now()
+        )
+        .err()
+        .ok_or("a proxy that still polls was fenced")?
+        .category(),
         Category::Conflict
     );
     let current = fencing::inspect(&mut registry, fixture.node)?;
     assert!(!current.closed && !current.revoked && current.fence.is_none());
-    let receipt = fencing::fence(&mut registry, fixture.node, fencing_request(&current))?;
+    let receipt = fencing::fence(
+        &mut registry,
+        fixture.node,
+        fencing_request(&current),
+        later(),
+    )?;
     assert_eq!(receipt.agent, poll.agent);
     assert_eq!(receipt.workload, fixture.workload);
     assert_eq!(receipt.node, fixture.node);
@@ -429,7 +457,12 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     registry.next_controller_epoch()?;
     assert_eq!(
-        fencing::fence(&mut registry, fixture.node, fencing_request(&current))?,
+        fencing::fence(
+            &mut registry,
+            fixture.node,
+            fencing_request(&current),
+            later()
+        )?,
         receipt
     );
     let after = fencing::inspect(&mut registry, fixture.node)?;
@@ -438,7 +471,7 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     let mut different = fencing_request(&current);
     different.evidence.push_str(" changed");
     assert_eq!(
-        fencing::fence(&mut registry, fixture.node, different)
+        fencing::fence(&mut registry, fixture.node, different, later())
             .err()
             .ok_or("changed retry accepted")?
             .category(),
@@ -470,18 +503,35 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
                 fencing::FenceRequest {
                     expected_sha256: sha,
                     evidence
-                }
+                },
+                later()
             )
             .is_err()
         );
     }
     assert!(fencing::inspect(&mut registry, NodeId::new()).is_err());
-    assert!(fencing::fence(&mut registry, NodeId::new(), fencing_request(&before)).is_err());
+    assert!(
+        fencing::fence(
+            &mut registry,
+            NodeId::new(),
+            fencing_request(&before),
+            later()
+        )
+        .is_err()
+    );
     registry.connection.execute_batch_unreplicated(
         "CREATE TRIGGER fail_fence BEFORE INSERT ON proxy_fences BEGIN SELECT
         RAISE(ABORT,'injected receipt failure'); END;",
     )?;
-    assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&before)).is_err());
+    assert!(
+        fencing::fence(
+            &mut registry,
+            fixture.node,
+            fencing_request(&before),
+            later()
+        )
+        .is_err()
+    );
     let after = fencing::inspect(&mut registry, fixture.node)?;
     assert_eq!(after.sha256, before.sha256);
     assert!(!after.closed && !after.revoked && after.fence.is_none());
@@ -495,7 +545,12 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
         &fixture.store,
         fixture.workload
     )?);
-    fencing::fence(&mut registry, fixture.node, fencing_request(&before))?;
+    fencing::fence(
+        &mut registry,
+        fixture.node,
+        fencing_request(&before),
+        later(),
+    )?;
     assert!(stopped(
         &StateRoot::new(fixture.cluster.path()),
         &fixture.store,
@@ -520,14 +575,30 @@ fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_cl
         [fixture.node.to_string()],
     )?;
     assert!(fencing::inspect(&mut registry, fixture.node).is_err());
-    assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&snapshot)).is_err());
+    assert!(
+        fencing::fence(
+            &mut registry,
+            fixture.node,
+            fencing_request(&snapshot),
+            later()
+        )
+        .is_err()
+    );
     registry.connection.execute_unreplicated(
         "UPDATE nodes SET role='proxy' WHERE id=?1",
         [fixture.node.to_string()],
     )?;
     fixture.close(&poll)?;
     let snapshot = fencing::inspect(&mut registry, fixture.node)?;
-    assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&snapshot)).is_err());
+    assert!(
+        fencing::fence(
+            &mut registry,
+            fixture.node,
+            fencing_request(&snapshot),
+            later()
+        )
+        .is_err()
+    );
     assert!(!fencing::inspect(&mut registry, fixture.node)?.revoked);
     Ok(())
 }

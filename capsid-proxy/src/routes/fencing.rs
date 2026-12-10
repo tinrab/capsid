@@ -1,8 +1,8 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Instant};
 
 use capsid_cluster_registry::Registry;
 use capsid_error::{Error, Result};
-use capsid_model::{AgentTag, NodeId, WorkloadId, time::UnixMillis};
+use capsid_model::{AgentTag, NodeId, WorkloadId, load::Reporter, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -20,13 +20,14 @@ pub struct Ownership {
 
     pub agent: AgentTag,
 
-    pub sequence: NonZeroU64,
-
     pub controller_epoch: NonZeroU64,
 
     pub closed: bool,
 
     pub revoked: bool,
+
+    // Whether the proxy polled this controller in the last few seconds.
+    pub reporting: bool,
 
     pub sha256: ContentDigest,
 
@@ -93,6 +94,14 @@ fn record_sha(tx: &Transaction<'_>, node: NodeId) -> Result<ContentDigest> {
         .ok_or_else(|| Error::not_found("proxy has no retained route ownership"))
 }
 
+fn reporting(registry: &Registry, node: NodeId, workload: WorkloadId, now: Instant) -> bool {
+    let commits = registry.connection.commits();
+    let reports = commits.loads().of(workload);
+    reports
+        .get(&Reporter::Proxy { node })
+        .is_some_and(|received| received.fresh(now))
+}
+
 pub fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership> {
     let tx = registry.connection.snapshot()?;
     let revoked = revoked(&tx, node)?;
@@ -103,16 +112,21 @@ pub fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership> {
         node,
         workload: record.workload,
         agent: record.agent,
-        sequence: record.sequence,
         controller_epoch: record.epoch,
         closed: record.closed,
         revoked,
+        reporting: reporting(registry, node, record.workload, Instant::now()),
         sha256,
         fence,
     })
 }
 
-pub fn fence(registry: &mut Registry, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
+pub fn fence(
+    registry: &mut Registry,
+    node: NodeId,
+    request: FenceRequest,
+    now: Instant,
+) -> Result<FenceReceipt> {
     if request.evidence.trim().is_empty()
         || request.evidence.len() > MAX_EVIDENCE_BYTES
         || request.evidence.chars().any(char::is_control)
@@ -123,6 +137,9 @@ pub fn fence(registry: &mut Registry, node: NodeId, request: FenceRequest) -> Re
     }
 
     let request_sha = ContentDigest::of(&serde_json::to_vec(&request)?);
+    let owned = load(&registry.connection, node)?.map(|record| record.workload);
+    let commits = registry.connection.commits();
+    let alive = owned.is_some_and(|workload| reporting(registry, node, workload, now));
     let tx = registry.connection.write()?;
     revoked(&tx, node)?;
     if let Some((previous, receipt)) = receipt(&tx, node)? {
@@ -148,6 +165,12 @@ pub fn fence(registry: &mut Registry, node: NodeId, request: FenceRequest) -> Re
         ));
     }
 
+    if alive {
+        return Err(Error::conflict(
+            "the proxy still reports to this controller; stop its host before fencing it",
+        ));
+    }
+
     let receipt = FenceReceipt {
         node,
         workload: record.workload,
@@ -170,5 +193,8 @@ pub fn fence(registry: &mut Registry, node: NodeId, request: FenceRequest) -> Re
         params![node, request_sha, serde_json::to_string(&receipt)?],
     )?;
     tx.commit()?;
+    commits
+        .loads()
+        .forget(receipt.workload, Reporter::Proxy { node });
     Ok(receipt)
 }

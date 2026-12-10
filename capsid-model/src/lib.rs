@@ -22,6 +22,7 @@ pub mod issuer;
 pub mod job;
 pub mod keyring;
 pub mod ledger;
+pub mod load;
 pub mod logs;
 pub mod management;
 mod mounts;

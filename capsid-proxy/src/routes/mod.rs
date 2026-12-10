@@ -1,7 +1,8 @@
 pub mod fencing;
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64, time::Instant};
 
+use capsid_authority::Order;
 use capsid_cluster_protocol::{Call, Route as ClusterRoute};
 use capsid_cluster_registry::{
     self as registry, Registry, Worker, controllers, ensure_capacity,
@@ -14,12 +15,12 @@ use capsid_identity::{Certificate, PeerDigest};
 use capsid_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
+    load::{Load, Reporter},
     publication::{Publication, Route},
     time::UnixMillis,
     versions,
     workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Workload},
 };
-use capsid_protocol::ContentDigest;
 use capsid_publication::load_route;
 use capsid_store::ControllerStore;
 use rusqlite::{OptionalExtension, params};
@@ -106,10 +107,9 @@ pub struct Record {
     workload: WorkloadId,
     pub ports: Vec<PublishedPort>,
     agent: AgentTag,
-    sequence: NonZeroU64,
-    sha: ContentDigest,
     epoch: NonZeroU64,
-    observation: Observation,
+    // The route it serves. What it carries on it is not stored; see `Loads`.
+    serving: Option<Route>,
     closed: bool,
 }
 
@@ -147,19 +147,17 @@ pub fn merge(
     }
 
     let epoch = registry::controller_epoch(&registry.connection)?;
+    let loads = registry.connection.commits().loads().of(workload);
     let path = root.publisher(workload).route();
     let route = load_route(&path).ignore_not_found()?;
     for row in rows.into_iter().filter(|r| !r.closed) {
-        let matches = match (&row.observation, &route) {
-            (
-                Observation::Serving {
-                    epoch: seen,
-                    route: applied,
-                    connections,
-                },
-                Some(wanted),
-            ) if seen.get() == epoch && row.epoch.get() == epoch && applied == wanted => {
-                for (attempt, count) in connections {
+        // A count stays until the proxy sends another, however old it is.
+        let load = loads.get(&Reporter::Proxy { node: row.node });
+        let matches = match (&row.serving, load) {
+            (Some(applied), Some(received))
+                if row.epoch.get() == epoch && Some(applied) == route.as_ref() =>
+            {
+                for (attempt, count) in &received.load.active {
                     let value = publication.connections.entry(*attempt).or_default();
                     *value = value
                         .checked_add(*count)
@@ -197,6 +195,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         epoch,
         now,
     } = worker;
+    let commits = registry.connection.commits();
     let tx = registry.connection.write()?;
     let member = registry::authorize(&tx, peer, now.wall, Role::Proxy)?;
     let relay: bool = tx.query_row(
@@ -218,29 +217,51 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         ));
     }
 
-    let sha = ContentDigest::of(&serde_json::to_vec(&request)?);
     match load(&tx, member.node)? {
-        Some(previous) => check_successor(&previous, &workload, &request, &sha)?,
+        Some(previous) => check_successor(&previous, &workload, &request)?,
         None => check_first(&tx, &workload, &request)?,
     }
 
     let stop = matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed);
     let route = current_route(root, workload.id, stop)?;
     let ingress = ingress(root, store, workload.id, &route, &request.ports)?;
-    let observation = if request.last_controller_epoch == epoch.get() {
-        request.observation
-    } else {
-        Observation::Pending
+    let (serving, load) = match request.observation {
+        Observation::Serving {
+            epoch: seen,
+            route,
+            connections,
+        } => {
+            let load = Load {
+                route: route.generation,
+                waiting: 0,
+                active: connections,
+            };
+            let current = seen == epoch && request.last_controller_epoch == epoch.get();
+            (current.then_some(route), load)
+        }
+        Observation::Pending => (None, Load::default()),
     };
+    let order = Order {
+        run: request.agent.generation.get(),
+        sequence: request.sequence.get(),
+    };
+    let reporter = Reporter::Proxy { node: member.node };
+    if !commits
+        .loads()
+        .record(workload.id, reporter, order, load, Instant::now())
+    {
+        return Err(Error::conflict(
+            "a later poll of this proxy overtook this one",
+        ));
+    }
+
     let record = Record {
         node: member.node,
         workload: workload.id,
         ports: request.ports,
         agent: request.agent,
-        sequence: request.sequence,
-        sha,
         epoch,
-        observation,
+        serving,
         closed: false,
     };
     tx.execute(
@@ -308,12 +329,7 @@ fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<Wor
     Ok(workload)
 }
 
-fn check_successor(
-    previous: &Record,
-    workload: &Workload,
-    request: &RoutePoll,
-    sha: &ContentDigest,
-) -> Result<()> {
+fn check_successor(previous: &Record, workload: &Workload, request: &RoutePoll) -> Result<()> {
     if previous.workload != workload.id || previous.ports != request.ports {
         return Err(Error::conflict(
             "proxy assignment is immutable; enroll another proxy identity for different bindings",
@@ -329,14 +345,6 @@ fn check_successor(
             "proxy agent has already released its listeners",
         ));
     }
-
-    poll::repeated(
-        previous.sequence,
-        &previous.sha,
-        request.sequence,
-        sha,
-        "proxy",
-    )?;
     Ok(())
 }
 
@@ -433,8 +441,11 @@ pub fn close(
         return Err(Error::invalid("unsupported proxy close version"));
     }
 
+    let node = certificate.member.node;
+    let commits = registry.connection.commits();
     let tx = registry.connection.write()?;
-    if let Some(mut record) = load(&tx, certificate.member.node)? {
+    let mut released = None;
+    if let Some(mut record) = load(&tx, node)? {
         if request.workload.is_some_and(|id| record.workload != id) {
             return Err(Error::conflict("proxy close belongs to another assignment"));
         }
@@ -456,10 +467,15 @@ pub fn close(
         record.closed = true;
         tx.execute(
             "UPDATE proxy_routes SET record=?1 WHERE node=?2",
-            params![serde_json::to_string(&record)?, certificate.member.node],
+            params![serde_json::to_string(&record)?, node],
         )?;
+        released = Some(record.workload);
     }
 
     tx.commit()?;
+    if let Some(workload) = released {
+        commits.loads().forget(workload, Reporter::Proxy { node });
+    }
+
     Ok(Released {})
 }

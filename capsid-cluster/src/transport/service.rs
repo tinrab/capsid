@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, OnceLock, PoisonError, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capsid_attachment::{
@@ -350,7 +350,7 @@ impl Service {
     }
 
     pub async fn fence_proxy(&self, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
-        self.registry(move |registry| fencing::fence(registry, node, request))
+        self.registry(move |registry| fencing::fence(registry, node, request, Instant::now()))
             .await
     }
 
@@ -396,8 +396,6 @@ async fn proxy_peer(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use capsid_authority::registry_path;
     use capsid_core::testing::Result;
     use capsid_host::testing::free_address;

@@ -12,7 +12,7 @@ use capsid_core::sync;
 use capsid_model::{InstanceId, LedgerId, NodeId, WorkloadId};
 use tokio::sync::watch;
 
-use crate::work::Changed;
+use crate::{load::Loads, work::Changed};
 
 pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
 
@@ -39,6 +39,8 @@ pub struct Commits {
     led_since: Mutex<Option<Instant>>,
 
     routes: watch::Sender<u64>,
+
+    loads: Loads,
 }
 
 #[derive(Debug)]
@@ -69,6 +71,7 @@ impl Default for Commits {
             room: AtomicBool::new(true),
             led_since: Mutex::default(),
             routes: watch::Sender::new(0),
+            loads: Loads::default(),
         }
     }
 }
@@ -153,6 +156,7 @@ impl Commits {
     // leader, so it looks at everything once.
     pub fn lead(&self) {
         *sync::lock(&self.led_since) = Some(Instant::now());
+        self.loads.clear();
         self.forget();
     }
 
@@ -187,6 +191,10 @@ impl Commits {
 
     pub(crate) fn room_made(&self) {
         self.room.store(true, Ordering::Release);
+    }
+
+    pub fn loads(&self) -> &Loads {
+        &self.loads
     }
 
     pub(crate) fn routes_changed(&self) {

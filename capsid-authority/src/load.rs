@@ -1,0 +1,132 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use capsid_core::sync;
+use capsid_model::{
+    WorkloadId,
+    load::{Load, Reporter},
+};
+
+// A few times the slowest reporter's interval.
+pub const FRESH: Duration = Duration::from_secs(5);
+
+// Orders the reports of one reporter: a restarted one counts as later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Order {
+    pub run: u64,
+
+    pub sequence: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Received {
+    pub load: Load,
+
+    order: Order,
+
+    at: Instant,
+}
+
+impl Received {
+    pub fn fresh(&self, now: Instant) -> bool {
+        now.duration_since(self.at) < FRESH
+    }
+}
+
+// The load of every service, as its reporters last told this leader. It is
+// never stored, and its times are those of this host.
+#[derive(Debug, Default)]
+pub struct Loads {
+    services: Mutex<HashMap<WorkloadId, BTreeMap<Reporter, Received>>>,
+}
+
+impl Loads {
+    // False for a report that a later one overtook.
+    pub fn record(
+        &self,
+        workload: WorkloadId,
+        reporter: Reporter,
+        order: Order,
+        load: Load,
+        now: Instant,
+    ) -> bool {
+        let mut services = sync::lock(&self.services);
+        let reports = services.entry(workload).or_default();
+        if reports.get(&reporter).is_some_and(|old| old.order > order) {
+            return false;
+        }
+
+        let received = Received {
+            load,
+            order,
+            at: now,
+        };
+        reports.insert(reporter, received);
+        true
+    }
+
+    pub fn of(&self, workload: WorkloadId) -> BTreeMap<Reporter, Received> {
+        sync::lock(&self.services)
+            .get(&workload)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    // A reporter that has given up its listeners holds nothing.
+    pub fn forget(&self, workload: WorkloadId, reporter: Reporter) {
+        let mut services = sync::lock(&self.services);
+        if let Some(reports) = services.get_mut(&workload) {
+            reports.remove(&reporter);
+            if reports.is_empty() {
+                services.remove(&workload);
+            }
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        sync::lock(&self.services).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn order(run: u64, sequence: u64) -> Order {
+        Order { run, sequence }
+    }
+
+    fn waiting(waiting: u32) -> Load {
+        Load {
+            waiting,
+            ..Load::default()
+        }
+    }
+
+    #[test]
+    fn test_an_overtaken_report_changes_nothing_and_a_restarted_reporter_is_later() {
+        let (loads, service, now) = (Loads::default(), WorkloadId::new(), Instant::now());
+        let record = |order, load| loads.record(service, Reporter::Publisher, order, load, now);
+        let seen = || loads.of(service)[&Reporter::Publisher].load.waiting;
+        assert!(record(order(1, 7), waiting(3)));
+        assert!(!record(order(1, 6), waiting(9)));
+        assert_eq!(seen(), 3);
+        assert!(record(order(2, 1), waiting(0)));
+        assert_eq!(seen(), 0);
+    }
+
+    #[test]
+    fn test_a_report_ages_and_stays_until_it_is_replaced() {
+        let (loads, service, now) = (Loads::default(), WorkloadId::new(), Instant::now());
+        loads.record(service, Reporter::Publisher, order(1, 1), waiting(2), now);
+        let report = &loads.of(service)[&Reporter::Publisher];
+        assert!(report.fresh(now));
+        assert!(!report.fresh(now + FRESH));
+        assert_eq!(report.load.total(), 2);
+        loads.forget(service, Reporter::Publisher);
+        assert!(loads.of(service).is_empty());
+    }
+}
