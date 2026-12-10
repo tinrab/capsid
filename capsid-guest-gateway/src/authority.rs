@@ -2,11 +2,13 @@ use std::{future::Future, sync::Arc};
 
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
+use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    DesiredState, Instance, NodeId,
+    DesiredState, FunctionId, Instance, NodeId, Validate as _,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
+    function::Next,
     ledger::LedgerReply,
     script::Claimed,
     time::UnixMillis,
@@ -16,9 +18,12 @@ use capsid_protocol::{
     network::PROXY_ADDRESS,
 };
 use capsid_store::{ControllerStore, EventFilter, Scope};
+use capsid_workload::functions;
 use tokio::time::{self, Instant};
 
-use crate::{Broker, GuestCall, GuestOperation, GuestReply, ScriptOperation, children};
+use crate::{
+    Broker, FunctionOperation, GuestCall, GuestOperation, GuestReply, ScriptOperation, children,
+};
 
 pub fn execute(
     root: &StateRoot,
@@ -51,6 +56,7 @@ pub fn execute(
         GuestOperation::Child(operation) => {
             children::execute(root, store, &instance, operation, now)
         }
+        GuestOperation::Function(operation) => function(root, store, &instance, operation, now),
         GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
         GuestOperation::Script(operation) => script(store, keyring, &instance, operation, now),
         GuestOperation::Token(request) => token(store, keyring, &instance, request, now),
@@ -85,18 +91,41 @@ where
     F: Future<Output = Result<GuestReply, E>>,
 {
     let deadline = Instant::now() + call.operation.wait();
+    // The function of the sandbox that asks for a call, once a reply named it.
+    let mut asked = None;
     loop {
         // Subscribe first, so a commit between the read and the wait still wakes it.
         let mut changed = match call.operation {
             GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
             // An issued credential wakes the secrets' waiters too.
             GuestOperation::Secrets(_) | GuestOperation::Credentials(_) => commits.secrets(),
+            GuestOperation::Function(FunctionOperation::Answers { function, .. }) => {
+                commits.calls(function)
+            }
+            GuestOperation::Function(FunctionOperation::Next { .. }) => match asked {
+                Some(function) => commits.calls(function),
+                None => commits.changes(),
+            },
             // Any commit may add an event or change which backends are ready.
             GuestOperation::Events(_) | GuestOperation::Service { .. } => commits.changes(),
             _ => return decide().await,
         };
         let reply = decide().await?;
+        if let (
+            GuestReply::Next {
+                function,
+                next: Next::Wait,
+            },
+            None,
+        ) = (&reply, asked)
+        {
+            asked = Some(*function);
+            continue;
+        }
+
         let unchanged = match &reply {
+            GuestReply::Next { next, .. } => matches!(next, Next::Wait),
+            GuestReply::Answers(answers) => answers.is_empty(),
             GuestReply::Ledger(LedgerReply::Page(page)) => {
                 page.entries.is_empty() && page.snapshot.is_none()
             }
@@ -133,6 +162,74 @@ where
         GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,
         reply => Ok(reply),
     }
+}
+
+fn function(
+    root: &StateRoot,
+    store: &mut ControllerStore,
+    instance: &Instance,
+    operation: &FunctionOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    Ok(match operation {
+        FunctionOperation::Next {
+            holding,
+            output_from,
+            ..
+        } => GuestReply::Next {
+            function: store.function_of(instance.id)?,
+            next: functions::next(root, store, instance, holding, *output_from, now)?,
+        },
+        FunctionOperation::Report(report) => {
+            functions::report(root, store, instance, report.clone(), now)?;
+            GuestReply::Done
+        }
+        FunctionOperation::Submit { function, request } => {
+            let function = callable(store, instance, function.as_str())?;
+            GuestReply::Submitted(functions::submit(
+                root,
+                store,
+                function,
+                request.clone(),
+                now,
+            )?)
+        }
+        FunctionOperation::Answers { function, request } => {
+            let function = callable(store, instance, *function)?;
+            GuestReply::Answers(functions::answers(root, store, function, request, now)?)
+        }
+        FunctionOperation::Cancel { function, request } => {
+            let function = callable(store, instance, *function)?;
+            request.validate()?;
+            store.cancel_calls(function, &request.calls, now)?;
+            GuestReply::Done
+        }
+    })
+}
+
+// A guest calls only the functions that its spec names.
+fn callable(
+    store: &ControllerStore,
+    instance: &Instance,
+    target: impl Into<Target<FunctionId>>,
+) -> Result<FunctionId> {
+    let refused = || Error::denied("this instance's launch doesn't let it call that function");
+    let target = target.into();
+    if let Target::Name(name) = &target
+        && !instance
+            .spec
+            .functions
+            .iter()
+            .any(|allowed| allowed.as_str() == name.as_str())
+    {
+        return Err(refused());
+    }
+
+    let function = store.find_function(target)?;
+    if !instance.spec.functions.contains(&function.name) {
+        return Err(refused());
+    }
+    Ok(function.id)
 }
 
 fn script(

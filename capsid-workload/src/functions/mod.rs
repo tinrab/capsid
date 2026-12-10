@@ -1,0 +1,193 @@
+mod calls;
+
+use std::collections::BTreeMap;
+
+use capsid_authority::Changed;
+use capsid_controller::Context;
+use capsid_core::{ErrorReport as _, diagnostic};
+use capsid_error::Result;
+use capsid_model::{
+    DesiredState, FunctionId, Instance, ObservedState, ProjectId,
+    function::{Function, MAX_START_FAILURES, Runner, RunnerState, State},
+    run::State as RunState,
+    time::Backoff,
+};
+use capsid_store::Interruption;
+
+pub use self::calls::{answers, next, report, submit};
+use crate::updates;
+
+const START_BACKOFF: Backoff = Backoff {
+    initial_ms: 1_000,
+    max_ms: 30_000,
+};
+
+pub fn poll(context: &mut Context<'_>, due: &Changed<FunctionId>) -> Result<()> {
+    for function in in_turns(context.store.functions_due(due)?) {
+        if let Err(error) = poll_function(context, &function) {
+            diagnostic::error!("function {}: {}", function.name, error.report());
+        }
+    }
+    Ok(())
+}
+
+// The first function of every project comes before the second of any, so that
+// a project with many doesn't get all the room first.
+fn in_turns(functions: Vec<Function>) -> Vec<Function> {
+    let mut turns: BTreeMap<ProjectId, usize> = BTreeMap::new();
+    let mut ordered: Vec<(usize, Function)> = functions
+        .into_iter()
+        .map(|function| {
+            let turn = turns.entry(function.project).or_default();
+            *turn += 1;
+            (*turn, function)
+        })
+        .collect();
+    ordered.sort_by_key(|(turn, _)| *turn);
+    ordered.into_iter().map(|(_, function)| function).collect()
+}
+
+fn poll_function(context: &mut Context<'_>, function: &Function) -> Result<()> {
+    let id = function.id;
+    if function.state == State::Active
+        && function
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.expires_at.reached_by(context.wall))
+    {
+        context.store.remove_function(id, context.wall)?;
+    }
+
+    context.store.schedule_function(id, context.wall)?;
+    context.store.time_out_calls(id, context.wall)?;
+    for runner in context.store.function_runners(id)? {
+        poll_runner(context, function, &runner)?;
+    }
+
+    for runner in context.store.size_function(id, context.wall)? {
+        begin(context, &runner)?;
+    }
+
+    context.store.finish_function_removal(id)?;
+    context.store.drop_old_revisions(function)?;
+    Ok(())
+}
+
+// Why a sandbox can run no more calls.
+enum End {
+    // It went away through no fault of its own.
+    Lost(String),
+
+    Failed(String),
+}
+
+fn ended(context: &Context<'_>, instance: &Instance) -> Result<Option<End>> {
+    if context.store.worker_gone(instance.id)? {
+        return Ok(Some(End::Lost("its worker went away".to_owned())));
+    }
+
+    Ok(match &instance.observed {
+        ObservedState::Unknown { reason } => Some(End::Lost(reason.clone())),
+        _ if instance.desired != DesiredState::Running => {
+            Some(End::Lost("its sandbox was stopped".to_owned()))
+        }
+        ObservedState::Stopped { .. } | ObservedState::Failed { .. } => {
+            Some(End::Failed(instance.observed.to_string()))
+        }
+        ObservedState::Deleting | ObservedState::Removed => {
+            Some(End::Lost("its sandbox was removed".to_owned()))
+        }
+        ObservedState::Pending { .. } | ObservedState::Running { .. } => None,
+    })
+}
+
+fn poll_runner(context: &mut Context<'_>, function: &Function, runner: &Runner) -> Result<()> {
+    if !runner.live() {
+        if updates::remove_launch(
+            context,
+            runner.run_request,
+            runner.stop_request,
+            runner.remove_request,
+        )? {
+            context.store.forget_runner(runner)?;
+        }
+        return Ok(());
+    }
+
+    let Some(instance) = context.store.runner_instance(runner)? else {
+        return match context.store.get_run_intent(runner.run_request)? {
+            None => begin(context, runner),
+            Some(intent) => match intent.state {
+                RunState::Pending { .. } | RunState::Created { .. } => Ok(()),
+                RunState::Failed { reason } => fail(context, function, runner, &reason),
+                RunState::Cancelled => Ok(context.store.retire_runner(runner)?),
+            },
+        };
+    };
+    let end = ended(context, &instance)?;
+    match (runner.state, end) {
+        (RunnerState::Starting, None) => match runner.start_deadline {
+            None => context.store.await_runner(runner, context.wall)?,
+            Some(deadline) if deadline.reached_by(context.wall) => {
+                fail(
+                    context,
+                    function,
+                    runner,
+                    "its sandbox runs but never asked for a call",
+                )?;
+            }
+            Some(_) => {}
+        },
+        (RunnerState::Starting | RunnerState::Idle, Some(End::Failed(reason))) => {
+            fail(context, function, runner, &reason)?;
+        }
+        (_, Some(End::Lost(reason))) => context.store.interrupt_runner(
+            runner,
+            instance.attempt,
+            &Interruption::Lost(reason),
+            context.wall,
+        )?,
+        (_, Some(End::Failed(reason))) => context.store.interrupt_runner(
+            runner,
+            instance.attempt,
+            &Interruption::Crashed(reason),
+            context.wall,
+        )?,
+        (_, None) => {}
+    }
+    Ok(())
+}
+
+fn begin(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
+    match context.store.begin_runner(runner) {
+        Ok(()) => Ok(()),
+        // The queue of runs has room again soon.
+        Err(error) if error.is_busy() => Ok(()),
+        Err(error) => {
+            let function = context.store.find_function(runner.function)?;
+            fail(context, &function, runner, &error.report().to_string())
+        }
+    }
+}
+
+// A sandbox that can't start is tried again, later each time. After several in
+// a row, whoever waits for a result hears why there is none.
+fn fail(
+    context: &mut Context<'_>,
+    function: &Function,
+    runner: &Runner,
+    reason: &str,
+) -> Result<()> {
+    let wall = context.wall;
+    let updated = context.store.fail_runner(runner, reason, |failures| {
+        wall.after(START_BACKOFF.delay_ms(failures))
+    })?;
+    if updated.failures >= MAX_START_FAILURES {
+        context.store.fail_queued_calls(
+            function.id,
+            &format!("no sandbox of the function starts: {reason}"),
+            wall,
+        )?;
+    }
+    Ok(())
+}

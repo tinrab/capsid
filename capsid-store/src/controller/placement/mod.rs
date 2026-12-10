@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::controller::{
     ControllerStore,
     dispatch::terminated,
-    drain, events, failure,
+    drain, events, failure, functions,
     instances::{self, request_in_transaction, update_instance},
     job_groups, management, pools,
     projects::{policy, within},
@@ -282,6 +282,8 @@ pub(crate) fn preempt(
         if let Some(member) = pools::waiting(tx, victim)? {
             // The pool removes it, and its next member finds this worker held.
             pools::retire(tx, &member)?;
+        } else if let Some(runner) = functions::idle(tx, victim)? {
+            functions::retire(tx, &runner)?;
         } else if let Some(mut workload) = workloads::owner(tx, victim)? {
             let Some(index) = workload
                 .replicas
@@ -631,7 +633,8 @@ fn standing(
     }
 
     if instance.desired == DesiredState::Running
-        && pools::waiting(connection, instance.id)?.is_some()
+        && (pools::waiting(connection, instance.id)?.is_some()
+            || functions::idle(connection, instance.id)?.is_some())
     {
         return Ok(Standing::Yielding);
     }

@@ -207,6 +207,8 @@ named_enum! {
         JobRun = "job run",
         JobGroup = "job group",
         Pool = "pool or claim",
+        Function = "function",
+        Call = "function call",
         Durable = "durable class or sandbox",
         Script = "script",
         PrivateNetwork = "private network",

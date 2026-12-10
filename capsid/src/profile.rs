@@ -48,6 +48,8 @@ struct QuotaArgs {
     #[arg(long)]
     pools: Option<u64>,
 
+    functions: Option<u64>,
+
     #[arg(long)]
     durable_classes: Option<u64>,
 
@@ -83,6 +85,7 @@ impl QuotaArgs {
             (Limit::Networks, self.networks),
             (Limit::Ledgers, self.ledgers),
             (Limit::Pools, self.pools),
+            (Limit::Functions, self.functions),
             (Limit::DurableClasses, self.durable_classes),
             (Limit::Scripts, self.scripts),
             (Limit::Workloads, self.workloads),

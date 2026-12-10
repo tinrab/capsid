@@ -4,6 +4,7 @@ mod credential;
 mod error;
 mod exchange;
 mod files;
+pub mod forward;
 mod https;
 mod peer_data;
 pub mod ssh;

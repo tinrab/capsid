@@ -252,6 +252,7 @@ impl Request for Authorize {
                             name: Some(target.clone()),
                         })?,
                         Param::Claim => store.resolve_claim(target)?,
+                        Param::Call => store.resolve_call(target)?,
                     };
                     caller.require(store, check.action, &resolved.object, resolved.project, now)?;
                 }

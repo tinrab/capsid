@@ -80,6 +80,8 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
             OR (r.object_kind = 'pool' AND NOT EXISTS (SELECT 1 FROM sandbox_pools o
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
+            OR (r.object_kind = 'function' AND NOT EXISTS (SELECT 1 FROM functions o
+                WHERE o.id = r.object_id AND o.name IS NOT NULL))
             OR (r.object_kind = 'volume' AND NOT EXISTS (SELECT 1 FROM volumes o
                 WHERE o.id = r.object_id AND o.state <> 'removed'))
             OR (r.object_kind = 'backup' AND NOT EXISTS (SELECT 1 FROM volume_backups o
@@ -148,6 +150,15 @@ const CLAIM: &str = concat!(
     ")"
 );
 
+const CALL: &str = concat!(
+    "
+    SELECT f.id, f.project, f.name FROM function_calls c JOIN functions f ON f.id = c.function
+    WHERE c.id = ?1
+        AND (",
+    in_scope!("f.project", "?2"),
+    ")"
+);
+
 // The query that finds a record of `kind` by ID or name, with its ID, project,
 // and name. An ID finds a record in any state, so that a client can follow a
 // removal to its end and retry a request that removed it; a name finds only a
@@ -188,6 +199,16 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
             Resource::Pool,
             concat!(
                 "SELECT id, project, name FROM sandbox_pools
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
+        ObjectKind::Function => (
+            Resource::Function,
+            concat!(
+                "SELECT id, project, name FROM functions
             WHERE (id = ?1 OR name = ?1)
                 AND (",
                 in_scope!("?2"),
@@ -611,6 +632,10 @@ impl ControllerStore {
     }
 
     // The pool a claim belongs to: a claim is reached through its pool.
+    pub fn resolve_call(&self, target: &str) -> Result<Resolved> {
+        self.resolve_record(ObjectKind::Function, Resource::Call, CALL, target)
+    }
+
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
         self.resolve_record(ObjectKind::Pool, Resource::Pool, CLAIM, target)
     }

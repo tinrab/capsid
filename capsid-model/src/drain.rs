@@ -54,6 +54,11 @@ pub enum Blocker {
         instance: InstanceId,
     },
 
+    // A function's sandbox, which may finish the call that it runs.
+    Call {
+        instance: InstanceId,
+    },
+
     Job {
         instance: InstanceId,
 

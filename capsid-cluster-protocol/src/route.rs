@@ -200,10 +200,11 @@ impl Route {
                     EGRESS_BODY_LIMIT,
                 )
             },
-            // A script host loads a whole script version in one reply.
+            // A script host loads a whole script version in one reply, and a
+            // function's sandbox sends a whole result.
             Self::Guest => Attributes {
                 response_limit: GUEST_RESPONSE_LIMIT,
-                ..post("/worker/v1/guest", Leader, Bulk, BODY_LIMIT)
+                ..post("/worker/v1/guest", Leader, Bulk, UPLOAD_BODY_LIMIT)
             },
             Self::DirectAttachment => leader("/worker/v1/direct-attachment"),
             Self::Attachments => Attributes {

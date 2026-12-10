@@ -13,6 +13,7 @@ mod delegations;
 mod durables;
 mod egress;
 mod events;
+mod functions;
 mod grants;
 mod groups;
 mod health;

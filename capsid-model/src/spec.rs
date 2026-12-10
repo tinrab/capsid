@@ -161,6 +161,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
 
+    // The functions of its project that the guest may call.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub functions: BTreeSet<Name>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -237,6 +241,7 @@ impl Launch {
             exposed_ports: Vec::new(),
             script_host: false,
             events: BTreeSet::new(),
+            functions: BTreeSet::new(),
             private_network: None,
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
@@ -409,6 +414,7 @@ impl RunSpec {
             exposed_ports: launch.exposed_ports.clone(),
             script_host: launch.script_host,
             events: launch.events.clone(),
+            functions: launch.functions.clone(),
             private_network: launch.private_network.clone(),
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
@@ -489,6 +495,10 @@ pub struct InstanceSpec {
     // The kinds of its project's events the guest may read.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
+
+    // The functions of its project that the guest may call.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub functions: BTreeSet<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,

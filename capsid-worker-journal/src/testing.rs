@@ -36,6 +36,7 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         exposed_ports: Vec::new(),
         script_host: false,
         events: Default::default(),
+        functions: Default::default(),
         name: Name::create(name.to_owned())?,
         image: ContentDigest::from_hex(&"a".repeat(64))?,
         argv: vec!["/bin/true".to_owned()],

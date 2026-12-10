@@ -58,6 +58,9 @@ pub(crate) enum Param {
 
     // A pool claim, reached through its pool.
     Claim,
+
+    // A function call, reached through its function.
+    Call,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +129,11 @@ pub(crate) const CLUSTER_WIDE: Entry = on_cluster(ObjectKind::Cluster);
 // A pool claim, checked on its pool.
 pub(crate) const fn pool_claim() -> Entry {
     on(ObjectKind::Pool, Some(Param::Claim))
+}
+
+// A function call, checked on its function.
+pub(crate) const fn function_call() -> Entry {
+    on(ObjectKind::Function, Some(Param::Call))
 }
 
 impl Entry {

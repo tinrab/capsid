@@ -1,5 +1,6 @@
 mod checkpoints_cases;
 mod durables_cases;
+mod functions_cases;
 mod groups_cases;
 mod images_cases;
 mod instances_cases;
@@ -27,8 +28,8 @@ use capsid_egress::access::{
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
-    IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState, OperationKind, ReporterId,
-    RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
+    CallId, IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState, OperationKind,
+    ReporterId, RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget, Token,
@@ -43,6 +44,7 @@ use capsid_model::{
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
     durable::{ClassRequest, ClassSpec},
+    function,
     image::{ImportRequest, Preparation, pull::PullRequest},
     issuer::{IssuerSpec, PostgresIssuer},
     job::{RetryRequest, group},
@@ -76,8 +78,8 @@ use serde_json::json;
 use crate::{
     access::Rule,
     control::{
-        access, bundles, checkpoints, commits, durables, egress, events, groups, hooks, images,
-        instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
+        access, bundles, checkpoints, commits, durables, egress, events, functions, groups, hooks,
+        images, instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
         relocations, scripts, secrets, tokens, usage, volumes, workloads, workspaces,
     },
     server,
@@ -248,6 +250,8 @@ struct World {
     group_spec: group::Spec,
     group: group::Group,
     checkpoint: checkpoint::Checkpoint,
+    function_spec: function::Spec,
+    call: function::Call,
     pool_spec: pool::Spec,
     claim_request: ClaimRequest,
     claim: pool::Claim,
@@ -365,6 +369,34 @@ impl World {
             instance: "app".into(),
             name: Some("snap".into()),
         })?;
+        let function_spec: function::Spec = serde_json::from_value(json!({
+            "name":"square","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        }))?;
+        core.store.deploy_function(
+            &function::DeployRequest {
+                spec: function_spec.clone(),
+                lease_ms: None,
+            },
+            format!("sha256:{}", "c".repeat(64)).parse()?,
+            spec("square"),
+            UnixMillis::now(),
+        )?;
+        let call = CallId::new();
+        core.store.submit_calls(
+            "square",
+            &function::SubmitRequest {
+                calls: vec![function::NewCall {
+                    id: call,
+                    input: function::Stored {
+                        format: function::Format::Json,
+                        content: function::Content::Inline(b"{}".to_vec()),
+                    },
+                }],
+                keep_ms: None,
+            },
+            UnixMillis::now(),
+        )?;
+        let call = core.store.find_call(call)?;
         let pool_spec: pool::Spec = serde_json::from_value(json!({
             "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
@@ -553,6 +585,8 @@ impl World {
             group_spec,
             group,
             checkpoint,
+            function_spec,
+            call,
             pool_spec,
             claim_request,
             claim,
@@ -591,6 +625,11 @@ impl World {
         assert!(self.core.store.find_job_group("batch").is_ok());
         assert!(self.core.store.find_checkpoint(self.checkpoint.id).is_ok());
         assert!(self.core.store.find_pool("agents").is_ok());
+        assert!(self.core.store.find_function("square").is_ok());
+        assert_eq!(
+            self.core.store.find_call(self.call.id)?.state,
+            self.call.state
+        );
         assert_eq!(self.core.store.list_durables("chat")?.len(), 1);
         assert!(self.core.store.find_workspace("files").is_ok());
         assert!(self.core.store.get_secret("token")?.is_some());
@@ -616,6 +655,7 @@ const DOMAINS: &[Cases] = &[
     networks_cases::cases,
     images_cases::cases,
     checkpoints_cases::cases,
+    functions_cases::cases,
     pools_cases::cases,
     durables_cases::cases,
     workloads_cases::cases,

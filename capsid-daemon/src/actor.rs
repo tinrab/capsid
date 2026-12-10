@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_artifact::payload;
 use capsid_authority::Changed;
 use capsid_bundle as bundle;
 use capsid_cluster_registry::placement::placement_candidates;
@@ -18,7 +19,9 @@ use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::Requester;
 use capsid_supervisor::snapshot;
-use capsid_workload::{self as workload, autoscale, pool, publishers::Publishers, sources};
+use capsid_workload::{
+    self as workload, autoscale, functions, pool, publishers::Publishers, sources,
+};
 use capsid_workspace_host as workspace;
 
 use crate::{issuers::Issuers, keyring::Sealing};
@@ -97,6 +100,7 @@ fn purge(context: &mut Context<'_>) -> Result<()> {
 // Removes the code bundles and boot snapshots that nothing references.
 fn sweep_bundles(context: &Context<'_>) -> Result<()> {
     bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
+    payload::sweep(context.root, &context.store.call_files()?)?;
     snapshot::sweep(context.root)?;
     Ok(())
 }
@@ -227,6 +231,16 @@ impl Actor {
         }
 
         reconcile_pools(&mut context);
+        let mut called = commits.take_functions();
+        if sweep {
+            report("expired calls", context.store.expire_calls(context.wall));
+            called = Changed::All;
+        }
+
+        report(
+            "function reconciliation",
+            functions::poll(&mut context, &called),
+        );
 
         // Routes follow at once what this pass changed, and the next pass goes on
         // from there.

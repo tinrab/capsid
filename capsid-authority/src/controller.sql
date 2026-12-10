@@ -272,6 +272,52 @@ CREATE TABLE IF NOT EXISTS pool_claims (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pool_claims_owner ON pool_claims(pool);
+CREATE TABLE IF NOT EXISTS functions (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT,
+    record TEXT NOT NULL,
+    removed_at INTEGER,
+    UNIQUE(project, name)
+);
+CREATE INDEX IF NOT EXISTS functions_removed ON functions(removed_at) WHERE removed_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS function_revisions (
+    function TEXT NOT NULL REFERENCES functions(id),
+    number INTEGER NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(function, number)
+);
+CREATE TABLE IF NOT EXISTS function_runners (
+    request TEXT PRIMARY KEY,
+    function TEXT NOT NULL REFERENCES functions(id),
+    revision INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS function_runners_owner ON function_runners(function, state);
+-- A call outlives its function until its result expires.
+CREATE TABLE IF NOT EXISTS function_calls (
+    id TEXT PRIMARY KEY,
+    function TEXT NOT NULL,
+    project TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    -- The order in which calls were sent, which rows of one change don't keep.
+    position INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    -- When a queued call may start, or a finished or expired one goes.
+    due INTEGER NOT NULL,
+    -- The attempt that runs it.
+    runner TEXT,
+    -- The files that hold its input and its result.
+    input TEXT,
+    result TEXT,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS function_calls_queue ON function_calls(function, state, revision, position);
+CREATE INDEX IF NOT EXISTS function_calls_position ON function_calls(position);
+CREATE INDEX IF NOT EXISTS function_calls_project ON function_calls(project, state);
+CREATE INDEX IF NOT EXISTS function_calls_due ON function_calls(state, due);
+CREATE INDEX IF NOT EXISTS function_calls_runner ON function_calls(runner) WHERE runner IS NOT NULL;
 CREATE TABLE IF NOT EXISTS autoscale_policies (
     workload TEXT PRIMARY KEY REFERENCES workloads(id),
     record TEXT NOT NULL

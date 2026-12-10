@@ -13,6 +13,7 @@ use capsid_model::{
     InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
     durable::MAX_READY_TIMEOUT_MS,
+    function::MAX_WAIT_MS,
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
 use futures_util::TryStreamExt;
@@ -76,17 +77,19 @@ impl Upgrade {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Endpoint {
     Local {
         socket: PathBuf,
         expected_pid: Option<NonZeroU32>,
     },
 
-    Ssh(ssh::Transport),
+    Ssh(Arc<ssh::Transport>),
 
-    Https(Box<https::Https>),
+    Https(Arc<https::Https>),
 }
 
+#[derive(Clone)]
 pub struct Client {
     pub(crate) endpoint: Endpoint,
     transfer: TransferId,
@@ -161,7 +164,7 @@ impl Client {
 
     pub fn ssh(endpoint: ssh::Endpoint) -> Result<Self> {
         Ok(Self::from_endpoint(
-            Endpoint::Ssh(ssh::Transport::create(endpoint)?),
+            Endpoint::Ssh(Arc::new(ssh::Transport::create(endpoint)?)),
             None,
         ))
     }
@@ -170,7 +173,7 @@ impl Client {
     // and acts in its project.
     pub fn https(credentials: &Credentials) -> Result<Self> {
         Ok(Self::from_endpoint(
-            Endpoint::Https(Box::new(https::Https::create(credentials)?)),
+            Endpoint::Https(Arc::new(https::Https::create(credentials)?)),
             credentials.project.clone(),
         ))
     }
@@ -485,11 +488,14 @@ impl Client {
             && (route::within(route::INSTANCES, path) && path.ends_with("/commit")
                 || path == route::IMAGE_PUSHES);
         let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
+        let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
         let deadline = if commit {
             COMMIT_TIMEOUT
         } else if activation {
             // The daemon answers within the class's own ready timeout.
             Duration::from_millis(MAX_READY_TIMEOUT_MS) + CONTROL_TIMEOUT
+        } else if waits {
+            Duration::from_millis(MAX_WAIT_MS) + CONTROL_TIMEOUT
         } else if image_transfer {
             IMAGE_TRANSFER_TIMEOUT
         } else {

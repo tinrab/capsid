@@ -151,6 +151,13 @@ pub(crate) struct RunArgs {
     )]
     events: Vec<event::Kind>,
 
+    #[arg(
+        long = "function",
+        value_name = "NAME",
+        help = "A function of the project that the guest may call"
+    )]
+    functions: Vec<Name>,
+
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
 
@@ -316,6 +323,7 @@ struct Settings {
     exposed_ports: Vec<NonZeroU16>,
     script_host: bool,
     events: BTreeSet<event::Kind>,
+    functions: BTreeSet<Name>,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
@@ -488,6 +496,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         exposed_ports: args.exposed_ports,
         script_host: args.script_host,
         events: args.events.into_iter().collect(),
+        functions: args.functions.into_iter().collect(),
         private_network,
         egress,
         ledgers: args.ledgers,
@@ -547,7 +556,8 @@ fn run_spec(
             published_ports: settings.published_ports,
             exposed_ports: settings.exposed_ports,
             script_host: settings.script_host,
-            events: settings.events.clone(),
+            events: settings.events,
+            functions: settings.functions,
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
@@ -622,7 +632,8 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         published_ports: settings.published_ports,
         exposed_ports: settings.exposed_ports,
         script_host: settings.script_host,
-        events: settings.events.clone(),
+        events: settings.events,
+        functions: settings.functions,
         name: settings.name,
         image,
         argv: if settings.argv.is_empty() {

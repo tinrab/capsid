@@ -30,6 +30,7 @@ named_enum! {
         Workload = "workload",
         JobGroup = "job_group",
         Pool = "pool",
+        Function = "function",
         Durable = "durable",
         Script = "script",
         // A project's admission hooks, and the events they record.
@@ -70,6 +71,7 @@ impl ObjectKind {
                 | Self::Workload
                 | Self::JobGroup
                 | Self::Pool
+                | Self::Function
                 | Self::Durable
                 | Self::Script
                 | Self::Volume
@@ -229,11 +231,12 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 17] = [
+const PROJECT_KINDS: [ObjectKind; 18] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
     ObjectKind::Pool,
+    ObjectKind::Function,
     ObjectKind::Durable,
     ObjectKind::Script,
     ObjectKind::Volume,

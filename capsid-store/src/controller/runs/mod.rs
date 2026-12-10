@@ -16,7 +16,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, checkpoints, egress, events,
+        ControllerStore, bundles, checkpoints, egress, events, functions,
         instances::{
             self, CreationLookup, INSTANCE_BY_CREATION, find_operation_for_request, get_creation,
             get_intent, insert_instance, insert_operation, update_instance, update_intent,
@@ -156,6 +156,15 @@ impl Placement<'_> {
     }
 }
 
+// What a run that starts a sandbox for its owner must ask for.
+pub(crate) struct OwnedLaunch {
+    pub project: ProjectId,
+
+    pub run: RunSpec,
+
+    pub source: RunSource,
+}
+
 const RUN_PROJECT: &str = "SELECT project FROM run_intents WHERE request = ?1";
 
 const LAUNCH_PROJECT: &str = "
@@ -165,6 +174,10 @@ const LAUNCH_PROJECT: &str = "
 const POOL_PROJECT: &str = "
     SELECT p.project FROM pool_members m
     JOIN sandbox_pools p ON p.id = m.pool WHERE m.request = ?1";
+
+const FUNCTION_PROJECT: &str = "
+    SELECT f.project FROM function_runners r
+    JOIN functions f ON f.id = r.function WHERE r.request = ?1";
 
 const RUN_NAME_OWNER: &str = "SELECT request FROM run_intents WHERE name = ?1 AND project = ?2";
 
@@ -212,10 +225,13 @@ impl ControllerStore {
     ) -> Result<RunIntent> {
         let own = self.project();
         let tx = self.connection.write()?;
-        // A pool member runs in its pool's project; the controller loop that
-        // starts it has no project of its own.
-        let pool_launch = pools::launch_source(&tx, request)?;
-        let project = pool_launch.as_ref().map_or(own, |launch| launch.project);
+        // A pool member or a function's sandbox runs in the project of its owner;
+        // the controller loop that starts it has no project of its own.
+        let owned = match pools::launch_source(&tx, request)? {
+            Some(launch) => Some(launch),
+            None => functions::launch_source(&tx, request)?,
+        };
+        let project = owned.as_ref().map_or(own, |launch| launch.project);
         if let Some(old) = get_intent(&tx, request)? {
             if old.project != project || old.run != run {
                 return Err(StoreError::conflict(
@@ -226,10 +242,10 @@ impl ControllerStore {
         }
 
         egress::validate_selection(&tx, project, run.launch.egress)?;
-        if let Some(accepted) = pool_launch {
+        if let Some(accepted) = owned {
             if run != accepted.run || source != accepted.source {
                 return Err(StoreError::conflict(
-                    "pool launch does not match its pinned environment",
+                    "launch does not match the pinned environment of its owner",
                 ));
             }
         } else {
@@ -713,7 +729,7 @@ fn admit_creation(
 }
 
 // A new instance belongs to the project of what launched it: a run, a
-// workload, a pool, or the instance it replaces. Only an operator's direct
+// workload, a pool, a function, or the instance it replaces. Only an operator's direct
 // creation takes the request's project.
 fn launch_project(
     tx: &Connection,
@@ -723,7 +739,7 @@ fn launch_project(
     scope: Scope,
 ) -> Result<ProjectId> {
     let mut derived = explicit;
-    for query in [RUN_PROJECT, LAUNCH_PROJECT, POOL_PROJECT] {
+    for query in [RUN_PROJECT, LAUNCH_PROJECT, POOL_PROJECT, FUNCTION_PROJECT] {
         if derived.is_some() {
             break;
         }

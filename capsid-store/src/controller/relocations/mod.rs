@@ -13,7 +13,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints, durables, failure,
+        ControllerStore, checkpoints, durables, failure, functions,
         instances::{self, update_instance},
         pools,
         workloads::{self, budget, moves},
@@ -80,7 +80,10 @@ pub(crate) fn moving(connection: &Connection, instance: &Instance) -> Result<Opt
 // without volumes, and the rest move cold. On a lost worker nothing runs, so
 // only the shape is checked.
 fn movable(connection: &Connection, instance: &Instance) -> Result<bool> {
-    if instance.replaced_by.is_some() || pools::owning_member(connection, instance.id)?.is_some() {
+    if instance.replaced_by.is_some()
+        || pools::owning_member(connection, instance.id)?.is_some()
+        || functions::owning_runner(connection, instance.id)?.is_some()
+    {
         return Ok(false);
     }
 

@@ -3,6 +3,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
     drain::{self, Blocker, Mode, Phase, Policy},
+    function::RunnerState,
     job::State,
     pool::MemberState,
     time::UnixMillis,
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, failure, pools, relocations,
+        ControllerStore, failure, functions, pools, relocations,
         workloads::{self, budget},
     },
     receipts::{self, RequestKind},
@@ -262,6 +263,17 @@ impl ControllerStore {
         if let Some(member) = pools::owning_member(&self.connection, instance.id)? {
             return Ok(match member.state {
                 MemberState::Assigned { .. } => Blocker::Lease {
+                    instance: instance.id,
+                },
+                _ => Blocker::RemovingInstance {
+                    instance: instance.id,
+                },
+            });
+        }
+
+        if let Some(runner) = functions::owning_runner(&self.connection, instance.id)? {
+            return Ok(match runner.state {
+                RunnerState::Busy => Blocker::Call {
                     instance: instance.id,
                 },
                 _ => Blocker::RemovingInstance {

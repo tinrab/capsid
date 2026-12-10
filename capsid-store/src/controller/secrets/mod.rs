@@ -68,7 +68,7 @@ macro_rules! binds {
 // What still binds a secret, by kind: a query for up to ten records of the
 // project ?1 that bind the secret named ?2. Every revision of a live workload
 // counts, since a rollback can return to it.
-const USERS: [(&str, &str); 7] = [
+const USERS: [(&str, &str); 8] = [
     (
         "instances",
         concat!(
@@ -106,6 +106,17 @@ const USERS: [(&str, &str); 7] = [
             WHERE project = ?1 AND name IS NOT NULL AND ",
             binds!(),
             " ORDER BY 1 LIMIT 10"
+        ),
+    ),
+    (
+        "functions",
+        concat!(
+            "SELECT DISTINCT f.name FROM functions f
+            JOIN function_revisions r ON r.function = f.id
+            WHERE f.project = ?1 AND f.name IS NOT NULL AND r.rowid IN (
+                SELECT rowid FROM function_revisions WHERE ",
+            binds!(),
+            ") ORDER BY 1 LIMIT 10"
         ),
     ),
     (

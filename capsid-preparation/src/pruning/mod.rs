@@ -264,12 +264,16 @@ fn roots(
 ) -> Result<Roots> {
     let mut roots = Roots::default();
     images.protect(all, &mut roots)?;
-    // Pools and durable classes start their sandboxes from images they never
+    // Pools, functions, and durable classes start their sandboxes from images they never
     // pull again.
     for record in store.list_pools()? {
         if record.state != pool::State::Removed {
             roots.images.insert(record.sandbox.image);
         }
+    }
+
+    for revision in store.function_revisions()? {
+        roots.images.insert(revision.sandbox.image);
     }
 
     for class in store.list_durable_classes()? {

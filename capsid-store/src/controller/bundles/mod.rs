@@ -109,6 +109,16 @@ impl ControllerStore {
             referenced.extend(run.run.launch.bundles.into_iter().map(|mount| mount.bundle));
         }
 
+        for revision in self.function_revisions()? {
+            referenced.extend(
+                revision
+                    .sandbox
+                    .bundles
+                    .into_iter()
+                    .map(|mount| mount.bundle),
+            );
+        }
+
         for workload in self.list_workloads()? {
             for revision in self.list_workload_revisions(workload.id)? {
                 referenced.extend(

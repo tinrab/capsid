@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    InstanceId, Name, NodeId, PoolId, ProjectId, RequestId, RunSpec,
+    InstanceId, Name, NodeId, PoolId, RequestId,
     pool::{self, Member, MemberState, Pool, State},
     run::{self, RunSource},
     time::UnixMillis,
@@ -17,6 +17,7 @@ use crate::controller::{
         claims::{awaited, owning_member},
         find,
     },
+    runs::OwnedLaunch,
 };
 
 const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
@@ -209,18 +210,10 @@ pub(crate) fn obstacle(connection: &Connection, record: &Pool) -> Result<String>
     })
 }
 
-pub(crate) struct MemberLaunch {
-    pub project: ProjectId,
-
-    pub run: RunSpec,
-
-    pub source: RunSource,
-}
-
 pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
-) -> Result<Option<MemberLaunch>> {
+) -> Result<Option<OwnedLaunch>> {
     let Some(owner) = pool(connection, request)? else {
         return Ok(None);
     };
@@ -229,7 +222,7 @@ pub(crate) fn launch_source(
     run.name = Name::create(format!("pool-{request}"))?;
     let mut spec = record.sandbox;
     spec.name = run.name.clone();
-    Ok(Some(MemberLaunch {
+    Ok(Some(OwnedLaunch {
         project: record.project,
         run,
         source: RunSource::Resolved {
@@ -357,7 +350,7 @@ impl ControllerStore {
     }
 
     pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {
-        let MemberLaunch { run, source, .. } = launch_source(&self.connection, member.run_request)?
+        let OwnedLaunch { run, source, .. } = launch_source(&self.connection, member.run_request)?
             .ok_or_else(|| StoreError::missing(Resource::Run, member.run_request.to_string()))?;
         self.begin_run(member.run_request, run, source)?;
         Ok(())

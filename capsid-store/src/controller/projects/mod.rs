@@ -49,7 +49,7 @@ const RUNNING: &str = concat!(
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 18] = [
+const CONTENTS: [(&str, &str); 19] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -93,6 +93,11 @@ const CONTENTS: [(&str, &str); 18] = [
         "durable sandboxes",
         "SELECT key FROM durables
         WHERE project = ?1 AND key IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "functions",
+        "SELECT name FROM functions
+        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
     (
         "pools",
@@ -142,10 +147,11 @@ const CONTENTS: [(&str, &str); 18] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 6] = [
+const LEFTOVERS: [&str; 7] = [
     "DELETE FROM registry_logins WHERE project = ?1",
     "DELETE FROM admission_hooks WHERE project = ?1",
     "DELETE FROM credentials WHERE project = ?1",
+    "DELETE FROM function_calls WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
     "DELETE FROM prepared_images WHERE project = ?1",
     "DELETE FROM project_keys WHERE project = ?1",

@@ -61,6 +61,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         exposed_ports: Vec::new(),
         script_host: false,
         events: Default::default(),
+        functions: Default::default(),
         name: valid_name(name),
         image: testing::image_id('0'),
         argv: vec!["/app/hello".to_owned()],

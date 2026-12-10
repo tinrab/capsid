@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, RuntimeMode, SecretReference, bundle, execution, job::group, pool, project::Share,
-    workload,
+    RunSpec, RuntimeMode, SecretReference, bundle, execution, function, job::group, pool,
+    project::Share, workload,
 };
 
 pub const VERSION: u32 = 1;
@@ -316,6 +316,10 @@ pub struct Limits {
 
     pub pool_wait_ms: u64,
 
+    pub function_sandboxes: u16,
+
+    pub unfinished_calls: u64,
+
     pub group_concurrency: u16,
 
     pub instances_per_worker: u64,
@@ -333,6 +337,8 @@ impl Limits {
         replicas: workload::MAX_REPLICAS,
         pool_members: pool::MAX_MEMBERS,
         pool_wait_ms: pool::MAX_WAIT_MS,
+        function_sandboxes: function::MAX_SANDBOXES,
+        unfinished_calls: function::MAX_UNFINISHED_CALLS,
         group_concurrency: group::MAX_CONCURRENCY,
         instances_per_worker: execution::ACTIVE_CAPACITY,
         published_ports: forwarding::MAX_PORTS,

@@ -1,0 +1,361 @@
+use std::collections::BTreeSet;
+
+use capsid_core::testing::Result;
+use capsid_model::{
+    CallId, Instance, InstanceSpec, NamedCreation, ObservedState,
+    function::{
+        Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, IDLE_MS, MAX_LOSSES,
+        NewCall, Next, Outcome, Report, Runner, RunnerState, Spec, Stored, SubmitRequest, Verdict,
+        Work,
+    },
+    run::RunSource,
+    time::UnixMillis,
+};
+use capsid_protocol::ContentDigest;
+
+use crate::{
+    ControllerStore,
+    controller::functions::*,
+    testing::{self, image_id, new_instance},
+};
+
+struct Fixture {
+    store: ControllerStore,
+    function: Function,
+    now: UnixMillis,
+}
+
+fn definition(change: impl FnOnce(&mut Spec)) -> Result<(DeployRequest, InstanceSpec)> {
+    let sandbox = serde_json::from_value(serde_json::json!({
+        "name": "source", "image": image_id('a'), "argv": ["/runner"], "environment": {},
+        "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
+    }))?;
+    let mut spec: Spec = serde_json::from_value(serde_json::json!({
+        "name": "square", "image": "python",
+        "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
+    }))?;
+    change(&mut spec);
+    let request = DeployRequest {
+        spec,
+        lease_ms: None,
+    };
+    Ok((request, sandbox))
+}
+
+fn stored(content: &[u8]) -> Stored {
+    Stored {
+        format: Format::Json,
+        content: Content::Inline(content.to_vec()),
+    }
+}
+
+impl Fixture {
+    fn create(change: impl FnOnce(&mut Spec)) -> Result<Self> {
+        let mut store = testing::store()?;
+        let now = UnixMillis::now();
+        let (request, sandbox) = definition(change)?;
+        let function =
+            store.deploy_function(&request, ContentDigest::of(b"manifest"), sandbox, now)?;
+        Ok(Self {
+            store,
+            function,
+            now,
+        })
+    }
+
+    fn submit(&mut self, count: usize) -> Result<Vec<CallId>> {
+        let calls: Vec<_> = (0..count)
+            .map(|input| NewCall {
+                id: CallId::new(),
+                input: stored(input.to_string().as_bytes()),
+            })
+            .collect();
+        let ids = calls.iter().map(|call| call.id).collect();
+        let request = SubmitRequest {
+            calls,
+            keep_ms: None,
+        };
+        // Sending the same calls again adds none.
+        self.store.submit_calls("square", &request, self.now)?;
+        self.store.submit_calls("square", &request, self.now)?;
+        Ok(ids)
+    }
+
+    fn size(&mut self) -> Result<Vec<Runner>> {
+        Ok(self.store.size_function(self.function.id, self.now)?)
+    }
+
+    fn start(&mut self, runner: &Runner) -> Result<Instance> {
+        self.store.begin_runner(runner)?;
+        let intent = self
+            .store
+            .get_run_intent(runner.run_request)?
+            .ok_or("missing intent")?;
+        let RunSource::Resolved { manifest, spec } = intent.source else {
+            return Err("wrong source".into());
+        };
+        let creation = new_instance(runner.run_request, *spec).run(NamedCreation {
+            run: intent.run,
+            manifest,
+        });
+        let instance = self.store.create_instance(creation)?.instance;
+        let running = ObservedState::Running {
+            application_ready: false,
+            readiness: None,
+            sidecars: Vec::new(),
+        };
+        self.store
+            .observe_instance(instance.id, instance.attempt, running)?;
+        Ok(self.store.find_instance(instance.id)?)
+    }
+
+    fn started(&mut self) -> Result<(Runner, Instance)> {
+        let runner = self.size()?.pop().ok_or("no sandbox was added")?;
+        let instance = self.start(&runner)?;
+        Ok((runner, instance))
+    }
+
+    fn next(&mut self, instance: &Instance, holding: &[CallId]) -> Result<Next<Stored>> {
+        let holding = holding.iter().copied().collect();
+        Ok(self.store.next_call(instance, &holding, 7, self.now)?)
+    }
+
+    fn take(&mut self, instance: &Instance, holding: &[CallId]) -> Result<Work<Stored>> {
+        match self.next(instance, holding)? {
+            Next::Call(work) => Ok(work),
+            other => Err(format!("expected a call, got {other:?}").into()),
+        }
+    }
+
+    fn report(&mut self, instance: &Instance, call: CallId, verdict: Verdict) -> Result {
+        let report = Report {
+            call,
+            verdict,
+            payload: stored(b"answer"),
+            output_to: 11,
+        };
+        Ok(self.store.report_call(instance, &report, self.now)?)
+    }
+
+    fn call(&self, id: CallId) -> Result<Call> {
+        Ok(self.store.find_call(id)?)
+    }
+
+    fn outcome(&self, id: CallId) -> Result<Outcome> {
+        match self.call(id)?.state {
+            CallState::Finished { outcome, .. } => Ok(outcome),
+            other => Err(format!("the call is {}", other.name()).into()),
+        }
+    }
+
+    fn runner(&self, runner: &Runner) -> Result<RunnerState> {
+        self.store
+            .function_runners(self.function.id)?
+            .into_iter()
+            .find(|found| found.run_request == runner.run_request)
+            .map(|found| found.state)
+            .ok_or_else(|| "no such sandbox".into())
+    }
+}
+
+#[test]
+fn test_each_call_gets_its_own_sandbox_and_one_result() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.max_sandboxes = 2)?;
+    assert!(fixture.size()?.is_empty());
+    let ids = fixture.submit(3)?;
+    let added = fixture.size()?;
+    assert_eq!(added.len(), 2);
+    let first = fixture.start(&added[0])?;
+    let work = fixture.take(&first, &[])?;
+    assert_eq!((work.call, work.attempt), (ids[0], 1));
+
+    // The answer was lost on its way, so the sandbox asks again.
+    assert_eq!(fixture.take(&first, &[])?.call, ids[0]);
+    assert!(matches!(fixture.next(&first, &[ids[0]])?, Next::Wait));
+
+    fixture.report(&first, ids[0], Verdict::Returned)?;
+    fixture.report(&first, ids[0], Verdict::Raised)?;
+    assert_eq!(
+        fixture.outcome(ids[0])?,
+        Outcome::Returned {
+            value: stored(b"answer")
+        }
+    );
+    let place = fixture.call(ids[0])?.place.ok_or("no place")?;
+    assert_eq!((place.output_from, place.output_to), (7, Some(11)));
+    assert!(matches!(fixture.next(&first, &[])?, Next::Stop));
+    assert_eq!(fixture.runner(&added[0])?, RunnerState::Retiring);
+
+    // Two sandboxes were the most, and one has left.
+    assert_eq!(fixture.size()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn test_errors_use_up_retries_and_lost_sandboxes_do_not() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.retries = 1)?;
+    let id = fixture.submit(1)?[0];
+    for _ in 0..3 {
+        let (runner, instance) = fixture.started()?;
+        assert_eq!(fixture.take(&instance, &[])?.call, id);
+        let runner = fixture
+            .store
+            .function_runners(fixture.function.id)?
+            .into_iter()
+            .find(|found| found.run_request == runner.run_request)
+            .ok_or("no sandbox")?;
+        fixture.store.interrupt_runner(
+            &runner,
+            instance.attempt,
+            &Interruption::Lost("its worker went away".to_owned()),
+            fixture.now,
+        )?;
+        // It went to another sandbox, whose result counts.
+        fixture.now = fixture.now.after(60_000);
+        fixture.report(&instance, id, Verdict::Returned)?;
+        assert!(fixture.call(id)?.state.unfinished());
+    }
+
+    for attempt in [4, 5] {
+        let (_, instance) = fixture.started()?;
+        assert_eq!(fixture.take(&instance, &[])?.attempt, attempt);
+        fixture.report(&instance, id, Verdict::Raised)?;
+        assert!(fixture.size()?.is_empty());
+        fixture.now = fixture.now.after(60_000);
+    }
+
+    assert!(matches!(fixture.outcome(id)?, Outcome::Raised { .. }));
+    let call = fixture.call(id)?;
+    assert_eq!((call.errors, call.losses), (2, 3));
+    assert!(call.losses < MAX_LOSSES);
+    Ok(())
+}
+
+#[test]
+fn test_a_reused_sandbox_takes_calls_until_it_has_been_idle() -> Result {
+    let mut fixture = Fixture::create(|spec| {
+        spec.reuse = true;
+        spec.calls_per_sandbox = 2;
+        spec.max_sandboxes = 1;
+    })?;
+    let ids = fixture.submit(3)?;
+    let (runner, instance) = fixture.started()?;
+    assert_eq!(fixture.take(&instance, &[])?.call, ids[0]);
+    assert_eq!(fixture.take(&instance, &ids[..1])?.call, ids[1]);
+    assert!(matches!(fixture.next(&instance, &ids[..2])?, Next::Wait));
+    fixture.report(&instance, ids[0], Verdict::Returned)?;
+    assert_eq!(fixture.take(&instance, &ids[1..2])?.call, ids[2]);
+    fixture.report(&instance, ids[1], Verdict::Returned)?;
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Busy);
+    fixture.report(&instance, ids[2], Verdict::Returned)?;
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Idle);
+
+    fixture.size()?;
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Idle);
+    fixture.now = fixture.now.after(IDLE_MS);
+    fixture.size()?;
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Retiring);
+    Ok(())
+}
+
+#[test]
+fn test_warm_sandboxes_wait_and_a_call_keeps_its_revision() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.warm = 1)?;
+    let (warm, instance) = fixture.started()?;
+    assert!(matches!(fixture.next(&instance, &[])?, Next::Wait));
+    assert_eq!(fixture.runner(&warm)?, RunnerState::Idle);
+    fixture.now = fixture.now.after(IDLE_MS);
+    assert!(fixture.size()?.is_empty());
+    let old = fixture.submit(1)?[0];
+
+    // New code doesn't change what an older call runs.
+    let (request, mut sandbox) = definition(|spec| spec.warm = 1)?;
+    sandbox.argv = vec!["/new-runner".to_owned()];
+    let manifest = ContentDigest::of(b"manifest");
+    let deployed = fixture
+        .store
+        .deploy_function(&request, manifest, sandbox, fixture.now)?;
+    assert_eq!((deployed.id, deployed.revision), (fixture.function.id, 2));
+    let new = fixture.submit(1)?[0];
+    assert_eq!(fixture.call(new)?.revision, 2);
+    let added = fixture.size()?;
+    assert!(added.iter().all(|runner| runner.revision == 2));
+    assert_eq!(added.len(), 2);
+    assert_eq!(fixture.take(&instance, &[])?.call, old);
+
+    // Only a change of what runs makes a revision.
+    let (mut request, _) = definition(|spec| spec.warm = 2)?;
+    request.lease_ms = Some(60_000);
+    let revision = fixture.store.find_function_revision(deployed.id, 2)?;
+    let again = fixture.store.deploy_function(
+        &request,
+        revision.manifest,
+        revision.sandbox,
+        fixture.now,
+    )?;
+    assert_eq!(again.revision, 2);
+    assert!(again.lease.is_some());
+    fixture.store.drop_old_revisions(&again)?;
+    assert!(fixture.store.find_function_revision(deployed.id, 1).is_ok());
+    Ok(())
+}
+
+#[test]
+fn test_a_late_call_takes_its_sandbox_with_it() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.timeout_ms = 1000)?;
+    let id = fixture.submit(1)?[0];
+    let (runner, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    fixture
+        .store
+        .time_out_calls(fixture.function.id, fixture.now)?;
+    assert!(fixture.call(id)?.state.unfinished());
+    fixture.now = fixture.now.after(1000);
+    fixture
+        .store
+        .time_out_calls(fixture.function.id, fixture.now)?;
+    assert_eq!(fixture.outcome(id)?, Outcome::TimedOut { timeout_ms: 1000 });
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Retiring);
+    Ok(())
+}
+
+#[test]
+fn test_removal_cancels_calls_and_results_expire() -> Result {
+    let mut fixture = Fixture::create(|_| ())?;
+    let ids = fixture.submit(2)?;
+    let (_, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    fixture.report(&instance, ids[0], Verdict::Returned)?;
+    fixture.store.remove_function("square", fixture.now)?;
+    assert_eq!(fixture.outcome(ids[1])?, Outcome::Cancelled);
+    assert!(
+        fixture
+            .store
+            .submit_calls(
+                "square",
+                &SubmitRequest {
+                    calls: Vec::new(),
+                    keep_ms: None
+                },
+                fixture.now
+            )
+            .is_err()
+    );
+    for runner in fixture.store.function_runners(fixture.function.id)? {
+        fixture.store.forget_runner(&runner)?;
+    }
+    fixture.store.finish_function_removal(fixture.function.id)?;
+    assert!(fixture.store.list_functions()?.is_empty());
+
+    // The results outlive the function.
+    let wanted = ids.iter().copied().collect();
+    let id = fixture.function.id;
+    let ended = fixture.store.ended_calls(id, &wanted)?;
+    assert!(ended.iter().all(|(_, call)| call.is_some()));
+    fixture.store.forget_calls(id, &BTreeSet::from([ids[1]]))?;
+    assert!(fixture.store.find_call(ids[1]).is_err());
+    fixture.now = fixture.now.after(DEFAULT_KEEP_MS);
+    fixture.store.expire_calls(fixture.now)?;
+    assert_eq!(fixture.call(ids[0])?.state.name(), "expired");
+    Ok(())
+}

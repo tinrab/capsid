@@ -1,11 +1,12 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use capsid_egress::{
     access::Destination,
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, InstanceId, LedgerId, RequestId, event,
+    AttemptId, CallId, FunctionId, InstanceId, LedgerId, RequestId, event,
+    function::{AnswersRequest, CancelRequest, Report, SubmitRequest},
     ledger::LedgerOperation,
     logs::LogStream,
     script::{CronClaim, MeterReport, Validation},
@@ -40,6 +41,8 @@ pub enum GuestOperation {
     },
 
     Child(ChildOperation),
+
+    Function(FunctionOperation),
 
     Brokers,
 
@@ -99,6 +102,40 @@ pub enum ScriptOperation {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FunctionOperation {
+    // A function's sandbox asks for a call, and says how it ended.
+    Next {
+        holding: BTreeSet<CallId>,
+
+        output_from: u64,
+
+        wait_ms: u64,
+    },
+
+    Report(Report),
+
+    // The rest is for a guest whose spec lets it call the function.
+    Submit {
+        function: String,
+
+        request: SubmitRequest,
+    },
+
+    Answers {
+        function: FunctionId,
+
+        request: AnswersRequest,
+    },
+
+    Cancel {
+        function: FunctionId,
+
+        request: CancelRequest,
+    },
+}
+
 impl GuestOperation {
     pub fn wait(&self) -> Duration {
         match self {
@@ -116,6 +153,13 @@ impl GuestOperation {
             Self::Events(query) => {
                 Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
             }
+            Self::Function(
+                FunctionOperation::Next { wait_ms, .. }
+                | FunctionOperation::Answers {
+                    request: AnswersRequest { wait_ms, .. },
+                    ..
+                },
+            ) => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
             _ => Duration::ZERO,
         }
     }

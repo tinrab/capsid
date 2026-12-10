@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, io::Read};
 
 use capsid_database::{Result, records};
-use capsid_model::{InstanceId, NodeId, WorkloadId};
+use capsid_model::{FunctionId, InstanceId, NodeId, WorkloadId};
 use rusqlite::{
     Connection, Row,
     fallible_streaming_iterator::FallibleStreamingIterator as _,
@@ -97,6 +97,29 @@ const STEPPED: [(&str, &str); 9] = [
     ),
 ];
 
+// The same for functions.
+const CALLED: [(&str, &str); 5] = [
+    ("functions", "SELECT id FROM functions WHERE id = ?1"),
+    (
+        "function_calls",
+        "SELECT function FROM function_calls WHERE id = ?1",
+    ),
+    (
+        "function_runners",
+        "SELECT function FROM function_runners WHERE request = ?1",
+    ),
+    (
+        "run_intents",
+        "SELECT function FROM function_runners WHERE request = ?1",
+    ),
+    (
+        "instances",
+        "SELECT r.function FROM function_runners r
+         JOIN instances i ON i.creation_request = r.request
+         WHERE i.id = ?1",
+    ),
+];
+
 // The tables that decide where every workload may run.
 const SHARED: [&str; 3] = ["node_policies", "lost_workers", "worker_losses"];
 
@@ -141,7 +164,7 @@ impl<T: Ord> Changed<T> {
     }
 }
 
-// Tells the workers, workloads, and routes that a committed change concerns. The rows are
+// Tells the workers, workloads, functions, and routes that a committed change concerns. The rows are
 // read after the commit, so a row that is gone concerns nobody.
 pub(crate) fn publish(connection: &Connection, commits: &Commits, changeset: &[u8]) -> Result<()> {
     let mut input = changeset;
@@ -154,12 +177,20 @@ pub(crate) fn publish(connection: &Connection, commits: &Commits, changeset: &[u
         routed |= ROUTED.contains(&table);
         if SHARED.contains(&table) {
             commits.workloads_changed(Changed::All);
+            commits.functions_changed(Changed::All);
             commits.room_made();
         } else if let Some((_, concerned)) = STEPPED.iter().find(|(name, _)| *name == table)
             && let Some(key) = key(change)?
         {
             let workloads = records::values::<WorkloadId>(connection, concerned, [key])?;
             commits.workloads_changed(Changed::Only(workloads.into_iter().collect()));
+        }
+
+        if let Some((_, concerned)) = CALLED.iter().find(|(name, _)| *name == table)
+            && let Some(key) = key(change)?
+        {
+            let functions = records::values::<FunctionId>(connection, concerned, [key])?;
+            commits.functions_changed(Changed::Only(functions.into_iter().collect()));
         }
 
         if let Some((_, owner)) = OWNED.iter().find(|(name, _)| *name == table) {

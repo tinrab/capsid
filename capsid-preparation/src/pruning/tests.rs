@@ -74,6 +74,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             exposed_ports: Vec::new(),
             script_host: false,
             events: Default::default(),
+            functions: Default::default(),
             name: valid_name("stopped"),
             image: id.clone(),
             argv: vec!["/app".to_owned()],

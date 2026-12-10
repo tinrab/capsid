@@ -7,6 +7,7 @@ pub(crate) mod commits;
 pub(crate) mod durables;
 pub(crate) mod egress;
 pub(crate) mod events;
+pub(crate) mod functions;
 pub(crate) mod groups;
 pub(crate) mod hooks;
 pub(crate) mod identity;

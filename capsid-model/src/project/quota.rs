@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ProjectId, access, durable,
     error::{Error, Result},
+    function,
     job::group,
     ledger, pool, private_network,
     profile::Terms,
@@ -53,6 +54,8 @@ pub struct Quota {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pools: Option<u32>,
+
+    pub functions: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub durable_classes: Option<u32>,
@@ -201,6 +204,7 @@ named_enum! {
         Networks = "networks",
         Ledgers = "ledgers",
         Pools = "pools",
+        Functions = "functions",
         DurableClasses = "durable_classes",
         Scripts = "scripts",
         Workloads = "workloads",
@@ -253,6 +257,7 @@ impl Limit {
             Self::Networks => "private networks",
             Self::Ledgers => "ledgers",
             Self::Pools => "pools",
+            Self::Functions => "functions",
             Self::DurableClasses => "durable classes",
             Self::Scripts => "scripts",
             Self::Workloads => "workloads",
@@ -276,6 +281,7 @@ impl Limit {
             Self::Networks => "networks",
             Self::Ledgers => "ledgers",
             Self::Pools => "pools",
+            Self::Functions => "functions",
             Self::DurableClasses => "durable-classes",
             Self::Scripts => "scripts",
             Self::Workloads => "workloads",
@@ -292,6 +298,7 @@ impl Limit {
             Self::Networks => Some(private_network::MAX_NETWORKS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS),
             Self::Pools => Some(pool::MAX_POOLS),
+            Self::Functions => Some(function::MAX_FUNCTIONS),
             Self::DurableClasses => Some(durable::MAX_CLASSES),
             Self::Scripts => Some(script::MAX_SCRIPTS),
             Self::Workloads => Some(workload::MAX_WORKLOADS),
@@ -332,6 +339,7 @@ impl Quota {
             Limit::Networks => self.networks.map(u64::from),
             Limit::Ledgers => self.ledgers.map(u64::from),
             Limit::Pools => self.pools.map(u64::from),
+            Limit::Functions => self.functions.map(u64::from),
             Limit::DurableClasses => self.durable_classes.map(u64::from),
             Limit::Scripts => self.scripts.map(u64::from),
             Limit::Workloads => self.workloads.map(u64::from),
@@ -378,6 +386,7 @@ impl Quota {
             Limit::Networks => self.networks = narrow(value)?,
             Limit::Ledgers => self.ledgers = narrow(value)?,
             Limit::Pools => self.pools = narrow(value)?,
+            Limit::Functions => self.functions = narrow(value)?,
             Limit::DurableClasses => self.durable_classes = narrow(value)?,
             Limit::Scripts => self.scripts = narrow(value)?,
             Limit::Workloads => self.workloads = narrow(value)?,
@@ -413,6 +422,8 @@ pub struct Usage {
 
     pub pools: u64,
 
+    pub functions: u64,
+
     pub durable_classes: u64,
 
     pub scripts: u64,
@@ -441,6 +452,7 @@ impl Usage {
             Limit::Networks => &mut self.networks,
             Limit::Ledgers => &mut self.ledgers,
             Limit::Pools => &mut self.pools,
+            Limit::Functions => &mut self.functions,
             Limit::DurableClasses => &mut self.durable_classes,
             Limit::Scripts => &mut self.scripts,
             Limit::Workloads => &mut self.workloads,
@@ -467,6 +479,7 @@ impl Usage {
             Limit::Networks => self.networks,
             Limit::Ledgers => self.ledgers,
             Limit::Pools => self.pools,
+            Limit::Functions => self.functions,
             Limit::DurableClasses => self.durable_classes,
             Limit::Scripts => self.scripts,
             Limit::Workloads => self.workloads,
@@ -612,10 +625,12 @@ mod tests {
 
         let used = Usage {
             pools: 4,
+            functions: 4,
             ..Usage::default()
         };
         let needed = Usage {
             pools: 1,
+            functions: 1,
             ..Usage::default()
         };
         let shortfall = used

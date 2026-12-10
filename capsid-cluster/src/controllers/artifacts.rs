@@ -1,5 +1,6 @@
 use std::{fs, sync::Arc, time::Duration};
 
+use capsid_artifact::payload;
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
@@ -40,6 +41,10 @@ pub enum Fetch {
         bundle: ContentDigest,
         offset: u64,
     },
+    // The input or result of a function call.
+    Payload {
+        payload: ContentDigest,
+    },
     Checkpoint {
         checkpoint: CheckpointId,
         part: Part,
@@ -64,6 +69,7 @@ pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
         Fetch::Bundle { bundle, offset } => {
             return bundle::read_chunk(root, &bundle, offset, CHUNK_BYTES);
         }
+        Fetch::Payload { payload } => return Ok(fs::read(root.payload(&payload))?),
         Fetch::Checkpoint {
             checkpoint,
             part,
@@ -105,7 +111,7 @@ async fn replicate(
     authority: &Authority,
     connections: &ControllerConnections,
 ) -> Result<()> {
-    let (missing, bundles, exported, backups, peers) = {
+    let (missing, bundles, payloads, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
@@ -121,6 +127,12 @@ async fn replicate(
             let bundles: Vec<_> = references
                 .into_iter()
                 .filter(|id| !root.bundle(id).is_file())
+                .collect();
+            let files = store.call_files()?;
+            payload::sweep(&root, &files)?;
+            let payloads: Vec<_> = files
+                .into_iter()
+                .filter(|digest| !root.payload(digest).is_file())
                 .collect();
             // A worker exports a checkpoint to the leader; the others copy
             // it, and every controller drops its copy once it is removed.
@@ -150,11 +162,22 @@ async fn replicate(
                 .filter(|record| record.state == backup::State::Ready)
                 .filter(|record| !volume_backup::present(&root, record.id))
                 .collect();
-            Ok((missing, bundles, exported, backups, store.peer_addresses()))
+            Ok((
+                missing,
+                bundles,
+                payloads,
+                exported,
+                backups,
+                store.peer_addresses(),
+            ))
         })
         .await??
     };
-    if (missing.is_empty() && bundles.is_empty() && exported.is_empty() && backups.is_empty())
+    if (missing.is_empty()
+        && bundles.is_empty()
+        && payloads.is_empty()
+        && exported.is_empty()
+        && backups.is_empty())
         || peers.is_empty()
     {
         return Ok(());
@@ -190,6 +213,20 @@ async fn replicate(
         .await;
         if let Err(Unavailable { reports, .. }) = fetched {
             unavailable.push(format!("bundle {id} ({reports})"));
+        }
+    }
+
+    for digest in &payloads {
+        let fetched = first_peer(&peers, |peer| async move {
+            let fetch = Fetch::Payload {
+                payload: digest.clone(),
+            };
+            let data = request(connections, identity, peer, &fetch).await?;
+            payload::receive(root, digest, &data)
+        })
+        .await;
+        if let Err(Unavailable { reports, .. }) = fetched {
+            unavailable.push(format!("content {digest} of a call ({reports})"));
         }
     }
 

@@ -9,7 +9,7 @@ use std::{
 };
 
 use capsid_core::sync;
-use capsid_model::{InstanceId, LedgerId, NodeId, WorkloadId};
+use capsid_model::{FunctionId, InstanceId, LedgerId, NodeId, WorkloadId};
 use tokio::sync::watch;
 
 use crate::{load::Loads, work::Changed};
@@ -33,6 +33,10 @@ pub struct Commits {
     workers: Mutex<HashMap<NodeId, Worker>>,
 
     workloads: Mutex<Changed<WorkloadId>>,
+
+    functions: Mutex<Changed<FunctionId>>,
+
+    calls: Mutex<HashMap<FunctionId, watch::Sender<u64>>>,
 
     room: AtomicBool,
 
@@ -68,6 +72,8 @@ impl Default for Commits {
             changes: watch::Sender::new(0),
             workers: Mutex::default(),
             workloads: Mutex::new(Changed::All),
+            functions: Mutex::new(Changed::All),
+            calls: Mutex::default(),
             room: AtomicBool::new(true),
             led_since: Mutex::default(),
             routes: watch::Sender::new(0),
@@ -162,6 +168,7 @@ impl Commits {
 
     pub(crate) fn forget(&self) {
         self.workloads_changed(Changed::All);
+        self.functions_changed(Changed::All);
         for worker in sync::lock(&self.workers).values_mut() {
             worker.work = Changed::All;
             worker.changed.send_modify(bump);
@@ -185,6 +192,32 @@ impl Commits {
 
     pub fn workloads_changed(&self, changed: Changed<WorkloadId>) {
         sync::lock(&self.workloads).merge(changed);
+    }
+
+    pub fn take_functions(&self) -> Changed<FunctionId> {
+        mem::take(&mut sync::lock(&self.functions))
+    }
+
+    pub(crate) fn functions_changed(&self, changed: Changed<FunctionId>) {
+        {
+            let calls = sync::lock(&self.calls);
+            for (function, sender) in &*calls {
+                if changed.contains(function) {
+                    sender.send_modify(bump);
+                }
+            }
+        }
+        sync::lock(&self.functions).merge(changed);
+    }
+
+    // Wakes when a commit changes the calls or sandboxes of a function.
+    pub fn calls(&self, function: FunctionId) -> watch::Receiver<u64> {
+        let mut calls = sync::lock(&self.calls);
+        calls.retain(|_, sender| sender.receiver_count() > 0);
+        calls
+            .entry(function)
+            .or_insert_with(|| watch::Sender::new(0))
+            .subscribe()
     }
 
     // Whether an instance ended since the last call, or a worker opened, so that

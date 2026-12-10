@@ -50,6 +50,8 @@ const REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.sandbox.image') FROM durable_classes
     WHERE state <> 'removed'
     UNION
+    SELECT json_extract(record, '$.sandbox.image') FROM function_revisions
+    UNION
     SELECT image FROM image_names";
 
 const NODE_INSTANCES: &str = "

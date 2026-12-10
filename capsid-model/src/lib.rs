@@ -14,6 +14,7 @@ mod error;
 pub mod event;
 pub mod execution;
 pub mod failure;
+pub mod function;
 pub mod identity;
 mod ids;
 pub mod image;
@@ -65,11 +66,11 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, BackupId, ClusterId, CredentialId, DiskStagingId, DurableClassId, DurableId,
-    EgressGrantId, HookId, IssuerId, JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId,
-    NetworkId, NodeId, OperationId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId,
-    ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId, TicketId, TokenId, TransferId,
-    VolumeId, WorkloadId,
+    AgentId, AgentTag, BackupId, CallId, ClusterId, CredentialId, DiskStagingId, DurableClassId,
+    DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, LeaseId,
+    LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ProjectId,
+    RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId, TicketId,
+    TokenId, TransferId, VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,

@@ -9,9 +9,9 @@ use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rule
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    events, hook, identity, image, instance, issuer, job_group, keyring, ledger, limits, node,
-    output::Output, peer, pool, private_network, profile, project, proxy, recovery, registry,
+    access, activity, api, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
+    events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger, limits,
+    node, output::Output, peer, pool, private_network, profile, project, proxy, recovery, registry,
     script, secret, service, session, ssh, token, usage, volume, workload, workspace,
 };
 
@@ -19,7 +19,7 @@ const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp forward start stop
                        cancel rm move moves checkpoint restore
-  Jobs and services    deploy workload scale job-group events
+  Jobs and services    deploy workload scale function job-group events
   Images               image pull commit pool bundle
   Resources            volume network secret issuer keyring identity egress workspace
                        ledger hook
@@ -126,6 +126,9 @@ pub(crate) enum DaemonCommands {
     #[command(subcommand)]
     JobGroup(job_group::Command),
 
+    #[command(subcommand, about = "Functions that run each call in a sandbox")]
+    Function(function::Command),
+
     #[command(subcommand)]
     Pool(pool::Command),
 
@@ -214,6 +217,11 @@ pub(crate) enum DaemonCommands {
     )]
     Events(events::EventsArgs),
 
+    #[command(
+        about = "Serve the daemon's API on a private local socket until standard input ends, for SDKs"
+    )]
+    Api,
+
     #[command(about = "Show the limits of this daemon's cluster")]
     Limits,
 
@@ -233,6 +241,7 @@ impl DaemonCommands {
             Self::Checkpoint(command) => checkpoint::run(command, client, output).await,
             Self::Workload(command) => workload::run(command, client, output).await,
             Self::JobGroup(command) => job_group::run(command, client, output).await,
+            Self::Function(command) => function::run(command, client, output).await,
             Self::Pool(command) => pool::run(command, client, output).await,
             Self::Durable(command) => durable::run(command, client, output).await,
             Self::Script(command) => script::run(command, client, output).await,
@@ -259,6 +268,7 @@ impl DaemonCommands {
             }
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
+            Self::Api => api::run(client.clone()).await,
             Self::Limits => limits::run(client, output).await,
             Self::Usage(args) => usage::run(args, client, output).await,
         }

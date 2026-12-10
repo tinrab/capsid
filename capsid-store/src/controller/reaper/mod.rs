@@ -20,13 +20,14 @@ const REAP_BATCH: u32 = 64;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 15] = [
+const STAMPS: [&str; 16] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE checkpoints SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'deleted'",
     "UPDATE workspaces SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE sandbox_pools SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE functions SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE durables SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE durable_classes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE scripts SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -54,7 +55,7 @@ struct Kind {
 // sandbox before its class, a job group before its member workloads, a
 // workspace before its storage instance and volume, a checkpoint before its
 // source instance.
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 19] = [
     Kind {
         expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
         children: &[],
@@ -136,6 +137,18 @@ const KINDS: [Kind; 18] = [
             "DELETE FROM pool_members WHERE pool = ?1",
         ],
         parent: "DELETE FROM sandbox_pools WHERE id = ?1",
+    },
+    Kind {
+        expired: "
+            SELECT id FROM functions f
+            WHERE removed_at <= ?1
+                AND NOT EXISTS (SELECT 1 FROM function_calls c WHERE c.function = f.id)
+            LIMIT ?2",
+        children: &[
+            "DELETE FROM function_runners WHERE function = ?1",
+            "DELETE FROM function_revisions WHERE function = ?1",
+        ],
+        parent: "DELETE FROM functions WHERE id = ?1",
     },
     Kind {
         expired: "SELECT id FROM workspaces WHERE removed_at <= ?1 LIMIT ?2",

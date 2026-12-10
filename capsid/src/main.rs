@@ -1,5 +1,6 @@
 mod access;
 mod activity;
+mod api;
 mod bundle;
 mod checkpoint;
 mod cli;
@@ -13,6 +14,7 @@ mod durable;
 mod egress;
 mod events;
 mod exit;
+mod function;
 mod hook;
 mod http;
 mod identity;

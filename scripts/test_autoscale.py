@@ -420,12 +420,13 @@ def main():
         def replicas(name):
             return session.json("workload", "inspect", name)["replicas"]
 
-        def ready(name):
+        def ready(name, probed=True):
             return [
                 entry["instance"]["id"]
                 for entry in replicas(name)
                 if entry["instance"]
-                and entry["instance"]["observed"].get("application_ready")
+                and entry["instance"]["observed"]["kind"] == "running"
+                and (entry["instance"]["observed"]["application_ready"] or not probed)
             ]
 
         resources = "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
@@ -436,11 +437,11 @@ def main():
             "cpu_percent = 60\nscale_up_window_ms = 2000\n"
             "scale_down_window_ms = 8000\n",
         )
-        session.wait(lambda: len(ready("cruncher")) == 1, timeout=60)
+        session.wait(lambda: len(ready("cruncher", probed=False)) == 1, timeout=60)
         stable(lambda: len(replicas("cruncher")) == 1, 12)
-        busy = ready("cruncher")[0]
+        busy = ready("cruncher", probed=False)[0]
         session.command("exec", busy, "--", "/bin/sh", "-c", "echo > /tmp/busy")
-        session.wait(lambda: len(ready("cruncher")) == 2, timeout=60)
+        session.wait(lambda: len(ready("cruncher", probed=False)) == 2, timeout=60)
         report.check("a busy replica gets a second one")
         session.command("exec", busy, "--", "/bin/busybox", "rm", "/tmp/busy")
         session.wait(lambda: len(replicas("cruncher")) == 1, timeout=90)

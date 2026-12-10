@@ -1,4 +1,4 @@
-use std::{future::Future, io::Write, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, fs, future::Future, io::Write, mem, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -8,12 +8,17 @@ use axum::{
     routing::{get, post},
 };
 use capsid_authority::MAX_READ_WAIT;
-use capsid_core::{files, millis};
+use capsid_core::{IgnoreNotFound as _, files, millis};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources, Validate,
+    AttemptId, CallId, ChildBudget, EgressPolicy, FunctionId, InstanceId, NodeId, RequestId,
+    Resources, Validate,
     event::{Page as EventPage, Query as EventQuery},
+    function::{
+        Answer, AnswersRequest, CancelRequest, Next, Payload, Report, SubmitRequest, Submitted,
+        Verdict,
+    },
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
         MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Page, Query as LedgerQuery,
@@ -42,7 +47,8 @@ use tokio::{
 };
 
 use crate::{
-    Broker, ChildOperation, GuestOperation, GuestReply, MAX_DECISION_WAIT, ScriptOperation,
+    Broker, ChildOperation, FunctionOperation, GuestOperation, GuestReply, MAX_DECISION_WAIT,
+    ScriptOperation,
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
@@ -52,6 +58,9 @@ use crate::{
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
+
+// The inputs of a batch or one result, in base64 with their IDs.
+const MAX_CALLS_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
 
 type Parameters<T> = Result<Query<T>, QueryRejection>;
 
@@ -133,6 +142,11 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/script-meters", post(script_meters))
+        .route("/calls/next", post(next_call))
+        .route("/calls/{call}", post(report_call))
+        .route("/functions/{function}/calls", post(submit_calls))
+        .route("/functions/{function}/answers", post(call_answers))
+        .route("/functions/{function}/cancel", post(cancel_calls))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/snapshot", post(snapshot))
@@ -370,6 +384,161 @@ async fn script<T: TryFrom<GuestReply, Error = Error>>(
     operation: ScriptOperation,
 ) -> Result<T> {
     ask(context, GuestOperation::Script(operation)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NextParameters {
+    #[serde(default)]
+    holding: BTreeSet<CallId>,
+    #[serde(default)]
+    wait_ms: u64,
+}
+
+// How much the application has written, which says where the output of a call
+// starts and ends.
+fn output_length(context: &Context) -> Result<u64> {
+    let directory = context
+        .gateway
+        .root
+        .attempt(context.attempt.instance.attempt);
+    Ok(fs::metadata(directory.log(LogStream::Application))
+        .ignore_not_found()?
+        .map_or(0, |metadata| metadata.len()))
+}
+
+async fn next_call(State(context): State<Arc<Context>>, body: Body) -> Reply<Next> {
+    let request: NextParameters =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid request for a call").await?;
+    let deadline = deadline(Some(request.wait_ms), Duration::ZERO);
+    let context = &*context;
+    let next = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let holding = request.holding.clone();
+            async move {
+                let operation = FunctionOperation::Next {
+                    holding,
+                    output_from: output_length(context)?,
+                    wait_ms,
+                };
+                ask::<Next>(context, GuestOperation::Function(operation)).await
+            }
+        },
+        |next| !matches!(next, Next::Wait),
+    )
+    .await?;
+    Ok(Json(next))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportBody {
+    verdict: Verdict,
+    payload: Payload,
+}
+
+async fn report_call(
+    State(context): State<Arc<Context>>,
+    Path(call): Path<CallId>,
+    body: Body,
+) -> Reply<()> {
+    let ReportBody { verdict, payload } =
+        json_body(body, MAX_CALLS_BYTES, "invalid result of a call").await?;
+    payload.validate()?;
+    let report = Report {
+        call,
+        verdict,
+        payload,
+        output_to: output_length(&context)?,
+    };
+    function(&context, FunctionOperation::Report(report)).await
+}
+
+async fn submit_calls(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Submitted> {
+    let request: SubmitRequest = json_body(body, MAX_CALLS_BYTES, "invalid calls").await?;
+    request.validate()?;
+    let operation = FunctionOperation::Submit {
+        function: name,
+        request,
+    };
+    function(&context, operation).await
+}
+
+async fn call_answers(
+    State(context): State<Arc<Context>>,
+    Path(id): Path<FunctionId>,
+    body: Body,
+) -> Reply<Vec<Answer>> {
+    let mut request: AnswersRequest =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid request for results").await?;
+    let deadline = deadline(Some(request.wait_ms), Duration::ZERO);
+    let context = &*context;
+    let received = mem::take(&mut request.received);
+    if !received.is_empty() {
+        let operation = FunctionOperation::Answers {
+            function: id,
+            request: AnswersRequest {
+                received,
+                ..AnswersRequest::default()
+            },
+        };
+        ask::<Vec<Answer>>(context, GuestOperation::Function(operation)).await?;
+    }
+
+    if request.calls.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+
+    let answers = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let operation = FunctionOperation::Answers {
+                function: id,
+                request: AnswersRequest {
+                    wait_ms,
+                    ..request.clone()
+                },
+            };
+            ask::<Vec<Answer>>(context, GuestOperation::Function(operation))
+        },
+        |answers| !answers.is_empty(),
+    )
+    .await?;
+    Ok(Json(answers))
+}
+
+async fn cancel_calls(
+    State(context): State<Arc<Context>>,
+    Path(id): Path<FunctionId>,
+    body: Body,
+) -> Reply<()> {
+    let request: CancelRequest = json_body(
+        body,
+        MAX_DEFINITION_BYTES,
+        "invalid request to cancel calls",
+    )
+    .await?;
+    let operation = FunctionOperation::Cancel {
+        function: id,
+        request,
+    };
+    function(&context, operation).await
+}
+
+async fn function<T: TryFrom<GuestReply, Error = Error>>(
+    context: &Context,
+    operation: FunctionOperation,
+) -> Reply<T> {
+    Ok(Json(
+        ask(context, GuestOperation::Function(operation)).await?,
+    ))
 }
 
 async fn ledgers(State(context): State<Arc<Context>>) -> Json<Vec<LedgerBinding>> {

@@ -57,6 +57,7 @@ routes! {
         CHECKPOINTS = "/v1/checkpoints";
         RELOCATIONS = "/v1/relocations";
         POOLS = "/v1/pools";
+        FUNCTIONS = "/v1/functions";
         DURABLE_CLASSES = "/v1/durable-classes";
         SCRIPTS = "/v1/scripts";
         WORKLOADS = "/v1/workloads";
@@ -179,6 +180,13 @@ routes! {
 
         RELOCATION, relocation = "/v1/relocations/{id}" (id);
 
+        FUNCTION, function = "/v1/functions/{target}" (target);
+        FUNCTION_RENEW, function_renew = "/v1/functions/{target}/renew" (target);
+        FUNCTION_REMOVE, function_remove = "/v1/functions/{target}/remove" (target);
+        FUNCTION_CALLS, function_calls = "/v1/functions/{target}/calls" (target);
+        FUNCTION_ANSWERS, function_answers = "/v1/functions/{target}/answers" (target);
+        FUNCTION_CANCEL, function_cancel = "/v1/functions/{target}/cancel" (target);
+        CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);
         POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
         POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);

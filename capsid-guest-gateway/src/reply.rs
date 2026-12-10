@@ -1,6 +1,7 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    event,
+    FunctionId, event,
+    function::{Answer, Next, Submitted},
     ledger::LedgerReply,
     private_network::ServiceView,
     script::{Claimed, HostView, LoadedVersion},
@@ -54,6 +55,12 @@ pub enum GuestReply {
 
     Service(ServiceView),
 
+    Next { function: FunctionId, next: Next },
+
+    Submitted(Submitted),
+
+    Answers(Vec<Answer>),
+
     Done,
 }
 
@@ -98,6 +105,19 @@ replies! {
     Credentials(credentials) => CredentialValues = credentials;
     Events(page) => event::Page = page;
     Service(view) => ServiceView = view;
+    Submitted(submitted) => Submitted = submitted;
+    Answers(answers) => Vec<Answer> = answers;
+}
+
+impl TryFrom<GuestReply> for Next {
+    type Error = Error;
+
+    fn try_from(reply: GuestReply) -> Result<Self> {
+        match reply {
+            GuestReply::Next { next, .. } => Ok(next),
+            _ => Err(unexpected()),
+        }
+    }
 }
 
 impl TryFrom<GuestReply> for () {

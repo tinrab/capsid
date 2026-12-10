@@ -450,6 +450,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
             Blocker::Lease { instance } => {
                 format!("pool member {instance} is claimed until its lease ends")
             }
+            Blocker::Call { instance } => {
+                format!("sandbox {instance} is finishing a function call")
+            }
             Blocker::Job {
                 instance,
                 active: true,

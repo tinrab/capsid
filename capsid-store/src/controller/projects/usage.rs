@@ -81,6 +81,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         Limit::Networks => count_named!("private_networks"),
         Limit::Ledgers => count_named!("ledgers"),
         Limit::Pools => count_named!("sandbox_pools"),
+        Limit::Functions => count_named!("functions"),
         Limit::DurableClasses => count_named!("durable_classes"),
         Limit::Scripts => count_named!("scripts"),
         Limit::Workloads => count_named!("workloads"),

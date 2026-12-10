@@ -2,9 +2,9 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, Instance, JobGroupId,
-    LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId, ProjectId,
-    RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, FunctionId, Instance,
+    JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
+    ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::UnixMillis,
@@ -41,6 +41,10 @@ const JOB_GROUPS: &str = "
 
 const POOLS: &str = "
     SELECT id FROM sandbox_pools
+    WHERE project = ?1 AND name IS NOT NULL AND json_extract(record, '$.state') <> 'removing'";
+
+const FUNCTIONS: &str = "
+    SELECT id FROM functions
     WHERE project = ?1 AND name IS NOT NULL AND json_extract(record, '$.state') <> 'removing'";
 
 const CHECKPOINTS: &str =
@@ -163,6 +167,13 @@ impl ControllerStore {
                 change: Change::Remove { force: true },
             };
             refusals.note(format_args!("pool {pool}"), self.put_pool(pool, change));
+        }
+
+        for function in ids::<FunctionId>(&self.connection, FUNCTIONS, id)? {
+            refusals.note(
+                format_args!("function {function}"),
+                self.remove_function(function, UnixMillis::now()),
+            );
         }
 
         // A checkpoint keeps its instance from being removed.

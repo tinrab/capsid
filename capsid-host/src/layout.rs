@@ -78,6 +78,7 @@ directory! {
         artifacts = "artifacts";
         imports = "imports";
         bundles = "bundles";
+        payloads = "payloads";
         images = "images";
         docker_images = "docker-images";
         docker_gpus_lock = "docker-gpus.lock";
@@ -256,6 +257,10 @@ impl StateRoot {
 
     pub fn artifact(&self, digest: &ContentDigest) -> PathBuf {
         self.artifacts().join(digest.hex())
+    }
+
+    pub fn payload(&self, digest: &ContentDigest) -> PathBuf {
+        self.payloads().join(digest.hex())
     }
 
     pub fn bundle(&self, digest: &ContentDigest) -> PathBuf {

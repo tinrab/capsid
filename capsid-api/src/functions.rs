@@ -1,0 +1,105 @@
+use std::{mem, time::Duration};
+
+use axum::{
+    Json,
+    extract::Path,
+    routing::{get, post},
+};
+use capsid_error::Result;
+use capsid_model::{
+    CallId,
+    access::ObjectKind,
+    api::route,
+    function::{
+        Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
+        SubmitRequest, Submitted, Summary,
+    },
+};
+use tokio::time::{Instant, timeout_at};
+
+use crate::{
+    ApiState,
+    access::{Routes, collection, function_call, record},
+    control::functions as control,
+};
+
+async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<Json<Function>> {
+    state.reply(control::Deploy { request }).await
+}
+
+async fn list(state: ApiState) -> Result<Json<Vec<Summary>>> {
+    state.reply(control::List).await
+}
+
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+    state.reply(control::Get { target }).await
+}
+
+async fn renew(state: ApiState, Path(target): Path<String>) -> Result<Json<Function>> {
+    state.reply(control::Renew { target }).await
+}
+
+async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Function>> {
+    state.reply(control::Remove { target }).await
+}
+
+async fn submit(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<SubmitRequest>,
+) -> Result<Json<Submitted>> {
+    state.reply(control::Submit { target, request }).await
+}
+
+async fn answers(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(mut request): Json<AnswersRequest>,
+) -> Result<Json<Vec<Answer>>> {
+    let function = state.call(control::Find { target }).await?;
+    let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
+    loop {
+        let mut changes = state.commits.calls(function);
+        let answers = state
+            .call(control::Answers {
+                function,
+                request: request.clone(),
+            })
+            .await?;
+        if !answers.is_empty() || request.calls.is_empty() || Instant::now() >= deadline {
+            return Ok(Json(answers));
+        }
+
+        mem::take(&mut request.received);
+        let _ = timeout_at(deadline, changes.changed()).await;
+    }
+}
+
+async fn cancel(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<CancelRequest>,
+) -> Result<Json<()>> {
+    state.reply(control::Cancel { target, request }).await
+}
+
+async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
+    state.reply(control::GetCall { call }).await
+}
+
+pub(crate) fn routes() -> Routes {
+    let function = || record(ObjectKind::Function);
+    Routes::new()
+        .route(
+            route::FUNCTIONS,
+            collection(ObjectKind::Function),
+            get(list).post(deploy),
+        )
+        .route(route::FUNCTION, function(), get(inspect))
+        .route(route::FUNCTION_RENEW, function(), post(renew))
+        .route(route::FUNCTION_REMOVE, function(), post(remove))
+        .route(route::FUNCTION_CALLS, function().act(), post(submit))
+        .route(route::FUNCTION_ANSWERS, function().output(), post(answers))
+        .route(route::FUNCTION_CANCEL, function().act(), post(cancel))
+        .route(route::CALL, function_call(), get(find_call))
+}

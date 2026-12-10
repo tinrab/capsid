@@ -7,7 +7,8 @@ mod reply;
 
 pub use authority::{answer, decide_waiting, execute};
 pub use operation::{
-    Broker, ChildOperation, GuestCall, GuestOperation, MAX_DECISION_WAIT, ScriptOperation,
+    Broker, ChildOperation, FunctionOperation, GuestCall, GuestOperation, MAX_DECISION_WAIT,
+    ScriptOperation,
 };
 pub use reply::GuestReply;
 
