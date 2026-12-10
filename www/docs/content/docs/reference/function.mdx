@@ -68,6 +68,7 @@ With it, the sandbox takes the next one, until it's an hour old or a call in it 
 
 A sandbox that has nothing to do goes after a minute, except for the `warm` ones.
 Idle sandboxes also give up their place to other work, whatever its priority.
+On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/architecture/scheduling#small-and-large) if others need its room more.
 
 ## Retries
 

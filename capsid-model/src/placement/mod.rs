@@ -257,6 +257,9 @@ named_enum! {
     }
 }
 
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(Kind);
+
 // Something that waits for room on a worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

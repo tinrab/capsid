@@ -21,6 +21,7 @@
     "deploy-python-functions",
     "run-javascript-handlers",
     "build-a-web-scraper",
+    "crawl-with-a-browser-swarm",
     "find-out-why-it-wont-start",
     "---Network and secrets---",
     "restrict-outbound-traffic",

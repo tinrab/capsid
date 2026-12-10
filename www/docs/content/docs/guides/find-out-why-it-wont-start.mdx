@@ -22,13 +22,15 @@ refused	0	worker=ea4b271b-5a42-4229-b6c5-76d5bd588640	not enough unreserved memo
 
 There's a `refused` line for each worker:
 
-| Message                        | What to do                                                                        |
-| ------------------------------ | --------------------------------------------------------------------------------- |
-| `not enough unreserved memory` | Ask for less, remove something, or add a worker                                   |
-| `lacks the required labels`    | Check `[placement.labels]` against `capsid cluster nodes`                         |
-| `draining or unavailable`      | The worker is offline, or someone drained it. `capsid cluster resume` undoes that |
+| Message                                           | What to do                                                                        |
+| ------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `not enough unreserved memory`                    | Ask for less, remove something, or add a worker                                   |
+| `lacks the required labels`                       | Check `[placement.labels]` against `capsid cluster nodes`                         |
+| `draining or unavailable`                         | The worker is offline, or someone drained it. `capsid cluster resume` undoes that |
+| `its room is kept for other work that goes first` | Wait, or raise the `priority`                                                     |
 
 Capsid keeps trying, so the workload starts when there's room.
+`capsid pending` lists everything that waits, in the order in which it starts.
 
 Capsid counts what instances ask for, not what they use.
 A host can be idle and still be full.

@@ -73,7 +73,7 @@ The first run takes longer, because it installs the packages into an image.
 - `max_sandboxes=4` runs up to four calls at once. The results come in the order of your list, or as they finish with `order=False`.
 
 Return plain data, like strings and numbers.
-The result is sent back with `pickle`, so objects from a package that you don't have installed can't be read.
+Other objects are sent back with `pickle`, so you can't read those of a package that you don't have installed.
 
 ## Start faster
 
@@ -105,5 +105,4 @@ To run it every night, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#
 ## Pages that need a browser
 
 Some pages are empty until JavaScript has run.
-[`examples/crawler`](https://github.com/tinrab/capsid/tree/main/examples/crawler) in the repository does this with headless Chromium.
-A coordinator starts the crawlers as child sandboxes and gives them URLs.
+[Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm) loads them in Chromium.

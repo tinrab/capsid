@@ -49,6 +49,7 @@ mod spec;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod time;
+pub mod top;
 pub mod usage;
 mod valid;
 pub mod versions;

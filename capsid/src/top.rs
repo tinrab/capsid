@@ -1,0 +1,121 @@
+use std::{
+    io::{self, IsTerminal, Write},
+    process::ExitCode,
+    time::Duration,
+};
+
+use capsid_client::Client;
+use capsid_error::Result;
+use capsid_model::{
+    api::route,
+    top::{Group, Held, Top},
+    usage::MILLI,
+};
+use clap::Args;
+use tokio::time;
+
+use crate::{
+    cli::parse,
+    output::{Output, Table, stdout},
+};
+
+const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
+
+#[derive(Args)]
+#[command(
+    about = "Show the sandboxes on each worker and what they belong to, again and again until you stop it"
+)]
+pub(crate) struct TopArgs {
+    #[arg(long, default_value = "1s", value_parser = parse::duration, help = "How often to read it")]
+    interval: Duration,
+
+    #[arg(
+        long,
+        help = "Print it once and exit, which is also what happens without a terminal or with --json"
+    )]
+    once: bool,
+}
+
+pub(crate) async fn run(args: TopArgs, client: &Client, output: Output) -> Result<ExitCode> {
+    let once = args.once || output.json || !io::stdout().is_terminal();
+    loop {
+        let top: Top = client.get(route::TOP).await?;
+        if output.json {
+            output.describe(&top)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        let (workers, groups) = (workers(&top), groups(client, &top.groups).await?);
+        let mut out = stdout().lock();
+        if !once {
+            write!(out, "{CLEAR_SCREEN}")?;
+        }
+        write!(out, "{}\n{}", workers.aligned(), groups.aligned())?;
+        out.flush()?;
+        drop(out);
+        if once {
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        time::sleep(args.interval).await;
+    }
+}
+
+fn workers(top: &Top) -> Table {
+    let mut table =
+        Table::new("WORKER\tSTATE\tSANDBOXES\tVCPUS\tCPU USED\tMEMORY MIB\tMEMORY USED");
+    for worker in &top.workers {
+        let held = &worker.held;
+        table.row(format_args!(
+            "{}\t{}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}",
+            worker.node,
+            if worker.online { "online" } else { "offline" },
+            held.sandboxes(),
+            held.vcpus,
+            worker.vcpus,
+            cpus(held),
+            worker.cores,
+            held.memory_mib,
+            worker.memory_mib,
+            held.used.memory_mib,
+        ));
+    }
+    table
+}
+
+async fn groups(client: &Client, groups: &[Group]) -> Result<Table> {
+    let mut table = Table::listing(
+        client,
+        "KIND\tNAME\tSTARTING\tRUNNING\tOFFLINE\tWAITING\tCALLS\tQUEUED\tCPU USED\tMEMORY USED\tWORKERS",
+    )
+    .await?;
+    for group in groups {
+        let held = group.held();
+        let (running, queued) = group.calls.map_or_else(
+            || ("-".to_owned(), "-".to_owned()),
+            |calls| (calls.running.to_string(), calls.queued.to_string()),
+        );
+        table.project_row(
+            group.project,
+            format_args!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{running}\t{queued}\t{}\t{}\t{}",
+                group.kind,
+                group.name,
+                held.starting,
+                held.running,
+                group.offline,
+                group.waiting,
+                cpus(&held),
+                held.used.memory_mib,
+                group.workers.len(),
+            ),
+        );
+    }
+    Ok(table)
+}
+
+fn cpus(held: &Held) -> String {
+    const TENTH: u64 = MILLI / 10;
+    let milli = u64::from(held.used.cpu_milli);
+    format!("{}.{}", milli / MILLI, milli % MILLI / TENTH)
+}

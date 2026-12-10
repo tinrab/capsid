@@ -57,6 +57,7 @@ routes! {
         CHECKPOINTS = "/v1/checkpoints";
         RELOCATIONS = "/v1/relocations";
         PENDING = "/v1/pending";
+        TOP = "/v1/top";
         POOLS = "/v1/pools";
         FUNCTIONS = "/v1/functions";
         DURABLE_CLASSES = "/v1/durable-classes";

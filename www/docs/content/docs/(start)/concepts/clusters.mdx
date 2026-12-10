@@ -80,6 +80,10 @@ If there's no room for a replica, Capsid can stop something with a lower priorit
 That can be another service in the same project or one below it, or anything marked `preemptible`.
 It never stops jobs or instances with volumes.
 
+Everything else waits its turn.
+What somebody is waiting for goes before jobs and function calls, and between two projects the one that uses less goes first.
+`capsid pending` shows the order, and [Scheduling](/docs/architecture/scheduling#when-theres-no-room) explains it.
+
 ## When a worker goes away
 
 To update a worker or take it out, **drain** it first: `capsid cluster drain NODE` moves its work elsewhere.

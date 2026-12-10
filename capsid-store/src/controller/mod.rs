@@ -40,6 +40,7 @@ mod runs;
 mod scripts;
 mod secrets;
 mod tokens;
+mod top;
 mod volumes;
 mod waiting;
 mod workload_sources;
@@ -149,6 +150,10 @@ impl ControllerStore {
             home: self.home,
             actor: self.actor.clone(),
         }
+    }
+
+    pub fn home(&self) -> Option<ProjectId> {
+        self.home
     }
 
     pub fn set_home(&mut self, home: Option<ProjectId>) {

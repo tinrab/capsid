@@ -5,6 +5,14 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::INSTANCES],
         dispatch(instances::List { after: None }, &mut world.core).map(|page| page.records),
     )?;
+    cases.empty(
+        &[route::PENDING],
+        dispatch(instances::ListPending, &mut world.core),
+    )?;
+    cases.empty(
+        &[route::TOP],
+        dispatch(top::Get, &mut world.core).map(|top| top.groups),
+    )?;
     cases.refused(
         &[route::INSTANCES],
         dispatch(

@@ -80,7 +80,7 @@ use crate::{
     control::{
         access, bundles, checkpoints, commits, durables, egress, events, functions, groups, hooks,
         images, instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
-        relocations, scripts, secrets, tokens, usage, volumes, workloads, workspaces,
+        relocations, scripts, secrets, tokens, top, usage, volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},

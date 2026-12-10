@@ -44,6 +44,7 @@ mod session;
 mod snapshot;
 mod ssh;
 mod token;
+mod top;
 mod usage;
 mod version;
 mod volume;

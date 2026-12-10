@@ -553,6 +553,19 @@ class Sdk(unittest.TestCase):
             (value["format"], base64.b64decode(value["data"])), ("json", b"3")
         )
 
+    def test_plain_results_are_json_and_others_keep_their_type(self):
+        from capsid.remote import _value
+        from capsid.runner import _returned
+
+        deep = []
+        deep.append(deep)
+        plain = [None, True, 1.5, "é", {"a": [1, {"b": "c"}]}]
+        for value in (plain, (1, 2), {1: 2}, float("inf"), "\ud800", b"bytes"):
+            payload = _returned("pickle", value)
+            self.assertEqual(payload["format"], "json" if value is plain else "pickle")
+            self.assertEqual(_value(payload), value)
+        self.assertEqual(_returned("pickle", deep)["format"], "pickle")
+
     def test_options_reach_the_function_and_schedules_only_stay(self):
         app = capsid.App("nightly", labels={"pool": "batch"}, cli=self.cli)
         other = capsid.Function.lookup("other", "helper")

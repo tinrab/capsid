@@ -1,0 +1,160 @@
+---
+title: Crawl websites with a swarm of browsers
+description: Build an agent on Capsid that reads websites with many headless browsers at once, each in its own microVM, and writes one report.
+---
+
+In this guide, you build an agent that gets a list of websites, loads their pages in Chromium, and returns a report.
+Each page gets its own microVM with a browser.
+They start when the agent asks for pages, and afterwards none is left.
+
+If your pages don't need a browser, [the web scraper](/docs/guides/build-a-web-scraper) is simpler.
+It also shows how to install the SDK.
+
+## Make an image with a browser
+
+```dockerfile title="Dockerfile"
+FROM python:3.14-alpine
+RUN apk add --no-cache chromium
+```
+
+Use the Python version that you have on your machine, because the two exchange Python objects.
+
+```sh
+docker buildx build --output type=oci,dest=browser.tar .
+capsid image import --name browser browser.tar
+```
+
+## Visit one page
+
+```python title="swarm.py"
+import re
+import subprocess
+
+import capsid
+
+app = capsid.App("swarm", image="browser")
+
+
+@app.function(egress="public", memory_mib=1024, timeout=120, retries=2, max_sandboxes=16)
+def visit(url):
+    page = subprocess.run(
+        [
+            "chromium-browser",
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--dump-dom",
+            url,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=100,
+    ).stdout
+    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.DOTALL)
+    links = re.findall(r'href="(/[a-z][^"#?.]*)"', page)
+    return {
+        "url": url,
+        "title": title.group(1).strip() if title else "",
+        "links": sorted({url.rstrip("/") + link for link in links}),
+    }
+```
+
+`--dump-dom` prints the page as it is after its scripts have run.
+`--no-sandbox` turns off Chromium's own sandbox, which doesn't work as root.
+The microVM is the sandbox here: a page that breaks out of the browser finds a VM that's thrown away after this one page.
+
+## Add the agent
+
+The agent is a function too.
+It visits the front pages, then up to 5 pages that each of them links to:
+
+```python title="swarm.py"
+@app.function(memory_mib=256, timeout=1800)
+def research(sites):
+    fronts = list(visit.map(sites))
+    links = [link for front in fronts for link in front["links"][:5]]
+    pages = [page for page in visit.map(links, return_exceptions=True) if isinstance(page, dict)]
+    lines = [f"- {page['title']}: {page['url']}" for page in fronts + pages]
+    return "\n".join([f"# {len(lines)} pages", *lines])
+
+
+if __name__ == "__main__":
+    app.deploy()
+```
+
+The agent has no `egress`, so it can't reach the internet.
+All it can do is call `visit`.
+If you put a language model in here and a page tricks it, the most it can do is visit more pages.
+That still lets it put data into a URL, so don't give the agent secrets.
+
+With `return_exceptions=True`, a page that fails three times doesn't stop the others.
+
+## Run it
+
+```sh
+python3 swarm.py
+capsid function call swarm-visit '"https://example.com"'
+```
+
+```txt
+{"links":[],"title":"Example Domain","url":"https://example.com"}
+```
+
+Now start the agent, and watch:
+
+```sh
+capsid function call --detach swarm-research \
+  '["https://www.python.org", "https://www.rust-lang.org", "https://www.kernel.org"]'
+capsid top
+```
+
+The first command prints the call's ID.
+`capsid top` refreshes every second, until you press Ctrl+C:
+
+```txt
+WORKER                                STATE   SANDBOXES  VCPUS  CPU USED  MEMORY MIB   MEMORY USED
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  11         11/64  0.0/16    10496/32000  79
+
+KIND      NAME            STARTING  RUNNING  OFFLINE  WAITING  CALLS  QUEUED  CPU USED  MEMORY USED  WORKERS
+function  swarm-research  0         1        0        0        1      0       0.0       79           1
+function  swarm-visit     0         10       0        0        10     0       0.0       0            1
+```
+
+First there are 3 browsers for the front pages, then 10 for the pages behind them, then nothing.
+What a sandbox uses shows up after a few seconds, so short ones often have a 0 there.
+
+Get the report:
+
+```sh
+capsid function result CALL_ID
+```
+
+```txt
+# 13 pages
+- Welcome to Python.org: https://www.python.org
+- Rust Programming Language: https://www.rust-lang.org
+- The Linux Kernel Archives: https://www.kernel.org
+- About Python™ | Python.org: https://www.python.org/about/
+...
+```
+
+## Make it larger
+
+`max_sandboxes` is the most browsers at one time, up to 256.
+Each takes 1 vCPU and 1 GiB of memory here.
+If there are more than your hosts have room for, the rest wait, and `capsid pending` lists them.
+
+To get more room, [add workers](/docs/guides/add-workers).
+Nothing changes in your code.
+If a worker dies in the middle, its pages are visited again on another one, about half a minute later.
+
+[`examples/crawler`](https://github.com/tinrab/capsid/tree/main/examples/crawler) in the repository is a longer version, which parses the links properly and lists the pages that failed.
+
+## Remove it
+
+```sh
+capsid function rm swarm-research
+capsid function rm swarm-visit
+```

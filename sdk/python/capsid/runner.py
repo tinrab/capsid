@@ -12,6 +12,7 @@ import http.client
 import importlib
 import io
 import json
+import math
 import os
 import pickle
 import sys
@@ -89,6 +90,32 @@ def _payload(format, data):
     return {"format": format, "data": base64.b64encode(data).decode()}
 
 
+def _plain(value):
+    """Whether `value` comes back from JSON as it is."""
+    kind = type(value)
+    if kind is list:
+        return all(map(_plain, value))
+    if kind is dict:
+        return all(type(key) is str and _plain(item) for key, item in value.items())
+    if kind is float:
+        return math.isfinite(value)
+    return value is None or kind in (bool, int, str)
+
+
+def _returned(format, value):
+    if format == "json":
+        return _payload(format, json.dumps(value).encode())
+    # A shell or another language can read JSON, and pickle keeps the rest.
+    try:
+        if _plain(value):
+            data = json.dumps(value, ensure_ascii=False).encode()
+            if len(data) <= MAX_PAYLOAD_BYTES:
+                return _payload("json", data)
+    except (RecursionError, ValueError):
+        pass
+    return _payload(format, pickle.dumps(value))
+
+
 def _described(error, with_exception):
     import traceback
 
@@ -152,12 +179,7 @@ class Runner:
             return "raised", _described(error, format == "pickle")
 
         try:
-            encoded = (
-                pickle.dumps(value)
-                if format == "pickle"
-                else json.dumps(value).encode()
-            )
-            return "returned", _payload(format, encoded)
+            return "returned", _returned(format, value)
         except Exception as error:
             # Another attempt would return the same.
             return "fatal", _described(error, format == "pickle")

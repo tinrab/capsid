@@ -1,5 +1,9 @@
 use std::{
-    collections::BTreeSet, io::Write as _, path::PathBuf, process::ExitCode, time::Duration,
+    collections::BTreeSet,
+    io::{self, IsTerminal as _, Write as _},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
 };
 
 use capsid_client::Client;
@@ -248,6 +252,11 @@ async fn finish(
                 None => writeln!(out, "{value}"),
             })?;
             Ok(ExitCode::SUCCESS)
+        }
+        Outcome::Returned { .. } if output.json || io::stdout().is_terminal() => {
+            Err(Error::unsupported(
+                "the call returned a Python object; read it with capsid.Call in Python, or send the pickled bytes to a file",
+            ))
         }
         Outcome::Returned { value } => {
             let mut out = output::stdout();

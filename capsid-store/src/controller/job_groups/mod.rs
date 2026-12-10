@@ -204,7 +204,7 @@ fn insert_receipt(
     receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt)
 }
 
-fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
+pub(crate) fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
     named::find_id::<Group>(connection, &id)
 }
 

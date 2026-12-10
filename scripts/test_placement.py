@@ -5,8 +5,8 @@ The workers carry `zone=a`, `zone=b`, and `zone=a,pool=x`; the last is also
 tainted `pool=x`. Replicas spread over the zones and never double up past
 `max_per_worker`, only tolerating work lands on the tainted worker, a
 preferred label wins, `avoid` keeps two workloads apart, a high priority
-service preempts a lower one, and a drain moves a replica only where its
-rules allow.
+service preempts a lower one, a drain moves a replica only where its rules
+allow, and a project that fills a worker with jobs does not keep another out.
 """
 
 import json
@@ -26,6 +26,9 @@ WORKERS = [
 ]
 
 CPUS_PER_WORKER = 4
+
+# Jobs of the project that comes first and fills the worker, and of the other.
+CROWD, FEW = 24, 4
 
 
 def manifest(name, replicas, placement, priority=None):
@@ -52,6 +55,52 @@ def manifest(name, replicas, placement, priority=None):
         placement,
     ]
     return "\n".join(lines) + "\n"
+
+
+def share_a_full_worker(session, root, layout):
+    """Two projects want more of one worker than it has."""
+    for project in ("crowd", "few"):
+        session.command("project", "create", project)
+        session.command(
+            "--project", project, "image", "import", layout, "--name", "base"
+        )
+
+    def submit(project, count):
+        for index in range(count):
+            path = root / f"{project}-{index}.toml"
+            path.write_text(
+                f'name = "{project}-{index}"\nkind = "job"\nimage = "base"\n'
+                'egress = "none"\nentrypoint = "/bin/busybox"\nargv = ["sleep", "4"]\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+                '[placement.labels]\nzone = "b"\n'
+            )
+            session.command("--project", project, "deploy", "-d", path)
+
+    def finished(project):
+        view = ("--project", project, "workload")
+        jobs = [
+            session.json(*view, "inspect", workload["id"])["job"]
+            for workload in session.json(*view, "ls")
+        ]
+        return sum(job["state"]["kind"] == "finished" for job in jobs)
+
+    submit("crowd", CROWD)
+    submit("few", FEW)
+
+    def both_wait():
+        listed = session.json("--all-projects", "pending")
+        projects = {entry["name"].split("-")[0] for entry in listed}
+        return listed if projects == {"crowd", "few"} else None
+
+    listed = session.wait(both_wait, timeout=60)
+    assert listed[0]["name"].startswith("few-"), listed
+    assert all(entry["blocked"]["reason"] for entry in listed), listed
+    session.wait(lambda: finished("few") == FEW, timeout=120)
+    ahead = finished("crowd")
+    assert 0 < ahead < CROWD - CPUS_PER_WORKER, ahead
+    session.wait(lambda: finished("crowd") == CROWD, timeout=300)
+    assert session.json("--all-projects", "pending") == []
+    return {"crowd_finished_before_few": ahead, "pending": listed}
 
 
 def main():
@@ -215,6 +264,8 @@ def main():
         report.check("a_drain_moves_a_replica_only_where_its_rules_allow")
 
         remove("web")
+        report["shared"] = share_a_full_worker(session, root, layout)
+        report.check("two_projects_share_a_full_worker")
         report.succeed()
 
 

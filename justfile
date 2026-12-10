@@ -245,9 +245,9 @@ build-ledger-image output:
 
 # Build the headless-browser crawler example as an OCI layout archive with Docker buildx.
 build-crawler-image output:
-    docker buildx build --build-context sdk=sdk/python --output type=oci,dest={{ output }} examples/crawler
+    docker buildx build --output type=oci,dest={{ output }} examples/crawler
 
-# Run the crawler swarm on real websites in a disposable network namespace.
+# Run the crawler example on two workers in a disposable network namespace, and lose one of them.
 [positional-arguments]
 test-crawler-swarm *args:
     {{ python }} scripts/test_crawler_swarm.py "$@"

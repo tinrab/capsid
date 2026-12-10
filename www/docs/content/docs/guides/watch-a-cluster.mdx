@@ -1,7 +1,31 @@
 ---
 title: Watch a cluster
-description: Follow what happens in a Capsid cluster with events, and collect metrics from it with Prometheus.
+description: See what runs on each worker of a Capsid cluster, follow what happens with events, and collect metrics from it with Prometheus.
 ---
+
+## See what runs now
+
+```sh
+capsid top
+```
+
+```txt
+WORKER                                STATE   SANDBOXES  VCPUS  CPU USED  MEMORY MIB   MEMORY USED
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  11         11/64  0.0/16    10496/32000  79
+
+KIND      NAME            STARTING  RUNNING  OFFLINE  WAITING  CALLS  QUEUED  CPU USED  MEMORY USED  WORKERS
+function  swarm-research  0         1        0        0        1      0       0.0       79           1
+function  swarm-visit     0         10       0        0        10     0       0.0       0            1
+```
+
+It refreshes every second.
+With `--once`, or if you send the output to a file, it prints one picture and exits.
+
+- The first table has the workers. `VCPUS` and `MEMORY MIB` are what the sandboxes asked for, out of what Capsid may hand out. The used columns are what they really take.
+- The second has what the sandboxes belong to. `OFFLINE` counts those on workers that can't be reached, and `WAITING` those that [find no room](/docs/architecture/scheduling#when-theres-no-room).
+
+You see your project.
+`capsid --all-projects top` shows all of them.
 
 ## Follow events
 

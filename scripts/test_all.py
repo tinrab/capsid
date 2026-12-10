@@ -202,7 +202,7 @@ ROOT = [
         "crawler-swarm",
         "root",
         "test_crawler_swarm.py",
-        ["--jailed", "--kill-worker"],
+        ["--jailed"],
     ),
     # Cluster suites with jailed Firecracker, the default without --diagnostic-unjailed.
     ("ha-jailed", "jailed", "test_ha.py", []),

@@ -12,7 +12,8 @@ use crate::{
     access, activity, api, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
     events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger, limits,
     node, output::Output, peer, pending, pool, private_network, profile, project, proxy, recovery,
-    registry, script, secret, service, session, ssh, token, usage, volume, workload, workspace,
+    registry, script, secret, service, session, ssh, token, top, usage, volume, workload,
+    workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -24,7 +25,7 @@ Commands are listed by concept:
   Resources            volume network secret issuer keyring identity egress workspace
                        ledger hook
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
-                       doctor version";
+                       top pending doctor version";
 
 #[derive(Parser)]
 #[command(
@@ -222,6 +223,8 @@ pub(crate) enum DaemonCommands {
     )]
     Api,
 
+    Top(top::TopArgs),
+
     #[command(about = "List what waits for room on a worker, in the order in which it starts")]
     Pending,
 
@@ -272,6 +275,7 @@ impl DaemonCommands {
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
             Self::Api => api::run(client.clone()).await,
+            Self::Top(args) => top::run(args, client, output).await,
             Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,
             Self::Usage(args) => usage::run(args, client, output).await,

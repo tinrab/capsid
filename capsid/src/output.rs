@@ -4,6 +4,7 @@ use std::{
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, Write},
+    iter,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -186,6 +187,33 @@ impl Table {
                     .collect(),
             ),
         })
+    }
+
+    // The columns padded with spaces, for a screen that is drawn again.
+    pub(crate) fn aligned(&self) -> String {
+        let lines: Vec<Vec<&str>> = iter::once(&self.header)
+            .chain(&self.rows)
+            .map(|line| line.split('\t').collect())
+            .collect();
+        let mut widths = Vec::new();
+        for line in &lines {
+            widths.resize(widths.len().max(line.len()), 0);
+            for (width, cell) in widths.iter_mut().zip(line) {
+                *width = cell.chars().count().max(*width);
+            }
+        }
+
+        let mut text = String::new();
+        for line in lines {
+            let padded: Vec<String> = line
+                .iter()
+                .zip(&widths)
+                .map(|(cell, width)| format!("{cell:width$}"))
+                .collect();
+            text.push_str(padded.join("  ").trim_end());
+            text.push('\n');
+        }
+        text
     }
 
     pub(crate) fn row(&mut self, cells: fmt::Arguments<'_>) {

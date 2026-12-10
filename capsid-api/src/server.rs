@@ -35,7 +35,7 @@ use crate::{
     control::cluster::{ApiEndpoints, MemberNode},
     durables, egress, events, functions, grants, groups, health, hooks, identity, images,
     instances, issuers, keyring, ledgers, metrics, networks, pools, profiles, projects,
-    registry_logins, relocations, scratch, scripts, secrets, tls, usage, volumes, workloads,
+    registry_logins, relocations, scratch, scripts, secrets, tls, top, usage, volumes, workloads,
     workspaces,
 };
 
@@ -206,6 +206,7 @@ pub(crate) fn routes() -> Routes {
         usage::routes(),
         metrics::routes(),
         events::routes(),
+        top::routes(),
         activity::routes(),
     ]
     .into_iter()
