@@ -216,7 +216,10 @@ impl Template {
             return Err(autoscale::replica_bounds());
         }
 
-        if matches!(policy.source, autoscale::Source::Http { .. }) != self.http.is_some() {
+        let http = matches!(policy.source, autoscale::Source::Http { .. });
+        if self.http.is_some() && !http
+            || http && self.http.is_none() && self.launch.exposed_ports.is_empty()
+        {
             return Err(Error::invalid(
                 "HTTP autoscaling requires HTTP publications; HTTP publications cannot use TCP or application queue demand",
             ));

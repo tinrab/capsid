@@ -467,6 +467,11 @@ test-scaling *args:
 test-remote *args:
     {{ python }} scripts/test_remote.py "$@"
 
+# Call services of two projects through two edges: keys, limits, waking from zero, and a lost leader.
+[positional-arguments]
+test-edge *args:
+    {{ python }} scripts/test_edge.py "$@"
+
 # Wake services from zero through proxies and the leader while they fail.
 [positional-arguments]
 test-service-zero *args:

@@ -8,6 +8,7 @@ use std::{
 
 use capsid_client::Attachment;
 use capsid_core::sync::lock;
+use capsid_host::net::ErrorLog;
 use capsid_model::{
     AttemptId, RouteId,
     edge::{Destination, Limits, Table, TableRoute},
@@ -32,10 +33,20 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone, Default)]
 pub(crate) struct Admission(Arc<Shared>);
 
-#[derive(Default)]
 struct Shared {
     counts: Mutex<Counts>,
     freed: watch::Sender<()>,
+    errors: ErrorLog,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            counts: Mutex::default(),
+            freed: watch::Sender::default(),
+            errors: ErrorLog::new("the edge can't reach a replica"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -145,8 +156,10 @@ impl Admission {
                 continue;
             };
             // Nothing was sent yet, so another replica can take the request.
-            if let Ok(Connected::Open(stream)) = upstream.connect(backend, port).await {
-                return Some(Admitted { stream, lease });
+            match upstream.connect(backend, port).await {
+                Ok(Connected::Open(stream)) => return Some(Admitted { stream, lease }),
+                Ok(Connected::Full) => {}
+                Err(error) => self.0.errors.report(&error),
             }
         }
         None

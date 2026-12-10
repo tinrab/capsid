@@ -7,7 +7,9 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, relay::Plan};
+use capsid_cluster_protocol::{
+    Call, EDGE_ALPN, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, REQUEST_TIMEOUT, Route, relay::Plan,
+};
 use capsid_core::sync;
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
@@ -31,6 +33,10 @@ use crate::{
 };
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";
+
+// What a worker serves to others. A controller and a relay pass these on to it
+// without reading them.
+pub const WORKER_PROTOCOLS: [&[u8]; 4] = [ALPN, PRIVATE_SERVICE_ALPN, EDGE_ALPN, INGRESS_ALPN];
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
 const DRAIN: Duration = Duration::from_secs(3);
