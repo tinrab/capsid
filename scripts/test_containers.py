@@ -150,7 +150,8 @@ def main():
             if leaked:
                 raise RuntimeError(f"containers outlived the suite: {sorted(leaked)}")
 
-        root = base / "state"
+        # Short, because jailed Firecracker sockets are below it.
+        root = base / "s"
         root.mkdir(mode=0o700)
         key = base / "seal.key"
         session = CliSession(

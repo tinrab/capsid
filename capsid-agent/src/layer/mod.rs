@@ -31,6 +31,11 @@ const OCTAL_ID_MAX: u64 = 0o7_777_777;
 
 const MAX_DEPTH: usize = 256;
 
+// Linux's largest attribute value and list of names. Attributes are read into
+// a buffer of this size at once: gVisor's sentry (20261026) panics with
+// directfs when asked for the size of one first.
+const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
 const WHITEOUT: &[u8] = b".wh.";
 
 const OPAQUE: &[u8] = b".wh..wh..opq";
@@ -367,13 +372,12 @@ fn pax_record(key: &[u8], value: &[u8]) -> Vec<u8> {
 }
 
 fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-    let size = match llistxattr(path, &mut [0_u8; 0][..]) {
+    let mut names = vec![0; MAX_ATTRIBUTE_BYTES];
+    let size = match llistxattr(path, &mut names[..]) {
         Ok(size) => size,
         Err(Errno::NOTSUP) => return Ok(Vec::new()),
         Err(error) => return Err(io::Error::from(error).into()),
     };
-    let mut names = vec![0; size];
-    let size = llistxattr(path, &mut names[..]).map_err(io::Error::from)?;
     names.truncate(size);
     let mut kept_attributes = Vec::new();
     for name in names.split(|byte| *byte == 0).filter(|name| kept(name)) {
@@ -388,13 +392,12 @@ fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
 }
 
 fn attribute(path: &Path, name: impl Arg + Copy) -> Result<Option<Vec<u8>>> {
-    let size = match lgetxattr(path, name, &mut [0_u8; 0][..]) {
+    let mut value = vec![0; MAX_ATTRIBUTE_BYTES];
+    let size = match lgetxattr(path, name, &mut value[..]) {
         Ok(size) => size,
         Err(Errno::NODATA | Errno::NOTSUP) => return Ok(None),
         Err(error) => return Err(io::Error::from(error).into()),
     };
-    let mut value = vec![0; size];
-    let size = lgetxattr(path, name, &mut value[..]).map_err(io::Error::from)?;
     value.truncate(size);
     Ok(Some(value))
 }
