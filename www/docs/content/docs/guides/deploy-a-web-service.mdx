@@ -194,6 +194,9 @@ kind = "http"
 concurrency_per_replica = 4
 ```
 
+You can't add `[http]` to a service that's already there.
+Remove it first with `capsid workload rm web`, then deploy the new file.
+
 A browser that keeps an idle connection open then doesn't keep the service running.
 An open WebSocket does.
 

@@ -84,7 +84,7 @@ import capsid
 IMAGE = "docker.io/library/python:3.13-slim"
 
 with capsid.Sandbox.create(IMAGE) as box:
-    box.write("/root/plan", "start here")
+    box.write("/root/plan", "start here\n")
     copies = box.fork(2)
     for number, copy in enumerate(copies):
         copy.exec("sh", "-c", f"echo idea {number} >> /root/plan", check=True)
