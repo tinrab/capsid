@@ -192,3 +192,9 @@ To look around yourself, open a shell in a sandbox that has the same image, file
 ```sh
 capsid function shell chat-chat
 ```
+
+A command after `--` runs instead of the shell, also from a script:
+
+```sh
+capsid function shell chat-chat -- python3 -c 'import torch; print(torch.cuda.is_available())'
+```

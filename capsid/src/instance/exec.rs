@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal as _, Write},
     process::ExitCode,
     time::Duration,
 };
@@ -179,12 +179,11 @@ pub(crate) async fn terminal(
         attempt: instance.attempt,
         request: RequestId::new(),
     };
-    let options = session::Options {
-        stdin: true,
-        tty: true,
-    };
+    // A script that runs one command has no terminal to give.
+    let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let options = session::Options { stdin: true, tty };
     let exec = Session {
-        terminal: Terminal::prepare(true, true)?,
+        terminal: Terminal::prepare(true, tty)?,
         options,
         offset: 0,
     };
