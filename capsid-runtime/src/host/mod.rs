@@ -129,7 +129,7 @@ pub fn unpack(
         enter_user_namespace(CloneFlags::CLONE_NEWNS)?;
     }
 
-    let limits = ImageLimits::default();
+    let limits = ImageLimits::DIRECTORY;
     let layout = staging.join(LAYOUT);
     unpack_transport(File::open(archive)?, &layout, &limits)?;
     let image = VerifiedImage::load(&layout, None, &limits)?;

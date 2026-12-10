@@ -1,10 +1,11 @@
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process, thread,
+    time::Duration,
 };
 
 use capsid_core::{Category, IgnoreNotFound, files, units::MINUTE_MS};
@@ -16,15 +17,26 @@ use capsid_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
+use capsid_protocol::ContentDigest;
+use rustix::fs::statvfs;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::image::{self, MAX_MANIFEST_BYTES};
 
-const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+// The default limit is half of the filesystem, and at least this.
+const MIN_DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 
-const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024 * 1024;
+
+// An unpacked image of a VM or the archive of a container image.
+const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+// How long an interrupted copy waits to be resumed.
+const PARTIAL_RETENTION: Duration = Duration::from_hours(24);
+
+// A writer that makes progress renews its lease this often.
+pub const RENEW_INTERVAL: Duration = Duration::from_secs(20);
 
 const TRANSFER_RETENTION_MS: u64 = MINUTE_MS;
 
@@ -198,6 +210,7 @@ impl ArtifactCache {
         };
         files::private_directory(&root.cache())?;
         files::private_directory(&root.cache().leases())?;
+        files::private_directory(&root.cache().partial())?;
         for directory in [root.artifacts(), root.imports(), root.images()] {
             files::private_directory(&directory)?;
         }
@@ -208,10 +221,10 @@ impl ArtifactCache {
 
         let limit = limit_bytes
             .or_else(|| existing.as_ref().map(|config| config.limit_bytes))
-            .unwrap_or(DEFAULT_LIMIT);
+            .map_or_else(|| default_limit(root), Ok)?;
         if limit == 0 || limit > MAX_LIMIT_BYTES {
             return Err(Error::invalid(
-                "cache limit must be between 1 byte and 1 TiB",
+                "cache limit must be between 1 byte and 1 PiB",
             ));
         }
 
@@ -324,7 +337,7 @@ impl CacheLock {
         if objects.len() > kind.max_objects()
             || objects
                 .iter()
-                .any(|object| object.bytes == 0 || object.bytes > MAX_OUTPUT_BYTES)
+                .any(|object| object.bytes == 0 || object.bytes > MAX_OBJECT_BYTES)
             || manifest
                 .as_ref()
                 .is_some_and(|manifest| manifest.bytes == 0 || manifest.bytes > MAX_MANIFEST_BYTES)
@@ -422,7 +435,31 @@ impl CacheLock {
                 fs::remove_dir_all(directory)?;
             }
         }
+
+        for (_, path, metadata) in self.partials()? {
+            let idle = metadata.modified()?.elapsed().unwrap_or_default();
+            if idle > PARTIAL_RETENTION && capsid_host::try_lock_file(&path)?.is_some() {
+                fs::remove_file(path).ignore_not_found()?;
+            }
+        }
         Ok(())
+    }
+
+    fn partials(&self) -> Result<Vec<(ContentDigest, PathBuf, Metadata)>> {
+        let mut partials = Vec::new();
+        for entry in fs::read_dir(self.cache.root.cache().partial())? {
+            let entry = entry?;
+            let digest = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| ContentDigest::from_hex(name).ok())
+                .ok_or_else(|| Error::internal("unexpected file among partial cache objects"))?;
+            // A copy that ends now takes its file away.
+            if let Some(metadata) = entry.metadata().ignore_not_found()? {
+                partials.push((digest, entry.path(), metadata));
+            }
+        }
+        Ok(partials)
     }
 
     fn remaining(&self, lease: &CacheLease) -> Reservation {
@@ -494,6 +531,17 @@ impl CacheLock {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
+        // A live writer already reserved the whole object.
+        for (digest, _, metadata) in self.partials()? {
+            let reserved = leases.iter().any(|(_, lease)| {
+                matches!(lease.state, LeaseState::Writing { .. })
+                    && lease.objects.iter().any(|object| object.digest == digest)
+            });
+            if !reserved {
+                used = used.saturating_add(charged(metadata.len()));
+            }
+        }
+
         let reserved = leases
             .iter()
             .fold(Reservation::default(), |total, (_, lease)| {
@@ -523,6 +571,24 @@ impl CacheLock {
     }
 }
 
+fn default_limit(root: &StateRoot) -> Result<u64> {
+    let space = statvfs(&**root)?;
+    let half = space.f_blocks.saturating_mul(space.f_frsize) / 2;
+    Ok(half.clamp(MIN_DEFAULT_LIMIT, MAX_LIMIT_BYTES))
+}
+
+// An object that is being copied, which a later copy resumes after a failure.
+pub struct Partial {
+    path: PathBuf,
+    _lock: Option<FileLock>,
+}
+
+impl Partial {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 pub struct Writer {
     cache: ArtifactCache,
     active: Option<PathBuf>,
@@ -544,6 +610,40 @@ impl Writer {
     // here links the file instead of copying it.
     pub fn staging_file(&self, object: &ObjectSpec) -> Result<PathBuf> {
         Ok(self.staging()?.join(format!("{}.tmp", object.digest.hex())))
+    }
+
+    // Where to copy an object to, after what an earlier copy left there. While
+    // another copy of it runs, this one starts in the writer's own staging.
+    pub fn partial(&self, object: &ObjectSpec) -> Result<Partial> {
+        let path = self.cache.root.cache().partial().join(object.digest.hex());
+        Ok(match capsid_host::try_lock_file(&path)? {
+            Some(lock) => Partial {
+                path,
+                _lock: Some(lock),
+            },
+            None => Partial {
+                path: self.staging_file(object)?,
+                _lock: None,
+            },
+        })
+    }
+
+    pub fn publish_partial(&self, object: &ObjectSpec, partial: &Partial) -> Result<()> {
+        let staged = self.staging_file(object)?;
+        if partial.path != staged {
+            fs::rename(&partial.path, &staged)?;
+        }
+        self.publish(object, &staged)
+    }
+
+    // Keeps the lease for a writer that still makes progress.
+    pub fn renew(&self) -> Result<()> {
+        let record = self.staging()?.join(LEASE_RECORD);
+        let (_guard, mut lease) = self.live_lease()?;
+        if let LeaseState::Writing { deadline, .. } = &mut lease.state {
+            *deadline = UnixMillis::now().after(UPLOAD_DEADLINE_MS);
+        }
+        Ok(capsid_host::atomic_json(&record, &lease)?)
     }
 
     pub fn write(&self, object: &ObjectSpec, bytes: &[u8]) -> Result<()> {

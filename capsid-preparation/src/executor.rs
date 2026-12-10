@@ -562,9 +562,9 @@ fn prepare_container(
     config: &Config,
     snapshot: &mut Snapshot,
 ) -> Result<Completed> {
-    let limits = ImageLimits::default();
+    let limits = ImageLimits::DIRECTORY;
     let archive = root.artifact(&config.request.archive);
-    let size_bytes = check_source(&archive)?;
+    let size_bytes = check_source(&archive, config.request.runtime)?;
     let layout = directory.layout();
     let resolved = capsid_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));

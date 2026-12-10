@@ -26,7 +26,7 @@ fn verify(bytes: &[u8]) -> Result<(), Error> {
     verify_layer(
         bytes,
         &ContentDigest::of(bytes),
-        &ImageLimits::default(),
+        &ImageLimits::DISK,
         &mut LayerBudget::default(),
     )
 }
@@ -57,7 +57,7 @@ fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker() -> Res
         verify_layer(
             &bytes[..],
             &old_digest,
-            &ImageLimits::default(),
+            &ImageLimits::DISK,
             &mut LayerBudget::default(),
         )
         .is_err()
@@ -65,7 +65,7 @@ fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker() -> Res
     verify(&bytes)?;
     let limits = ImageLimits {
         expanded_bytes: len_u64(bytes.len()) - 1,
-        ..ImageLimits::default()
+        ..ImageLimits::DISK
     };
     let digest = ContentDigest::of(&bytes);
     assert!(verify_layer(&bytes[..], &digest, &limits, &mut LayerBudget::default()).is_err());

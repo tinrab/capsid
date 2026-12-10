@@ -35,7 +35,7 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
             continue;
         }
 
-        if len_u64(names.len()) >= ImageLimits::default().files - 2 {
+        if len_u64(names.len()) >= ImageLimits::DIRECTORY.files - 2 {
             return Err(Error::Limit(Limit::LayoutFiles));
         }
 
@@ -273,7 +273,7 @@ mod tests {
             let bytes = writer.into_inner()?;
             let root = tempfile::tempdir()?;
             let destination = root.path().join("layout");
-            assert!(unpack_transport(&bytes[..], &destination, &ImageLimits::default()).is_err());
+            assert!(unpack_transport(&bytes[..], &destination, &ImageLimits::DIRECTORY).is_err());
             assert!(!root.path().join("outside").exists());
             if count == 2 {
                 assert_eq!(fs::read(destination.join("index.json"))?, b"x");
@@ -295,7 +295,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let limits = ImageLimits {
             source_bytes: limit,
-            ..ImageLimits::default()
+            ..ImageLimits::DIRECTORY
         };
         let error = unpack_transport(&bytes[..], &root.path().join("layout"), &limits)
             .err()
@@ -311,7 +311,7 @@ mod tests {
         let Err(error) = unpack_transport(
             &b"not an OCI archive\n"[..],
             &root.path().join("layout"),
-            &ImageLimits::default(),
+            &ImageLimits::DIRECTORY,
         ) else {
             return Err("invalid archive reader unexpectedly succeeded".into());
         };
@@ -332,7 +332,7 @@ mod tests {
         let Err(error) = unpack_transport(
             FailedRead,
             &root.path().join("layout"),
-            &ImageLimits::default(),
+            &ImageLimits::DIRECTORY,
         ) else {
             return Err("invalid archive reader unexpectedly succeeded".into());
         };

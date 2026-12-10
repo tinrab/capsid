@@ -6,22 +6,31 @@ use std::{
 };
 
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, dedup_objects};
-use capsid_core::{IgnoreNotFound, len_u64, units::MIB};
+use capsid_core::{Category, IgnoreNotFound, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
-use capsid_image::{BLOBS_DIR, blob_path, layout_files, pack_layout};
+use capsid_image::{BLOBS_DIR, MAX_SOURCE_BYTES, blob_path, layout_files, pack_layout};
 use capsid_model::{
-    TransferId,
+    Runtime, TransferId,
     image::{
         ObjectSpec,
         pull::{Pinned, PullOperation},
     },
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{
+    ContentDigest,
+    image::{FailureCategory, ImageFailure},
+};
 use capsid_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
-use crate::pull::{PLAN_LIMIT, SOURCE_LIMIT, controller::Event};
+use crate::{
+    catalog::image_limits,
+    pull::{PLAN_LIMIT, controller::Event},
+};
+
+// The layers, the archive packed from them, and its copy in the cache.
+const SOURCE_COPIES: u64 = 3;
 
 fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {
@@ -77,7 +86,7 @@ pub(crate) async fn acquire(
             let (image, writer) = pinned(root, &cache, job, selection)?;
             (image, selection.clone(), writer)
         }
-        None => resolve(&cache, &mut session, events).await?,
+        None => resolve(root, &cache, job, &mut session, events).await?,
     };
     fault::point(root, "pull_resolved", job.request.request_id)?;
     fetch(root, &mut session, &image, &writer).await?;
@@ -125,7 +134,9 @@ fn pinned(
 // Resolves the reference, stores the plan, and waits until the controller
 // has durably accepted the selection.
 async fn resolve(
+    root: &StateRoot,
     cache: &ArtifactCache,
+    job: &PullOperation,
     session: &mut RegistrySession,
     events: &SyncSender<Event>,
 ) -> Result<(ResolvedImage, Pinned, Writer)> {
@@ -143,6 +154,7 @@ async fn resolve(
         bytes: len_u64(bytes.len()),
     };
     let objects = source_objects(&image)?;
+    check_size(root, job.request.runtime, &objects)?;
     let mut reserved = objects.clone();
     reserved.push(plan.clone());
     let writer = cache.reserve(TransferId::new(), reserved, None, WriterKind::Preparation)?;
@@ -160,6 +172,37 @@ async fn resolve(
     ack.recv()
         .map_err(|_| Error::internal("pull controller dropped the resolution"))?;
     Ok((image, selection, writer))
+}
+
+// Refuses an image before its layers are downloaded if its runtime cannot take
+// it, or if its layers and the archives packed from them do not fit.
+fn check_size(root: &StateRoot, runtime: Runtime, objects: &[ObjectSpec]) -> Result<()> {
+    let bytes: u64 = objects.iter().map(|object| object.bytes).sum();
+    let limit = image_limits(runtime).source_bytes;
+    if bytes > limit {
+        return Err(Error::from(ImageFailure::new(
+            FailureCategory::ResourceLimit,
+            format!(
+                "the image has {} MiB of layers; the {runtime} runtime takes {} MiB",
+                bytes / MIB,
+                limit / MIB
+            ),
+        )));
+    }
+
+    let needed = bytes.saturating_mul(SOURCE_COPIES);
+    let available = capsid_host::available_disk_bytes(root)?;
+    if needed > available {
+        return Err(Error::failure(
+            Category::StorageFull,
+            format!(
+                "the image needs {} MiB of disk to pull, and {} MiB are free",
+                needed / MIB,
+                available / MIB
+            ),
+        ));
+    }
+    Ok(())
 }
 
 async fn fetch(
@@ -181,9 +224,9 @@ async fn fetch(
     for layer in image.layers()? {
         let object = object(layer.digest.as_ref(), layer.size.get())?;
         if !verified(&cas(root, &object), &object)? {
-            let path = writer.staging_file(&object)?;
-            session.download(&layer, &path).await?;
-            writer.publish(&object, &path)?;
+            let partial = writer.partial(&object)?;
+            session.download(&layer, partial.path()).await?;
+            writer.publish_partial(&object, &partial)?;
         }
     }
     Ok(())
@@ -209,7 +252,7 @@ fn pack(
     }
 
     let mut file = tempfile::tempfile_in(writer.staging()?)?;
-    pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
+    pack_layout(&layout, &mut file, MAX_SOURCE_BYTES)?;
     file.sync_all()?;
     file.rewind()?;
     let archive = ObjectSpec {

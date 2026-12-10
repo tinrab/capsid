@@ -1,6 +1,7 @@
 mod archive;
 mod commit;
 mod conversion;
+mod decode;
 mod defaults;
 mod error;
 mod layout;

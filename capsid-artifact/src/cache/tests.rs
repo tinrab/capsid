@@ -1,4 +1,4 @@
-use std::slice;
+use std::{slice, time::SystemTime};
 
 use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
@@ -228,5 +228,56 @@ fn test_only_the_transfer_that_uploaded_an_object_holds_it() -> Result {
         bytes: 5,
     };
     assert!(!cache.transfer_holds(uploader, &[object, other])?);
+    Ok(())
+}
+
+#[test]
+fn test_an_interrupted_copy_is_resumed_and_counted_until_it_is_old() -> Result {
+    let root = tempfile::tempdir()?;
+    let cache = configure(&StateRoot::new(root.path()), Some(8192))?;
+    let object = ObjectSpec {
+        digest: ContentDigest::of(b"content"),
+        bytes: 7,
+    };
+    let reserve = || {
+        cache.reserve(
+            TransferId::new(),
+            vec![object.clone()],
+            None,
+            WriterKind::Transfer,
+        )
+    };
+    let writer = reserve()?;
+    let partial = writer.partial(&object)?;
+    fs::write(partial.path(), b"cont")?;
+    // Two copies at once never write to one file.
+    let other = reserve()?;
+    assert_ne!(other.partial(&object)?.path(), partial.path());
+    drop(other);
+    let path = partial.path().to_owned();
+    drop(partial);
+    let directory = writer.staging()?.to_owned();
+    drop(writer);
+    capsid_core::poll_until(Duration::from_secs(5), Duration::from_millis(5), || {
+        Ok::<_, io::Error>((!directory.exists()).then_some(()))
+    })?
+    .ok_or("the abandoned writer kept its staging")?;
+    assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
+
+    let writer = reserve()?;
+    assert_eq!(cache.lock()?.usage()?.used_bytes, 0);
+    let partial = writer.partial(&object)?;
+    assert_eq!(fs::read(partial.path())?, b"cont");
+    fs::write(partial.path(), b"content")?;
+    writer.renew()?;
+    writer.publish_partial(&object, &partial)?;
+    assert!(!path.exists());
+    writer.finish()?;
+
+    let stale = cache.root.cache().partial().join("a".repeat(64));
+    let old = SystemTime::now() - 2 * PARTIAL_RETENTION;
+    File::create(&stale)?.set_modified(old)?;
+    cache.lock()?.reap()?;
+    assert!(!stale.exists());
     Ok(())
 }

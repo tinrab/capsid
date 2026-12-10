@@ -15,7 +15,6 @@ use capsid_oci_spec::{
     json,
 };
 use capsid_protocol::{ContentDigest, HashingReader, image::ImageDefaults, read_bounded};
-use flate2::read::MultiGzDecoder;
 use serde::de::DeserializeOwned;
 
 use crate::{
@@ -128,13 +127,10 @@ impl Layout {
                 .filter(|source| *source <= limits.source_bytes)
                 .ok_or(Error::Limit(Limit::SourceBytes))?;
             let file = self.blob(layer, limits.source_bytes)?;
-            let decoder: Box<dyn Read> = match LayerEncoding::of(&layer.media_type) {
-                Some(LayerEncoding::Tar) => Box::new(file),
-                Some(LayerEncoding::Gzip) => Box::new(MultiGzDecoder::new(file)),
-                None => return Err(Error::invalid("unsupported layer media type")),
-            };
+            let encoding = LayerEncoding::of(&layer.media_type)
+                .ok_or_else(|| Error::invalid("unsupported layer media type"))?;
             verify_layer(
-                decoder,
+                encoding.decode(file),
                 &ContentDigest::try_from(diff_id)?,
                 limits,
                 &mut budget,

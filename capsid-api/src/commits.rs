@@ -212,7 +212,7 @@ fn compose(
     unpack_transport(
         File::open(root.artifact(&base.archive))?,
         &layout,
-        &ImageLimits::default(),
+        &ImageLimits::DIRECTORY,
     )?;
     capsid_image::extend(
         &layout,

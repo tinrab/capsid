@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs::remove_file,
-    path::{Path, PathBuf},
+    fs::File,
+    io::{self, SeekFrom},
+    path::Path,
     slice,
 };
 
@@ -16,18 +17,21 @@ use capsid_oci_spec::{
     DescriptorSize,
     image::{Descriptor, ImageIndex, ImageManifest, MediaType},
 };
-use capsid_protocol::{ContentDigest, Hasher};
-use reqwest::header::CONTENT_TYPE;
+use capsid_protocol::ContentDigest;
+use reqwest::{
+    StatusCode,
+    header::{CONTENT_RANGE, CONTENT_TYPE},
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    fs::{self, OpenOptions},
-    io::AsyncWriteExt,
-    time,
+    fs::{self, File as AsyncFile, OpenOptions},
+    io::{AsyncSeekExt, AsyncWriteExt},
+    task,
 };
 
 use crate::{
     Error, RegistrySession, Result,
-    transport::{Endpoint, check_length},
+    transport::{Endpoint, MAX_RETRIES, RETRY_BACKOFF, check_length},
 };
 
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
@@ -149,6 +153,7 @@ impl ResolvedImage {
 
 impl RegistrySession {
     pub async fn resolve(&mut self) -> Result<ResolvedImage> {
+        self.begin(0);
         let root = self.fetch_root().await?;
         let descriptor = root.descriptor.clone();
         let mut metadata = vec![root];
@@ -165,7 +170,7 @@ impl RegistrySession {
 
     async fn fetch_root(&mut self) -> Result<Metadata> {
         let selector = self.reference.selector().to_owned();
-        let response = self.get(Endpoint::Manifests, &selector).await?;
+        let response = self.get(Endpoint::Manifests, &selector, 0).await?;
         let header = |name: &str| {
             response
                 .headers()
@@ -265,7 +270,7 @@ impl RegistrySession {
 
     async fn metadata(&mut self, endpoint: Endpoint, descriptor: &Descriptor) -> Result<Metadata> {
         selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
-        let response = self.get(endpoint, descriptor.digest.as_ref()).await?;
+        let response = self.get(endpoint, descriptor.digest.as_ref(), 0).await?;
         let bytes = self.bytes(response, descriptor.size.get()).await?;
         verify(descriptor, &bytes)?;
         Ok(Metadata {
@@ -274,39 +279,95 @@ impl RegistrySession {
         })
     }
 
+    // Downloads a blob to `path`, after the part of it that an earlier download
+    // left there. An interrupted download keeps what it has.
     pub async fn download(&mut self, descriptor: &Descriptor, path: &Path) -> Result<()> {
         let expected = selection::check_descriptor(descriptor, MAX_SOURCE_BYTES)?;
-        let response = self
-            .get(Endpoint::Blobs, descriptor.digest.as_ref())
-            .await?;
-        check_length(&response, descriptor.size.get())?;
+        let size = descriptor.size.get();
+        self.begin(size);
         let mut file = OpenOptions::new()
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(path)
             .await?;
-        let mut partial = Partial(Some(path.to_owned()));
-        let mut stream = response.bytes_stream();
-        let mut hasher = Hasher::default();
-        while let Some(chunk) = self.next_chunk(&mut stream).await? {
-            hasher.update(&chunk);
-            if hasher.length() > descriptor.size.get() {
+        let mut held = file.metadata().await?.len();
+        if held > size {
+            file.set_len(0).await?;
+            held = 0;
+        }
+
+        let mut failures = 0;
+        while held < size {
+            let received = self.receive(descriptor, &mut file, held).await;
+            file.flush().await?;
+            let now = file.metadata().await?.len();
+            match received {
+                Ok(()) => {}
+                Err(error) if error.interrupted() && (now > held || failures < MAX_RETRIES) => {
+                    failures = if now > held { 0 } else { failures + 1 };
+                    self.pause(RETRY_BACKOFF * (failures + 1)).await?;
+                }
+                Err(error) => return Err(error),
+            }
+
+            held = now;
+        }
+
+        file.sync_all().await?;
+        drop(file);
+        let downloaded = path.to_owned();
+        let digest = task::spawn_blocking(move || ContentDigest::read(File::open(downloaded)?))
+            .await
+            .map_err(io::Error::from)??;
+        if digest != expected {
+            fs::remove_file(path).await?;
+            return Err(Error::integrity());
+        }
+        Ok(())
+    }
+
+    async fn receive(
+        &mut self,
+        descriptor: &Descriptor,
+        file: &mut AsyncFile,
+        held: u64,
+    ) -> Result<()> {
+        let size = descriptor.size.get();
+        let response = self
+            .get(Endpoint::Blobs, descriptor.digest.as_ref(), held)
+            .await?;
+        let resumed = response.status() == StatusCode::PARTIAL_CONTENT
+            && response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|range| range.starts_with(&format!("bytes {held}-")));
+        let mut count = if resumed { held } else { 0 };
+        if !resumed {
+            if response.status() == StatusCode::PARTIAL_CONTENT {
                 return Err(Error::integrity());
             }
 
-            time::timeout_at(self.deadline, file.write_all(&chunk))
-                .await
-                .map_err(|_| Error::deadline())??;
+            file.set_len(0).await?;
         }
 
-        if hasher.length() != descriptor.size.get() || hasher.digest() != expected {
+        check_length(&response, size - count)?;
+        file.seek(SeekFrom::Start(count)).await?;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = self.next_chunk(&mut stream).await? {
+            count += len_u64(chunk.len());
+            if count > size {
+                file.set_len(0).await?;
+                return Err(Error::integrity());
+            }
+
+            file.write_all(&chunk).await?;
+        }
+
+        if count != size {
             return Err(Error::integrity());
         }
-
-        time::timeout_at(self.deadline, file.sync_all())
-            .await
-            .map_err(|_| Error::deadline())??;
-        partial.0 = None;
         Ok(())
     }
 
@@ -339,16 +400,6 @@ impl RegistrySession {
             fs::write(root.join(name), bytes).await?;
         }
         Ok(())
-    }
-}
-
-struct Partial(Option<PathBuf>);
-
-impl Drop for Partial {
-    fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = remove_file(path);
-        }
     }
 }
 

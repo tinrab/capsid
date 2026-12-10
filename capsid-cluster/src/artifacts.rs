@@ -4,12 +4,12 @@ use std::{
 };
 
 use capsid_artifact::{
-    ArtifactCache, ManifestSpec, WriterKind,
+    ArtifactCache, ManifestSpec, RENEW_INTERVAL, WriterKind,
     image::{file_digest, import_manifest, transfer_objects},
 };
 use capsid_bundle as bundle;
 use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_core::len_u64;
+use capsid_core::{len_u64, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::TransferId;
@@ -77,6 +77,7 @@ where
             WriterKind::Transfer,
         )
     })?;
+    let mut renewal = Every::new(RENEW_INTERVAL);
     for object in &objects {
         let existing = root.artifact(&object.digest);
         let cached = task::block_in_place(|| -> Result<bool> {
@@ -88,10 +89,20 @@ where
             continue;
         }
 
-        let mut staging = task::block_in_place(|| -> Result<_> {
-            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
+        let (partial, mut file, mut offset) = task::block_in_place(|| -> Result<_> {
+            let partial = writer.partial(object)?;
+            let file = File::options()
+                .append(true)
+                .create(true)
+                .open(partial.path())?;
+            let mut held = file.metadata()?.len();
+            if held > object.bytes {
+                file.set_len(0)?;
+                held = 0;
+            }
+
+            Ok((partial, file, held))
         })?;
-        let mut offset = 0;
         while offset < object.bytes {
             let bytes = chunk(&object.digest, offset).await?;
             let expected = (object.bytes - offset).min(len_u64(CHUNK_BYTES));
@@ -101,14 +112,23 @@ where
                 ));
             }
 
-            task::block_in_place(|| staging.write_all(&bytes))?;
+            task::block_in_place(|| -> Result<()> {
+                file.write_all(&bytes)?;
+                if renewal.due() {
+                    writer.renew()?;
+                }
+                Ok(())
+            })?;
             offset += expected;
         }
 
         task::block_in_place(|| -> Result<()> {
-            staging.as_file().sync_all()?;
-            // Publication verifies the object's digest.
-            writer.publish(object, staging.path())
+            file.sync_all()?;
+            drop(file);
+            // Publication verifies the object's digest, and renews first: a
+            // resumed object may need no chunk.
+            writer.renew()?;
+            writer.publish_partial(object, &partial)
         })?;
     }
     task::block_in_place(|| -> Result<()> {

@@ -131,6 +131,8 @@ directory! {
         config = "config.json";
         lock = "budget.lock";
         leases = "leases";
+        // Objects whose copy was interrupted, named by their digest.
+        partial = "partial";
         prunes_db = "prunes.db";
     }
 

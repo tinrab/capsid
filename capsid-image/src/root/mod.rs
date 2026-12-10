@@ -2,13 +2,12 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs::{self, File},
-    io::{self, Read},
+    io,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
 use capsid_core::IgnoreNotFound;
-use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
 use crate::{Error, Result, selection::LayerEncoding};
@@ -40,11 +39,7 @@ pub enum Owners {
 // reach outside it. Device nodes are skipped: an unprivileged namespace cannot
 // make them, and every runtime provides its own.
 pub fn apply_layer(layer: LayerFile, target: &Path, owners: Owners) -> Result<()> {
-    let reader: Box<dyn Read> = match layer.encoding {
-        LayerEncoding::Tar => Box::new(layer.file),
-        LayerEncoding::Gzip => Box::new(MultiGzDecoder::new(layer.file)),
-    };
-    let mut archive = Archive::new(reader);
+    let mut archive = Archive::new(layer.encoding.decode(layer.file));
     archive.set_preserve_ownerships(owners == Owners::Kept);
     archive.set_preserve_permissions(owners == Owners::Kept);
     archive.set_preserve_mtime(true);

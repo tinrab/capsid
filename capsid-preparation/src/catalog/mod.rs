@@ -6,7 +6,7 @@ use capsid_artifact::Roots;
 use capsid_core::{files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_image::MAX_SOURCE_BYTES;
+use capsid_image::ImageLimits;
 use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
     AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
@@ -132,7 +132,7 @@ impl Controller {
                 "image import needs a guest asset bundle; configure the daemon with --guest-assets",
             )
         })?;
-        check_source(&self.root.artifact(&request.archive))?;
+        check_source(&self.root.artifact(&request.archive), request.runtime)?;
         // This transport key avoids repeated conversion of identical uploads.
         // The resulting OCI manifest digest remains the semantic image identity.
         // A local import's preparation carries the project's name and reference,
@@ -454,8 +454,17 @@ fn validate_local(request: &ImportRequest) -> Result<()> {
     Ok(())
 }
 
+// A VM boots from a disk of a fixed size; the others unpack a directory.
+pub(crate) fn image_limits(runtime: Runtime) -> &'static ImageLimits {
+    match runtime {
+        Runtime::Firecracker => &ImageLimits::DISK,
+        Runtime::Gvisor | Runtime::Docker | Runtime::Host => &ImageLimits::DIRECTORY,
+    }
+}
+
 // The size of a source archive, checked against the image source limit.
-pub(crate) fn check_source(source: &Path) -> Result<u64> {
+pub(crate) fn check_source(source: &Path, runtime: Runtime) -> Result<u64> {
+    let limit = image_limits(runtime).source_bytes;
     let metadata = source.metadata().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Error::from(ImageFailure::new(
@@ -473,10 +482,13 @@ pub(crate) fn check_source(source: &Path) -> Result<u64> {
         )));
     }
 
-    if metadata.len() > MAX_SOURCE_BYTES {
+    if metadata.len() > limit {
         return Err(Error::from(ImageFailure::new(
             FailureCategory::ResourceLimit,
-            format!("source archive exceeds {} MiB", MAX_SOURCE_BYTES / MIB),
+            format!(
+                "source archive exceeds the {} MiB that the {runtime} runtime takes",
+                limit / MIB
+            ),
         )));
     }
     Ok(metadata.len())

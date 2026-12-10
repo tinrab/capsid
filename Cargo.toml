@@ -228,6 +228,7 @@ rusqlite = { version = "0.40", features = [
     "fallible_uint",
 ] }
 rustix = "1"
+ruzstd = "0.8.3"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }

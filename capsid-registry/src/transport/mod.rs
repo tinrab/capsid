@@ -25,18 +25,19 @@ const MAX_REDIRECTS: usize = 5;
 
 const MAX_REDIRECT_LOCATION_BYTES: usize = 8 * 1024;
 
-const MAX_RETRIES: u32 = 2;
+pub(crate) const MAX_RETRIES: u32 = 2;
 
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
 
-const RETRY_BACKOFF: Duration = Duration::from_millis(200);
+pub(crate) const RETRY_BACKOFF: Duration = Duration::from_millis(200);
 
 const MAX_POLICY_ENTRIES: usize = 16;
 
 const MAX_DEADLINE: Duration = Duration::from_secs(180);
 
-// A push sends whole layers, which can take longer than a pull's metadata.
-const PUSH_DEADLINE: Duration = Duration::from_mins(30);
+// A blob may take this much longer for its size, so that a registry that sends
+// a byte now and then cannot hold a transfer open.
+const MIN_BLOB_BYTES_PER_SECOND: u64 = 256 * 1024;
 
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -88,10 +89,13 @@ pub struct RegistryOptions {
 
     pub root_certificates: Vec<Vec<u8>>,
 
+    // How long the metadata of an image may take, or a blob beyond the time
+    // that its size allows.
     pub deadline: Duration,
 
     pub request_timeout: Duration,
 
+    // How long a response may send nothing.
     pub idle_timeout: Duration,
 
     pub connect_timeout: Duration,
@@ -245,8 +249,6 @@ impl RegistryClient {
             .redirect(redirect::Policy::none())
             .no_proxy()
             .pool_max_idle_per_host(0)
-            .timeout(options.request_timeout)
-            .read_timeout(options.idle_timeout)
             .connect_timeout(options.connect_timeout)
             .user_agent(USER_AGENT);
         for pem in &options.root_certificates {
@@ -268,7 +270,7 @@ impl RegistryClient {
         reference: RegistryReference,
         credentials: Option<&Credentials>,
     ) -> Result<RegistrySession> {
-        self.open(reference, credentials, Access::Pull, self.options.deadline)
+        self.open(reference, credentials, Access::Pull)
     }
 
     pub fn push_session(
@@ -276,7 +278,7 @@ impl RegistryClient {
         reference: RegistryReference,
         credentials: Option<&Credentials>,
     ) -> Result<RegistrySession> {
-        self.open(reference, credentials, Access::Push, PUSH_DEADLINE)
+        self.open(reference, credentials, Access::Push)
     }
 
     fn open(
@@ -284,7 +286,6 @@ impl RegistryClient {
         reference: RegistryReference,
         credentials: Option<&Credentials>,
         access: Access,
-        deadline: Duration,
     ) -> Result<RegistrySession> {
         let http = Url::parse(&format!("http://{}/", reference.host()))?;
         let origin = if self.check_url(&http).is_ok() {
@@ -297,7 +298,7 @@ impl RegistryClient {
             client: self.clone(),
             reference,
             origin,
-            deadline: Instant::now() + deadline,
+            deadline: Instant::now() + self.options.deadline,
             access,
             token: None,
             login: credentials.map(Credentials::basic).transpose()?,
@@ -334,17 +335,31 @@ impl RegistrySession {
         ))?)
     }
 
-    pub(crate) async fn get(&mut self, endpoint: Endpoint, selector: &str) -> Result<Response> {
+    // Gives the next step, which transfers `bytes` of a blob, its own deadline.
+    pub(crate) fn begin(&mut self, bytes: u64) {
+        let transfer = Duration::from_secs(bytes / MIN_BLOB_BYTES_PER_SECOND);
+        self.deadline = Instant::now() + self.client.options.deadline + transfer;
+    }
+
+    // Reads from byte `offset`; a registry may ignore that and send everything.
+    pub(crate) async fn get(
+        &mut self,
+        endpoint: Endpoint,
+        selector: &str,
+        offset: u64,
+    ) -> Result<Response> {
         let url = self.url(endpoint, selector)?;
         let accept = endpoint.accept();
         let mut response = self
-            .request(url.clone(), Authorization::Token, &accept)
+            .request(url.clone(), Authorization::Token, &accept, offset)
             .await?;
         if response.status() == StatusCode::UNAUTHORIZED
             && response.url().origin() == self.origin.origin()
         {
             self.authenticate(response.headers()).await?;
-            response = self.request(url, Authorization::Token, &accept).await?;
+            response = self
+                .request(url, Authorization::Token, &accept, offset)
+                .await?;
         }
 
         if !response.status().is_success() {
@@ -456,7 +471,7 @@ impl RegistrySession {
         }
 
         let response = self
-            .request(realm, Authorization::Login, "application/json")
+            .request(realm, Authorization::Login, "application/json", 0)
             .await?;
         if !response.status().is_success() {
             return Err(Error::Status(response.status().as_u16()));
@@ -484,6 +499,7 @@ impl RegistrySession {
         mut url: Url,
         authorization: Authorization,
         accept: &str,
+        offset: u64,
     ) -> Result<Response> {
         let first = url.origin();
         for _ in 0..=MAX_REDIRECTS {
@@ -493,7 +509,7 @@ impl RegistrySession {
                 Authorization::Login if url.origin() == first => self.login.as_ref(),
                 _ => None,
             };
-            let response = self.send(&url, credential, accept).await?;
+            let response = self.send(&url, credential, accept, offset).await?;
             if !is_redirect(response.status()) {
                 return Ok(response);
             }
@@ -508,6 +524,7 @@ impl RegistrySession {
         url: &Url,
         credential: Option<&header::HeaderValue>,
         accept: &str,
+        offset: u64,
     ) -> Result<Response> {
         let mut attempt = 0;
         loop {
@@ -517,14 +534,30 @@ impl RegistrySession {
                 .get(url.clone())
                 .header(header::ACCEPT, accept)
                 .header(header::ACCEPT_ENCODING, "identity");
+            if offset > 0 {
+                request = request.header(header::RANGE, format!("bytes={offset}-"));
+            }
+
             if let Some(credential) = credential {
                 request = request.header(header::AUTHORIZATION, credential.clone());
             }
 
-            let result = time::timeout_at(self.deadline, request.send())
-                .await
-                .map_err(|_| Error::deadline())?;
+            // Only the wait for the headers; `next_chunk` bounds the body.
+            let wait = self
+                .client
+                .options
+                .request_timeout
+                .min(self.deadline.saturating_duration_since(Instant::now()));
             let backoff = RETRY_BACKOFF * (attempt + 1);
+            let Ok(result) = time::timeout(wait, request.send()).await else {
+                if attempt == MAX_RETRIES {
+                    return Err(Error::deadline());
+                }
+
+                self.pause(backoff).await?;
+                attempt += 1;
+                continue;
+            };
             match result {
                 Ok(response) if retryable(response.status()) && attempt < MAX_RETRIES => {
                     let delay = retry_after(&response);
@@ -547,7 +580,7 @@ impl RegistrySession {
         }
     }
 
-    async fn pause(&self, duration: Duration) -> Result<()> {
+    pub(crate) async fn pause(&self, duration: Duration) -> Result<()> {
         time::timeout_at(self.deadline, time::sleep(duration))
             .await
             .map_err(|_| Error::deadline())
@@ -557,10 +590,13 @@ impl RegistrySession {
         &self,
         stream: &mut (impl futures_util::Stream<Item = reqwest::Result<T>> + Unpin),
     ) -> Result<Option<T>> {
-        let chunk = time::timeout_at(self.deadline, stream.next())
-            .await
-            .map_err(|_| Error::deadline())?;
-        Ok(chunk.transpose()?)
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let idle = self.client.options.idle_timeout;
+        match time::timeout(idle.min(remaining), stream.next()).await {
+            Ok(chunk) => Ok(chunk.transpose()?),
+            Err(_) if remaining <= idle => Err(Error::deadline()),
+            Err(_) => Err(Error::Stalled),
+        }
     }
 
     pub(crate) async fn bytes(&self, response: Response, maximum: u64) -> Result<Vec<u8>> {

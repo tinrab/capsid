@@ -28,6 +28,7 @@ pub struct Demand<'a> {
     pub private_network: bool,
     pub volumes: bool,
     pub workspaces: bool,
+    pub vcpus: u8,
     pub gpus: u8,
     pub shared_memory: bool,
     pub published_ports: &'a [PublishedPort],
@@ -38,6 +39,11 @@ impl Runtime {
         let missing = match self {
             Self::Host => return validate_host(demand),
             Self::Firecracker | Self::Gvisor if demand.gpus > 0 => Some("gpus"),
+            Self::Firecracker if demand.vcpus > MAX_VM_VCPUS => {
+                return Err(Error::unsupported(format!(
+                    "a VM has at most {MAX_VM_VCPUS} vCPUs; the gvisor runtime takes more"
+                )));
+            }
             Self::Firecracker if demand.shared_memory => {
                 return Err(Error::unsupported(
                     "a VM's /dev/shm takes up to half of its memory; shm_mib is for containers",
@@ -121,15 +127,18 @@ pub const ARCHITECTURE: &str = "x86_64";
 
 pub const OPERATING_SYSTEM: &str = "linux";
 
-pub(crate) const MAX_VCPUS: u8 = 32;
+// The bounds that keep a size readable; workers and profiles set the real ones.
+pub(crate) const MAX_VCPUS: u8 = u8::MAX;
+
+const MAX_VM_VCPUS: u8 = 32;
 
 pub(crate) const MIN_MEMORY_MIB: u32 = 128;
 
-pub(crate) const MAX_MEMORY_MIB: u32 = 32 * 1024;
+pub(crate) const MAX_MEMORY_MIB: u32 = 16 * 1024 * 1024;
 
 pub(crate) const MIN_WRITABLE_MIB: u32 = 32;
 
-pub(crate) const MAX_WRITABLE_MIB: u32 = 256 * 1024;
+pub(crate) const MAX_WRITABLE_MIB: u32 = 16 * 1024 * 1024;
 
 const DEFAULT_SHM_MIB: u32 = 64;
 

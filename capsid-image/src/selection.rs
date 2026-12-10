@@ -33,6 +33,8 @@ pub enum LayerEncoding {
     Tar,
 
     Gzip,
+
+    Zstd,
 }
 
 impl LayerEncoding {
@@ -40,6 +42,7 @@ impl LayerEncoding {
         match media {
             MediaType::ImageLayer => Some(Self::Tar),
             MediaType::ImageLayerGzip | MediaType::DockerLayerGzip => Some(Self::Gzip),
+            MediaType::ImageLayerZstd => Some(Self::Zstd),
             _ => None,
         }
     }
@@ -130,7 +133,7 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
         check_descriptor(layer, MAX_SOURCE_BYTES)?;
         if LayerEncoding::of(&layer.media_type).is_none() {
             return Err(Error::invalid(
-                "unsupported layer media type; supported encodings are tar and gzip",
+                "unsupported layer media type; supported encodings are tar, gzip, and zstd",
             ));
         }
 
