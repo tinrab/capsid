@@ -140,6 +140,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = SubmitRequest {
                 calls: vec![NewCall { id, input }],
                 keep_ms: keep.map(millis),
+                batch: detach,
             };
             let submitted: Submitted = client
                 .post(&route::function_calls(&target), &request)

@@ -68,8 +68,14 @@ Without `reuse`, a sandbox takes one call and is deleted.
 With it, the sandbox takes the next one, until it's an hour old or a call in it runs out of time.
 
 A sandbox that has nothing to do goes after a minute, except for the `warm` ones.
-Idle sandboxes also give up their place to other work, whatever its priority.
+Idle sandboxes beyond the `warm` ones also give up their place to other work, whatever its priority.
+The `warm` ones stay, except for work of a higher priority in the same project or a project above.
 On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/architecture/scheduling#small-and-large) if others need its room more.
+
+### Which call goes first
+
+Calls that someone waits for go before those that were only sent: `capsid function call` before `capsid function call --detach`, and `remote()` in Python before `spawn()` and `map()`.
+Within each group, the oldest goes first.
 
 ## Retries
 

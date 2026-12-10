@@ -549,6 +549,10 @@ pub struct SubmitRequest<P = Payload> {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_ms: Option<u64>,
+
+    // Nobody waits for these, so calls that someone waits for go first.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub batch: bool,
 }
 
 impl Validate for SubmitRequest {

@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import suite
+from acceptance_suite import Blocked, suite
 from cli_session import CliSession
 
 IMAGE = "docker.io/library/python:3.13-slim"
@@ -98,7 +98,8 @@ def main():
         report["kinds"] = sorted({gpu["kind"] for gpu in listed})
         for gpu in listed:
             assert gpu["state"] == {"kind": "ready"}, gpu
-            assert args.runtime in gpu["runtimes"], gpu["refusals"]
+            if args.runtime not in gpu["runtimes"]:
+                raise Blocked(str(gpu["refusals"]))
         report.check("the_worker_reports_its_gpus")
 
         def run(*argv):

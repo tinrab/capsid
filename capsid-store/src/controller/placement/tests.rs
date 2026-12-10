@@ -13,7 +13,7 @@ use capsid_model::{
     drain::DrainRequest,
     gpu,
     job::{self, Outcome, group},
-    placement::{Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
+    placement::{GpuRoom, Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment,
     run::RunSource,
     testing::gpu,
@@ -574,6 +574,7 @@ fn candidate(cpu: usize) -> Candidate {
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 logical_cpus: cpu,
@@ -840,10 +841,12 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
                 rejection: Rejection::Capacity {
                     resource: Shortage::Cpu,
                 },
+                gpus: Vec::new()
             },
             WorkerRejection {
                 node: nodes.0,
                 rejection: Rejection::Execution,
+                gpus: Vec::new()
             },
         ]
     );
@@ -862,7 +865,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     };
     assert!(blocked(&with_request, &[docker_worker()])?.contains("enough GPUs"));
     let mut with_gpu = docker_worker();
-    with_gpu.report.capacity.gpus = vec![gpu("one", "l4-23gb")];
+    with_gpu.report.capacity.gpus = vec![gpu("one", "l4-24gb")];
     with_gpu.report.capacity.vcpus = 0;
     assert!(blocked(&with_request, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
@@ -1076,10 +1079,12 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
             WorkerRejection {
                 node: workers[1].node,
                 rejection: Rejection::Taint,
+                gpus: Vec::new()
             },
             WorkerRejection {
                 node: workers[0].node,
                 rejection: Rejection::Labels,
+                gpus: Vec::new()
             },
         ]
     );
@@ -1498,4 +1503,65 @@ fn test_a_gpu_that_failed_or_that_a_stopped_container_holds_is_not_free() -> Res
     workers[0].report.capacity.gpus[1].state = gpu::State::Ready;
     assert!(place_gpu(&mut store, "first", Runtime::Gvisor, "any", 50, &workers)?.is_some());
     Ok(())
+}
+
+#[test]
+fn test_work_without_a_gpu_leaves_room_for_the_free_ones() -> Result {
+    let mut store = testing::store()?;
+    let mut workers = [gpu_worker(&[("one", "h100-80gb"), ("two", "h100-80gb")])];
+    let capacity = &mut workers[0].report.capacity;
+    capacity.vcpus = 8;
+    capacity.memory_total_mib = 1 << 20;
+    capacity.memory_available_mib = 1 << 20;
+    if let Some(scheduling) = &mut workers[0].report.scheduling {
+        scheduling.gpu_headroom_percent = 50;
+    }
+    let mut place = |name: &str, vcpus: u8, workers: &[Candidate]| -> Result<_> {
+        let (run, mut spec) = input(name)?;
+        spec.runtime = Runtime::Gvisor;
+        spec.resources.vcpus = vcpus;
+        let new = new_instance(RequestId::new(), spec).run(run);
+        match store.create_instance(new.scheduled(workers)) {
+            Ok(_) => Ok(None),
+            Err(StoreError::Unplaced(refusal)) => Ok(Some(refusal.workers[0].rejection)),
+            Err(error) => Err(error.into()),
+        }
+    };
+    assert_eq!(place("first", 4, &workers)?, None);
+    assert_eq!(place("second", 1, &workers)?, Some(Rejection::GpuRoom));
+    // With both GPUs out of service, nothing waits for them.
+    for gpu in &mut workers[0].report.capacity.gpus {
+        gpu.state = gpu::State::Withdrawn {
+            reason: "maintenance".to_owned(),
+        };
+    }
+    assert_eq!(place("second", 1, &workers)?, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_refusal_says_what_each_kind_lacked() {
+    let worker = |free, usable| WorkerRejection {
+        node: NodeId::new(),
+        rejection: Rejection::Capacity {
+            resource: Shortage::Gpus,
+        },
+        gpus: vec![
+            GpuRoom {
+                kind: gpu("one", "h100-80gb").kind,
+                usable,
+                free,
+            },
+            GpuRoom {
+                kind: gpu("two", "a100-80gb").kind,
+                usable: 0,
+                free: 0,
+            },
+        ],
+    };
+    assert_eq!(
+        Refusal::new(vec![worker(1, 4), worker(0, 2)]).to_string(),
+        "placement blocked: compatible workers lack free GPUs (h100-80gb: 1 of 6 free, \
+         a100-80gb: none); waiting for capacity"
+    );
 }

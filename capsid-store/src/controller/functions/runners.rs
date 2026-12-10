@@ -5,6 +5,7 @@ use capsid_model::{
     function::{
         Function, IDLE_MS, MAX_STARTING, Revision, Runner, RunnerState, START_TIMEOUT_MS, State,
     },
+    placement::Class,
     run::{self, RunSource},
     time::UnixMillis,
 };
@@ -89,21 +90,50 @@ pub(crate) fn idle(connection: &Connection, instance: InstanceId) -> Result<Opti
     Ok(owning_runner(connection, instance)?.filter(|runner| runner.state == RunnerState::Idle))
 }
 
-// The name of the function that a run starts a sandbox for, and whether calls
-// wait for one.
+// The name of the function that a run starts a sandbox for, and how much it
+// matters. As many sandboxes are urgent as the calls need that someone waits for.
 pub(crate) fn starting(
     connection: &Connection,
     request: RequestId,
     now: UnixMillis,
-) -> Result<Option<(String, bool)>> {
+) -> Result<Option<(String, Class)>> {
     let Some(runner) = records::get::<Runner>(connection, RUNNER, [request])? else {
         return Ok(None);
     };
-    let queued = calls::queued(connection, runner.function, now)?
-        .into_iter()
-        .any(|(revision, calls)| revision == runner.revision && calls > 0);
+    let awaited = calls::awaited(connection, runner.function, runner.revision, now)?;
+    let per_sandbox = revision(connection, runner.function, runner.revision)?
+        .spec
+        .calls_per_sandbox;
+    let ahead = list(connection, runner.function)?
+        .iter()
+        .filter(|other| other.revision == runner.revision && other.state == RunnerState::Starting)
+        .position(|other| other.run_request == request)
+        .unwrap_or_default();
+    let class = if ahead * usize::from(per_sandbox) < awaited {
+        Class::Urgent
+    } else {
+        Class::Batch
+    };
     let function = find(connection, runner.function)?;
-    Ok(Some((function.name.to_string(), queued)))
+    Ok(Some((function.name.to_string(), class)))
+}
+
+// Whether an idle sandbox is one of those that its function keeps for later
+// calls. The others only stay for a while.
+pub(crate) fn warm(connection: &Connection, runner: &Runner) -> Result<bool> {
+    let function = find(connection, runner.function)?;
+    if function.state != State::Active || function.revision != runner.revision {
+        return Ok(false);
+    }
+
+    let kept = revision(connection, runner.function, runner.revision)?
+        .spec
+        .warm;
+    Ok(list(connection, runner.function)?
+        .iter()
+        .filter(|other| other.revision == runner.revision && other.state == RunnerState::Idle)
+        .take(usize::from(kept))
+        .any(|other| other.run_request == runner.run_request))
 }
 
 pub(crate) fn instance(connection: &Connection, runner: &Runner) -> Result<Option<Instance>> {

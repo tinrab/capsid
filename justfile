@@ -296,6 +296,11 @@ test-containers *args:
 test-gpus *args:
     {{ python }} scripts/test_gpus.py "$@"
 
+# Schedule pretended GPUs on three workers, and lose some of them; needs a fault-injection build and runsc.
+[positional-arguments]
+test-gpu-cluster *args:
+    {{ python }} scripts/test_gpu_cluster.py "$@"
+
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]
 test-registry-login *args:

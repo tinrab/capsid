@@ -5,19 +5,23 @@ use capsid_model::{
     CallId, DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind,
     ProjectId, RequestId, RunSpec, TokenId,
     access::Principal,
+    event::Kind,
     function::{
         Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, IDLE_MS, MAX_LOSSES,
         NewCall, Next, Outcome, Report, Runner, RunnerState, Spec, Stored, SubmitRequest, Verdict,
         Work,
     },
+    gpu,
+    placement::Class,
     profile::{PolicyUpdate, ProfileUpdate},
     run::RunSource,
+    testing::gpu as testing_gpu,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    ControllerStore, NewInstance, Scope,
+    ControllerStore, EventFilter, NewInstance, Scope,
     controller::functions::*,
     testing::{self, image_id, new_instance},
 };
@@ -77,6 +81,7 @@ impl Fixture {
         let request = SubmitRequest {
             calls,
             keep_ms: None,
+            batch: false,
         };
         // Sending the same calls again adds none.
         self.store.submit_calls("square", &request, self.now)?;
@@ -360,7 +365,8 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
                 "square",
                 &SubmitRequest {
                     calls: Vec::new(),
-                    keep_ms: None
+                    keep_ms: None,
+                    batch: false,
                 },
                 fixture.now
             )
@@ -473,6 +479,7 @@ fn test_a_suspended_project_queues_no_calls() -> Result {
             input: stored(b"0"),
         }],
         keep_ms: None,
+        batch: false,
     };
     fixture.store.submit_calls("square", &again, now)?;
     Ok(())
@@ -492,6 +499,7 @@ fn one_call() -> SubmitRequest<Stored> {
             input: stored(b"1"),
         }],
         keep_ms: None,
+        batch: false,
     }
 }
 
@@ -604,5 +612,130 @@ fn test_calls_wait_with_a_reason_while_the_project_may_not_run_them() -> Result 
 
     allow(&mut fixture.store, BTreeSet::from([Default::default()]))?;
     assert_eq!(fixture.size()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn test_calls_that_someone_waits_for_go_before_batches() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.reuse = true)?;
+    let batch = SubmitRequest {
+        batch: true,
+        ..one_call()
+    };
+    let batches = [batch.calls[0].id, CallId::new()];
+    fixture.store.submit_calls("square", &batch, fixture.now)?;
+    let more = SubmitRequest {
+        calls: vec![NewCall {
+            id: batches[1],
+            input: stored(b"2"),
+        }],
+        ..batch
+    };
+    fixture.store.submit_calls("square", &more, fixture.now)?;
+    let awaited = fixture.submit(1)?[0];
+
+    // One of the three sandboxes is urgent.
+    let runners = fixture.size()?;
+    let mut classes = Vec::new();
+    for runner in &runners {
+        let connection = &fixture.store.connection;
+        let found = starting(connection, runner.run_request, fixture.now)?;
+        classes.extend(found.map(|(_, class)| class));
+    }
+
+    classes.sort_unstable();
+    assert_eq!(classes, [Class::Urgent, Class::Batch, Class::Batch]);
+
+    let instance = fixture.start(&runners[0])?;
+    for expected in [awaited, batches[0], batches[1]] {
+        assert_eq!(fixture.take(&instance, &[])?.call, expected);
+        fixture.report(&instance, expected, Verdict::Returned)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn test_only_idle_sandboxes_beyond_the_warm_ones_give_way_to_all() -> Result {
+    let mut fixture = Fixture::create(|spec| {
+        spec.reuse = true;
+        spec.warm = 1;
+    })?;
+    fixture.submit(1)?;
+    let runners = fixture.size()?;
+    assert_eq!(runners.len(), 2);
+    let mut idle = Vec::new();
+    for runner in &runners {
+        let instance = fixture.start(runner)?;
+        if let Next::Call(work) = fixture.next(&instance, &[])? {
+            fixture.report(&instance, work.call, Verdict::Returned)?;
+            assert!(matches!(fixture.next(&instance, &[])?, Next::Wait));
+        }
+        let owner = owning_runner(&fixture.store.connection, instance.id)?;
+        idle.push(owner.ok_or("no sandbox")?);
+    }
+    let warm: Vec<_> = idle
+        .iter()
+        .map(|runner| warm(&fixture.store.connection, runner))
+        .collect::<capsid_database::Result<_>>()?;
+    assert_eq!(warm, [true, false]);
+    Ok(())
+}
+
+#[test]
+fn test_a_call_on_a_failed_gpu_runs_again_without_using_a_retry() -> Result {
+    let mut fixture = Fixture::create(|_| {})?;
+    let id = fixture.submit(1)?[0];
+    let (runner, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    let mut device = testing_gpu("one", "l4-24gb");
+    device.holder = Some(instance.id);
+    let (node, now) = (instance.worker, fixture.now);
+    fixture
+        .store
+        .observe_gpus(node, slice::from_ref(&device), now)?;
+    assert!(!fixture.store.stop_requested(instance.id)?);
+
+    // A silent driver is no reason to stop what may well go on.
+    device.state = gpu::State::Unknown {
+        reason: "the driver does not answer".to_owned(),
+    };
+    fixture
+        .store
+        .observe_gpus(node, slice::from_ref(&device), now)?;
+    assert!(!fixture.store.stop_requested(instance.id)?);
+
+    device.state = gpu::State::Unhealthy {
+        reason: "the driver asks for: Reset".to_owned(),
+    };
+    fixture
+        .store
+        .observe_gpus(node, slice::from_ref(&device), now)?;
+    fixture
+        .store
+        .observe_gpus(node, slice::from_ref(&device), now)?;
+    assert!(fixture.store.stop_requested(instance.id)?);
+    fixture.store.interrupt_runner(
+        &runner,
+        instance.attempt,
+        &Interruption::Lost("its sandbox was stopped".to_owned()),
+        now,
+    )?;
+    let call = fixture.call(id)?;
+    assert!(call.state.unfinished());
+    assert_eq!((call.errors, call.losses), (0, 1));
+
+    let events = fixture.store.list_events(&EventFilter {
+        scope: Scope::All,
+        after: None,
+        kinds: vec![Kind::Gpu],
+        name: None,
+        limit: 10,
+    })?;
+    let states: Vec<_> = events
+        .events
+        .iter()
+        .map(|event| event.state.as_str())
+        .collect();
+    assert_eq!(states, ["ready", "unknown", "unhealthy"]);
     Ok(())
 }

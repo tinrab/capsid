@@ -195,6 +195,7 @@ pub fn candidate(node: NodeId) -> Candidate {
         public_egress: true,
         overhead_mib: 128,
         public_egress_mib: 256,
+        gpu_headroom_percent: 0,
     });
     Candidate { node, report }
 }

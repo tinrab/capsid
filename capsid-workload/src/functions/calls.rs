@@ -39,6 +39,7 @@ pub fn submit(
     let request = SubmitRequest {
         calls,
         keep_ms: request.keep_ms,
+        batch: request.batch,
     };
     Ok(store.submit_calls(target, &request, now)?)
 }

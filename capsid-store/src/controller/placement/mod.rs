@@ -26,9 +26,9 @@ use crate::controller::{
     drain, events, failure, functions,
     instances::{self, request_in_transaction, update_instance},
     job_groups, management, pools,
-    projects::{policy, within},
+    projects::{path_ids, policy, within},
     volumes::{self},
-    waiting::{self, Entry, LONG_WAIT_MS, Purpose, Queue, Shares},
+    waiting::{self, LONG_WAIT_MS, Purpose, Queue, Shares, Waiting},
     workloads::{self, budget, scaling},
 };
 
@@ -73,7 +73,7 @@ pub(crate) enum Placed<T = Choice> {
 }
 
 pub(crate) struct Refused {
-    pub(crate) entry: Option<Entry>,
+    pub(crate) entry: Option<Waiting>,
     pub(crate) shares: Shares,
     pub(crate) refusal: Refusal,
     pub(crate) preemption: Option<Preemption>,
@@ -218,9 +218,10 @@ pub(crate) fn select(
 
     let purpose = waiting::purpose(connection, request, &spec.name, now)?;
     let waits = purpose.is_some();
-    let mut entry = Entry {
+    let mut entry = Waiting {
         request,
         project,
+        path: path_ids(connection, project)?,
         purpose: purpose.unwrap_or_else(|| Purpose {
             kind: Kind::Run,
             name: spec.name.to_string(),
@@ -236,7 +237,7 @@ pub(crate) fn select(
         since: queue.since(request).unwrap_or(now),
         refusal: Refusal::new(Vec::new()),
     };
-    let shares = Shares::of_inputs(&inputs);
+    let shares = Shares::of_inputs(connection, &inputs)?;
     let holds = records::exists(connection, HOLDING, params![request, now])?;
     // A worker that is kept for this request is its own.
     if !holds {
@@ -373,51 +374,62 @@ pub(crate) fn preempt(
         spec.priority.get()
     );
     for &victim in &preemption.victims {
-        let mut instance = instances::find(tx, victim)?;
-        if let Some(member) = pools::waiting(tx, victim)? {
-            // The pool removes it, and its next member finds this worker held.
-            pools::retire(tx, &member)?;
-        } else if let Some(runner) = functions::idle(tx, victim)? {
-            functions::retire(tx, &runner)?;
-        } else if let Some(mut workload) = workloads::owner(tx, victim)? {
-            let Some(index) = workload
-                .replicas
-                .iter()
-                .position(|replica| replica.state == State::Bound { instance: victim })
-            else {
-                continue;
-            };
-            scaling::retire(
-                tx,
-                &mut workload.replicas[index],
-                workload.update.drain_timeout_ms,
-            )?;
-            scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
-            workloads::update_workload(tx, &workload, now)?;
-        } else {
-            // A preempted instance stays stopped until someone starts it.
-            instance.restart.phase = Phase::Suspended;
-            update_instance(tx, &instance)?;
-            request_in_transaction(
-                tx,
-                None,
-                victim,
-                RequestId::new(),
-                OperationKind::Stop,
-                Origin::Rollout,
-            )?;
-        }
-
-        events::noted(
-            tx,
-            &instance,
-            Detail::Reason {
-                reason: reason.clone(),
-            },
-            now,
-        )?;
+        displace(tx, victim, &reason, now)?;
     }
     Ok(())
+}
+
+// Stops an instance whose place is needed or no longer good. Its owner starts
+// another one; one without an owner stays stopped.
+pub(crate) fn displace(
+    tx: &Connection,
+    victim: InstanceId,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    let mut instance = instances::find(tx, victim)?;
+    if let Some(member) = pools::waiting(tx, victim)? {
+        // The pool removes it, and its next member finds this worker held.
+        pools::retire(tx, &member)?;
+    } else if let Some(runner) = functions::idle(tx, victim)? {
+        functions::retire(tx, &runner)?;
+    } else if let Some(mut workload) = workloads::owner(tx, victim)? {
+        let Some(index) = workload
+            .replicas
+            .iter()
+            .position(|replica| replica.state == State::Bound { instance: victim })
+        else {
+            return Ok(());
+        };
+        scaling::retire(
+            tx,
+            &mut workload.replicas[index],
+            workload.update.drain_timeout_ms,
+        )?;
+        scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
+        workloads::update_workload(tx, &workload, now)?;
+    } else {
+        // A preempted instance stays stopped until someone starts it.
+        instance.restart.phase = Phase::Suspended;
+        update_instance(tx, &instance)?;
+        request_in_transaction(
+            tx,
+            None,
+            victim,
+            RequestId::new(),
+            OperationKind::Stop,
+            Origin::Rollout,
+        )?;
+    }
+
+    events::noted(
+        tx,
+        &instance,
+        Detail::Reason {
+            reason: reason.to_owned(),
+        },
+        now,
+    )
 }
 
 // Gives up the worker held for `request`, which now has its instance.
@@ -744,11 +756,18 @@ fn standing(
         return Ok(Standing::Dormant);
     }
 
-    if instance.desired == DesiredState::Running
-        && (pools::waiting(connection, instance.id)?.is_some()
-            || functions::idle(connection, instance.id)?.is_some())
-    {
-        return Ok(Standing::Yielding);
+    if instance.desired == DesiredState::Running {
+        if pools::waiting(connection, instance.id)?.is_some() {
+            return Ok(Standing::Yielding);
+        }
+
+        if let Some(runner) = functions::idle(connection, instance.id)? {
+            return Ok(if functions::warm(connection, &runner)? {
+                Standing::Displaceable
+            } else {
+                Standing::Yielding
+            });
+        }
     }
 
     if instance.desired != DesiredState::Running

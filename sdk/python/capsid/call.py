@@ -136,16 +136,19 @@ class Call:
         return _answers(_client(self._cli), self.function, [self.id], [], wait)
 
 
-def spawn(target, args, kwargs, keep, cli) -> Call:
-    """Start a call whose result stays for `keep` seconds, or a day."""
+def spawn(target, args, kwargs, keep, cli, *, batch=True) -> Call:
+    """Start a call whose result stays for `keep` seconds, or a day.
+
+    Calls that someone waits for go before a `batch`.
+    """
     call = str(uuid.uuid4())
     calls = [{"id": call, "input": _input(args, kwargs)}]
-    submitted = _submit(_client(cli), target, calls, keep)
+    submitted = _submit(_client(cli), target, calls, keep, batch)
     return Call(call, function=submitted["function"], cli=cli)
 
 
 def remote(target, args, kwargs, cli) -> Any:
-    call = spawn(target, args, kwargs, None, cli)
+    call = spawn(target, args, kwargs, None, cli, batch=False)
     try:
         call._outcome = call._wait(None)
     except BaseException:
@@ -172,7 +175,7 @@ def each(target, inputs, order, return_exceptions, cli) -> Iterator[Any]:
                     break
                 waiting.update((call["id"], index) for index, call in batch)
                 calls = [call for _, call in batch]
-                submitted = _submit(client, target, calls, None)
+                submitted = _submit(client, target, calls, None, True)
                 # A redeployed function keeps its ID.
                 function, window = submitted["function"], submitted["window"]
 
@@ -222,8 +225,8 @@ def _batch(inputs, held, room):
     return batch, held, True
 
 
-def _submit(client, target, calls, keep):
-    body = {"calls": calls}
+def _submit(client, target, calls, keep, batch):
+    body = {"calls": calls, "batch": batch}
     if keep is not None:
         body["keep_ms"] = guest._milliseconds(keep)
     return request(client, "POST", f"/functions/{target}/calls", body)

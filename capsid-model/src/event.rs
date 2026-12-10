@@ -28,6 +28,7 @@ named_enum! {
         Volume = "volume",
         Durable = "durable",
         JobGroup = "job_group",
+        Gpu = "gpu",
         // A request that admission hooks refused or changed, or that met a
         // hook that could not answer.
         Admission = "admission",

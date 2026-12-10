@@ -101,6 +101,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 logical_cpus: 8,
@@ -135,13 +136,13 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
     update(
         &mut store,
         PolicyUpdate {
-            gpu_kinds: Some("l4-23gb".parse()?),
+            gpu_kinds: Some("l4-24gb".parse()?),
             gpu_runtimes: Some(BTreeSet::new()),
             ..PolicyUpdate::default()
         },
     )?;
     let mut other = gpu.clone();
-    other.resources.gpu = Some("l4-23gb,h100-80gb".parse()?);
+    other.resources.gpu = Some("l4-24gb,h100-80gb".parse()?);
     assert!(denied(create(&mut store, other))?.contains("not h100-80gb"));
     assert!(denied(create(&mut store, gpu.clone()))?.contains("--gpu-runtimes gvisor"));
     update(
@@ -354,7 +355,7 @@ fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Re
                 ..LimitsUpdate::default()
             },
             policy: PolicyUpdate {
-                gpu_kinds: Some("h100-80gb,l4-23gb".parse()?),
+                gpu_kinds: Some("h100-80gb,l4-24gb".parse()?),
                 ..PolicyUpdate::default()
             },
             ..ProfileUpdate::default()
@@ -366,7 +367,7 @@ fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Re
         gpu("a", "a100-80gb"),
         gpu("h1", "h100-80gb"),
         gpu("h2", "h100-80gb"),
-        gpu("l", "l4-23gb"),
+        gpu("l", "l4-24gb"),
     ];
     let workers = [worker];
     let mut place = |name: &str, request: &str| -> Result<_> {
@@ -384,8 +385,8 @@ fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Re
     assert_eq!(refused.category(), Category::QuotaExceeded);
     assert!(refused.to_string().contains("uses 1 of 1 h100-80gb GPUs"));
     assert_eq!(
-        place("three", "h100-80gb,l4-23gb")??.as_deref(),
-        Some("l4-23gb")
+        place("three", "h100-80gb,l4-24gb")??.as_deref(),
+        Some("l4-24gb")
     );
     // The policy leaves out the kind that has room.
     assert!(place("four", "any")?.is_err());

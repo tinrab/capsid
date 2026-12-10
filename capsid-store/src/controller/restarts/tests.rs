@@ -167,6 +167,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 logical_cpus: 4,

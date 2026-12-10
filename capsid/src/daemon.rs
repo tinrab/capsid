@@ -11,8 +11,8 @@ use capsid_core::units::MIB;
 use capsid_daemon::{
     BuilderConcurrency, daemon,
     host::{
-        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, MAX_CPU_OVERCOMMIT, RuntimeOptions,
-        Version, WorkerConfig,
+        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
+        MAX_CPU_OVERCOMMIT, RuntimeOptions, Version, WorkerConfig,
     },
 };
 use capsid_error::{Error, Result};
@@ -22,7 +22,7 @@ use capsid_model::{
     cluster::{Endpoint, Labels},
     project::parse_mib,
 };
-use clap::Args;
+use clap::{Args, value_parser};
 
 use crate::cli::parse;
 
@@ -101,6 +101,15 @@ pub(crate) struct RuntimeArgs {
         help = "Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again"
     )]
     accept_gpu_driver: Option<Version>,
+
+    #[arg(
+        long,
+        value_name = "PERCENT",
+        default_value_t = DEFAULT_HEADROOM_PERCENT,
+        value_parser = value_parser!(u8).range(0..=100),
+        help = "How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are"
+    )]
+    gpu_headroom: u8,
 }
 
 fn size(value: &str) -> Result<u64> {
@@ -135,6 +144,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             image_storage: args.image_storage,
             gpu_driver_list: args.gpu_driver_list,
             accept_gpu_driver: args.accept_gpu_driver,
+            gpu_headroom: args.gpu_headroom,
             storage: StorageOptions {
                 checkpoint_bytes: args.checkpoint_storage,
                 headroom_bytes: args.disk_headroom,

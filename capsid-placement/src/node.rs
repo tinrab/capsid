@@ -108,7 +108,8 @@ impl Report {
         if let Some(scheduling) = &self.scheduling
             && (scheduling.overhead_mib < MIN_SCHEDULING_OVERHEAD_MIB
                 || scheduling.overhead_mib > capacity.memory_total_mib
-                || scheduling.public_egress_mib > capacity.memory_total_mib)
+                || scheduling.public_egress_mib > capacity.memory_total_mib
+                || scheduling.gpu_headroom_percent > 100)
         {
             return Err(Error::invalid("invalid worker scheduling budget"));
         }
@@ -259,6 +260,10 @@ pub struct Scheduling {
     pub overhead_mib: u64,
 
     pub public_egress_mib: u64,
+
+    // How much of its CPUs and memory work without a GPU leaves to its GPUs.
+    #[serde(default)]
+    pub gpu_headroom_percent: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

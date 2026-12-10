@@ -26,6 +26,7 @@ fn worker(memory_mib: u64) -> Candidate {
         public_egress: false,
         overhead_mib: 0,
         public_egress_mib: 0,
+        gpu_headroom_percent: 0,
     });
     Candidate {
         node: report.id,

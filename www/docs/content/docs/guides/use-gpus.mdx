@@ -60,7 +60,7 @@ A stopped Docker container keeps its GPU until you remove it, and one under gVis
 Projects other than `default` can't use GPUs until their profile says so:
 
 ```sh
-capsid profile set pro --gpu-kinds h100-80gb,l4-23gb --gpus 8 --gpus h100-80gb=2
+capsid profile set pro --gpu-kinds h100-80gb,l4-24gb --gpus 8 --gpus h100-80gb=2
 ```
 
 A project with this profile can have 8 GPUs at a time, of which 2 can be H100s.
@@ -75,5 +75,4 @@ capsid node return-gpu GPU-UUID
 
 What runs on a withdrawn GPU goes on, and nothing new starts there.
 
-Workers look at their GPUs every 30 seconds.
-A GPU that the driver no longer reports takes no new work either.
+A GPU that fails is taken out [by itself](/docs/architecture/scheduling#gpus).

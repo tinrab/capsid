@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub use self::calls::{Interruption, Readable};
-pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting};
+pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting, warm};
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 

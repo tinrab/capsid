@@ -79,6 +79,9 @@ HOST = [
     ("disruption", "cluster", "test_disruption.py", []),
     ("system", "cluster", "test_system.py", []),
     ("placement", "cluster", "test_placement.py", []),
+    ("gpu-cluster", "cluster", "test_gpu_cluster.py", []),
+    ("gpus", "images", "test_gpus.py", []),
+    ("gpus-docker", "images", "test_gpus.py", ["--runtime", "docker"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",

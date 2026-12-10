@@ -10,7 +10,7 @@ use capsid_model::{
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
     gpu::{Gpu, Kind, Kinds},
-    placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
+    placement::{GpuRoom, Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,8 @@ use crate::{
 };
 
 const PER_MILLE: u64 = 1000;
+
+const PERCENT: u64 = 100;
 
 pub struct Candidate {
     pub node: NodeId,
@@ -218,6 +220,17 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<Choice, Refus
             Err(rejection) => rejected.push(WorkerRejection {
                 node: node.candidate.node,
                 rejection,
+                gpus: if matches!(
+                    rejection,
+                    Rejection::Gpus
+                        | Rejection::Capacity {
+                            resource: Resource::Gpus
+                        }
+                ) {
+                    gpu_rooms(inputs, node, request)
+                } else {
+                    Vec::new()
+                },
             }),
         }
     }
@@ -678,6 +691,45 @@ fn choose_gpus(
         return Ok(None);
     }
 
+    let mut best = None;
+    let mut refusal = Rejection::Capacity {
+        resource: Resource::Gpus,
+    };
+    for (kind, room) in gpus_by_kind(inputs, node, request, excluded) {
+        let Some(left) = room.free.checked_sub(wanted + room.promised) else {
+            continue;
+        };
+        match left.checked_sub(room.held) {
+            Some(left) => {
+                let choice = (room.preference, left, kind.clone());
+                if best.as_ref().is_none_or(|best| choice < *best) {
+                    best = Some(choice);
+                }
+            }
+            None => refusal = Rejection::Held,
+        }
+    }
+    best.map(Some).ok_or(refusal)
+}
+
+// The GPUs of one kind on a worker that would do for a request.
+#[derive(Default)]
+struct KindUsage {
+    preference: usize,
+    usable: u64,
+    free: u64,
+    // For instances that were placed here and have no GPU yet.
+    promised: u64,
+    // For work that goes first.
+    held: u64,
+}
+
+fn gpus_by_kind<'a>(
+    inputs: &Inputs<'_>,
+    node: &'a Node<'_>,
+    request: &'a Request<'_>,
+    excluded: &[InstanceId],
+) -> BTreeMap<&'a Kind, KindUsage> {
     let report = &node.candidate.report;
     let residents = || {
         inputs
@@ -694,13 +746,14 @@ fn choose_gpus(
                     resident.id == Some(holder) && resident.demand.runtime != Runtime::Docker
                 })
     };
-    let mut kinds: BTreeMap<&Kind, (usize, u64)> = BTreeMap::new();
-    for (preference, gpu) in suitable(report, demand) {
-        let (_, free) = kinds.entry(&gpu.kind).or_insert((preference, 0));
-        *free += u64::from(gpu.holder.is_none_or(released));
+    let mut kinds: BTreeMap<&Kind, KindUsage> = BTreeMap::new();
+    for (preference, gpu) in suitable(report, request.demand) {
+        let usage = kinds.entry(&gpu.kind).or_default();
+        usage.preference = preference;
+        usage.usable += 1;
+        usage.free += u64::from(gpu.holder.is_none_or(released));
     }
 
-    // Instances that were placed here and have no GPU yet.
     let promised = |kind: &Kind, held: bool| -> u64 {
         residents()
             .filter(|resident| {
@@ -720,25 +773,65 @@ fn choose_gpus(
             .map(|resident| u64::from(resident.demand.resources.gpu_count()))
             .sum()
     };
-    let mut best = None;
-    let mut refusal = Rejection::Capacity {
-        resource: Resource::Gpus,
-    };
-    for (kind, (preference, free)) in kinds {
-        let Some(left) = free.checked_sub(wanted + promised(kind, false)) else {
-            continue;
-        };
-        match left.checked_sub(promised(kind, true)) {
-            Some(left) => {
-                let choice = (preference, left, kind.clone());
-                if best.as_ref().is_none_or(|best| choice < *best) {
-                    best = Some(choice);
-                }
-            }
-            None => refusal = Rejection::Held,
-        }
+    for (kind, usage) in &mut kinds {
+        usage.promised = promised(kind, false);
+        usage.held = promised(kind, true);
     }
-    best.map(Some).ok_or(refusal)
+    kinds
+}
+
+// What a refused request hears about the kinds it named, or, when any would
+// do, about all that the worker has.
+fn gpu_rooms(inputs: &Inputs<'_>, node: &Node<'_>, request: &Request<'_>) -> Vec<GpuRoom> {
+    let kinds = gpus_by_kind(inputs, node, request, &[]);
+    let room = |kind: &Kind| {
+        let usage = kinds.get(kind);
+        GpuRoom {
+            kind: kind.clone(),
+            usable: usage.map_or(0, |usage| usage.usable),
+            free: usage.map_or(0, |usage| {
+                usage.free.saturating_sub(usage.promised + usage.held)
+            }),
+        }
+    };
+    match &request.demand.resources.gpu {
+        Some(wanted) if !wanted.kinds.is_empty() => wanted.kinds.iter().map(room).collect(),
+        _ => kinds.keys().map(|kind| room(kind)).collect(),
+    }
+}
+
+// The CPUs and memory that work without a GPU leaves alone on this worker: the
+// part of them that the operator set aside, for each GPU that nobody has.
+fn kept_for_gpus(
+    inputs: &Inputs<'_>,
+    node: &Node<'_>,
+    capabilities: &Scheduling,
+    request: &Request<'_>,
+) -> (u64, u64) {
+    let capacity = &node.candidate.report.capacity;
+    let gpus = len_u64(capacity.gpus.len());
+    if gpus == 0 || request.demand.resources.gpu.is_some() || request.restarting.is_some() {
+        return (0, 0);
+    }
+
+    let offered = capacity
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.runtimes.iter().any(|&runtime| gpu.offered(runtime)))
+        .count();
+    let used: u64 = inputs
+        .residents
+        .iter()
+        .filter(|resident| {
+            resident.worker == node.candidate.node && resident.standing != Standing::Dormant
+        })
+        .map(|resident| u64::from(resident.demand.resources.gpu_count()))
+        .sum();
+    let free = len_u64(offered).saturating_sub(used);
+    let part = |total: u64| {
+        total.saturating_mul(u64::from(capabilities.gpu_headroom_percent)) * free / (gpus * PERCENT)
+    };
+    (part(capacity.vcpus), part(capacity.memory_total_mib))
 }
 
 fn has_image(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> bool {
@@ -750,7 +843,6 @@ fn has_image(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> bool {
     })
 }
 
-// What the residents of a worker use besides GPUs.
 // What the residents of a worker use.
 #[derive(Default)]
 struct Usage {
@@ -880,6 +972,17 @@ fn load(
     };
     if short(&total).is_some() {
         return Err(Rejection::Held);
+    }
+
+    let (kept_vcpus, kept_mib) = kept_for_gpus(inputs, node, capabilities, request);
+    if short(&Usage {
+        cpu: total.cpu.saturating_add(kept_vcpus),
+        memory_mib: total.memory_mib.saturating_add(kept_mib),
+        ..total
+    })
+    .is_some()
+    {
+        return Err(Rejection::GpuRoom);
     }
     Ok(own.cpu)
 }

@@ -23,7 +23,7 @@ const MAX_REASON_LEN: usize = 256;
 const MAX_KIND_LEN: usize = 48;
 
 // Words of a product name that say nothing about which GPU it is.
-const FILLER: [&str; 7] = [
+const FILLER: [&str; 18] = [
     "nvidia",
     "geforce",
     "tesla",
@@ -31,7 +31,26 @@ const FILLER: [&str; 7] = [
     "generation",
     "gpu",
     "device",
+    "pcie",
+    "nvl",
+    "sxm",
+    "sxm2",
+    "sxm3",
+    "sxm4",
+    "sxm5",
+    "hbm2",
+    "hbm2e",
+    "hbm3",
+    "hbm3e",
 ];
+
+// The memory sizes in GB that GPUs are sold with.
+const SIZES: [u64; 22] = [
+    4, 6, 8, 10, 11, 12, 16, 20, 24, 32, 40, 48, 64, 72, 80, 94, 96, 128, 141, 180, 192, 288,
+];
+
+// How much of it the driver and error correction take at most.
+const MAX_HIDDEN_PERCENT: u64 = 7;
 
 string_newtype! {
     // A short name for GPUs that are alike, such as `h100-80gb`.
@@ -66,24 +85,35 @@ impl Kind {
         Self(format!("gpu-{}gb", memory_mib.div_ceil(KIB)))
     }
 
-    // Names the kind of a product, whose name may already say its memory.
+    // Names the kind of a product by its model and its memory, whose size the
+    // product's name may say already.
     pub fn of(product: &str, memory_mib: u64) -> Result<Self> {
-        let mut words: Vec<String> = product
-            .to_ascii_lowercase()
+        let product = product.to_ascii_lowercase();
+        let (mut model, mut size) = (Vec::new(), None);
+        for word in product
             .split(|symbol: char| !symbol.is_ascii_alphanumeric())
             .filter(|word| !word.is_empty() && !FILLER.contains(word))
-            .map(str::to_owned)
-            .collect();
-        let sized = words.iter().any(|word| {
-            word.strip_suffix("gb")
-                .is_some_and(|size| !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()))
-        });
-        if !sized {
-            // Drivers report a little less than the size a product is sold with.
-            words.push(format!("{}gb", memory_mib.div_ceil(KIB)));
+        {
+            match word.strip_suffix("gb").map(str::parse::<u64>) {
+                Some(Ok(sold)) => size = Some(sold),
+                _ => model.push(word),
+            }
         }
-        Self::create(words.join("-"))
+
+        let size = size.unwrap_or_else(|| sold_size(memory_mib));
+        Self::create(format!("{}-{size}gb", model.join("-")))
     }
+}
+
+// Drivers report a little less than the size that a product is sold with.
+fn sold_size(memory_mib: u64) -> u64 {
+    const PERCENT: u64 = 100;
+    let reported = memory_mib.div_ceil(KIB);
+    SIZES
+        .into_iter()
+        .find(|&size| size >= reported)
+        .filter(|size| reported * PERCENT >= size * (PERCENT - MAX_HIDDEN_PERCENT))
+        .unwrap_or(reported)
 }
 
 // The GPUs that an instance asks for. They are all of one kind.
@@ -281,6 +311,15 @@ pub enum State {
 }
 
 impl State {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Unhealthy { .. } => "unhealthy",
+            Self::Withdrawn { .. } => "withdrawn",
+            Self::Unknown { .. } => "unknown",
+        }
+    }
+
     pub fn reason(&self) -> Option<&str> {
         match self {
             Self::Ready => None,
@@ -360,10 +399,12 @@ mod tests {
     #[test]
     fn test_kinds_come_from_the_product_and_its_memory() -> Result {
         for (product, memory_mib, kind) in [
-            ("NVIDIA H100 80GB HBM3", 81_559, "h100-80gb-hbm3"),
-            ("NVIDIA A100-SXM4-80GB", 81_920, "a100-sxm4-80gb"),
-            ("Tesla T4", 15_360, "t4-15gb"),
-            ("NVIDIA L4", 23_034, "l4-23gb"),
+            ("NVIDIA H100 80GB HBM3", 81_559, "h100-80gb"),
+            ("NVIDIA A100-SXM4-80GB", 81_920, "a100-80gb"),
+            ("NVIDIA A40", 46_068, "a40-48gb"),
+            ("NVIDIA H200", 143_771, "h200-141gb"),
+            ("Tesla T4", 15_360, "t4-16gb"),
+            ("NVIDIA L4", 23_034, "l4-24gb"),
             ("NVIDIA GeForce RTX 4090", 24_564, "rtx-4090-24gb"),
         ] {
             assert_eq!(Kind::of(product, memory_mib)?.as_str(), kind, "{product}");
@@ -376,16 +417,16 @@ mod tests {
 
     #[test]
     fn test_sets_of_kinds_only_narrow() -> Result {
-        let (one, two): (Kinds, Kinds) = ("h100-80gb,l4-23gb".parse()?, "l4-23gb".parse()?);
+        let (one, two): (Kinds, Kinds) = ("h100-80gb,l4-24gb".parse()?, "l4-24gb".parse()?);
         assert_eq!(one.narrow(&two), two);
         assert_eq!(Kinds::ALL.narrow(&one), one);
         assert_eq!(one.narrow(&Kinds::NONE), Kinds::NONE);
-        let except = Kinds::Except(BTreeSet::from([Kind::create("l4-23gb")?]));
+        let except = Kinds::Except(BTreeSet::from([Kind::create("l4-24gb")?]));
         assert_eq!(one.narrow(&except), "h100-80gb".parse()?);
         assert!(
             !Kinds::ALL
                 .narrow(&except)
-                .contains(&Kind::create("l4-23gb")?)
+                .contains(&Kind::create("l4-24gb")?)
         );
         Ok(())
     }
@@ -401,7 +442,7 @@ mod tests {
         assert_eq!(request.preference(&h100, 81_559), Some(0));
         assert_eq!(request.preference(&a100, 40_960), Some(1));
         assert_eq!(request.preference(&a100, 39_000), None);
-        assert_eq!(request.preference(&Kind::create("l4-23gb")?, 81_559), None);
+        assert_eq!(request.preference(&Kind::create("l4-24gb")?, 81_559), None);
         let any: Request = serde_json::from_value(serde_json::json!({}))?;
         assert_eq!(any.preference(&a100, 1), Some(0));
         assert_eq!("any".parse::<Request>()?, any);

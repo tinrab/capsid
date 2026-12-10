@@ -41,9 +41,9 @@ const CALL: &str = concat!(
 );
 
 const INSERT: &str = "
-    INSERT INTO function_calls (id, function, project, revision, position, state, due, input, record)
+    INSERT INTO function_calls (id, function, project, revision, position, state, due, input, record, batch)
     VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM function_calls),
-        'queued', 0, ?5, ?6)";
+        'queued', 0, ?5, ?6, ?7)";
 
 const UPDATE: &str = "
     UPDATE function_calls
@@ -58,6 +58,10 @@ const QUEUED: &str = "
     SELECT revision, COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND due <= ?2
     GROUP BY revision";
+
+const AWAITED: &str = "
+    SELECT COUNT(*) FROM function_calls
+    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND batch = 0 AND due <= ?3";
 
 const RUNNING: &str = "
     SELECT COUNT(*) FROM function_calls
@@ -80,7 +84,7 @@ const UNFINISHED: &str = concat!(
 const NEXT: &str = "
     SELECT record FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND due <= ?3
-    ORDER BY position LIMIT 1";
+    ORDER BY batch, position LIMIT 1";
 
 const ON_RUNNER: &str = "SELECT record FROM function_calls WHERE runner = ?1 ORDER BY position";
 
@@ -198,6 +202,7 @@ pub(crate) enum Sender {
     Caller {
         caller: Option<Principal>,
         from: ProjectId,
+        batch: bool,
     },
 }
 
@@ -262,7 +267,8 @@ pub(crate) fn insert(
             call.project,
             call.revision,
             file(&new.input),
-            records::encode(&call)?
+            records::encode(&call)?,
+            !matches!(sender, Sender::Caller { batch: false, .. })
         ],
     )?;
     Ok(())
@@ -288,6 +294,16 @@ pub(crate) fn queued(
     records::rows(connection, QUEUED, params![function, now], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })
+}
+
+// The queued calls that someone waits for.
+pub(crate) fn awaited(
+    connection: &Connection,
+    function: FunctionId,
+    revision: u32,
+    now: UnixMillis,
+) -> Result<usize> {
+    records::one(connection, AWAITED, params![function, revision, now])
 }
 
 pub(crate) fn running(
@@ -411,6 +427,7 @@ impl ControllerStore {
         let sender = Sender::Caller {
             caller: self.actor.clone(),
             from,
+            batch: request.batch,
         };
         let mut new = Vec::new();
         for call in &request.calls {
@@ -544,7 +561,7 @@ impl ControllerStore {
                 .iter()
                 .filter(|runner| !runner.live())
                 .count();
-            self.gives_way(instance, stopping, now)
+            self.gives_way(instance, stopping, now)?
         };
         let waiting =
             self.connection

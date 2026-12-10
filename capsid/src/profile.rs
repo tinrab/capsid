@@ -148,7 +148,7 @@ pub(crate) struct PolicyArgs {
 
     #[arg(
         long,
-        help = "The kinds of GPU that instances may ask for: `all`, `none`, or kinds with commas, such as `h100-80gb,l4-23gb`"
+        help = "The kinds of GPU that instances may ask for: `all`, `none`, or kinds with commas, such as `h100-80gb,l4-24gb`"
     )]
     gpu_kinds: Option<gpu::Kinds>,
 

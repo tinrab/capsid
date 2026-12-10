@@ -229,6 +229,7 @@ impl Worker {
                 public_egress: network::preflight().is_ok(),
                 overhead_mib: SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: Budget::load()?.memory_mib(),
+                gpu_headroom_percent: self.gpus.headroom_percent,
             }),
             execution_error: None,
             id: self.journal.node_id()?,

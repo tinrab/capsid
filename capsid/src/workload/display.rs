@@ -191,11 +191,7 @@ fn describe_blocked(
 ) -> io::Result<()> {
     writeln!(out, "blocked\t{replica}\t{}", blocked.reason)?;
     for worker in &blocked.workers {
-        writeln!(
-            out,
-            "refused\t{replica}\tworker={}\t{}",
-            worker.node, worker.rejection
-        )?;
+        writeln!(out, "refused\t{replica}\tworker={}\t{worker}", worker.node)?;
     }
     Ok(())
 }

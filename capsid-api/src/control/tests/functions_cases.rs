@@ -45,6 +45,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                             },
                         }],
                         keep_ms: None,
+                        batch: false,
                     },
                 },
                 &mut world.core,

@@ -15,7 +15,7 @@ use capsid_identity::Connectivity;
 use capsid_model::RuntimeMode;
 pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
 use capsid_preparation as preparation;
-pub use capsid_runtime::gpu::Version;
+pub use capsid_runtime::gpu::{DEFAULT_HEADROOM_PERCENT, Version};
 use capsid_runtime::{
     Drivers, Gvisor, Host as HostRuntime,
     docker::Docker,
@@ -49,6 +49,8 @@ pub struct RuntimeOptions {
 
     // A list of driver versions to use instead of the one in this program.
     pub gpu_driver_list: Option<PathBuf>,
+
+    pub gpu_headroom: u8,
 
     pub accept_gpu_driver: Option<Version>,
 }
@@ -115,7 +117,11 @@ impl RuntimeOptions {
                 },
                 cpu_overcommit: self.cpu_overcommit,
                 storage: self.storage,
-                gpus: gpus(self.gpu_driver_list.as_deref(), self.accept_gpu_driver)?,
+                gpus: gpus(
+                    self.gpu_driver_list.as_deref(),
+                    self.accept_gpu_driver,
+                    self.gpu_headroom,
+                )?,
             },
             guest_assets,
             image_storage: self.image_storage,
@@ -123,7 +129,7 @@ impl RuntimeOptions {
     }
 }
 
-fn gpus(list: Option<&Path>, accepted: Option<Version>) -> Result<Options> {
+fn gpus(list: Option<&Path>, accepted: Option<Version>, headroom_percent: u8) -> Result<Options> {
     if let Some(version) = &accepted {
         diagnostic::warning!(
             "GPU DRIVER: sandboxes may use driver {version} without a check for known holes"
@@ -133,6 +139,7 @@ fn gpus(list: Option<&Path>, accepted: Option<Version>) -> Result<Options> {
     Ok(Options {
         drivers: list.map(DriverList::read).transpose()?.unwrap_or_default(),
         accepted,
+        headroom_percent,
     })
 }
 

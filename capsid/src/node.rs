@@ -15,7 +15,7 @@ use capsid_model::{
     NodeId,
     api::route,
     cluster::Role,
-    gpu::{Gpu, State, Withdrawal},
+    gpu::{Gpu, Withdrawal},
 };
 use capsid_p2p::PeerId;
 use capsid_placement::node::Report;
@@ -236,12 +236,7 @@ fn list_gpus(out: &mut impl Write, gpus: &[HostedGpu]) -> io::Result<()> {
         "NODE\tGPU\tKIND\tMEMORY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER"
     )?;
     for HostedGpu { node, gpu } in gpus {
-        let state = match &gpu.state {
-            State::Ready => "ready",
-            State::Unhealthy { .. } => "unhealthy",
-            State::Withdrawn { .. } => "withdrawn",
-            State::Unknown { .. } => "unknown",
-        };
+        let state = gpu.state.name();
         let runtimes: Vec<_> = gpu.runtimes.iter().map(ToString::to_string).collect();
         writeln!(
             out,

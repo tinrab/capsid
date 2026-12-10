@@ -392,6 +392,7 @@ impl World {
                     },
                 }],
                 keep_ms: None,
+                batch: false,
             },
             UnixMillis::now(),
         )?;

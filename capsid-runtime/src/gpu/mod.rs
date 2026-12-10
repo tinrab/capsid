@@ -17,12 +17,27 @@ pub fn library_path(runtime: Runtime) -> Option<&'static str> {
 }
 
 // What an operator decided about this host's GPUs.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub drivers: DriverList,
 
     // A driver that sandboxes may use although the list or `runsc` lacks it.
     pub accepted: Option<Version>,
+
+    // The part of the host's CPUs and memory that is left to work with a GPU.
+    pub headroom_percent: u8,
+}
+
+pub const DEFAULT_HEADROOM_PERCENT: u8 = 25;
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            drivers: DriverList::default(),
+            accepted: None,
+            headroom_percent: DEFAULT_HEADROOM_PERCENT,
+        }
+    }
 }
 
 // The GPUs that one attempt was given, with what its runtime needs to pass

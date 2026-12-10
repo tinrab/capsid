@@ -212,7 +212,7 @@ fn three_levels(caller_sees_top: bool) -> Result<Terms> {
     gold.quota.vcpus = Some(64);
     gold.quota.requests_per_minute = Some(1000);
     gold.ceilings.set(Ceiling::InstanceMemoryMib, Some(4096));
-    gold.policy.gpu_kinds = "h100-80gb,l4-23gb".parse()?;
+    gold.policy.gpu_kinds = "h100-80gb,l4-24gb".parse()?;
     gold.quota.gpu_kinds = BTreeMap::from([(Kind::create("h100-80gb")?, 2)]);
     let mut free = Profile::named("free");
     free.quota.vcpus = Some(128);

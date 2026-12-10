@@ -89,6 +89,7 @@ impl Fixture {
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 storage_total_bytes: 8 * 1024 * 1024 * 1024,

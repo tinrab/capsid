@@ -33,6 +33,8 @@ const PRETENDED_INTERVAL: Duration = Duration::from_millis(250);
 // How long the last answer stands while the driver gives no other.
 const STALE: Duration = Duration::from_secs(90);
 
+const OLD_LIST: Duration = Duration::from_hours(90 * 24);
+
 const FIRST_ANSWER: Duration = Duration::from_secs(25);
 
 const SILENT: &str = "the driver does not answer";
@@ -47,6 +49,8 @@ struct Inventory {
 // hang whoever asks the driver about it.
 pub(crate) struct Monitor {
     inventory: Arc<Mutex<Inventory>>,
+
+    pub(crate) headroom_percent: u8,
 }
 
 struct Probe {
@@ -59,6 +63,7 @@ struct Probe {
 impl Monitor {
     pub(crate) fn start(root: &StateRoot, drivers: &Drivers, options: Options) -> Self {
         let inventory = Arc::new(Mutex::new(Inventory::default()));
+        let headroom_percent = options.headroom_percent;
         let probe = Probe {
             root: root.clone(),
             runsc: drivers.gvisor.as_ref().map(|gvisor| gvisor.runsc.clone()),
@@ -73,7 +78,10 @@ impl Monitor {
                 diagnostic::warning!("this host's GPUs are unknown: {SILENT}");
             }
         }
-        Self { inventory }
+        Self {
+            inventory,
+            headroom_percent,
+        }
     }
 
     fn found(&self) -> Vec<Found> {
@@ -96,6 +104,7 @@ impl Monitor {
 impl Probe {
     fn watch(&self, inventory: &Weak<Mutex<Inventory>>, answered: &mpsc::SyncSender<()>) {
         let mut failing = false;
+        let mut warned = false;
         loop {
             let (result, interval) = match fault::gpus(&self.root) {
                 Some(answer) => (
@@ -113,6 +122,18 @@ impl Probe {
             match result {
                 Ok(found) => {
                     failing = false;
+                    let listed = self.options.drivers.updated_at;
+                    if !warned
+                        && !found.is_empty()
+                        && UnixMillis::now().duration_since(listed) > OLD_LIST
+                    {
+                        warned = true;
+                        diagnostic::warning!(
+                            "the list of fixed GPU drivers is older than 90 days, so it lacks later holes; \
+                             update capsid or pass --gpu-driver-list"
+                        );
+                    }
+
                     let mut inventory = lock(&inventory);
                     inventory.found = with_lost(found, &inventory.found);
                     inventory.answered = Some(Instant::now());

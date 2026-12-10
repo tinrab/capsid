@@ -17,7 +17,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{ControllerStore, gpus::Observed},
     conversion::to_u64,
     scope::{Scope, in_scope},
 };
@@ -313,6 +313,43 @@ impl Evented for Group {
 
     fn details(_before: Option<&Self>, _after: &Self) -> Vec<Detail> {
         Vec::new()
+    }
+}
+
+// GPUs belong to the operator, whose project is the default one.
+impl Evented for Observed {
+    const KIND: Kind = Kind::Gpu;
+
+    fn project(&self) -> ProjectId {
+        ProjectId::DEFAULT
+    }
+
+    fn object(&self) -> String {
+        self.uuid.clone()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.kind.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.name().to_owned()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.node != after.node) {
+            details.push(Detail::Worker { worker: after.node });
+        }
+
+        if let Some(reason) = after.state.reason()
+            && before.and_then(|before| before.state.reason()) != Some(reason)
+        {
+            details.push(Detail::Reason {
+                reason: reason.to_owned(),
+            });
+        }
+        details
     }
 }
 
