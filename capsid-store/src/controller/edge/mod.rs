@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
 use capsid_model::{
@@ -50,6 +50,12 @@ const HOST_TAKEN: &str =
 
 const PATH_TAKEN: &str = "
     SELECT EXISTS(SELECT 1 FROM edge_routes WHERE host = ?1 AND path = ?2 AND id <> ?3)";
+
+const NODES: &str = "SELECT node FROM edge_nodes";
+
+const ALLOW_NODE: &str = "INSERT INTO edge_nodes (node) VALUES (?1) ON CONFLICT DO NOTHING";
+
+const DENY_NODE: &str = "DELETE FROM edge_nodes WHERE node = ?1";
 
 const LIST_KEYS: &str = concat!(
     "
@@ -300,6 +306,21 @@ impl ControllerStore {
         Ok(key)
     }
 
+    // The workers that may have the routes and keys of every project.
+    pub fn edge_nodes(&self) -> Result<BTreeSet<NodeId>> {
+        Ok(records::values(&self.connection, NODES, [])?
+            .into_iter()
+            .collect())
+    }
+
+    pub fn allow_edge(&mut self, node: NodeId, allowed: bool) -> Result<()> {
+        let tx = self.connection.write()?;
+        let change = if allowed { ALLOW_NODE } else { DENY_NODE };
+        records::execute(&tx, change, [node])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     // Everything that an edge serves, for every project.
     pub fn edge_table(&self, now: UnixMillis) -> Result<Table> {
         let mut routes = Vec::new();
@@ -418,7 +439,7 @@ impl ControllerStore {
                     port: *port,
                     backends,
                     canary,
-                    wakes: admission.hold && !admission.full,
+                    wakes: (admission.hold || workload.desired_replicas > 0) && !admission.full,
                 })
             }
         }

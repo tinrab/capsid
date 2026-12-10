@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::Certificate;
@@ -16,6 +18,15 @@ pub(crate) const ADD_WORKER_ROLE: &str =
 const WORKER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'worker'";
 
 impl Registry {
+    // The nodes that run a controller, whose own workers it vouches for.
+    pub fn controller_nodes(&self) -> Result<BTreeSet<NodeId>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT node FROM controllers")?;
+        let nodes = statement.query_map([], |row| row.get(0))?;
+        Ok(nodes.collect::<Result<_, _>>()?)
+    }
+
     // Makes a controller's host a worker too. The certificate replaces the
     // ones the host had, which it asks for after losing or outliving them.
     pub fn enroll_host(

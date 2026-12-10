@@ -15,6 +15,7 @@ use capsid_model::{
     NodeId,
     api::route,
     cluster::Role,
+    edge::AllowEdge,
     gpu::{Gpu, Withdrawal},
 };
 use capsid_p2p::PeerId;
@@ -58,6 +59,14 @@ pub(crate) enum Command {
         #[arg(long, default_value = "withdrawn by an operator")]
         reason: String,
     },
+
+    #[command(
+        about = "Let a worker that runs with --edge have the routes and API keys of every project"
+    )]
+    AllowEdge { node: NodeId },
+
+    #[command(about = "Take the routes and API keys of every project from a worker")]
+    DenyEdge { node: NodeId },
 
     #[command(about = "Put a GPU back into service")]
     ReturnGpu { uuid: String },
@@ -151,7 +160,9 @@ impl Command {
             Self::Inspect { .. }
             | Self::Gpus { .. }
             | Self::WithdrawGpu { .. }
-            | Self::ReturnGpu { .. } => Scope::Daemon,
+            | Self::ReturnGpu { .. }
+            | Self::AllowEdge { .. }
+            | Self::DenyEdge { .. } => Scope::Daemon,
             Self::Host(_) => Scope::Host,
         }
     }
@@ -187,6 +198,20 @@ pub(crate) async fn run(
         Command::WithdrawGpu { uuid, reason } => {
             let reason = Some(reason);
             withdraw(target, Withdrawal { uuid, reason }, output).await
+        }
+        Command::AllowEdge { node } => {
+            let request = AllowEdge {
+                node,
+                allowed: true,
+            };
+            allow_edge(target, request, output).await
+        }
+        Command::DenyEdge { node } => {
+            let request = AllowEdge {
+                node,
+                allowed: false,
+            };
+            allow_edge(target, request, output).await
         }
         Command::ReturnGpu { uuid } => {
             withdraw(target, Withdrawal { uuid, reason: None }, output).await
@@ -343,4 +368,17 @@ async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn allow_edge(
+    target: session::Target<'_>,
+    request: AllowEdge,
+    output: Output,
+) -> Result<ExitCode> {
+    session::run(target, async |client| {
+        let applied: AllowEdge = client.post(route::CLUSTER_EDGES, &request).await?;
+        output.describe(&applied)?;
+        Ok(ExitCode::SUCCESS)
+    })
+    .await
 }

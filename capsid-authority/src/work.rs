@@ -57,7 +57,11 @@ const OWNED: [(&str, &str); 5] = [
 ];
 
 // The tables that routes to services and between private networks come from.
-const ROUTED: [&str; 7] = [
+const ROUTED: [&str; 11] = [
+    "edge_routes",
+    "edge_nodes",
+    "api_keys",
+    "functions",
     "instances",
     "workloads",
     "workload_replicas",

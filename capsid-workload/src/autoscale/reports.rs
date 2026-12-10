@@ -69,7 +69,7 @@ impl Reports {
             cpu_percent: None,
         };
         let mut busy = BTreeMap::new();
-        if revision.spec.provides_privately() {
+        if revision.spec.provides_privately() || !revision.spec.launch.exposed_ports.is_empty() {
             for node in service.workers() {
                 let calls = commits.loads().calls(node, round.now);
                 let silence = calls

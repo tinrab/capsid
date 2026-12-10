@@ -11,6 +11,7 @@ use tokio::time;
 use crate::{
     delivery::{Loop, RETRY_INTERVAL, Status},
     dispatch::{Polled, WorkerPoll, networks_digest},
+    edge::{Share, Shares},
     enrolled::Signals,
     polling::SessionWork,
     private_calls::CallCounter,
@@ -27,6 +28,7 @@ pub(crate) struct Commands {
     link: MemberLink,
     signals: Signals,
     calls: CallCounter,
+    shares: Shares,
     status: Status,
 }
 
@@ -36,6 +38,7 @@ impl Commands {
         link: MemberLink,
         signals: Signals,
         calls: CallCounter,
+        shares: Shares,
         status: Status,
     ) -> Self {
         Self {
@@ -43,6 +46,7 @@ impl Commands {
             link,
             signals,
             calls,
+            shares,
             status,
         }
     }
@@ -58,6 +62,9 @@ impl Commands {
                 .unwrap_or_default(),
             private_routes: RouteTable::load(&self.root)?
                 .map(|routes| routes.digest())
+                .transpose()?,
+            edge: Share::load(&self.root)?
+                .map(|share| share.digest())
                 .transpose()?,
         };
         let polled = self.link.call(&request).await?;
@@ -101,6 +108,10 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(&self.root)?;
             self.calls.routes_changed();
+        }
+
+        if let Some(share) = &polled.edge {
+            self.shares.replace(share.clone())?;
         }
 
         // An answer that was lost and sent again starts with commands the

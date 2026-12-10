@@ -8,7 +8,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{AttemptId, WorkloadId, load::Calls};
 use tokio::sync::watch;
 
-use crate::private_services::RouteTable;
+use crate::{edge::Share, private_services::RouteTable};
 
 // For one service, and for all of them.
 const MAX_WAITING: u32 = 32;
@@ -22,6 +22,8 @@ pub struct CallCounter(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
     calls: Mutex<Calls>,
+    // Of the active ones, those that came through an edge.
+    from_edges: Mutex<BTreeMap<AttemptId, u32>>,
     changed: watch::Sender<()>,
     routed: watch::Sender<()>,
 }
@@ -43,6 +45,27 @@ impl CallCounter {
             counter: self.clone(),
             workload,
         })
+    }
+
+    // The route has its own limit on how many may wait.
+    pub(crate) fn wait_at_edge(&self, workload: WorkloadId) -> WaitingCall {
+        *lock(&self.0.calls).waiting.entry(workload).or_default() += 1;
+        self.0.changed.send_replace(());
+        WaitingCall {
+            counter: self.clone(),
+            workload,
+        }
+    }
+
+    pub(crate) fn open_from_edge(&self, attempt: AttemptId) -> OpenEdgeCall {
+        let call = self.open(attempt);
+        let mut counts = lock(&self.0.from_edges);
+        let count = counts.entry(attempt).or_default();
+        *count += 1;
+        OpenEdgeCall {
+            position: *count,
+            call,
+        }
     }
 
     pub(crate) fn open(&self, attempt: AttemptId) -> OpenCall {
@@ -68,10 +91,15 @@ impl CallCounter {
 
     // A call is counted before it looks for its route, so with the table read
     // first, none can slip between the two.
-    pub(crate) fn report(&self, table: &RouteTable) -> Calls {
+    pub(crate) fn report(&self, table: Option<&RouteTable>, share: &Share) -> Calls {
         let mut calls = lock(&self.0.calls).clone();
-        for route in &table.routes.serves {
-            calls.active.entry(route.backend.attempt).or_default();
+        let private = table
+            .into_iter()
+            .flat_map(|table| &table.routes.serves)
+            .map(|route| route.backend.attempt);
+        let exposed = share.ports.iter().map(|exposed| exposed.backend.attempt);
+        for attempt in private.chain(exposed) {
+            calls.active.entry(attempt).or_default();
         }
         calls
     }
@@ -99,6 +127,25 @@ impl Drop for OpenCall {
         if release(&mut lock(&self.counter.0.calls).active, &self.attempt) {
             self.counter.0.changed.send_replace(());
         }
+    }
+}
+
+pub(crate) struct OpenEdgeCall {
+    position: u32,
+    call: OpenCall,
+}
+
+impl OpenEdgeCall {
+    // One for the first that is open at the replica.
+    pub(crate) fn position(&self) -> u32 {
+        self.position
+    }
+}
+
+impl Drop for OpenEdgeCall {
+    fn drop(&mut self) {
+        let OpenCall { counter, attempt } = &self.call;
+        release(&mut lock(&counter.0.from_edges), attempt);
     }
 }
 
@@ -165,7 +212,13 @@ mod tests {
             identities: BTreeMap::new(),
         }]);
         let withdrawn = table(Vec::new());
-        let active = |table| counter.report(table).active.get(&backend.attempt).copied();
+        let active = |table| {
+            counter
+                .report(Some(table), &Share::default())
+                .active
+                .get(&backend.attempt)
+                .copied()
+        };
         assert_eq!(active(&serving), Some(0));
         let call = counter.open(backend.attempt);
         assert_eq!(active(&withdrawn), Some(1));

@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chunks::{ArtifactSource, UploadTarget};
 
 use crate::{
+    edge::Share,
     egress_authority::{self, EgressCall},
     private_services::RouteTable,
     workspaces::{self, WorkspaceDataRequest},
@@ -57,6 +58,8 @@ pub(crate) struct WorkerPoll {
     pub withdrawn_gpus: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<ContentDigest>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +76,8 @@ pub(crate) struct Polled {
     pub withdrawn_gpus: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<RouteTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Share>,
     // Why the worker keeps the routes it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes_error: Option<String>,
@@ -92,6 +97,7 @@ impl Polled {
             && self.private_networks.is_none()
             && self.withdrawn_gpus.is_none()
             && self.private_routes.is_none()
+            && self.edge.is_none()
             && self.strays.is_empty()
             && !self.resend
     }
@@ -572,6 +578,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
     let node = request.session.node;
     let cluster = registry.identity.info.id;
     let nodes = registry.nodes(epoch, now.boot_ms)?;
+    let controllers = registry.controller_nodes()?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         let mut polled = Polled {
             session: request.session,
@@ -581,6 +588,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             withdrawn_gpus: Some(store.withdrawn_gpus(node)?)
                 .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             private_routes: None,
+            edge: None,
             private_routes_error: None,
             strays: store.worker_strays(node)?,
             resend: store.take_worker_resend(node)?,
@@ -603,6 +611,13 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
                 Ok(_) => polled.private_routes = Some(routes),
                 Err(error) => polled.private_routes_error = Some(reason::of(&error)),
             }
+        }
+        let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;
+        routed |= report.has(Capability::Edge) || report.serves_ingress();
+        match share.digest() {
+            Ok(digest) if request.edge.as_ref() == Some(&digest) => {}
+            Ok(_) => polled.edge = Some(share),
+            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
         }
         Ok(Held { polled, routed })
     })

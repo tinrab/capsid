@@ -110,6 +110,7 @@ directory! {
         private_networks = "private-networks.json";
         // The private routes a worker's controller compiled for it.
         private_routes = "private-routes.json";
+        edge_share = "edge.json";
         network_protection = "network-protected.json";
         network_protection_lock = "network-protected.lock";
         faults = "faults";

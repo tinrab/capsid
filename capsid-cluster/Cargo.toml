@@ -30,6 +30,7 @@ capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
 capsid-database.workspace = true
 capsid-egress.workspace = true
+capsid-edge.workspace = true
 capsid-egress-authority.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true

@@ -18,6 +18,7 @@ use capsid_protocol::reason;
 
 use crate::{
     delivery::{commands::Commands, reports::Reports, transfers::Transfers},
+    edge::Shares,
     enrolled::Signals,
     polling::SessionPoller,
     private_calls::CallCounter,
@@ -75,6 +76,7 @@ impl Delivery {
         link: &MemberLink,
         signals: &Signals,
         calls: &CallCounter,
+        shares: &Shares,
         beside_controller: bool,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
@@ -87,6 +89,7 @@ impl Delivery {
                     link.clone(),
                     signals.clone(),
                     calls.clone(),
+                    shares.clone(),
                     status.clone(),
                 ),
             ),
@@ -97,6 +100,7 @@ impl Delivery {
                     link.clone(),
                     signals.clone(),
                     calls.clone(),
+                    shares.clone(),
                     status.clone(),
                 ),
             ),

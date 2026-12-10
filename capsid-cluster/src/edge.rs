@@ -1,0 +1,329 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+    sync::Arc,
+    time::Duration,
+};
+
+use capsid_client::Stream;
+use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
+use capsid_core::{IgnoreNotFound as _, len_u64};
+use capsid_edge::{Connected, Connecting, Upstream, Waiting};
+use capsid_error::{Error, Result};
+use capsid_host::{
+    StateRoot,
+    net::{self, read_frame, write_frame},
+};
+use capsid_membership::{load_membership, p2p};
+use capsid_model::{
+    NodeId, WorkloadId,
+    cluster::Role,
+    edge::{Destination, Exposed, Table},
+    private_network::Endpoint,
+    time::UnixMillis,
+};
+use capsid_placement::node::{Capability, Ingress};
+use capsid_protocol::{ContentDigest, forwarding};
+use capsid_proxy::backend::Backend;
+use capsid_store::ControllerStore;
+use serde::{Deserialize, Serialize};
+use tokio::{net::UnixStream, sync::watch, task};
+use tokio_rustls::server;
+
+use crate::private_calls::CallCounter;
+
+// How long a replica's worker may take before the edge tries another replica.
+const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
+
+// Beside the private routes, which may take as much, in the reply to a poll.
+const MAX_SHARE_BYTES: usize = EXECUTION_BODY_LIMIT / 4;
+
+// What a worker holds of the edge. It keeps it on disk, so that requests go on
+// without a leader.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Share {
+    // For a worker that runs an edge and may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving: Option<Serving>,
+
+    // The ports on this worker that the edges below may reach.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<Exposed>,
+
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub edges: BTreeSet<NodeId>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Serving {
+    pub table: Table,
+
+    pub ingress: BTreeMap<NodeId, Ingress>,
+}
+
+impl Share {
+    // `controllers` are the nodes that hold everything anyway. Any other worker
+    // gets the routes and keys of every project only if an operator allowed it.
+    pub(crate) fn compile(
+        store: &ControllerStore,
+        nodes: &[Node],
+        controllers: &BTreeSet<NodeId>,
+        node: NodeId,
+        now: UnixMillis,
+    ) -> Result<Self> {
+        let allowed = store.edge_nodes()?;
+        // Workers that are on their way to a new leader keep their part.
+        let returning = store.commits().workers_returning();
+        let present = |node: &&Node, required: &[Capability]| {
+            node.serves(required) || returning && node.returning && node.reported(required)
+        };
+        let edges: BTreeSet<NodeId> = nodes
+            .iter()
+            .filter(|node| present(node, &[Capability::Edge]))
+            .map(|node| node.id)
+            .filter(|id| allowed.contains(id) || controllers.contains(id))
+            .collect();
+        let ports = store.edge_ports(node)?;
+        let serving = edges
+            .contains(&node)
+            .then(|| -> Result<Serving> {
+                let reachable: BTreeMap<_, _> = nodes
+                    .iter()
+                    .filter(|node| present(node, &[]))
+                    .filter_map(|node| {
+                        let report = node.report.as_ref().filter(|r| r.serves_ingress())?;
+                        Some((node.id, report.ingress?))
+                    })
+                    .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
+                    .collect();
+                let mut table = store.edge_table(now)?;
+                let mut ingress = BTreeMap::new();
+                for route in &mut table.routes {
+                    if let Destination::Service { backends, .. } = &mut route.to {
+                        backends.retain(|backend| {
+                            reachable.get(&backend.node).is_some_and(|address| {
+                                ingress.insert(backend.node, *address);
+                                true
+                            })
+                        });
+                    }
+                }
+                Ok(Serving { table, ingress })
+            })
+            .transpose()?;
+        Ok(Self {
+            serving,
+            edges: if ports.is_empty() {
+                BTreeSet::new()
+            } else {
+                edges
+            },
+            ports,
+        })
+    }
+
+    pub(crate) fn digest(&self) -> Result<ContentDigest> {
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > MAX_SHARE_BYTES {
+            return Err(Error::quota_exceeded(format!(
+                "the routes and keys of the edge take {} bytes, more than the {MAX_SHARE_BYTES} an edge holds",
+                bytes.len()
+            )));
+        }
+        Ok(ContentDigest::of(&bytes))
+    }
+
+    pub(crate) fn load(root: &StateRoot) -> Result<Option<Self>> {
+        // The stored file ends in a newline.
+        let limit = len_u64(MAX_SHARE_BYTES) + 1;
+        Ok(capsid_host::read_json_within(&root.edge_share(), limit).ignore_not_found()?)
+    }
+
+    pub(crate) fn store(&self, root: &StateRoot) -> Result<()> {
+        Ok(capsid_host::atomic_json(&root.edge_share(), self)?)
+    }
+
+    fn port(&self, call: &Call) -> Option<&Exposed> {
+        self.ports
+            .iter()
+            .find(|exposed| exposed.backend == call.backend && exposed.port == call.port)
+    }
+}
+
+// The share of this worker, as it changes.
+#[derive(Clone)]
+pub(crate) struct Shares {
+    root: StateRoot,
+    current: Arc<watch::Sender<Arc<Share>>>,
+    table: Arc<watch::Sender<Arc<Table>>>,
+}
+
+impl Shares {
+    pub(crate) fn open(root: StateRoot) -> Result<Self> {
+        let share = Share::load(&root)?.unwrap_or_default();
+        let table = table(&share);
+        Ok(Self {
+            root,
+            current: Arc::new(watch::Sender::new(Arc::new(share))),
+            table: Arc::new(watch::Sender::new(table)),
+        })
+    }
+
+    pub(crate) fn replace(&self, share: Share) -> Result<()> {
+        share.store(&self.root)?;
+        self.table.send_replace(table(&share));
+        self.current.send_replace(Arc::new(share));
+        Ok(())
+    }
+
+    pub(crate) fn current(&self) -> Arc<Share> {
+        Arc::clone(&self.current.borrow())
+    }
+}
+
+fn table(share: &Share) -> Arc<Table> {
+    Arc::new(
+        share
+            .serving
+            .as_ref()
+            .map(|serving| serving.table.clone())
+            .unwrap_or_default(),
+    )
+}
+
+// What an edge asks of a replica's worker for one request.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    backend: Endpoint,
+    port: NonZeroU16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    Open,
+    Full,
+}
+
+// The edge's way to replicas through their workers.
+pub(crate) struct Replicas {
+    shares: Shares,
+    calls: CallCounter,
+}
+
+impl Replicas {
+    pub(crate) fn new(shares: Shares, calls: CallCounter) -> Self {
+        Self { shares, calls }
+    }
+
+    async fn dial(&self, call: Call) -> Result<Connected> {
+        let root = &self.shares.root;
+        let member = load_membership(root, Role::Worker)?;
+        let share = self.shares.current();
+        let ingress = share
+            .serving
+            .as_ref()
+            .and_then(|serving| serving.ingress.get(&call.backend.node))
+            .copied()
+            .ok_or_else(|| Error::busy("the replica's worker can't be reached"))?;
+        let socket = p2p::connect_data(root, ingress).await?;
+        let mut stream = capsid_cluster_protocol::connect_worker(
+            &member.cluster,
+            member.credentials(),
+            call.backend.node,
+            EDGE_ALPN,
+            socket,
+        )
+        .await?;
+        write_frame(&mut stream, &call).await?;
+        Ok(match read_frame(&mut stream).await? {
+            Answer::Open => Connected::Open(Box::new(stream)),
+            Answer::Full => Connected::Full,
+        })
+    }
+}
+
+impl Upstream for Replicas {
+    fn table(&self) -> watch::Receiver<Arc<Table>> {
+        self.shares.table.subscribe()
+    }
+
+    fn connect(&self, backend: Endpoint, port: NonZeroU16) -> Connecting<'_> {
+        Box::pin(async move {
+            capsid_host::with_deadline(
+                BACKEND_TIMEOUT,
+                "connection to a replica",
+                self.dial(Call { backend, port }),
+            )
+            .await?
+        })
+    }
+
+    fn wait(&self, workload: WorkloadId) -> Waiting {
+        Box::new(self.calls.wait_at_edge(workload))
+    }
+}
+
+// Takes a request from an edge to a replica on this worker. Only this worker
+// sees the requests of every edge, so the limit is checked here.
+pub(crate) async fn incoming<T>(
+    root: StateRoot,
+    shares: Shares,
+    calls: CallCounter,
+    mut stream: server::TlsStream<T>,
+) -> Result<()>
+where
+    T: Stream + 'static,
+{
+    let member = load_membership(&root, Role::Worker)?;
+    let certificate = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|certificates| certificates.first())
+        .ok_or_else(|| Error::denied("an edge needs a worker certificate"))?;
+    let edge = capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
+    let call: Call = capsid_host::with_deadline(
+        forwarding::CONNECT_TIMEOUT,
+        "request of an edge",
+        read_frame(&mut stream),
+    )
+    .await??;
+    // Before it reads the share, so that a drain cannot miss it.
+    let open = calls.open_from_edge(call.backend.attempt);
+    let share = shares.current();
+    if !share.edges.contains(&edge) {
+        return Err(Error::denied("the worker may not be an edge"));
+    }
+
+    let exposed = share
+        .port(&call)
+        .ok_or_else(|| Error::denied("no route leads to the port"))?;
+    if open.position() > exposed.max_concurrency {
+        write_frame(&mut stream, &Answer::Full).await?;
+        return Ok(());
+    }
+
+    let node = member.certificate.member.node;
+    let guest = task::spawn_blocking(move || {
+        let backend = Backend {
+            node,
+            instance: call.backend.instance,
+            attempt: call.backend.attempt,
+            port: call.port,
+        };
+        backend.open(&root, |running| {
+            if !running.instance.spec.exposed_ports.contains(&call.port) {
+                return Err(Error::denied("the replica doesn't expose the port"));
+            }
+            Ok(())
+        })
+    })
+    .await??;
+    let mut guest = UnixStream::from_std(guest)?;
+    write_frame(&mut stream, &Answer::Open).await?;
+    Ok(net::relay(&mut stream, &mut guest).await?)
+}

@@ -53,6 +53,8 @@ pub const INGRESS_ALPN: &[u8] = b"capsid-service-ingress-v1";
 
 pub const PRIVATE_SERVICE_ALPN: &[u8] = b"capsid-private-service-v1";
 
+pub const EDGE_ALPN: &[u8] = b"capsid-edge-v1";
+
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

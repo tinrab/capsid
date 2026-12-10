@@ -13,7 +13,7 @@ use capsid_store::{testing, testing::new_instance};
 
 use crate::private_services::RouteTable;
 
-fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
+pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
     Node {
         returning: false,
         loss: None,

@@ -1,0 +1,101 @@
+use std::{collections::BTreeSet, num::NonZeroU16};
+
+use capsid_core::testing::Result;
+use capsid_model::{
+    ApiKeyId, AttemptId, InstanceId, NodeId, ProjectId, RequestId, Valid,
+    edge::{ApiKey, Exposed, KeyGrant, RouteSpec},
+    private_network::Endpoint,
+    time::UnixMillis,
+};
+use capsid_placement::node::Capability;
+use capsid_store::testing;
+
+use crate::{
+    edge::{Share, Shares},
+    private_calls::CallCounter,
+    tests::private_routes::node,
+};
+
+const NOW: UnixMillis = UnixMillis::from_ms(1_000);
+
+#[test]
+fn test_only_an_allowed_worker_gets_the_routes_and_keys_of_every_project() -> Result {
+    let mut store = testing::store()?;
+    let spec: RouteSpec = serde_json::from_value(serde_json::json!({
+        "host": "web.example",
+        "target": {"kind": "service", "service": "web", "port": 80},
+    }))?;
+    store.put_route(&"web".parse()?, Valid::create(spec)?, NOW)?;
+    let key = ApiKey {
+        id: ApiKeyId::new(),
+        project: ProjectId::DEFAULT,
+        name: "app".parse()?,
+        grant: KeyGrant::default(),
+        created_at: NOW,
+    };
+    store.create_api_key(RequestId::new(), &key, "00")?;
+
+    let (edge, plain, controller) = (NodeId::new(), NodeId::new(), NodeId::new());
+    let nodes = [
+        node(edge, 1, &[Capability::Edge]),
+        node(plain, 2, &[]),
+        node(controller, 3, &[Capability::Edge]),
+    ];
+    let controllers = BTreeSet::from([controller]);
+    let keys = |store: &_, at| -> Result<Option<usize>> {
+        let share = Share::compile(store, &nodes, &controllers, at, NOW)?;
+        Ok(share.serving.map(|serving| serving.table.keys.len()))
+    };
+    // It says that it is one, which is not enough.
+    assert_eq!(keys(&store, edge)?, None);
+    assert_eq!(keys(&store, controller)?, Some(1));
+    store.allow_edge(edge, true)?;
+    store.allow_edge(plain, true)?;
+    assert_eq!(keys(&store, edge)?, Some(1));
+    assert_eq!(keys(&store, plain)?, None);
+    store.allow_edge(edge, false)?;
+    assert_eq!(keys(&store, edge)?, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_share_outlives_its_process_and_counts_its_ports() -> Result {
+    let root = tempfile::tempdir()?;
+    let root = capsid_host::StateRoot::new(root.path());
+    let backend = Endpoint {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        node: NodeId::new(),
+    };
+    let share = Share {
+        serving: None,
+        ports: vec![Exposed {
+            backend,
+            port: NonZeroU16::MIN,
+            max_concurrency: 1,
+        }],
+        edges: [NodeId::new()].into(),
+    };
+    Shares::open(root.clone())?.replace(share.clone())?;
+    assert_eq!(*Shares::open(root)?.current(), share);
+
+    let calls = CallCounter::default();
+    let active = |share: &Share| {
+        calls
+            .report(None, share)
+            .active
+            .get(&backend.attempt)
+            .copied()
+    };
+    assert_eq!(active(&share), Some(0));
+    let first = calls.open_from_edge(backend.attempt);
+    let second = calls.open_from_edge(backend.attempt);
+    assert_eq!((first.position(), second.position()), (1, 2));
+    drop(first);
+    assert_eq!(calls.open_from_edge(backend.attempt).position(), 2);
+    // Without a route, it is done once its last request is.
+    assert_eq!(active(&Share::default()), Some(1));
+    drop(second);
+    assert_eq!(active(&Share::default()), None);
+    Ok(())
+}

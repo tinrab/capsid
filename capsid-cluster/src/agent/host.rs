@@ -49,7 +49,15 @@ impl HostWorker {
 
         let root = host.root.clone();
         let link = MemberLink::new(root.clone(), Role::Worker);
-        let services = Services::start(host, link, Reach::Controller, None, Some(budget)).await?;
+        let services = Services::start(
+            host,
+            link,
+            Reach::Controller,
+            None,
+            Some(budget),
+            settings.edge.as_ref(),
+        )
+        .await?;
         Ok(Some(Self {
             root,
             settings,

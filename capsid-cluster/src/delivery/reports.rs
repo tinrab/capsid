@@ -16,6 +16,7 @@ use tokio::time;
 use crate::{
     delivery::{Loop, RETRY_INTERVAL, Status, usage::UsageSampler},
     dispatch::{Reported, WorkerReport},
+    edge::Shares,
     enrolled::Signals,
     polling::SessionWork,
     private_calls::CallCounter,
@@ -44,6 +45,7 @@ pub(crate) struct Reports {
     signals: Signals,
     status: Status,
     calls: CallCounter,
+    shares: Shares,
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
     usage: UsageSampler,
@@ -57,6 +59,7 @@ impl Reports {
         link: MemberLink,
         signals: Signals,
         calls: CallCounter,
+        shares: Shares,
         status: Status,
     ) -> Self {
         Self {
@@ -65,6 +68,7 @@ impl Reports {
             signals,
             status,
             calls,
+            shares,
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
@@ -73,10 +77,8 @@ impl Reports {
 
     // The private calls, if the leader should hear of them now.
     fn calls(&self) -> Result<Option<Calls>> {
-        let Some(table) = RouteTable::load(&self.root)? else {
-            return Ok(None);
-        };
-        let calls = self.calls.report(&table);
+        let table = RouteTable::load(&self.root)?;
+        let calls = self.calls.report(table.as_ref(), &self.shares.current());
         let due = self.sent.as_ref().is_none_or(|(sent, at)| {
             let age = at.elapsed();
             calls.waiting != sent.waiting

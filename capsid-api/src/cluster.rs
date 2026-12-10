@@ -17,6 +17,7 @@ use capsid_model::{
     api::{Revocation, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
+    edge::AllowEdge,
     failure::LostWorker,
     gpu::Withdrawal,
 };
@@ -121,6 +122,10 @@ async fn nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
             .any(|policy| policy.node == node.id && matches!(policy.mode, Mode::Draining { .. }));
     }
     Ok(Json(nodes))
+}
+
+async fn allow_edge(state: ApiState, Json(request): Json<AllowEdge>) -> Result<Json<AllowEdge>> {
+    state.reply(control::AllowEdge { request }).await
 }
 
 async fn withdraw_gpu(
@@ -297,6 +302,7 @@ pub(crate) fn routes() -> Routes {
             post(replace_peer),
         )
         .route(route::CLUSTER_GPUS, CLUSTER_WIDE, post(withdraw_gpu))
+        .route(route::CLUSTER_EDGES, CLUSTER_WIDE, post(allow_edge))
         .route(
             route::CLUSTER_NODE_DRAIN,
             CLUSTER_WIDE,

@@ -17,7 +17,13 @@ use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
 use tokio::{net::TcpStream, time};
 
-use crate::{Service, ingress_server, private_calls::CallCounter, testing};
+use crate::{
+    Service,
+    edge::Shares,
+    ingress_server::{self, Serving},
+    private_calls::CallCounter,
+    testing,
+};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
@@ -688,6 +694,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
             destination_member.certificate.member.node,
         ))?;
+        let shares = Shares::open(destination.clone())?;
         let serving = async {
             let incoming = destination_network
                 .incoming
@@ -702,7 +709,10 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                         destination.clone(),
                         socket,
                         None,
-                        Some(CallCounter::default()),
+                        Some(Serving {
+                            calls: CallCounter::default(),
+                            shares: shares.clone(),
+                        }),
                         Some(origin),
                     )
                 })

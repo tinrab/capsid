@@ -29,6 +29,7 @@ capsid-cluster.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-daemon.workspace = true
+capsid-edge.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true

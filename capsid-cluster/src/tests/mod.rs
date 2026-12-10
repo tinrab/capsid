@@ -1,5 +1,6 @@
 mod credential_recovery;
 mod direct_attachments;
+mod edge;
 mod ingress;
 mod initialization;
 mod membership;

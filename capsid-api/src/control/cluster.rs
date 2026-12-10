@@ -11,6 +11,7 @@ use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
+    edge,
     failure::{Loss, LostWorker},
     gpu::Withdrawal,
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
@@ -250,5 +251,19 @@ impl Request for Snapshot {
             identity: bytes,
             backup,
         })
+    }
+}
+
+pub(crate) struct AllowEdge {
+    pub request: edge::AllowEdge,
+}
+
+impl Request for AllowEdge {
+    type Reply = edge::AllowEdge;
+
+    fn run(self, context: Context<'_>) -> Result<edge::AllowEdge> {
+        let edge::AllowEdge { node, allowed } = self.request;
+        context.store.allow_edge(node, allowed)?;
+        Ok(self.request)
     }
 }

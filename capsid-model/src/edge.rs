@@ -13,7 +13,7 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, FunctionId, Name, ProjectId, RequestId, RouteId, Validate, WorkloadId,
+    ApiKeyId, FunctionId, Name, NodeId, ProjectId, RequestId, RouteId, Validate, WorkloadId,
     error::{Error, Result},
     identity::Jwks,
     private_network::{Canary, Endpoint},
@@ -405,6 +405,14 @@ pub struct CreatedKey {
     pub key: ApiKey,
 
     pub secret: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowEdge {
+    pub node: NodeId,
+
+    pub allowed: bool,
 }
 
 // What an edge serves, which its worker keeps on disk.

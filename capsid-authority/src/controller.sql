@@ -489,6 +489,7 @@ CREATE TABLE IF NOT EXISTS edge_routes (
     UNIQUE(project, name),
     UNIQUE(host, path)
 );
+CREATE TABLE IF NOT EXISTS edge_nodes (node TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

@@ -44,6 +44,9 @@ pub enum Capability {
     PrivateNetworks,
 
     RestrictedEgress,
+
+    // Runs an edge, if an operator lets it.
+    Edge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

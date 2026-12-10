@@ -15,6 +15,7 @@ use capsid_daemon::{
         MAX_CPU_OVERCOMMIT, RuntimeOptions, Version, WorkerConfig,
     },
 };
+use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
@@ -173,6 +174,19 @@ struct LabelArgs {
         help = "Only instances that tolerate every taint run on this worker, as KEY=VALUE"
     )]
     taints: Vec<(String, String)>,
+
+    #[arg(
+        long,
+        help = "Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`"
+    )]
+    edge: Option<SocketAddr>,
+
+    #[arg(
+        long,
+        requires = "edge",
+        help = "A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP"
+    )]
+    edge_certificates: Option<PathBuf>,
 }
 
 impl LabelArgs {
@@ -180,6 +194,10 @@ impl LabelArgs {
         Ok(Settings {
             labels: Labels::from_pairs(self.labels)?,
             taints: Labels::from_pairs(self.taints)?,
+            edge: self.edge.map(|address| Listen {
+                address,
+                certificates: self.edge_certificates,
+            }),
         })
     }
 }
@@ -209,7 +227,7 @@ pub(crate) struct DaemonArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["labels", "taints"],
+        conflicts_with_all = ["labels", "taints", "edge"],
         help = "Run only a controller; instances go to the cluster's workers"
     )]
     no_worker: bool,
