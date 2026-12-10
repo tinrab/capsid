@@ -5,13 +5,17 @@ use std::{
 
 use capsid_cluster_protocol::Route;
 use capsid_core::sync;
+use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_identity::PeerDigest;
 use capsid_transfer::Step;
 use hyper::{body::Incoming, http::Request};
 
 use crate::{
-    dispatch::{Artifact, Progress, Subject, Upload, UploadCheck, UploadTarget},
+    dispatch::{
+        Artifact, DatasetCheck, DatasetChecked, DatasetStep, DatasetUpload, Progress, Subject,
+        Upload, UploadCheck, UploadTarget,
+    },
     transport::{
         Connection,
         routes::{body, parse, submit, worker},
@@ -111,4 +115,48 @@ pub(crate) async fn upload(
         check(Progress::Complete).await?;
     }
     Ok(complete)
+}
+
+pub(crate) async fn upload_dataset(
+    request: Request<Incoming>,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+) -> Result<u64> {
+    let peer = connection.admit(Route::DatasetUpload, peer).await?;
+    let DatasetUpload {
+        session,
+        output,
+        step,
+    } = parse(
+        &body(request, Route::DatasetUpload).await?,
+        "invalid dataset upload",
+    )?;
+    let check = |step| {
+        let check = DatasetCheck {
+            session,
+            output: output.clone(),
+            step,
+        };
+        submit(connection, peer.clone(), check)
+    };
+    let root = Arc::clone(&connection.root);
+    let key = output.key.clone();
+    match step {
+        DatasetStep::Piece { file, data } => {
+            let most = check(DatasetChecked::Piece(file.clone())).await?;
+            connection
+                .operations
+                .transfer(move || dataset::receive(&root, key.project, &file, &data, most))
+                .await
+        }
+        DatasetStep::Publish => {
+            check(DatasetChecked::Start).await?;
+            let manifest = connection
+                .operations
+                .transfer(move || dataset::complete(&root, &key))
+                .await?;
+            check(DatasetChecked::Publish(manifest)).await?;
+            Ok(0)
+        }
+    }
 }

@@ -119,6 +119,16 @@ test-web *args:
 test-schedules *args:
     {{ python }} scripts/test_schedules.py "$@"
 
+# Start a function's sandboxes from a snapshot of the first one after its setup.
+[positional-arguments]
+test-function-snapshots *args:
+    {{ python }} scripts/test_function_snapshots.py "$@"
+
+# Send logs to an OTLP address, and read those of a function and of its calls.
+[positional-arguments]
+test-logs *args:
+    {{ python }} scripts/test_logs.py "$@"
+
 # Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
 [positional-arguments]
 test-snapshots *args:
@@ -153,11 +163,6 @@ test-image-services *args:
 [positional-arguments]
 test-queue-scale-zero *args:
     {{ python }} scripts/test_queue_scale_zero.py "$@"
-
-# Wake and drain a local HTTP API from a committed image with bounded request admission.
-[positional-arguments]
-test-http-activation *args:
-    {{ python }} scripts/test_http_activation.py "$@"
 
 # Exercise local warm Python sandboxes, exclusive leases, expiry, and cleanup.
 [positional-arguments]
@@ -257,6 +262,15 @@ build-ledger-image output:
 build-crawler-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/crawler
 
+# Build the image of the batch example as an OCI layout archive with Docker buildx.
+build-batch-image output:
+    docker buildx build --output type=oci,dest={{ output }} examples/batch
+
+# Run one of the examples `chat`, `batch`, and `platform` as their users would.
+[positional-arguments]
+test-examples *args:
+    {{ python }} scripts/test_examples.py "$@"
+
 # Run the crawler example on two workers in a disposable network namespace, and lose one of them.
 [positional-arguments]
 test-crawler-swarm *args:
@@ -281,15 +295,30 @@ vm-build:
 vm *args:
     {{ python }} scripts/vm.py "$@"
 
-# Run hostile code under gVisor and check the host stays out of reach; --isolation standard documents runc.
+# Run hostile code under gVisor and check the host stays out of reach; --runtime docker documents a plain container.
 [positional-arguments]
 test-gvisor *args:
     {{ python }} scripts/test_gvisor.py "$@"
 
-# Run instances as Docker containers through the CLI and a Docker-enabled daemon.
+# Run instances in containers through the CLI and daemon; --runtime is docker or gvisor.
 [positional-arguments]
-test-docker *args:
-    {{ python }} scripts/test_docker.py "$@"
+test-containers *args:
+    {{ python }} scripts/test_containers.py "$@"
+
+# Compute on this host's GPUs; --runtime is gvisor or docker.
+[positional-arguments]
+test-gpus *args:
+    {{ python }} scripts/test_gpus.py "$@"
+
+# Schedule pretended GPUs on three workers, and lose some of them; needs a fault-injection build and runsc.
+[positional-arguments]
+test-gpu-cluster *args:
+    {{ python }} scripts/test_gpu_cluster.py "$@"
+
+# Publish datasets and read them from gVisor sandboxes on two workers; needs runsc.
+[positional-arguments]
+test-datasets *args:
+    {{ python }} scripts/test_datasets.py "$@"
 
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]
@@ -451,6 +480,11 @@ test-scaling *args:
 [positional-arguments]
 test-remote *args:
     {{ python }} scripts/test_remote.py "$@"
+
+# Call services of two projects through two edges: keys, limits, waking from zero, and a lost leader.
+[positional-arguments]
+test-edge *args:
+    {{ python }} scripts/test_edge.py "$@"
 
 # Wake services from zero through proxies and the leader while they fail.
 [positional-arguments]

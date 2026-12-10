@@ -71,10 +71,14 @@ routes! {
         WORKSPACES = "/v1/workspaces";
         SECRETS = "/v1/secrets";
         ISSUERS = "/v1/issuers";
+        ROUTES = "/v1/routes";
+        API_KEYS = "/v1/api-keys";
         HOOKS = "/v1/hooks";
+        LOG_SINK = "/v1/log-sink";
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
         LEDGERS = "/v1/ledgers";
+        DATASETS = "/v1/datasets";
         EGRESS = "/v1/egress";
         EGRESS_REMOVE = "/v1/egress/remove";
         CLUSTER = "/v1/cluster";
@@ -84,6 +88,8 @@ routes! {
         CLUSTER_PEER_REPLACE = "/v1/cluster/peers/replace";
         CLUSTER_RELAYS = "/v1/cluster/relays";
         CLUSTER_NODES = "/v1/cluster/nodes";
+        CLUSTER_GPUS = "/v1/cluster/gpus";
+        CLUSTER_EDGES = "/v1/cluster/edges";
         CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
         CLUSTER_TOKENS = "/v1/cluster/tokens";
         CLUSTER_RECOVER = "/v1/cluster/recover";
@@ -110,8 +116,10 @@ routes! {
         // The selected project's restriction.
         RESTRICTION = "/v1/restriction";
         USAGE = "/v1/usage";
+        PRICES = "/v1/prices";
         USAGE_EXPORT = "/v1/usage/export";
         METRICS = "/v1/metrics";
+        PROJECT_METRICS = "/v1/project-metrics";
         ACTIVITY = "/v1/activity";
         EVENTS = "/v1/events";
     }
@@ -184,9 +192,14 @@ routes! {
 
         FUNCTION, function = "/v1/functions/{target}" (target);
         FUNCTION_RENEW, function_renew = "/v1/functions/{target}/renew" (target);
+        FUNCTION_SCALE, function_scale = "/v1/functions/{target}/scale" (target);
+        FUNCTION_ROLLBACK, function_rollback = "/v1/functions/{target}/rollback" (target);
         FUNCTION_REMOVE, function_remove = "/v1/functions/{target}/remove" (target);
         FUNCTION_CALLS, function_calls = "/v1/functions/{target}/calls" (target);
         FUNCTION_ANSWERS, function_answers = "/v1/functions/{target}/answers" (target);
+        FUNCTION_STREAM, function_stream = "/v1/functions/{target}/stream" (target);
+        FUNCTION_PARTS, function_parts = "/v1/functions/{target}/parts" (target);
+        FUNCTION_RESULT, function_result = "/v1/functions/{target}/result" (target);
         FUNCTION_CANCEL, function_cancel = "/v1/functions/{target}/cancel" (target);
         CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);
@@ -242,11 +255,20 @@ routes! {
         SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
 
         ISSUER, issuer = "/v1/issuers/{name}" (name);
+        EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
+        EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);
+        API_KEY_REMOVE, api_key_remove = "/v1/api-keys/{name}/remove" (name);
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
 
         HOOK, hook = "/v1/hooks/{name}" (name);
         HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
 
+        DATASET, dataset = "/v1/datasets/{target}" (target);
+        DATASET_SHARE, dataset_share = "/v1/datasets/{target}/share" (target);
+        DATASET_REMOVE, dataset_remove = "/v1/datasets/{target}/remove" (target);
+        DATASET_MISSING, dataset_missing = "/v1/datasets/{target}/missing" (target);
+        DATASET_FILES, dataset_files = "/v1/datasets/{target}/files" (target);
+        DATASET_VERSIONS, dataset_versions = "/v1/datasets/{target}/versions" (target);
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
         LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);

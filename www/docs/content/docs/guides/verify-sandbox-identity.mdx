@@ -113,6 +113,14 @@ capsid run -d --name api --identity-token aws=sts.amazonaws.com \
 We haven't tested the AWS part ourselves.
 Capsid's own tests check the tokens with `capsid identity verify`.
 
+## Which name a sandbox gets
+
+| What runs                    | Its name ends with |
+| ---------------------------- | ------------------ |
+| A replica of a workload      | `/workload/NAME`   |
+| A sandbox of a function      | `/function/NAME`   |
+| Anything else, such as `run` | `/instance/NAME`   |
+
 ## Get a certificate
 
 For services that use TLS on both sides, ask for a certificate with `--identity-certificate`.

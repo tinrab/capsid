@@ -10,6 +10,7 @@ You grant it to a token, on the cluster, a project, or a single object.
 
 | Role            | What it can do                                                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `caller`        | Call functions, and read and cancel its own calls                                                                                |
 | `viewer`        | See everything in a project, but no logs or other output                                                                         |
 | `member`        | Everything with a project's instances, workloads, volumes, secrets, and so on, including `exec`                                  |
 | `admin`         | What `member` can do, and manage tokens, access, hooks, restrictions, and the projects, profiles, and roles below                |
@@ -24,21 +25,32 @@ You can't change or remove these.
 
 An action is a kind and a verb, such as `instance.exec`.
 
-| Verb     | Allows                                                                                                                    |
-| -------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `read`   | Listing and inspecting                                                                                                    |
-| `write`  | Creating, changing, and removing                                                                                          |
-| `output` | Logs, results, and command output, which often contain secrets                                                            |
-| `exec`   | Running commands, copying files, and forwarding ports                                                                     |
-| `act`    | Running the [actions](/docs/reference/manifest#actions) that a workload declares, or calling a function, and nothing else |
+| Verb     | Allows                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------ |
+| `read`   | Listing and inspecting                                                                                             |
+| `write`  | Creating, changing, and removing                                                                                   |
+| `output` | Logs, results, and command output, which often contain secrets                                                     |
+| `exec`   | Running commands, copying files, and forwarding ports                                                              |
+| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function, or claiming from a pool |
 
 The kinds are:
 
-- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `workspace`, `secret`, `egress`
-- **To manage it:** `project`, `token`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
+- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `dataset`, `workspace`, `secret`, `egress`, `route`
+- **To manage it:** `project`, `token`, `api_key`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
 - **For the whole cluster:** `cluster`, `metrics`
 
 A `*` stands for all: `volume.*`, `*.read`, or just `*`.
+
+### Calls
+
+With `function.act`, a token sees the results of the calls it sent itself.
+With `function.output` too, it sees those of all callers.
+
+For an app that only calls one function:
+
+```sh
+capsid token create shop --role caller --on function/resize
+```
 
 ## Your own roles
 
@@ -59,7 +71,7 @@ It belongs to the project you create it in, and you can grant it there and below
 | `project` or `project/NAME` | That project, and the ones below it |
 | `instance/web`, for example | That one object                     |
 
-You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `workspace`, and `secret`.
+You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `dataset`, `workspace`, and `secret`.
 A token with grants only on some objects sees only those in lists.
 
 You can't give away more than you have.

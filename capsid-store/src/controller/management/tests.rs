@@ -423,6 +423,7 @@ fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerp
         command_sequence: NonZeroU64::MIN,
         instance: command.instance.clone(),
         ownership: None,
+        held: None,
         completion: None,
     };
     assert!(

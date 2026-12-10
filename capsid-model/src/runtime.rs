@@ -1,9 +1,10 @@
-use capsid_core::{is_default, named_enum, range};
+use capsid_core::{named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, PublishedPort, Validate,
+    EgressPolicy, PublishedPort, Validate, dataset,
     error::{Error, Result},
+    gpu,
 };
 
 named_enum! {
@@ -13,6 +14,7 @@ named_enum! {
     pub enum Runtime {
         #[default]
         Firecracker = "firecracker",
+        Gvisor = "gvisor",
         Docker = "docker",
         Host = "host",
     }
@@ -23,28 +25,44 @@ capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.
 pub struct Demand<'a> {
-    pub isolation: Isolation,
     pub egress: EgressPolicy,
     pub private_network: bool,
     pub volumes: bool,
     pub workspaces: bool,
-    pub gpus: u8,
+    pub datasets: &'a [dataset::Mount],
+    pub vcpus: u8,
+    pub gpus: bool,
+    pub shared_memory: bool,
     pub published_ports: &'a [PublishedPort],
 }
 
 impl Runtime {
     pub fn validate(self, demand: &Demand<'_>) -> Result<()> {
-        if demand.isolation == Isolation::Gvisor && self != Self::Docker {
-            return Err(Error::unsupported(
-                "gvisor isolation requires the docker runtime",
-            ));
-        }
-
         let missing = match self {
             Self::Host => return validate_host(demand),
-            Self::Firecracker if demand.gpus > 0 => Some("gpus"),
-            Self::Docker if demand.workspaces => Some("workspaces"),
-            Self::Firecracker | Self::Docker => None,
+            Self::Firecracker if demand.gpus => Some("gpus"),
+            Self::Firecracker if !demand.datasets.is_empty() => {
+                return Err(Error::unsupported(
+                    "a VM cannot mount datasets yet; use the gvisor or docker runtime, or a volume",
+                ));
+            }
+            Self::Docker if demand.datasets.iter().any(dataset::Mount::writes) => {
+                return Err(Error::unsupported(
+                    "only the gvisor runtime writes new versions of datasets",
+                ));
+            }
+            Self::Firecracker if demand.vcpus > MAX_VM_VCPUS => {
+                return Err(Error::unsupported(format!(
+                    "a VM has at most {MAX_VM_VCPUS} vCPUs; the gvisor runtime takes more"
+                )));
+            }
+            Self::Firecracker if demand.shared_memory => {
+                return Err(Error::unsupported(
+                    "a VM's /dev/shm takes up to half of its memory; shm_mib is for containers",
+                ));
+            }
+            Self::Gvisor | Self::Docker if demand.workspaces => Some("workspaces"),
+            Self::Firecracker | Self::Gvisor | Self::Docker => None,
         };
         match missing {
             Some(feature) => Err(Error::unsupported(format!(
@@ -77,8 +95,16 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
         return refused("does not mount workspaces");
     }
 
-    if demand.gpus > 0 {
+    if !demand.datasets.is_empty() {
+        return refused("does not mount datasets");
+    }
+
+    if demand.gpus {
         return refused("does not assign GPUs");
+    }
+
+    if demand.shared_memory {
+        return refused("does not limit /dev/shm");
     }
 
     if let Some(port) = demand
@@ -93,17 +119,6 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-named_enum! {
-    #[derive(
-        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-    )]
-    pub enum Isolation {
-        #[default]
-        Standard = "standard",
-        Gvisor = "gvisor",
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,15 +143,22 @@ pub const ARCHITECTURE: &str = "x86_64";
 
 pub const OPERATING_SYSTEM: &str = "linux";
 
-pub(crate) const MAX_VCPUS: u8 = 32;
+// The bounds that keep a size readable; workers and profiles set the real ones.
+pub(crate) const MAX_VCPUS: u8 = u8::MAX;
+
+const MAX_VM_VCPUS: u8 = 32;
 
 pub(crate) const MIN_MEMORY_MIB: u32 = 128;
 
-pub(crate) const MAX_MEMORY_MIB: u32 = 32 * 1024;
+pub(crate) const MAX_MEMORY_MIB: u32 = 16 * 1024 * 1024;
 
 pub(crate) const MIN_WRITABLE_MIB: u32 = 32;
 
-pub(crate) const MAX_WRITABLE_MIB: u32 = 256 * 1024;
+pub(crate) const MAX_WRITABLE_MIB: u32 = 16 * 1024 * 1024;
+
+const DEFAULT_SHM_MIB: u32 = 64;
+
+const GPU_SHM_MIB: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -147,8 +169,29 @@ pub struct Resources {
 
     pub writable_mib: u32,
 
-    #[serde(skip_serializing_if = "is_default")]
-    pub gpus: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<gpu::Request>,
+
+    // The size of a container's /dev/shm. What it holds counts as memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shm_mib: Option<u32>,
+}
+
+impl Resources {
+    pub fn gpu_count(&self) -> u8 {
+        self.gpu.as_ref().map_or(0, |request| request.count)
+    }
+
+    // Programs that use a GPU pass tensors between processes in shared memory.
+    pub fn shared_memory_mib(&self) -> u32 {
+        self.shm_mib.unwrap_or_else(|| {
+            if self.gpu.is_some() {
+                GPU_SHM_MIB.min(self.memory_mib)
+            } else {
+                DEFAULT_SHM_MIB
+            }
+        })
+    }
 }
 
 impl Default for Resources {
@@ -157,7 +200,8 @@ impl Default for Resources {
             vcpus: 1,
             memory_mib: 512,
             writable_mib: 2048,
-            gpus: 0,
+            gpu: None,
+            shm_mib: None,
         }
     }
 }
@@ -175,6 +219,13 @@ impl Validate for Resources {
             self.writable_mib,
             MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB,
         )?;
+        if let Some(gpu) = &self.gpu {
+            gpu.validate()?;
+        }
+
+        if let Some(shm) = self.shm_mib {
+            range::check("shm_mib", shm, 1..=self.memory_mib)?;
+        }
         Ok(())
     }
 }

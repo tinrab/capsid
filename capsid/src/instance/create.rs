@@ -12,14 +12,17 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, ObservedState,
-    PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, Name, ObservedState, PublishedPort,
+    PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount, VolumeMountRequest,
+    WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
-    bundle, event,
+    bundle,
+    cluster::Labels,
+    dataset, event, gpu,
     ledger::Binding,
     placement::{Priority, Rules},
     private_network::{Attachment, Caller, HttpRule, ServicePort},
+    project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
     validate_secrets, volume, workspace,
@@ -164,6 +167,13 @@ pub(crate) struct RunArgs {
     #[arg(long = "bundle")]
     bundles: Vec<bundle::Mount>,
 
+    #[arg(
+        long = "dataset",
+        value_name = "NAME[:VERSION]=/TARGET",
+        help = "A dataset to read, the newest version unless one is named; NAME:new writes a new version, published if the program ends well"
+    )]
+    datasets: Vec<dataset::Mount>,
+
     #[arg(long = "workspace")]
     workspaces: Vec<WorkspaceMountRequest>,
 
@@ -263,14 +273,30 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value_t = 1)]
     cpus: u8,
 
-    #[arg(long, default_value_t = 0)]
-    gpus: u8,
+    #[arg(
+        long,
+        value_name = "KINDS[:COUNT]",
+        help = "A GPU of one of these kinds, the first preferred, such as h100-80gb,a100-80gb:2, or any; `capsid node gpus` lists the kinds"
+    )]
+    gpu: Option<gpu::Request>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = parse_mib,
+        requires = "gpu",
+        help = "The least memory of each GPU, such as 24GiB"
+    )]
+    gpu_memory: Option<u64>,
+
+    #[arg(
+        long,
+        help = "The size of a container's /dev/shm, within its memory; 64 by default, and 1024 with a GPU"
+    )]
+    shm_mib: Option<u32>,
 
     #[arg(long, help = "`firecracker` unless --local, which runs `host`")]
     pub(crate) runtime: Option<Runtime>,
-
-    #[arg(long, default_value = "standard")]
-    isolation: Isolation,
 
     #[arg(
         long,
@@ -281,6 +307,14 @@ pub(crate) struct RunArgs {
 
     #[arg(long)]
     preemptible: bool,
+
+    #[arg(
+        long = "tag",
+        value_name = "KEY=VALUE",
+        value_parser = parse::label,
+        help = "A tag for your own accounting; `capsid usage --by tag --tag KEY` adds up each value"
+    )]
+    tags: Vec<(String, String)>,
 
     #[command(flatten)]
     placement: PlacementArgs,
@@ -319,6 +353,7 @@ struct Settings {
     workspaces: Vec<WorkspaceMountRequest>,
     mounts: Vec<VolumeMountRequest>,
     bundles: Vec<bundle::Mount>,
+    datasets: Vec<dataset::Mount>,
     published_ports: Vec<PublishedPort>,
     exposed_ports: Vec<NonZeroU16>,
     script_host: bool,
@@ -330,9 +365,9 @@ struct Settings {
     identity: Delivery,
     resources: Resources,
     runtime: Runtime,
-    isolation: Isolation,
     priority: Priority,
     preemptible: bool,
+    tags: Labels,
     placement: Rules,
 }
 
@@ -492,6 +527,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,
+        datasets: args.datasets,
         published_ports: args.published_ports,
         exposed_ports: args.exposed_ports,
         script_host: args.script_host,
@@ -508,12 +544,16 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             vcpus: args.cpus,
             memory_mib: args.memory_mib,
             writable_mib: args.writable_mib,
-            gpus: args.gpus,
+            gpu: args.gpu.map(|request| gpu::Request {
+                memory_mib: args.gpu_memory.unwrap_or_default(),
+                ..request
+            }),
+            shm_mib: args.shm_mib,
         },
         runtime: args.runtime.unwrap_or_default(),
-        isolation: args.isolation,
         priority: args.priority,
         preemptible: args.preemptible,
+        tags: Labels::from_pairs(args.tags)?,
         placement: args.placement.rules()?,
     })
 }
@@ -553,6 +593,7 @@ fn run_spec(
             workspaces: settings.workspaces,
             mounts: settings.mounts,
             bundles: settings.bundles,
+            datasets: settings.datasets,
             published_ports: settings.published_ports,
             exposed_ports: settings.exposed_ports,
             script_host: settings.script_host,
@@ -565,9 +606,9 @@ fn run_spec(
             identity: settings.identity,
             resources: settings.resources,
             runtime: settings.runtime,
-            isolation: settings.isolation,
             priority: settings.priority,
             preemptible: settings.preemptible,
+            tags: settings.tags,
         },
     }
 }
@@ -618,9 +659,11 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
     environment.retain(|name, _| !settings.secrets.environment.contains_key(name));
     environment.extend(settings.environment);
     Ok(InstanceSpec {
+        image_mib: 0,
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
         mounts: resolve_mounts(client, &settings.mounts).await?,
         bundles: settings.bundles,
+        datasets: settings.datasets,
         private_network: settings.private_network,
         secrets: settings.secrets,
         ledgers: settings.ledgers,
@@ -645,11 +688,11 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         process,
         resources: settings.resources,
         runtime: settings.runtime,
-        isolation: settings.isolation,
         identity: settings.identity,
         placement: settings.placement,
         priority: settings.priority,
         preemptible: settings.preemptible,
+        tags: settings.tags,
     })
 }
 
@@ -685,6 +728,16 @@ async fn resolve_workspaces(
         });
     }
     Ok(selected)
+}
+
+// Starts an instance that a command drives afterwards, and waits until it runs.
+pub(crate) async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
+    let request_id = RequestId::new();
+    let request = RunRequest { request_id, run };
+    let response: RunResponse = client.post(route::RUNS, &request).await?;
+    let creation = wait_run(client, request_id, response).await?;
+    wait_operation(client, creation.operation, output).await?;
+    Ok(creation.instance)
 }
 
 async fn wait_run(client: &Client, request: RequestId, response: RunResponse) -> Result<Creation> {

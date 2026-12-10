@@ -253,6 +253,7 @@ impl Request for Authorize {
                         })?,
                         Param::Claim => store.resolve_claim(target)?,
                         Param::Call => store.resolve_call(target)?,
+                        Param::Callable => store.resolve_callable(target)?,
                     };
                     caller.require(store, check.action, &resolved.object, resolved.project, now)?;
                 }

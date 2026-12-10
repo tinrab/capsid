@@ -26,48 +26,69 @@ How much a project can have at one time.
 | ------------------- | ------------------------------------------------- | --------------- |
 | `--vcpus`           | vCPUs of its instances                            | No limit        |
 | `--memory`          | Memory of its instances                           | No limit        |
-| `--gpus`            | GPUs                                              | No limit        |
+| `--gpus`            | GPUs, in all or of one kind                       | No limit        |
 | `--instances`       | Instances                                         | No limit        |
 | `--disk`            | Volumes and writable disks                        | No limit        |
 | `--snapshots`       | Backups and checkpoints                           | No limit        |
+| `--logs`            | Logs of instances that ended                      | 64 MiB          |
 | `--sessions`        | Open terminals and similar streams on each daemon | 8               |
 | `--networks`        | Private networks                                  | 16              |
 | `--ledgers`         | Ledgers                                           | 32              |
 | `--pools`           | Pools                                             | 4               |
+| `--datasets`        | Datasets                                          | 512             |
+| `--dataset-size`    | What datasets hold together                       | No limit        |
 | `--functions`       | Functions                                         | 128             |
 | `--durable-classes` | Durable classes                                   | 8               |
 | `--scripts`         | Scripts                                           | 128             |
 | `--workloads`       | Workloads, without the jobs of job groups         | 512             |
 | `--job-groups`      | Job groups                                        | 16              |
 | `--workspaces`      | Workspaces                                        | 64              |
+| `--routes`          | Routes                                            | 512             |
+| `--api-keys`        | API keys for routes                               | 2,048           |
 | `--tokens`          | API tokens                                        | 512             |
 | `--projects`        | Projects below it, at all levels                  | 2,048           |
 
 Where there's a number in the last column, the whole cluster can hold eight times as many, except for sessions, where a daemon has 16.
 The project named `default` can use all of it.
 
+`--logs` doesn't refuse anything.
+When it's used up, the project's oldest logs go.
+
 `--unset NAME` clears a limit.
+
+`--gpus 8` limits GPUs of all kinds together, and `--gpus h100-80gb=4` those of one kind.
+You can give both, and repeat the option for more kinds.
+`--gpus h100-80gb=none` clears the limit of a kind.
+A request that names several kinds gets the first one that the project still has room for.
 
 ## Ceilings
 
 The largest single thing a project can create, as `--ceiling NAME=VALUE`.
 Without a value, `--ceiling NAME` clears it.
 
-| Name                    | Most that Capsid allows |
-| ----------------------- | ----------------------- |
-| `instance_vcpus`        | 32                      |
-| `instance_memory_mib`   | 32,768                  |
-| `instance_writable_mib` | 262,144                 |
-| `instance_gpus`         | 255                     |
-| `instance_priority`     | 100                     |
-| `workload_replicas`     | 256                     |
-| `job_timeout_ms`        | 86,400,000, a day       |
-| `job_attempts`          | 16                      |
-| `script_cpu_ms`         | 300,000                 |
-| `script_memory_mib`     | 512                     |
-| `script_wall_ms`        | 600,000                 |
-| `script_subrequests`    | 10,000                  |
-| `script_wait_until_ms`  | 600,000                 |
+| Name                        | Most that Capsid allows            |
+| --------------------------- | ---------------------------------- |
+| `instance_vcpus`            | 255                                |
+| `instance_memory_mib`       | 16,777,216, 16 TiB                 |
+| `instance_writable_mib`     | 16,777,216, 16 TiB                 |
+| `instance_gpus`             | 64                                 |
+| `instance_priority`         | 100                                |
+| `image_mib`                 | 65,536, 64 GiB unpacked            |
+| `dataset_mib`               | 16,777,216, 16 TiB for one version |
+| `workload_replicas`         | 256                                |
+| `function_sandboxes`        | 256                                |
+| `function_warm`             | 256                                |
+| `function_timeout_ms`       | 86,400,000, a day                  |
+| `function_value_mib`        | 100                                |
+| `function_setup_timeout_ms` | 3,600,000, an hour                 |
+| `function_idle_ms`          | 86,400,000, a day                  |
+| `job_timeout_ms`            | 86,400,000, a day                  |
+| `job_attempts`              | 16                                 |
+| `script_cpu_ms`             | 300,000                            |
+| `script_memory_mib`         | 512                                |
+| `script_wall_ms`            | 600,000                            |
+| `script_subrequests`        | 10,000                             |
+| `script_wait_until_ms`      | 600,000                            |
 
 A ceiling is checked when something is created or changed.
 Lowering one doesn't stop what's there, with two exceptions: a job's timeout is cut to the ceiling when its next attempt runs, and scripts get the lower limits with their next request.
@@ -81,16 +102,31 @@ It works for `job_timeout_ms` and the `script_` names above.
 
 What a project may do.
 
-| Option                 | Values                                                                  | `default` profile              | `unrestricted` profile |
-| ---------------------- | ----------------------------------------------------------------------- | ------------------------------ | ---------------------- |
-| `--runtimes`           | `firecracker`, `docker`, `docker/gvisor`, `host`                        | `firecracker`, `docker/gvisor` | All but `host`         |
-| `--gpus-allowed`       | `true`, `false`                                                         | `false`                        | `true`                 |
-| `--host-ports`         | A range such as `20000-20999`, or `none`                                | `none`                         | All                    |
-| `--public-bind`        | Whether ports can be published on addresses other than loopback         | `false`                        | `true`                 |
-| `--egress`             | `none`, `policies`, or `public`                                         | `public`                       | `public`               |
-| `--placement`          | Labels that workers must have                                           | None                           | None                   |
-| `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                 | `none`                         | `any`                  |
-| `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT` | Nowhere                        | `any`                  |
+| Option            | Values                                                                          | `default` profile       | `unrestricted` profile |
+| ----------------- | ------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
+| `--runtimes`      | `firecracker`, `gvisor`, `docker`, `host`                                       | `firecracker`, `gvisor` | All but `host`         |
+| `--gpu-kinds`     | `all`, `none`, or kinds such as `h100-80gb,l4-24gb`                             | `none`                  | `all`                  |
+| `--gpu-runtimes`  | Where an instance can have a GPU: `gvisor`, `docker`                            | `gvisor`                | `gvisor`, `docker`     |
+| `--host-ports`    | A range such as `20000-20999`, or `none`                                        | `none`                  | All                    |
+| `--public-bind`   | Whether ports can be published on addresses other than loopback                 | `false`                 | `true`                 |
+| `--egress`        | `none`, `policies`, or `public`                                                 | `public`                | `public`               |
+| `--network-speed` | What an instance can send, and receive, in a second, up to `1GiB`               | `8MiB`                  | `1GiB`                 |
+| `--placement`     | Labels that workers must have                                                   | None                    | None                   |
+| `--tolerations`   | Taints its instances tolerate: a list, `any`, or `none`                         | `none`                  | `any`                  |
+| `--destination`   | Where Capsid may connect for it: `any`, `public`, or `HOST:PORT`                | Nowhere                 | `any`                  |
+| `--hosts`         | Names for its [routes](/docs/concepts/routes#names): `any`, `none`, or a domain | `none`                  | `any`                  |
+| `--public-routes` | Whether a route can work without a key                                          | `true`                  | `true`                 |
+
+With `--hosts DOMAIN`, each project gets its own name below the domain, such as `acme.apps.example`, and a project below that one gets `shop.acme.apps.example`.
+For a domain that belongs to one customer, use `capsid project set acme --domain NAME`.
+Only the project above can do that, and only with a domain that it has itself.
+
+`--destination` is for [database issuers](/docs/guides/connect-to-a-database) and [log sinks](/docs/guides/watch-a-cluster#send-logs-to-your-own-system).
+It doesn't change what instances can reach; that's `--egress`.
+
+A new network speed applies to each instance from its next start.
+
+If a change stops a function from starting sandboxes, its calls wait until the profile allows them again, and `capsid function inspect` says why.
 
 With a list of tolerations, all instances of the project tolerate those taints without asking.
 
@@ -104,28 +140,37 @@ capsid project set x --profile pool-x
 
 ## Budgets
 
-How much a project can use in a day or a month, as `--budget METER=AMOUNT/PERIOD`:
+How much a project can use in a day or a month, as `--budget MEASURE=AMOUNT/PERIOD`:
 
 ```sh
 capsid profile set team \
   --budget vcpu_seconds=360000/month \
-  --budget instance_seconds=86400/day:stop
+  --budget gpu_seconds.h100-80gb=36000/month \
+  --budget cost=500/month:stop
 ```
 
-| Meter                  | Counts                                                                |
-| ---------------------- | --------------------------------------------------------------------- |
-| `vcpu_seconds`         | vCPUs of running instances, and what they reserve for child sandboxes |
-| `memory_mib_seconds`   | Memory of running instances                                           |
-| `gpu_seconds`          | GPUs of running instances                                             |
-| `instance_seconds`     | Running instances                                                     |
-| `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                 |
-| `snapshot_mib_seconds` | Backups and checkpoints                                               |
-| `script_invocations`   | Script requests                                                       |
-| `script_cpu_ms`        | CPU time of scripts                                                   |
+| Measure                | Counts                                                                        |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| `vcpu_seconds`         | vCPUs of running instances, and what they reserve for child sandboxes         |
+| `memory_mib_seconds`   | Memory of running instances                                                   |
+| `gpu_seconds`          | GPUs of running instances, or only those of one kind with `gpu_seconds.KIND`  |
+| `instance_seconds`     | Running instances                                                             |
+| `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                         |
+| `snapshot_mib_seconds` | Backups and checkpoints                                                       |
+| `dataset_mib_seconds`  | Datasets, equal files of a project once, however many hosts have them         |
+| `function_calls`       | Calls that functions accepted                                                 |
+| `route_requests`       | Requests that a route passed on                                               |
+| `route_mib`            | The bodies of those requests and their answers                                |
+| `script_invocations`   | Script requests                                                               |
+| `script_cpu_ms`        | CPU time of scripts                                                           |
+| `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-events#prices) |
 
-When a budget is used up, new instances are refused.
-With `:stop`, the project is also suspended, and stays that way until you run `capsid project resume`.
-For the script meters, the script hosts answer 429 until the next period.
+When a budget is used up, anything that would use more of it is refused.
+Everything else still starts.
+With `cost`, that means nothing starts, and if requests or their bytes have a price, the edges answer 429.
+
+With `:stop`, the project is also suspended until the next period begins or the budget is raised.
+For the script meters, the script hosts answer 429 until the next period, and for the route meters, the edges do.
 
 Days and months are in UTC.
 Usage is added up once a minute, so a project can go over by about that much.

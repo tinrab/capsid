@@ -14,6 +14,7 @@ use capsid_fault as fault;
 use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     ObservedState, StartupStage,
+    dataset::Mount,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
@@ -25,7 +26,10 @@ use capsid_protocol::{
     reason,
 };
 use capsid_publication::TcpPorts;
-use capsid_runtime::{Channel, Exit, Process, firecracker::CHECKPOINT_STAGE, label};
+use capsid_runtime::{
+    Channel, Exit, Process, RuntimeConfig, docker::check_channel, firecracker::CHECKPOINT_STAGE,
+    label,
+};
 use capsid_transfer::MANIFEST;
 
 use crate::{
@@ -46,9 +50,14 @@ const STOP_MARGIN: Duration = Duration::from_secs(1);
 
 const TERMINAL_GRACE: Duration = Duration::from_secs(5);
 
+// How long the launcher may take to keep the datasets that a sandbox wrote.
+const DATASET_GRACE: Duration = Duration::from_hours(1);
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+const CHANNEL_INTERVAL: Duration = Duration::from_secs(1);
 
 const LOG_CATCH_UP: Duration = Duration::from_millis(200);
 
@@ -98,6 +107,7 @@ pub(crate) struct Monitor<'a, 'b> {
     workspace_capable: bool,
     // What the guest's launch waits for, and why.
     launch_blocked: Option<(StartupStage, String)>,
+    channel_checked: Instant,
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
@@ -112,6 +122,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let config = attempt.config;
         let channel = Channel::of(attempt.state, &config.launch());
         let persisted_snapshot = attempt.status.snapshot.clone();
+        let after_setup = attempt
+            .clone
+            .as_ref()
+            .is_some_and(|clone| clone.after_setup);
         Self {
             attempt,
             root,
@@ -133,11 +147,12 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 terminal: None,
             },
             stop_sent: false,
-            application_attempted: config.restore.is_some(),
+            application_attempted: config.restore.is_some() || after_setup,
             accepted: false,
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
+            channel_checked: Instant::now(),
         }
     }
 
@@ -194,6 +209,12 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.isolate()?;
+        if !matches!(self.attempt.config.runtime, RuntimeConfig::Firecracker(_))
+            && self.channel_checked.elapsed() >= CHANNEL_INTERVAL
+        {
+            self.channel_checked = Instant::now();
+            check_channel(self.attempt.state, self.attempt.config.instance)?;
+        }
 
         self.publications.check()?;
         if !matches!(
@@ -465,6 +486,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 application_ready,
                 readiness,
                 sidecars,
+                set_up,
                 ..
             } => {
                 self.launched = true;
@@ -473,14 +495,33 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     readiness,
                     sidecars,
                 });
+                if set_up {
+                    return self.set_up();
+                }
             }
             GuestState::Exited { outcome } => {
+                if let Some(clone) = &self.attempt.clone
+                    && clone.after_setup
+                    && !outcome.succeeded()
+                    && self.deadlines.stop.is_none()
+                    && self.deadlines.terminal.is_none()
+                {
+                    let reason = format!("attempt {}: {outcome}", self.attempt.config.attempt);
+                    snapshot::fail(self.attempt.state, clone, &reason)?;
+                }
+
                 self.observe(ObservedState::Stopped {
                     outcome: Some(outcome),
                 });
+                let writes = self.attempt.config.spec.datasets.iter().any(Mount::writes);
+                let grace = if writes && outcome.succeeded() {
+                    DATASET_GRACE
+                } else {
+                    TERMINAL_GRACE
+                };
                 self.deadlines
                     .terminal
-                    .get_or_insert_with(|| Instant::now() + TERMINAL_GRACE);
+                    .get_or_insert_with(|| Instant::now() + grace);
             }
             GuestState::LaunchFailed { message } => {
                 return self.kill(ObservedState::Failed {
@@ -522,7 +563,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             config.attempt,
             startup::Boundary::ManagementReady,
         )?;
-        if self.capture_snapshot()?.is_break() {
+        if self.capture_snapshot(StartupStage::Boot)?.is_break() {
             return Ok(ControlFlow::Break(()));
         }
 
@@ -552,20 +593,37 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(ControlFlow::Continue(()))
     }
 
+    // Saves an application that waits after its setup, unless it came from such a
+    // snapshot, and lets it go on.
+    fn set_up(&mut self) -> Result<ControlFlow<()>> {
+        if self.capture_snapshot(StartupStage::Application)?.is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+
+        // The next poll repeats a request that failed.
+        let _ = self.request(None, label::CONTINUE, GuestAction::Continue);
+        Ok(ControlFlow::Continue(()))
+    }
+
     // The first cold boot of a guest shape captures it before anything about
-    // this instance (volumes, bundles, environment, the program) reaches it.
-    fn capture_snapshot(&mut self) -> Result<ControlFlow<()>> {
+    // this instance (volumes, bundles, environment, the program) reaches it, and
+    // the first application of its kind after its setup.
+    fn capture_snapshot(&mut self, stage: StartupStage) -> Result<ControlFlow<()>> {
         let (state, config, directory) = (
             self.attempt.state,
             self.attempt.config,
             self.attempt.directory,
         );
-        let Some(plan) = self.attempt.snapshot.as_mut().filter(|plan| plan.capture) else {
+        let plan = match stage {
+            StartupStage::Application => &mut self.attempt.setup,
+            _ => &mut self.attempt.snapshot,
+        };
+        let Some(plan) = plan.as_mut().filter(|plan| plan.capture) else {
             return Ok(ControlFlow::Continue(()));
         };
         plan.capture = false;
         let disk = state.instance(config.instance).private_disk();
-        let used = match snapshot::capture(state, config, plan, self.root, &disk) {
+        let used = match snapshot::capture(state, config, self.child, plan, self.root, &disk) {
             Ok(true) => Use::Captured {
                 key: plan.key().clone(),
             },
@@ -584,7 +642,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 )?;
                 return self.kill(ObservedState::Failed {
                     category: None,
-                    stage: StartupStage::Boot,
+                    stage,
                     reason,
                 });
             }

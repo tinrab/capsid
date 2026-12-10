@@ -12,16 +12,19 @@ fn test_a_refusal_is_summed_up_by_its_most_hopeful_reason() {
         WorkerRejection {
             node: node(2),
             rejection: Rejection::Unavailable,
+            gpus: Vec::new(),
         },
         WorkerRejection {
             node: node(1),
             rejection: Rejection::Capacity {
                 resource: Resource::Memory,
             },
+            gpus: Vec::new(),
         },
         WorkerRejection {
             node: node(3),
             rejection: Rejection::Runtime,
+            gpus: Vec::new(),
         },
     ]);
     assert_eq!(
@@ -50,6 +53,7 @@ fn test_a_blocked_record_keeps_a_bounded_list_of_workers() {
             .map(|byte| WorkerRejection {
                 node: node(byte),
                 rejection: Rejection::Unavailable,
+                gpus: Vec::new(),
             })
             .collect(),
     );

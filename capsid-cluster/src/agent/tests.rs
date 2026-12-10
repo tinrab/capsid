@@ -70,6 +70,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
     let report = Report {
         restore: None,
         peer_network: None,
+        edge: None,
         ingress: None,
         scheduling: None,
         capabilities: [Capability::Execution].into(),
@@ -80,7 +81,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
         diagnostic_unjailed: true,
-        minimum_isolation: Default::default(),
+        settled_at: Default::default(),
         capacity: Capacity {
             logical_cpus: 2,
             vcpus: 2,
@@ -90,7 +91,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
             storage_available_bytes: 2048,
             checkpoint_total_bytes: 1 << 40,
             checkpoint_free_bytes: 1 << 40,
-            gpus: Default::default(),
+            gpus: Vec::new(),
         },
     };
     Ok((root, service, worker, report))
@@ -106,6 +107,7 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
         public_egress: false,
         overhead_mib: 128,
         public_egress_mib: 0,
+        gpu_headroom_percent: 0,
     });
     let mut client = client_state(&worker)?;
     client.tick(report.clone()).await?;

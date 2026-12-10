@@ -1,0 +1,70 @@
+---
+title: Metrics
+description: Every Prometheus metric of a Capsid daemon, for projects, functions, routes, workers, and GPUs, with its labels.
+---
+
+There are two addresses, both in the text format of Prometheus:
+
+| Address               | What it has                                      | Who can read it                                    |
+| --------------------- | ------------------------------------------------ | -------------------------------------------------- |
+| `/v1/metrics`         | All projects, the workers, the GPUs, and the API | A token with `metrics.read`, such as an `operator` |
+| `/v1/project-metrics` | One project and those below it, without the rest | A token with `usage.read` in that project          |
+
+[Watch a cluster](/docs/guides/watch-a-cluster#collect-metrics) shows how to collect them.
+
+Metrics that end in `_total` only go up.
+They keep their value when a controller restarts, or another one takes over.
+The exception is `capsid_api_requests_total`, which each daemon counts for itself from its start.
+
+Metrics that end in `_seconds` without `oldest` in the name are histograms, so they come as `_bucket`, `_sum`, and `_count`.
+
+## Projects
+
+Each has the label `project`, which is the path, such as `acme/shop`.
+
+| Metric                     | Other labels   | Meaning                                                                                                |
+| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |
+| `capsid_instances`         | `state`        | Instances                                                                                              |
+| `capsid_gpus_held`         | `kind`         | GPUs that its instances have                                                                           |
+| `capsid_project_suspended` |                | 1 if it's suspended                                                                                    |
+| `capsid_usage_total`       | `meter`, `gpu` | What it has used, in the unit of the [meter](/docs/concepts/usage-and-events). Only GPU time has `gpu` |
+
+## Functions
+
+Each has the labels `project` and `function`.
+
+| Metric                                | Other labels | Meaning                                                            |
+| ------------------------------------- | ------------ | ------------------------------------------------------------------ |
+| `capsid_function_calls`               | `state`      | Calls that are `queued` or `running`                               |
+| `capsid_function_oldest_call_seconds` |              | How long the first call in the queue has waited                    |
+| `capsid_function_sandboxes`           | `state`      | Sandboxes                                                          |
+| `capsid_function_calls_ended_total`   | `result`     | Calls that ended                                                   |
+| `capsid_function_call_seconds`        |              | How long calls ran, without the time in the queue                  |
+| `capsid_function_setup_seconds`       |              | How long a sandbox took from its placement until it asked for work |
+
+## Routes
+
+Each has the labels `project` and `route`.
+
+| Metric                         | Other labels | Meaning                                                |
+| ------------------------------ | ------------ | ------------------------------------------------------ |
+| `capsid_route_requests_total`  | `status`     | Requests, also those that the edge refused             |
+| `capsid_route_request_seconds` |              | How long requests took until the whole answer was sent |
+
+## Workers and GPUs
+
+Only at `/v1/metrics`.
+
+| Metric                           | Labels                  | Meaning                                                     |
+| -------------------------------- | ----------------------- | ----------------------------------------------------------- |
+| `capsid_worker_online`           | `node`                  | 1 if the controller hears from the worker                   |
+| `capsid_gpus`                    | `node`, `kind`, `state` | GPUs that are `free`, `held`, or can't be used              |
+| `capsid_gpu_busy_percent`        | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                       |
+| `capsid_gpu_memory_used_mib`     | `node`, `gpu`, `kind`   | Memory in use on the GPU                                    |
+| `capsid_gpu_power_watts`         | `node`, `gpu`, `kind`   | Power draw                                                  |
+| `capsid_gpu_temperature_celsius` | `node`, `gpu`, `kind`   | Temperature                                                 |
+| `capsid_gpu_waiting`             | `kinds`                 | Instances that wait for a GPU, by the kinds they would take |
+| `capsid_gpu_oldest_wait_seconds` | `kinds`                 | How long the first of them has waited                       |
+| `capsid_api_requests_total`      | `route`, `status`       | Requests that this daemon answered                          |
+
+Workers measure their GPUs every 10 seconds.

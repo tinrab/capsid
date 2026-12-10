@@ -7,24 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64, sync::lock};
+use capsid_core::{ErrorReport as _, IgnoreNotFound, diagnostic, files, len_u64, sync::lock};
 use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
-    boot::Platform,
     copy::{self, Ack, Action, Layer, Receipt, Request, Response},
     ports, read_bounded, read_frame, reason, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
+use nix::unistd::sync;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    layer::{self, UPPER},
-    pause::Pause,
-    platform,
-};
+use crate::{layer, pause::Pause, platform};
 
 const WIRE_POLL: Duration = Duration::from_millis(100);
 
@@ -394,38 +390,46 @@ fn download(
 // them: the two passes read the same files only while nothing changes them.
 // `Ready` goes out first, since measuring can outlast the host's handshake.
 fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
-    if platform::current() != Platform::Vm {
+    let Some(upper) = platform::upper_directory() else {
         return respond(
             wire,
             &rejected(
-                "commit takes a Firecracker sandbox; a container's agent cannot see its changes",
+                "commit takes a Firecracker or gVisor sandbox; this one's agent cannot see its changes",
             ),
         );
-    }
+    };
 
     respond(wire, &Response::Ready)?;
     let mut pause = Pause::default();
-    let result = pause
-        .stop_all()
-        .and_then(|()| stream_layer(wire, request_id));
+    let result = stream_layer(wire, request_id, upper, &mut pause);
     let released = pause.release();
     result.and(released)
 }
 
-fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
-    let upper = Path::new(UPPER);
+// Until the layer is measured, the host can still be told why it gets none.
+fn measure_layer(upper: &Path, pause: &mut Pause) -> Result<(u64, ContentDigest)> {
+    pause.stop_all()?;
+    // gVisor may still hold writes that the upper directory doesn't show.
+    sync();
     let mut measure = HashingWriter::new(io::sink());
-    if let Err(error) = layer::write(upper, &mut measure, copy::MAX_LAYER_BYTES) {
-        write_frame(
-            &mut *wire,
-            &Layer::Rejected {
-                message: reason::of(&error),
-            },
-        )?;
-        return Ok(());
-    }
+    layer::write(upper, &mut measure, copy::MAX_LAYER_BYTES)?;
+    Ok((measure.length(), measure.digest()))
+}
 
-    let (bytes, digest) = (measure.length(), measure.digest());
+fn stream_layer(
+    wire: &mut Wire,
+    request_id: RequestId,
+    upper: &Path,
+    pause: &mut Pause,
+) -> Result<()> {
+    let (bytes, digest) = match measure_layer(upper, pause) {
+        Ok(measured) => measured,
+        Err(error) => {
+            let message = reason::of(&error);
+            write_frame(&mut *wire, &Layer::Rejected { message })?;
+            return Ok(());
+        }
+    };
     write_frame(
         &mut *wire,
         &Layer::Measured {
@@ -584,7 +588,12 @@ impl Service {
             transport.listen(ports::COPY)?,
             "file-copy",
             move |handshake, stop| {
-                transfer(handshake, attempt, &context, &disk, Arc::clone(&live), stop)
+                let result = transfer(handshake, attempt, &context, &disk, Arc::clone(&live), stop);
+                // The host sees only that the connection closed.
+                if let Err(error) = &result {
+                    diagnostic::warning!("file copy: {}", error.report());
+                }
+                result
             },
         )?;
         Ok(Self { owner, server })

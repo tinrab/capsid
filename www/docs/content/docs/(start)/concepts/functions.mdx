@@ -46,8 +46,30 @@ By default, each call gets a sandbox of its own, which is deleted afterwards.
 So a call can't see what another one left behind, which matters when the code or its input isn't yours.
 
 That costs a boot for each call.
-With `reuse=True`, a sandbox takes one call after another, and keeps what it has loaded, such as a model.
+With `reuse=True`, a sandbox takes one call after another, and keeps what it has loaded.
 With `warm=2`, 2 sandboxes are always waiting.
+
+## Classes
+
+A model should be loaded before the first call, and only once.
+In Python, you write a class for that:
+
+```python
+@app.cls(gpu="any")
+class Model:
+    @capsid.enter
+    def load(self):
+        self.model = load_model()
+
+    @capsid.method
+    def ask(self, question):
+        return self.model(question)
+```
+
+`Model().ask.remote("...")` then runs in a sandbox that has the model in memory.
+The cluster measures how long loading takes, and adds a sandbox only for calls that the present ones wouldn't finish sooner.
+
+[Serve a model from Python](/docs/guides/serve-a-model) has a whole example.
 
 ## Function, job, or pool
 

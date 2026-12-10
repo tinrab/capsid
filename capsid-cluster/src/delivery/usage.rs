@@ -6,12 +6,12 @@ use std::{
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_core::{
     IgnoreNotFound as _,
-    procfs::Processes,
+    procfs::{self, Memory, Processes},
     units::{MIB, SECOND_MS},
 };
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, Instance, ObservedState, load::Usage};
+use capsid_model::{AttemptId, Instance, ObservedState, Runtime, load::Usage};
 
 // Long enough for a steady number.
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -46,7 +46,7 @@ impl UsageSampler {
                 capsid_host::read_json(&root.attempt(instance.attempt).status())
                     .ignore_not_found()?;
             if let Some(ProcessState::Running { process }) = status.map(|status| status.runtime) {
-                running.push((instance.attempt, process));
+                running.push((instance.attempt, instance.spec.runtime, process));
             }
         }
 
@@ -58,10 +58,22 @@ impl UsageSampler {
         let processes = Processes::read()?;
         let mut usages = BTreeMap::new();
         let mut cpu_times = BTreeMap::new();
-        for (attempt, process) in running {
-            let Some(tree) = processes.tree(process.pid, process.start_ticks) else {
+        for (attempt, runtime, process) in running {
+            // A VM is one process. The others share pages among several.
+            let counted = match runtime {
+                Runtime::Firecracker => Memory::Resident,
+                Runtime::Gvisor | Runtime::Docker | Runtime::Host => Memory::Proportional,
+            };
+            let Some(tree) = processes.tree(process.pid, process.start_ticks, counted) else {
                 continue;
             };
+            // Docker's processes belong to other users, but have a group of
+            // their own.
+            let memory = match runtime {
+                Runtime::Docker => procfs::group_memory(process.pid).ok(),
+                _ => None,
+            };
+            let memory = memory.unwrap_or_else(|| tree.memory_bytes());
             let cpu_time = tree.cpu_time();
             cpu_times.insert(attempt, cpu_time);
             if let (Some(before), Some(elapsed)) = (self.cpu_times.get(&attempt), elapsed) {
@@ -73,7 +85,7 @@ impl UsageSampler {
                         cpu_milli: u32::try_from(cpu_milli).map_err(|error| {
                             Error::internal("CPU use is out of range").with_source(error)
                         })?,
-                        memory_mib: u32::try_from(tree.memory_bytes() / MIB).map_err(|error| {
+                        memory_mib: u32::try_from(memory / MIB).map_err(|error| {
                             Error::internal("memory use is out of range").with_source(error)
                         })?,
                     },

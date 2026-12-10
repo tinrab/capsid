@@ -2,15 +2,15 @@ use capsid_database::Result;
 use capsid_model::{
     autoscale::Source,
     publication::Admission,
-    workload::{Revision, State, Workload},
+    workload::{State, Workload},
 };
 
 use crate::controller::ControllerStore;
 
 impl ControllerStore {
-    pub fn admission(&self, workload: &Workload, revision: &Revision) -> Result<Admission> {
+    pub fn admission(&self, workload: &Workload) -> Result<Admission> {
         let control = self.get_autoscale(workload.id)?;
-        // A connection to a service without `[http]` waits only if it can wake it.
+        // A connection waits only if it can wake the service.
         let wakes = control.as_ref().is_some_and(|control| {
             control.mode.is_active()
                 && match control.policy.source {
@@ -26,7 +26,7 @@ impl ControllerStore {
             .peekable();
         Ok(Admission {
             generation: control.map_or(0, |control| control.generation),
-            hold: wakes || revision.spec.http.is_some() && workload.desired_replicas > 0,
+            hold: wakes,
             // Workers that are on their way to a new leader may have room.
             full: !self.commits().workers_returning()
                 && wanted.peek().is_some()

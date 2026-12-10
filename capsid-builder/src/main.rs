@@ -123,7 +123,7 @@ fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
         ));
     }
 
-    let limits = ImageLimits::default();
+    let limits = ImageLimits::DISK;
     let image = unpack(arguments, &limits)?;
     let resolution = Resolution {
         version: VERSION,

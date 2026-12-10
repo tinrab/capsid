@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
 use capsid_core::units::MIB;
 use capsid_database::{Result, records};
 use capsid_model::{
-    Instance, ProjectId, RequestId,
+    Instance, InstanceId, ProjectId, RequestId,
     checkpoint::{self, Checkpoint},
+    gpu::Kind,
     project::{Limit, Usage},
     run::{self, RunIntent},
     volume::{self, Volume, backup::Backup},
@@ -11,7 +14,9 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::{
-    controller::{ControllerStore, instances, projects::quota, workloads::revision},
+    controller::{
+        ControllerStore, datasets, instances, kept_logs, projects::quota, workloads::revision,
+    },
     scope::{Scope, in_projects, in_scope},
 };
 
@@ -79,7 +84,10 @@ macro_rules! count_named {
 fn counted(limit: Limit) -> Option<&'static str> {
     Some(match limit {
         Limit::Networks => count_named!("private_networks"),
+        Limit::Routes => count_named!("edge_routes"),
+        Limit::ApiKeys => count_named!("api_keys"),
         Limit::Ledgers => count_named!("ledgers"),
+        Limit::Datasets => count_named!("datasets"),
         Limit::Pools => count_named!("sandbox_pools"),
         Limit::Functions => count_named!("functions"),
         Limit::DurableClasses => count_named!("durable_classes"),
@@ -100,6 +108,8 @@ fn counted(limit: Limit) -> Option<&'static str> {
         | Limit::Instances
         | Limit::DiskMib
         | Limit::SnapshotMib
+        | Limit::DatasetMib
+        | Limit::LogMib
         | Limit::Sessions => return None,
     })
 }
@@ -123,7 +133,39 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
     usage.disk_mib += u64::from(instance.spec.resources.writable_mib);
     if quota::counts_running(instance) {
         usage.add(&quota::running(&instance.spec));
+    } else {
+        usage.add(&quota::kept(&instance.spec));
     }
+}
+
+pub(crate) fn held_gpus(instance: &Instance) -> u64 {
+    let mut usage = Usage::default();
+    instance_usage(&mut usage, instance);
+    usage.gpus
+}
+
+// The GPUs of each kind that a subtree has, without those of one instance.
+pub(crate) fn gpus_by_kind(
+    connection: &Connection,
+    project: ProjectId,
+    without: Option<InstanceId>,
+) -> Result<BTreeMap<Kind, u64>> {
+    let mut kinds = BTreeMap::new();
+    for instance in
+        records::list::<Instance>(connection, INSTANCES, [Scope::Subtree(project).glob()])?
+    {
+        if Some(instance.id) == without {
+            continue;
+        }
+
+        let held = held_gpus(&instance);
+        if let Some(kind) = instance.gpu_kind
+            && held > 0
+        {
+            *kinds.entry(kind).or_default() += held;
+        }
+    }
+    Ok(kinds)
 }
 
 // What the project and every project below it hold.
@@ -165,6 +207,9 @@ pub(crate) fn usage_except(
             }
         }
     }
+
+    usage.dataset_mib = datasets::stored_mib(connection, scope)?;
+    usage.log_mib = kept_logs::held_bytes(connection, scope)?.div_ceil(MIB);
 
     for volume in records::list::<Volume>(connection, VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {

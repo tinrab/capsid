@@ -18,6 +18,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     let directory = state.attempt(attempt);
     private_directory(&directory)?;
     let config = SupervisorConfig {
+        gpus: None,
         restricted_context: None,
         restore: None,
         startup_workspaces: Vec::new(),
@@ -26,12 +27,15 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         require_existing_disk: false,
         purpose: Purpose::Application,
         network: Default::default(),
+        network_mib: 8,
         project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
         attempt,
         spec: InstanceSpec {
+            datasets: Vec::new(),
+            tags: Default::default(),
+            image_mib: 0,
             lifetime_ms: None,
-            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

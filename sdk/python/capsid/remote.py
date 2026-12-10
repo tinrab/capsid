@@ -6,6 +6,7 @@ import pickle
 
 # Matches `capsid_model::function::MAX_PAYLOAD_BYTES`.
 MAX_PAYLOAD_BYTES = 1 << 20
+MAX_PARTS = 100
 
 
 class RemoteError(Exception):
@@ -25,19 +26,43 @@ class _Unpickler(pickle.Unpickler):
         return super().find_class(module, name)
 
 
-def _input(args, kwargs):
-    data = pickle.dumps((args, kwargs))
-    if len(data) > MAX_PAYLOAD_BYTES:
+def _payload(format, data, keep):
+    """A value as a call carries it; `keep` sends a part of a large one ahead."""
+    if len(data) <= MAX_PAYLOAD_BYTES:
+        return {"format": format, "data": base64.b64encode(data).decode()}
+    if len(data) > MAX_PARTS * MAX_PAYLOAD_BYTES:
         raise ValueError(
-            f"the arguments of a call hold at most {MAX_PAYLOAD_BYTES} bytes, and these "
-            f"are {len(data)}; put larger data in a file beside the code, a volume, or "
-            "object storage"
+            f"a call takes and returns at most {MAX_PARTS} MiB, and this is "
+            f"{len(data)} bytes; put larger data in a dataset or object storage"
         )
-    return {"format": "pickle", "data": base64.b64encode(data).decode()}
+    parts = [
+        keep(
+            {"data": base64.b64encode(data[start : start + MAX_PAYLOAD_BYTES]).decode()}
+        )
+        for start in range(0, len(data), MAX_PAYLOAD_BYTES)
+    ]
+    return {"format": format, "parts": [part["digest"] for part in parts]}
 
 
-def _value(payload):
-    data = base64.b64decode(payload["data"])
+def _data(payload, fetch):
+    """The bytes of a value; `fetch` gets the part with a number."""
+    if not payload.get("parts"):
+        return base64.b64decode(payload.get("data", ""))
+    return b"".join(
+        base64.b64decode(fetch(index)["data"]) for index in range(len(payload["parts"]))
+    )
+
+
+def _input(args, kwargs, method=None, keep=None):
+    return _payload("pickle", pickle.dumps((args, kwargs, method)), keep)
+
+
+def _unpickle(text):
+    return _Unpickler(io.BytesIO(base64.b64decode(text))).load()
+
+
+def _value(payload, fetch=None):
+    data = _data(payload, fetch)
     if payload["format"] == "pickle":
         return _Unpickler(io.BytesIO(data)).load()
     import json
@@ -45,15 +70,15 @@ def _value(payload):
     return json.loads(data)
 
 
-def _outcome(call, outcome):
+def _outcome(call, outcome, fetch=None):
     """What a call returned, or the exception that says why it returned nothing."""
     if outcome is None:
         return None, RemoteError("capsid.Expired", f"the result of {call} expired")
     kind = outcome["kind"]
     if kind == "returned":
-        return _value(outcome["value"]), None
+        return _value(outcome["value"], fetch), None
     if kind == "raised":
-        error = _raised(_value(outcome["error"]))
+        error = _raised(_value(outcome["error"], fetch))
     elif kind == "timed_out":
         seconds = outcome["timeout_ms"] / 1000
         error = TimeoutError(f"the call ran longer than {seconds:g} s")

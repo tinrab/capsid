@@ -3,7 +3,7 @@ use capsid_core::testing::Result;
 use super::*;
 use crate::{
     ProjectId,
-    project::{Policy, Usage, validate_issuer_destinations},
+    project::{Policy, Usage, validate_destinations},
 };
 
 fn level(path: Option<&str>, profile: Option<Profile>, restriction: Restriction) -> Level {
@@ -212,11 +212,13 @@ fn three_levels(caller_sees_top: bool) -> Result<Terms> {
     gold.quota.vcpus = Some(64);
     gold.quota.requests_per_minute = Some(1000);
     gold.ceilings.set(Ceiling::InstanceMemoryMib, Some(4096));
-    gold.policy.gpus = true;
+    gold.policy.gpu_kinds = "h100-80gb,l4-24gb".parse()?;
+    gold.quota.gpu_kinds = BTreeMap::from([(Kind::create("h100-80gb")?, 2)]);
     let mut free = Profile::named("free");
     free.quota.vcpus = Some(128);
     free.ceilings.set(Ceiling::InstanceMemoryMib, Some(8192));
-    free.policy.gpus = true;
+    free.policy.gpu_kinds = "a100-80gb,h100-80gb".parse()?;
+    free.quota.gpu_kinds = BTreeMap::from([(Kind::create("h100-80gb")?, 8)]);
     free.policy.runtimes.clear();
     let mut restriction = Restriction::default();
     restriction.quota.requests_per_minute = Some(50);
@@ -251,7 +253,9 @@ fn test_every_level_narrows_and_the_lowest_value_wins() -> Result {
     // Policies intersect: acme allows no runtime, so none is left.
     let policy = terms.policy();
     assert!(policy.runtimes.is_empty());
-    assert!(policy.gpus);
+    assert_eq!(policy.gpu_kinds, "h100-80gb".parse()?);
+    let limits = terms.summary().gpu_limits;
+    assert_eq!(limits[&Kind::create("h100-80gb")?].value, 2);
     // Each level that sets a rate keeps a bucket of its own.
     assert_eq!(terms.rates(false).collect::<Vec<_>>(), [(0, 1000), (1, 50)]);
     let levels: Vec<usize> = terms.budgets().map(|(level, _, _)| level).collect();
@@ -342,27 +346,27 @@ fn test_policies_narrow_ports_egress_and_placement() -> Result {
 }
 
 #[test]
-fn test_issuer_destinations_narrow_to_what_both_levels_allow() {
+fn test_destinations_narrow_to_what_both_levels_allow() {
     let destinations = |entries: &[&str]| -> BTreeSet<String> {
         entries.iter().map(|entry| (*entry).to_owned()).collect()
     };
     let policy = |entries: &[&str]| Policy {
-        issuer_destinations: destinations(entries),
+        destinations: destinations(entries),
         ..Policy::default()
     };
     let narrowed = policy(&["any"]).narrow(&policy(&["public", "db.internal:5432"]));
     assert_eq!(
-        narrowed.issuer_destinations,
+        narrowed.destinations,
         destinations(&["db.internal:5432", "public"])
     );
-    assert!(narrowed.allows_issuer("db.internal", 5432, false));
-    assert!(narrowed.allows_issuer("db.example", 5432, true));
-    assert!(!narrowed.allows_issuer("db.internal", 6432, false));
+    assert!(narrowed.allows_destination("db.internal", 5432, false));
+    assert!(narrowed.allows_destination("db.example", 5432, true));
+    assert!(!narrowed.allows_destination("db.internal", 6432, false));
 
     let narrowed = policy(&["public"]).narrow(&policy(&["any", "db.internal:5432"]));
-    assert_eq!(narrowed.issuer_destinations, destinations(&["public"]));
-    assert!(!narrowed.allows_issuer("db.internal", 5432, false));
-    assert!(!Policy::default().allows_issuer("db.example", 5432, true));
+    assert_eq!(narrowed.destinations, destinations(&["public"]));
+    assert!(!narrowed.allows_destination("db.internal", 5432, false));
+    assert!(!Policy::default().allows_destination("db.example", 5432, true));
 
     for invalid in [
         &["db.internal"][..],
@@ -371,7 +375,7 @@ fn test_issuer_destinations_narrow_to_what_both_levels_allow() {
         &["a b:5432"],
     ] {
         assert!(
-            validate_issuer_destinations(&destinations(invalid)).is_err(),
+            validate_destinations(&destinations(invalid)).is_err(),
             "{invalid:?}"
         );
     }

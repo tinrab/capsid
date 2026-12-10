@@ -22,6 +22,7 @@ pub fn drivers() -> Drivers {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
         }),
+        gvisor: None,
         docker: None,
         host: None,
     }

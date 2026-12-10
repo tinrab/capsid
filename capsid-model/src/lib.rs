@@ -7,14 +7,17 @@ pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
 mod conversion;
+pub mod dataset;
 pub mod drain;
 pub mod durable;
+pub mod edge;
 mod egress;
 mod error;
 pub mod event;
 pub mod execution;
 pub mod failure;
 pub mod function;
+pub mod gpu;
 pub mod identity;
 mod ids;
 pub mod image;
@@ -26,12 +29,14 @@ pub mod ledger;
 pub mod load;
 pub mod logs;
 pub mod management;
+pub mod metrics;
 mod mounts;
 mod name;
 mod operation;
 pub mod placement;
 pub mod pool;
 mod ports;
+pub mod price;
 pub mod private_network;
 pub mod profile;
 pub mod project;
@@ -67,11 +72,11 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, BackupId, CallId, ClusterId, CredentialId, DiskStagingId, DurableClassId,
-    DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, LeaseId,
-    LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ProjectId,
-    RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId, TicketId,
-    TokenId, TransferId, VolumeId, WorkloadId,
+    AgentId, AgentTag, ApiKeyId, BackupId, CallId, ClusterId, CredentialId, DatasetId,
+    DiskStagingId, DurableClassId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId,
+    JobGroupId, JobRunId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId,
+    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
+    RouteId, ScriptId, ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,
@@ -82,9 +87,7 @@ pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, Secr
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
-pub use runtime::{
-    ARCHITECTURE, Demand, Isolation, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode,
-};
+pub use runtime::{ARCHITECTURE, Demand, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
 pub use secrets::{
     SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
 };

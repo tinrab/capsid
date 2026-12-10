@@ -3,29 +3,37 @@ mod removal;
 mod stop;
 
 use std::{
-    fs,
+    ffi::OsStr,
+    fs, thread,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_dataset as dataset;
 use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, systemd};
 use capsid_model::{
-    DesiredState, Instance, ObservedState, PendingReason, RuntimeMode, StartupStage, Validate,
+    DesiredState, Instance, ObservedState, PendingReason, Runtime, RuntimeMode, StartupStage,
+    Validate,
     logs::{LogStream, RetainedLog},
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::reason;
+use capsid_runtime::host;
 
 use crate::Worker;
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
+
+// The extension of an unpacked image that is being deleted.
+const REMOVED: &str = "removed";
 
 impl Worker {
     pub fn reconcile(&mut self) -> Result<()> {
@@ -39,6 +47,8 @@ impl Worker {
         });
         self.journal.expire_leases(&capsid_host::boot_time()?)?;
         self.arm_claims()?;
+        self.journal.release_gpus()?;
+        self.journal.see_held(&self.boot, UnixMillis::now())?;
         let instances = self.journal.list_execution_instances()?;
         let node = self.journal.node_id()?;
         if let Some(gateway) = &self.workspace_gateway {
@@ -56,6 +66,10 @@ impl Worker {
         });
         if let Err(error) = self.collect_containers(&instances) {
             diagnostic::error!("docker container collection: {}", error.report());
+        }
+
+        if let Err(error) = self.collect_gvisor_images(&instances) {
+            diagnostic::error!("gvisor image collection: {}", error.report());
         }
 
         for instance in &instances {
@@ -90,6 +104,64 @@ impl Worker {
             }
         }
         Ok(engine.collect_images(&self.root)?)
+    }
+
+    // Removes unpacked images whose prepared image and instances are gone.
+    fn collect_gvisor_images(&mut self, instances: &[Instance]) -> Result<()> {
+        if self.drivers.gvisor.is_none()
+            || self
+                .images_collected
+                .is_some_and(|collected| collected.elapsed() < CONTAINER_COLLECTION)
+        {
+            return Ok(());
+        }
+
+        // Only the first pass finds removals that an earlier daemon left.
+        let resumed = self.images_collected.is_none();
+        self.images_collected = Some(Instant::now());
+        let mut unused = Vec::new();
+        for path in capsid_host::sorted_entries(&self.root.gvisor_images())? {
+            if path
+                .extension()
+                .is_some_and(|extension| extension == REMOVED)
+            {
+                if resumed {
+                    unused.push(path);
+                }
+
+                continue;
+            }
+
+            let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+            if path.extension().is_some()
+                || self.root.images().join(name).try_exists()?
+                || instances.iter().any(|instance| {
+                    instance.observed != ObservedState::Removed && instance.spec.image.hex() == name
+                })
+            {
+                continue;
+            }
+
+            // A supervisor takes this lock before it looks for the image, so it
+            // finds the whole image or none.
+            if let Some(_lock) = capsid_host::try_lock_file(&path.with_extension("lock"))? {
+                let removed = path.with_extension(REMOVED);
+                fs::rename(&path, &removed)?;
+                unused.push(removed);
+            }
+        }
+
+        if !unused.is_empty() {
+            // A large image has hundreds of thousands of files.
+            thread::spawn(move || {
+                for path in unused {
+                    if let Err(error) = host::remove_root(&path) {
+                        diagnostic::error!("unpacked image removal: {}", error.report());
+                    }
+                }
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn reconcile_one(&mut self, instance: &Instance, all: &[Instance]) -> Result<()> {
@@ -197,6 +269,7 @@ impl Worker {
     ) -> Result<bool> {
         // Processes from a previous host boot cannot still execute. Keep
         // this proof even if their supervisor metadata was never published.
+        self.journal.release_when_seen(record.attempt)?;
         record.cleanup = CleanupState::TerminationConfirmed;
         self.journal.put(record)?;
         let observation = ObservedState::Stopped { outcome: None };
@@ -310,6 +383,11 @@ impl Worker {
                 log.validate()?;
                 Ok(log)
             };
+            let succeeded = matches!(
+                &current.observed,
+                ObservedState::Stopped { outcome: Some(outcome) } if outcome.succeeded()
+            );
+            dataset::settle(&self.root, instance.attempt, succeeded)?;
             let application = read(LogStream::Application)?;
             let serial = read(LogStream::Serial)?;
             self.journal.complete_execution(
@@ -377,13 +455,27 @@ impl Worker {
         if fs::symlink_metadata(&manifest)
             .ignore_not_found()?
             .is_none()
-            || instance
-                .spec
-                .bundles
-                .iter()
-                .any(|mount| !self.root.bundle(&mount.bundle).is_file())
         {
-            return Ok(());
+            return self.wait(instance, PendingReason::FetchingImage);
+        }
+
+        if instance
+            .spec
+            .bundles
+            .iter()
+            .any(|mount| !self.root.bundle(&mount.bundle).is_file())
+        {
+            return self.wait(instance, PendingReason::FetchingBundle);
+        }
+
+        if instance
+            .spec
+            .datasets
+            .iter()
+            .filter_map(dataset::Key::of)
+            .any(|key| !dataset::holds(&self.root, &key))
+        {
+            return self.wait(instance, PendingReason::FetchingDataset);
         }
 
         // And a checkpoint that another worker captured, once the controllers
@@ -404,19 +496,24 @@ impl Worker {
         }
 
         if fault::simulated(&self.root) {
-            return self.simulate(instance);
+            return match self.assign_gpus(instance) {
+                Ok(_) => self.simulate(instance),
+                Err(error) => self.admission_failed(instance, &error),
+            };
         }
 
-        if let Err(error) = fault::admit(&self.root, instance.attempt)
+        let gpus = match fault::admit(&self.root, instance.attempt)
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
+            .and_then(|()| self.assign_gpus(instance))
         {
-            return self.admission_failed(instance, &error);
-        }
+            Ok(gpus) => gpus,
+            Err(error) => return self.admission_failed(instance, &error),
+        };
 
         self.reserve_attempt(instance)?;
         fault::point(&self.root, "worker_reserved", instance.attempt)?;
-        if let Err(error) = self.prepare_and_launch(instance) {
+        if let Err(error) = self.prepare_and_launch(instance, gpus) {
             return self.launch_failed(instance, directory, &error);
         }
         Ok(())
@@ -438,20 +535,25 @@ impl Worker {
         Ok(())
     }
 
+    fn wait(&mut self, instance: &Instance, reason: PendingReason) -> Result<()> {
+        let pending = ObservedState::Pending {
+            stage: match instance.observed {
+                ObservedState::Pending { stage, .. } => stage,
+                _ => StartupStage::Admission,
+            },
+            reason: Some(reason),
+        };
+        if instance.observed != pending {
+            self.journal
+                .observe_execution(instance.id, instance.attempt, pending)?;
+        }
+        Ok(())
+    }
+
     fn admission_failed(&mut self, instance: &Instance, error: &Error) -> Result<()> {
         if error.is_busy() {
-            let pending = ObservedState::Pending {
-                stage: match instance.observed {
-                    ObservedState::Pending { stage, .. } => stage,
-                    _ => StartupStage::Admission,
-                },
-                reason: Some(error.pending().unwrap_or(PendingReason::ResourceCapacity)),
-            };
-            if instance.observed != pending {
-                self.journal
-                    .observe_execution(instance.id, instance.attempt, pending)?;
-            }
-            return Ok(());
+            let reason = error.pending().unwrap_or(PendingReason::ResourceCapacity);
+            return self.wait(instance, reason);
         }
 
         self.journal.observe_execution(
@@ -529,6 +631,12 @@ impl Worker {
             || !unit.is_running()
         {
             return Ok(false);
+        }
+
+        // Docker runs a container in a cgroup of its own, outside the unit.
+        // The supervisor, which the unit does hold, ends the container.
+        if instance.spec.runtime == Runtime::Docker {
+            return Ok(true);
         }
 
         // A VMM that has exited cannot be outside the unit. A launch that fails

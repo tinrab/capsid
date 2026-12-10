@@ -11,7 +11,9 @@ use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
+    edge,
     failure::{Loss, LostWorker},
+    gpu::Withdrawal,
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
 };
@@ -139,6 +141,24 @@ impl Request for Losses {
     }
 }
 
+pub(crate) struct WithdrawGpu {
+    pub node: NodeId,
+
+    pub withdrawal: Withdrawal,
+}
+
+impl Request for WithdrawGpu {
+    type Reply = Withdrawal;
+
+    fn run(self, context: Context<'_>) -> Result<Withdrawal> {
+        let Withdrawal { uuid, reason } = &self.withdrawal;
+        context
+            .store
+            .withdraw_gpu(self.node, uuid, reason.as_deref())?;
+        Ok(self.withdrawal)
+    }
+}
+
 pub(crate) struct DrainStatus {
     pub node: NodeId,
 }
@@ -231,5 +251,19 @@ impl Request for Snapshot {
             identity: bytes,
             backup,
         })
+    }
+}
+
+pub(crate) struct AllowEdge {
+    pub request: edge::AllowEdge,
+}
+
+impl Request for AllowEdge {
+    type Reply = edge::AllowEdge;
+
+    fn run(self, context: Context<'_>) -> Result<edge::AllowEdge> {
+        let edge::AllowEdge { node, allowed } = self.request;
+        context.store.allow_edge(node, allowed)?;
+        Ok(self.request)
     }
 }

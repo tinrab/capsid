@@ -8,7 +8,8 @@ $B ln -sf /proc/self/fd/1 /dev/stdout
 $B ln -sf /proc/self/fd/2 /dev/stderr
 $B mount -t proc proc /proc
 $B mount -t sysfs sysfs /sys
-$B mkdir -p /dev/pts
+$B mkdir -p /dev/pts /dev/shm
+$B mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
 $B mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts
 $B ln -sf pts/ptmx /dev/ptmx
 $B mount -t tmpfs -o size=32m tmpfs /run

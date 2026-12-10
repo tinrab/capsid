@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, BackupId, InstanceId, NodeId, ProjectId, RequestId, Valid, VolumeId, VolumeMount,
-    VolumeMountRequest,
+    AttemptId, BackupId, InstanceId, NodeId, ProjectId, RequestId, Runtime, Valid, VolumeId,
+    VolumeMount, VolumeMountRequest,
     access::Principal,
     volume::{
         MAX_PROVISIONING_JOBS, Source, Spec, State, Volume, backup::Backup, remote::CAPACITY,
@@ -185,8 +185,12 @@ impl ControllerStore {
         self.create_volume_with(request, spec, worker, None, None)
     }
 
-    pub fn resolve_mounts(&self, mounts: &[VolumeMountRequest]) -> Result<Vec<VolumeMount>> {
-        resolve_mounts(&self.connection, self.project(), mounts)
+    pub fn resolve_mounts(
+        &self,
+        runtime: Runtime,
+        mounts: &[VolumeMountRequest],
+    ) -> Result<Vec<VolumeMount>> {
+        resolve_mounts(&self.connection, self.project(), runtime, mounts)
     }
 
     pub fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences> {

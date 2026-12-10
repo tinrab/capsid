@@ -8,7 +8,7 @@ pub use catalog::VolumeReferences;
 use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    NodeId, ProjectId, VolumeId, VolumeMount, VolumeMountRequest,
+    NodeId, ProjectId, Runtime, VolumeId, VolumeMount, VolumeMountRequest,
     time::UnixMillis,
     volume::{State, Volume},
 };
@@ -61,6 +61,7 @@ pub(crate) fn find(connection: &Connection, id: VolumeId) -> Result<Volume> {
 pub(crate) fn resolve_mounts(
     connection: &Connection,
     project: ProjectId,
+    runtime: Runtime,
     mounts: &[VolumeMountRequest],
 ) -> Result<Vec<VolumeMount>> {
     VolumeMountRequest::validate_all(mounts)?;
@@ -72,6 +73,15 @@ pub(crate) fn resolve_mounts(
             return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
                 volume.spec.name
+            )));
+        }
+
+        // The host's kernel mounts the disks of gVisor sandboxes, so none may come
+        // from a VM, whose kernel writes what it likes to one.
+        if volume.spec.runtime != runtime {
+            return Err(StoreError::conflict(format!(
+                "volume {} is for the {} runtime, not {runtime}; create another with `capsid volume create --runtime {runtime}`",
+                volume.spec.name, volume.spec.runtime
             )));
         }
 
@@ -93,6 +103,7 @@ pub(crate) fn resolve_mounts(
 pub(crate) fn validate_placed_mounts(
     connection: &Connection,
     project: ProjectId,
+    runtime: Runtime,
     mounts: &[VolumeMount],
     worker: NodeId,
 ) -> Result<()> {
@@ -104,7 +115,7 @@ pub(crate) fn validate_placed_mounts(
             read_only: mount.read_only,
         })
         .collect();
-    resolve_mounts(connection, project, &requests)?;
+    resolve_mounts(connection, project, runtime, &requests)?;
     for mount in mounts {
         let volume =
             named::find_named::<Volume>(connection, Scope::Project(project), mount.volume)?;

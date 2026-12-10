@@ -161,7 +161,11 @@ fn quiesce(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Re
 
 // Asks the guest to stop its applications at a barrier for `checkpoint`.
 pub fn prepare(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Result<Status> {
-    guest(config, vm, Action::Prepare { checkpoint })
+    guest(
+        config,
+        &Channel::in_directory(vm),
+        Action::Prepare { checkpoint },
+    )
 }
 
 pub fn confirm_quiesced(
@@ -197,7 +201,11 @@ pub fn release(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -
         firecracker::set_state(&api, VmState::Resumed)?;
     }
 
-    let status = guest(config, vm, Action::Cancel { checkpoint })?;
+    let status = guest(
+        config,
+        &Channel::in_directory(vm),
+        Action::Cancel { checkpoint },
+    )?;
     if status.phase != Phase::Running {
         return Err(Error::invalid(
             "guest did not confirm the release of its checkpoint barrier",
@@ -226,8 +234,8 @@ fn snapshot_machine(
     Ok(())
 }
 
-pub fn guest(config: &SupervisorConfig, vm: &Path, action: Action) -> Result<Status> {
-    match Channel::in_directory(vm).request_timeout(
+pub fn guest(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<Status> {
+    match channel.request_timeout(
         config.attempt,
         label::CHECKPOINT_BARRIER,
         GuestAction::Checkpoint {

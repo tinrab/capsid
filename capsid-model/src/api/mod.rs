@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, RuntimeMode, SecretReference, bundle, execution, function, job::group, pool,
+    RunSpec, Runtime, RuntimeMode, SecretReference, bundle, execution, function, job::group, pool,
     project::Share, workload,
 };
 
@@ -156,6 +156,10 @@ pub struct CommitRequest {
     pub request_id: RequestId,
 
     pub name: String,
+
+    // The runtime to prepare the image for; the sandbox's own by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

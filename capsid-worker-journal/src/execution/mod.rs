@@ -20,7 +20,8 @@ use rusqlite::{Connection, params};
 
 use self::lease::HeldLease;
 use crate::{
-    WorkerJournal, agent, forget_removed, get_attempt, management, next, retire_attempt, volumes,
+    WorkerJournal, agent, forget_removed, get_attempt, held, management, next, retire_attempt,
+    volumes,
 };
 
 const PROJECTION_TABLES: &str = "
@@ -130,6 +131,10 @@ fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>>
     records::get(connection, INTENT_BY_INSTANCE, [id])
 }
 
+pub(crate) fn get_instance(connection: &Connection, id: InstanceId) -> Result<Option<Instance>> {
+    Ok(get_intent(connection, id)?.map(|intent| intent.instance))
+}
+
 pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Intent> {
     let value = get_intent(connection, id)?
         .ok_or_else(|| StoreError::missing(Resource::Instance, id.to_string()))?;
@@ -157,6 +162,7 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
         command_sequence: value.command,
         instance: value.instance.clone(),
         ownership: value.ownership.clone(),
+        held: held::span(connection, value.instance.attempt)?,
         completion: value.completion.clone(),
     };
     records::execute(

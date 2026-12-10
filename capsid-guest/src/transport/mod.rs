@@ -10,10 +10,13 @@ use std::{
         },
     },
     path::PathBuf,
+    thread,
     time::Duration,
 };
 
-use capsid_protocol::boot::{CONTAINER_CHANNEL, Platform, guest_socket, host_socket};
+use capsid_protocol::boot::{
+    CONTAINER_CHANNEL, Platform, RELISTEN_FILE, guest_socket, host_socket,
+};
 use capsid_relay::Handshake;
 use rustix::{
     event::{self, PollFd, PollFlags, Timespec},
@@ -23,6 +26,8 @@ use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
 use capsid_core::IgnoreNotFound;
+
+const RELISTEN_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone)]
 pub enum Transport {
@@ -35,7 +40,9 @@ impl Transport {
     pub fn for_platform(platform: Platform) -> Self {
         match platform {
             Platform::Vm => Self::Vsock,
-            Platform::Container | Platform::Host => Self::Unix(PathBuf::from(CONTAINER_CHANNEL)),
+            Platform::Container | Platform::Gvisor | Platform::Host => {
+                Self::Unix(PathBuf::from(CONTAINER_CHANNEL))
+            }
         }
     }
 
@@ -58,6 +65,24 @@ impl Transport {
         // with another acceptor from blocking the caller.
         listener.set_nonblocking()?;
         Ok(listener)
+    }
+
+    // Gives up a listener while the host saves the guest, and returns another one
+    // afterwards, in the source as well as in a copy. gVisor can't save a socket
+    // that is bound in a directory of the host.
+    pub fn relisten(&self, listener: Listener, port: u32) -> io::Result<Listener> {
+        let Self::Unix(directory) = self else {
+            return Ok(listener);
+        };
+        let ready = directory.join(RELISTEN_FILE);
+        drop(listener);
+        fs::remove_file(guest_socket(directory, port)).ignore_not_found()?;
+        while !ready.try_exists()? {
+            thread::sleep(RELISTEN_POLL);
+        }
+
+        fs::remove_file(&ready)?;
+        self.listen(port)
     }
 
     pub fn connect(&self, port: u32) -> io::Result<Stream> {

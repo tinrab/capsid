@@ -92,13 +92,37 @@ So Capsid can save a VM at that point and start the next ones from the copy, wit
 
 This is automatic, and you never manage these snapshots.
 Instances with volumes, workspaces, a private network, or GPUs boot normally.
-A host keeps up to 16 of them, in at most 4 GiB, and drops one that hasn't been used for an hour.
+A host drops one that hasn't been used for an hour.
 They contain nothing of yours: no environment, no secrets, and no running program.
+
+## Function snapshots
+
+A function with [`snapshot`](/docs/reference/function#snapshots) goes one step further.
+Its program stops itself with SIGSTOP when it's set up.
+The guest agent sees that and tells the supervisor, which saves the sandbox and lets the program go on.
+
+The next sandbox on that worker starts from the copy.
+The agent gets the new instance's identity first, and only then continues the program.
+
+Under Firecracker, the copy is the VM's memory and its disk.
+Under gVisor, it's what `runsc checkpoint` writes, and the files that the sandbox changed.
+gVisor can't save a socket in a directory of the host, so the agent closes its own before and opens them again after.
+
+A GPU's memory can't be saved from outside.
+The Python SDK's runner first has the NVIDIA driver move it into normal memory, and back when the sandbox goes on.
+That's why a copy only starts on the GPU that the first sandbox had.
+
+A snapshot is a cache of one worker, and never leaves it.
+A copy is only used for the same project, revision, parameters, secrets, and programs, and until the host restarts.
+If a copy fails, the worker deletes the snapshot and starts that function normally for a day.
+
+A host keeps up to 16 snapshots of both kinds, in at most a quarter of its free disk.
+When there's no room, the one that wasn't used for the longest goes.
 
 ## Where the code is
 
-| Crate               | What it holds                               |
-| ------------------- | ------------------------------------------- |
-| `capsid-checkpoint` | Taking, checking, and restoring checkpoints |
-| `capsid-relocation` | Moves, and restarts after a host is lost    |
-| `capsid-supervisor` | Boot snapshots, in `src/snapshot.rs`        |
+| Crate               | What it holds                                  |
+| ------------------- | ---------------------------------------------- |
+| `capsid-checkpoint` | Taking, checking, and restoring checkpoints    |
+| `capsid-relocation` | Moves, and restarts after a host is lost       |
+| `capsid-supervisor` | Boot and function snapshots, in `src/snapshot` |

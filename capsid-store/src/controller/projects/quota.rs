@@ -1,10 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
-    ProjectId, RequestId, Resources,
+    ProjectId, RequestId, Resources, Runtime,
+    gpu::Kind,
     profile::Terms,
-    project::{Limit, Overrun, Project, Shortfall, Usage, queue_refusal},
-    usage::{MILLI, Meter},
+    project::{Limit, Measure, Overrun, Project, Shortfall, Usage, queue_refusal},
+    time::UnixMillis,
 };
 use rusqlite::Connection;
 
@@ -18,6 +21,9 @@ use crate::{
     },
     scope::Scope,
 };
+
+// The percentage at which a budget is used up.
+pub(crate) const FULL: u128 = 100;
 
 const CHILD: &str = "
     SELECT EXISTS(SELECT 1 FROM workload_launches l
@@ -35,7 +41,7 @@ fn compute(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
     Usage {
         vcpus: u64::from(resources.vcpus) + u64::from(vcpus),
         memory_mib: u64::from(resources.memory_mib) + u64::from(memory_mib),
-        gpus: u64::from(resources.gpus),
+        gpus: u64::from(resources.gpu_count()),
         ..Usage::default()
     }
 }
@@ -78,6 +84,25 @@ pub(crate) fn capture_estimate(spec: &InstanceSpec) -> Usage {
     }
 }
 
+// What an instance still holds once it stopped: a container keeps its GPUs until
+// it is removed.
+pub(crate) fn kept(spec: &InstanceSpec) -> Usage {
+    Usage {
+        gpus: match spec.runtime {
+            Runtime::Docker => u64::from(spec.resources.gpu_count()),
+            Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
+        },
+        ..Usage::default()
+    }
+}
+
+// What a stopped instance takes when it starts.
+pub(crate) fn started(spec: &InstanceSpec) -> Usage {
+    let mut usage = running(spec);
+    usage.gpus -= kept(spec).gpus;
+    usage
+}
+
 pub(crate) fn counts_running(instance: &Instance) -> bool {
     instance.desired == DesiredState::Running
         || matches!(instance.observed, ObservedState::Running { .. })
@@ -104,36 +129,81 @@ impl ControllerStore {
     }
 }
 
-// Why the first used-up budget is used up as of the last usage sample, among
-// the budgets that `counts` takes by level and meter; a budget on a level
-// counts that level's subtree. With `Overrun::Stop`, only budgets that stop
-// count; every budget refuses.
+// A budget that is used up.
+pub struct Spent {
+    pub reason: String,
+
+    // When its next period begins.
+    pub until: UnixMillis,
+}
+
+// The first budget used up as of the last usage sample, among those that
+// `counts` takes by level and measure; a budget on a level counts that level's
+// subtree. With `Overrun::Stop`, only budgets that stop count; every budget
+// refuses.
 pub(crate) fn spent(
     connection: &Connection,
     terms: &Terms,
     overrun: Overrun,
-    counts: impl Fn(usize, Meter) -> bool,
-) -> Result<Option<String>> {
+    counts: impl Fn(usize, &Measure) -> bool,
+) -> Result<Option<Spent>> {
     let Some(sampled_at) = metering::sampled_at(connection)? else {
         return Ok(None);
     };
 
     for (level, layer, budget) in terms.budgets() {
         if overrun == Overrun::Stop && budget.overrun != Overrun::Stop
-            || !counts(level, budget.meter)
+            || !counts(level, &budget.measure)
         {
             continue;
         }
 
         let project = terms.levels[level].project;
         let from = budget.period.start(sampled_at);
-        let used =
-            metering::metered_since(connection, Scope::Subtree(project), budget.meter, from)?;
-        if used >= budget.amount.saturating_mul(MILLI) {
-            return Ok(Some(terms.describe_budget(level, layer, budget)));
+        if metering::percent_used(connection, project, budget, from)? >= FULL {
+            return Ok(Some(Spent {
+                reason: terms.describe_budget(level, layer, budget),
+                until: budget.period.end(sampled_at),
+            }));
         }
     }
     Ok(None)
+}
+
+// Refuses something that draws on a budget that is used up.
+pub(crate) fn check_budgets(
+    connection: &Connection,
+    terms: &Terms,
+    draws: impl Fn(&Measure) -> bool,
+) -> Result<()> {
+    match spent(connection, terms, Overrun::Refuse, |_, measure| {
+        draws(measure)
+    })? {
+        Some(spent) => Err(StoreError::quota_exceeded(spent.reason)),
+        None => Ok(()),
+    }
+}
+
+// The GPU kinds that a used-up budget of their own closes, with why.
+pub(crate) fn spent_kinds(
+    connection: &Connection,
+    terms: &Terms,
+) -> Result<BTreeMap<Kind, String>> {
+    let budgeted: BTreeSet<&Kind> = terms
+        .budgets()
+        .filter_map(|(_, _, budget)| match &budget.measure {
+            Measure::Item(item) => item.gpu.as_ref(),
+            Measure::Cost => None,
+        })
+        .collect();
+    let mut closed = BTreeMap::new();
+    for kind in budgeted {
+        let of_kind = |_: usize, measure: &Measure| matches!(measure, Measure::Item(item) if item.gpu.as_ref() == Some(kind));
+        if let Some(spent) = spent(connection, terms, Overrun::Refuse, of_kind)? {
+            closed.insert(kind.clone(), spent.reason);
+        }
+    }
+    Ok(closed)
 }
 
 // The project and its ancestors refuse new work while any of them is
@@ -162,6 +232,12 @@ fn check_open(path: &[Project], adds: bool, home: Option<ProjectId>) -> Result<(
         }
     }
     Ok(())
+}
+
+// Refuses work for a project that starts nothing, such as a call that no
+// sandbox would take.
+pub(crate) fn check_starts(connection: &Connection, project: ProjectId) -> Result<()> {
+    check_open(&path_to(connection, project)?, true, None)
 }
 
 // A project being purged admits nothing, so that its contents only shrink.
@@ -205,14 +281,9 @@ pub(crate) fn admit_launch(
     check_open(&path, adds, home)?;
     let terms = terms_for(connection, project, home)?;
 
-    // Budgets on script meters bound scripts, not the instances that host
-    // them.
-    if adds
-        && let Some(reason) = spent(connection, &terms, Overrun::Refuse, |_, meter| {
-            !meter.is_script()
-        })?
-    {
-        return Err(StoreError::quota_exceeded(reason));
+    // A used-up budget refuses only work that would draw on it.
+    if adds {
+        check_budgets(connection, &terms, |measure| measure.drawn_by(needed))?;
     }
 
     for (level, at) in terms.levels.iter().enumerate() {

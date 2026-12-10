@@ -58,10 +58,9 @@ impl ChildDefinition {
         let name = spec.template.name.clone();
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
-        // Children follow their parent: onto its runtime and isolation, no
+        // Children follow their parent: onto its runtime, no
         // higher than its priority, and onto workers that carry its labels.
         spec.template.launch.runtime = parent.spec.runtime;
-        spec.template.launch.isolation = parent.spec.isolation;
         spec.template.launch.priority = spec.template.launch.priority.min(parent.spec.priority);
         spec.template.launch.preemptible |= parent.spec.preemptible;
         spec.template.launch.placement = Rules {
@@ -154,13 +153,17 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         || !spec.template.launch.workspaces.is_empty()
         || spec.template.launch.private_network.is_some()
         || !spec.template.launch.secrets.is_empty()
-        || spec.template.http.is_some()
         || spec.autoscale.is_some()
         || spec.template.launch.placement != Rules::default()
     {
         return Err(StoreError::denied(
             "children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement",
         ));
+    }
+
+    // A parent's budget counts no GPUs, so its children could take every one.
+    if spec.template.launch.resources.gpu.is_some() {
+        return Err(StoreError::denied("children cannot have GPUs"));
     }
 
     // A child reads no event kind its parent cannot.

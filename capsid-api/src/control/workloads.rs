@@ -7,7 +7,6 @@ use capsid_model::{
     InstanceId, JobRunId, Name, RequestId, Valid,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
-    publication::Http,
     workload::{
         DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest, RemoveRequest,
         RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest, Workload,
@@ -100,9 +99,7 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
         context
             .admission
             .reserve_publications(context.store.publication_memory_mib()?);
-        context
-            .admission
-            .admit_publication(template.http.as_ref().map_or(0, Http::memory_mib))?;
+        context.admission.admit_publication()?;
     }
     Ok(())
 }

@@ -248,3 +248,40 @@ fn test_a_long_queue_that_moves_does_not_outrank_a_new_project() -> Result {
     assert_eq!(cluster.order()?, ["low", "newcomer", "second", "third"]);
     Ok(())
 }
+
+#[test]
+fn test_splitting_into_projects_gains_no_share() -> Result {
+    let mut cluster = Cluster::create(4)?;
+    let mut projects = Vec::new();
+    for path in ["split", "split/a", "split/b", "whole"] {
+        let request = serde_json::from_value(serde_json::json!({
+            "request_id": RequestId::new(), "path": path,
+        }))?;
+        projects.push(
+            cluster
+                .store
+                .create_project(&request, UnixMillis::now())?
+                .id,
+        );
+    }
+    let [_, a, b, whole] = projects[..] else {
+        return Err("missing projects".into());
+    };
+    cluster.store.set_scope(Scope::Project(a));
+    let large = cluster.run("large", 3)?;
+    assert!(cluster.starts(&large)?);
+    cluster.store.set_scope(Scope::Project(whole));
+    let small = cluster.run("small", 1)?;
+    assert!(cluster.starts(&small)?);
+
+    // `split/b` has nothing itself, but what is above it has the most.
+    cluster.store.set_scope(Scope::Project(b));
+    let from_split = cluster.run("from-split", 1)?;
+    assert!(!cluster.starts(&from_split)?);
+    cluster.store.set_scope(Scope::Project(whole));
+    let from_whole = cluster.run("from-whole", 1)?;
+    assert!(!cluster.starts(&from_whole)?);
+    cluster.store.set_scope(Scope::All);
+    assert_eq!(cluster.order()?, ["from-whole", "from-split"]);
+    Ok(())
+}

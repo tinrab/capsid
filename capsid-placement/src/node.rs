@@ -2,10 +2,12 @@ use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 
 use capsid_core::len_u64;
 use capsid_model::{
-    ARCHITECTURE, Error, Isolation, NodeId, OPERATING_SYSTEM, Result, Runtime,
+    ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime,
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
-    time::BootId,
+    edge::Entrance,
+    gpu::Gpu,
+    time::{BootId, UnixMillis},
     versions,
 };
 use serde::{Deserialize, Serialize};
@@ -43,10 +45,6 @@ pub enum Capability {
     PrivateNetworks,
 
     RestrictedEgress,
-
-    Gvisor,
-
-    GvisorGpus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +61,10 @@ pub struct Report {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress: Option<Ingress>,
+
+    // It runs an edge, which serves once an operator lets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Entrance>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<Scheduling>,
@@ -82,10 +84,11 @@ pub struct Report {
 
     pub diagnostic_unjailed: bool,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
-    pub minimum_isolation: Isolation,
-
     pub capacity: Capacity,
+
+    // Up to when the worker has reported every attempt that ended, by its own
+    // clock; usage is billed up to then.
+    pub settled_at: UnixMillis,
 }
 
 impl Report {
@@ -114,7 +117,8 @@ impl Report {
         if let Some(scheduling) = &self.scheduling
             && (scheduling.overhead_mib < MIN_SCHEDULING_OVERHEAD_MIB
                 || scheduling.overhead_mib > capacity.memory_total_mib
-                || scheduling.public_egress_mib > capacity.memory_total_mib)
+                || scheduling.public_egress_mib > capacity.memory_total_mib
+                || scheduling.gpu_headroom_percent > 100)
         {
             return Err(Error::invalid("invalid worker scheduling budget"));
         }
@@ -265,6 +269,10 @@ pub struct Scheduling {
     pub overhead_mib: u64,
 
     pub public_egress_mib: u64,
+
+    // How much of its CPUs and memory work without a GPU leaves to its GPUs.
+    #[serde(default)]
+    pub gpu_headroom_percent: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,7 +296,7 @@ pub struct Capacity {
     pub checkpoint_free_bytes: u64,
 
     #[serde(default)]
-    pub gpus: usize,
+    pub gpus: Vec<Gpu>,
 }
 
 #[cfg(test)]

@@ -15,6 +15,14 @@ from node_observer import NodeObserver
 AGENT_TIMEOUT = 120
 
 
+def stop_attempts(root):
+    """Stop the supervisors of the sandboxes that the node in `root` left running."""
+    for path in (root / "attempts").glob("*/status.json"):
+        saved = json.loads(path.read_bytes())
+        if saved.get("runtime", {}).get("kind") == "running":
+            kill(saved["runtime"]["process"], signal.SIGTERM)
+
+
 def free_endpoint():
     """A loopback address with a currently free port."""
     return f"127.0.0.1:{unused_port()}"
@@ -283,10 +291,7 @@ class Cluster:
                 child.wait(timeout=30)
         self.session.stop_daemon()
         for node in [self.session, *self.workers]:
-            for path in (node.root / "attempts").glob("*/status.json"):
-                saved = json.loads(path.read_bytes())
-                if saved.get("runtime", {}).get("kind") == "running":
-                    kill(saved["runtime"]["process"], signal.SIGTERM)
+            stop_attempts(node.root)
             for path in (node.root / "publishers").glob("*/status.json"):
                 kill(json.loads(path.read_bytes())["process"], signal.SIGTERM)
         identities = [i for observer in self.observers for i in observer.stop()]

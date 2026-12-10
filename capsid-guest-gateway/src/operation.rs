@@ -6,7 +6,9 @@ use capsid_egress::{
 };
 use capsid_model::{
     AttemptId, CallId, FunctionId, InstanceId, LedgerId, RequestId, event,
-    function::{AnswersRequest, CancelRequest, Report, SubmitRequest},
+    function::{
+        AnswersRequest, CancelRequest, Part, PartRequest, Report, StreamRequest, SubmitRequest,
+    },
     ledger::LedgerOperation,
     logs::LogStream,
     script::{CronClaim, MeterReport, Validation},
@@ -116,6 +118,11 @@ pub enum FunctionOperation {
 
     Report(Report),
 
+    // It could not get ready for calls.
+    SetUpFailed {
+        error: String,
+    },
+
     // The rest is for a guest whose spec lets it call the function.
     Submit {
         function: String,
@@ -128,6 +135,28 @@ pub enum FunctionOperation {
 
         request: AnswersRequest,
     },
+
+    Stream {
+        function: FunctionId,
+
+        request: StreamRequest,
+    },
+
+    // Both sides send large values in parts: a caller its input, and a runner
+    // its result.
+    KeepPart {
+        function: Option<String>,
+
+        part: Part,
+    },
+
+    ResultPart {
+        function: FunctionId,
+
+        request: PartRequest,
+    },
+
+    InputPart(PartRequest),
 
     Cancel {
         function: FunctionId,
@@ -155,6 +184,10 @@ impl GuestOperation {
             }
             Self::Function(
                 FunctionOperation::Next { wait_ms, .. }
+                | FunctionOperation::Stream {
+                    request: StreamRequest { wait_ms, .. },
+                    ..
+                }
                 | FunctionOperation::Answers {
                     request: AnswersRequest { wait_ms, .. },
                     ..

@@ -15,7 +15,6 @@ use capsid_oci_spec::{
     json,
 };
 use capsid_protocol::{ContentDigest, HashingReader, image::ImageDefaults, read_bounded};
-use flate2::read::MultiGzDecoder;
 use serde::de::DeserializeOwned;
 
 use crate::{
@@ -34,6 +33,9 @@ pub struct VerifiedImage {
     pub manifest: ContentDigest,
 
     pub defaults: ImageDefaults,
+
+    // The size of every layer's tar stream.
+    pub expanded_bytes: u64,
     descriptor: Descriptor,
 }
 
@@ -115,7 +117,7 @@ impl Layout {
         manifest: &ImageManifest,
         configuration: &ImageConfiguration,
         limits: &ImageLimits,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         if manifest.layers.len() > limits.layers {
             return Err(Error::Limit(Limit::Layers));
         }
@@ -128,19 +130,16 @@ impl Layout {
                 .filter(|source| *source <= limits.source_bytes)
                 .ok_or(Error::Limit(Limit::SourceBytes))?;
             let file = self.blob(layer, limits.source_bytes)?;
-            let decoder: Box<dyn Read> = match LayerEncoding::of(&layer.media_type) {
-                Some(LayerEncoding::Tar) => Box::new(file),
-                Some(LayerEncoding::Gzip) => Box::new(MultiGzDecoder::new(file)),
-                None => return Err(Error::invalid("unsupported layer media type")),
-            };
+            let encoding = LayerEncoding::of(&layer.media_type)
+                .ok_or_else(|| Error::invalid("unsupported layer media type"))?;
             verify_layer(
-                decoder,
+                encoding.decode(file),
                 &ContentDigest::try_from(diff_id)?,
                 limits,
                 &mut budget,
             )?;
         }
-        Ok(())
+        Ok(budget.expanded)
     }
 }
 
@@ -157,8 +156,9 @@ impl VerifiedImage {
         let descriptor = selection::select(&layout, &layout.roots(reference)?)?;
         let manifest: ImageManifest = selection::decode(&layout, &descriptor)?;
         let configuration: ImageConfiguration = selection::decode(&layout, &manifest.config)?;
-        layout.verify_layers(&manifest, &configuration, limits)?;
+        let expanded_bytes = layout.verify_layers(&manifest, &configuration, limits)?;
         Ok(Self {
+            expanded_bytes,
             manifest: ContentDigest::try_from(&descriptor.digest)?,
             defaults: image_defaults(&configuration)?,
             descriptor,

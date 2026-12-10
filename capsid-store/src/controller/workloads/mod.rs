@@ -23,7 +23,6 @@ use capsid_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, ReplicaId, RequestId, RevisionId,
     VolumeId, WorkloadId,
     autoscale::{Action, queue},
-    publication::Http,
     restart::Origin,
     time::UnixMillis,
     workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
@@ -370,13 +369,7 @@ impl ControllerStore {
 
     pub fn publication_memory_mib(&self) -> Result<u64> {
         let revisions: Vec<Revision> = records::list(&self.connection, PUBLISHED_REVISIONS, [])?;
-        let additional: u64 = revisions
-            .iter()
-            .map(|revision| revision.spec.http.as_ref().map_or(0, Http::memory_mib))
-            .sum();
-        Ok(len_u64(revisions.len())
-            .saturating_mul(PUBLISHER_MEMORY_MIB)
-            .saturating_add(additional))
+        Ok(len_u64(revisions.len()).saturating_mul(PUBLISHER_MEMORY_MIB))
     }
 
     pub fn get_workload_selection(&self, id: RequestId) -> Result<Option<DesiredSelection>> {

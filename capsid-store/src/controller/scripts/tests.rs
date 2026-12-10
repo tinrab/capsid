@@ -198,7 +198,7 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
     store.set_scope(Scope::Project(team.id));
     deploy(&mut store, "one")?;
     let start = UnixMillis::from_ms(100 * HOUR_MS);
-    store.sample_usage(start)?;
+    store.sample_usage(start, &Default::default())?;
     store.restrict_project(&LimitsUpdate {
         budgets: Some(vec!["script_invocations=10/day".parse()?]),
         ..LimitsUpdate::default()
@@ -242,7 +242,7 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
     );
 
     // The next day's period starts empty.
-    store.sample_usage(start.after(24 * HOUR_MS))?;
+    store.sample_usage(start.after(24 * HOUR_MS), &Default::default())?;
     assert!(store.script_host_view()?.refused.is_none());
     Ok(())
 }

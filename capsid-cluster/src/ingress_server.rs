@@ -6,6 +6,7 @@ use std::{
 
 use capsid_attachment::direct;
 use capsid_client::Stream;
+use capsid_cluster_protocol::{EDGE_ALPN, PRIVATE_SERVICE_ALPN};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
@@ -26,9 +27,21 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use crate::{attachments::direct_worker, private_calls::CallCounter, private_services};
+use crate::{
+    attachments::direct_worker,
+    edge::{self, Shares},
+    private_calls::CallCounter,
+    private_services,
+};
 
 const MAX_CONNECTIONS: usize = 1024;
+
+// What requests from other workers to this one's replicas need.
+#[derive(Clone)]
+pub struct Serving {
+    pub(crate) calls: CallCounter,
+    pub(crate) shares: Shares,
+}
 
 pub fn server_capable(root: &StateRoot) -> Result<bool> {
     let membership = load_membership(root, Role::Worker)?;
@@ -42,7 +55,7 @@ pub async fn listen(
     root: StateRoot,
     endpoint: Endpoint,
     direct: Option<direct_worker::Context>,
-    private: Option<CallCounter>,
+    private: Option<Serving>,
 ) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
         return Err(Error::unsupported(
@@ -59,7 +72,7 @@ pub async fn listen(
 pub fn listen_local(
     root: StateRoot,
     direct: direct_worker::Context,
-    private: CallCounter,
+    private: Serving,
 ) -> Result<ServiceTask<Error>> {
     let listener = net::bind_owned_socket(&root.ingress_socket())?;
     Ok(accept(root, listener, Some(direct), Some(private)))
@@ -69,7 +82,7 @@ fn accept<L>(
     root: StateRoot,
     listener: L,
     direct: Option<direct_worker::Context>,
-    private: Option<CallCounter>,
+    private: Option<Serving>,
 ) -> ServiceTask<Error>
 where
     L: net::Accept + Send + 'static,
@@ -91,7 +104,7 @@ pub async fn serve<T>(
     root: StateRoot,
     socket: T,
     direct: Option<direct_worker::Context>,
-    private: Option<CallCounter>,
+    private: Option<Serving>,
     origin: Option<Origin>,
 ) -> Result<()>
 where
@@ -107,7 +120,7 @@ where
     if private.is_some() {
         config
             .alpn_protocols
-            .push(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec());
+            .extend([PRIVATE_SERVICE_ALPN.to_vec(), EDGE_ALPN.to_vec()]);
     }
 
     if direct.is_some() {
@@ -120,7 +133,9 @@ where
         TlsAcceptor::from(Arc::new(config)).accept(socket),
     )
     .await??;
-    if stream.get_ref().1.alpn_protocol() == Some(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN) {
+    let protocol = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+    let edge = protocol.as_deref() == Some(EDGE_ALPN);
+    if edge || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN) {
         if let Some(origin) = &origin {
             let certificate = stream
                 .get_ref()
@@ -131,7 +146,11 @@ where
             origin.worker(&PeerDigest::of(certificate.as_ref()))?;
         }
 
-        let calls = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
+        let Serving { calls, shares } =
+            private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
+        if edge {
+            return Box::pin(edge::incoming(root, shares, calls, stream)).await;
+        }
 
         // Each protocol's handler is large; boxing keeps this dispatcher small.
         return Box::pin(private_services::incoming(root, calls, stream)).await;

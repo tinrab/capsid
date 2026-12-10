@@ -5,13 +5,14 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, ScriptId, Valid,
+    cluster::Labels,
     project::{Limit, Overrun},
     script::{
         self, CronClaim, HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS,
         MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
-    usage::{MILLI, Meter, RETENTION_MS, hour_of},
+    usage::{MILLI, Meter},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -19,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, metering,
+        ControllerStore,
+        metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
     named::{self, Named},
@@ -63,15 +65,6 @@ const PROJECT_VERSION: &str = "
 const DROP_VERSION: &str = "DELETE FROM script_versions WHERE script = ?1 AND id = ?2";
 
 const DROP_VERSIONS: &str = "DELETE FROM script_versions WHERE script = ?1";
-
-const REPORTED: &str = "SELECT sequence FROM script_meter_reports WHERE attempt = ?1";
-
-const PUT_REPORTED: &str = "
-    INSERT INTO script_meter_reports (attempt, sequence, reported_at) VALUES (?1, ?2, ?3)
-    ON CONFLICT(attempt) DO UPDATE
-    SET sequence = excluded.sequence, reported_at = excluded.reported_at";
-
-const PRUNE_REPORTED: &str = "DELETE FROM script_meter_reports WHERE reported_at < ?1";
 
 // How far in the future a cron claim may be, for a script host's clock that
 // runs ahead of the controller's.
@@ -433,12 +426,12 @@ impl ControllerStore {
             });
         }
 
-        let refused = quota::spent(&self.connection, &terms, Overrun::Refuse, |_, meter| {
-            meter.is_script()
+        let spent = quota::spent(&self.connection, &terms, Overrun::Refuse, |_, measure| {
+            measure.drawn_by_scripts()
         })?;
         Ok(HostView {
             scripts: view,
-            refused,
+            refused: spent.map(|spent| spent.reason),
         })
     }
 
@@ -453,12 +446,11 @@ impl ControllerStore {
     ) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let last: Option<u64> = records::value(&tx, REPORTED, [attempt])?;
-        if last.is_some_and(|last| last >= report.sequence) {
+        if !metering::first(&tx, &attempt.to_string(), report.sequence, now)? {
             return Ok(());
         }
 
-        let hour = hour_of(now);
+        let mut ledger = Ledger::open(&tx)?;
         for meter in &report.scripts {
             let target = Target::Name(meter.script.as_str().to_owned());
             // A script removed since its invocations ran is not billed.
@@ -466,29 +458,22 @@ impl ControllerStore {
             else {
                 continue;
             };
-            let resource = format!("script/{}", script.id);
-            let name = format!("script/{}", script.name);
+            let owner = Owner::new(
+                project,
+                "script",
+                script.id,
+                &script.name,
+                &Labels::default(),
+            );
             for (kind, amount) in [
                 (Meter::ScriptInvocations, meter.invocations),
                 (Meter::ScriptCpuMs, meter.cpu_ms),
             ] {
-                if amount > 0 {
-                    metering::add(
-                        &tx,
-                        hour,
-                        project,
-                        kind,
-                        &resource,
-                        &name,
-                        amount.saturating_mul(MILLI),
-                    )?;
-                }
+                ledger.add(&owner, kind.into(), now, amount.saturating_mul(MILLI))?;
             }
         }
 
-        records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
-        let expired = now.before(RETENTION_MS);
-        records::execute(&tx, PRUNE_REPORTED, [expired])?;
+        ledger.write(&tx)?;
         tx.commit()?;
         Ok(())
     }

@@ -14,9 +14,7 @@ use std::{
 use capsid_attachment::{Broker, direct};
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
-use capsid_cluster_protocol::{
-    HTTP2, HttpError, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, REQUEST_TIMEOUT,
-};
+use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
@@ -68,9 +66,6 @@ const MAX_REQUESTS_PER_CLIENT: u32 = 128;
 const PING_INTERVAL: Duration = Duration::from_secs(5);
 
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
-
-// What a connection for the worker on this host asks for.
-const WORKER_PROTOCOLS: [&[u8]; 3] = [INGRESS_ALPN, PRIVATE_SERVICE_ALPN, direct::ALPN];
 
 // Connections of other hosts to the worker on this one.
 const MAX_INGRESS: usize = 1024;
@@ -334,7 +329,7 @@ impl Accepting {
             else {
                 return;
             };
-            if !WORKER_PROTOCOLS
+            if !direct::WORKER_PROTOCOLS
                 .iter()
                 .any(|protocol| hello.offers(protocol))
             {

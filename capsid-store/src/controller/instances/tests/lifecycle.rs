@@ -234,11 +234,14 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
 
 #[test]
 fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> Result {
+    const FITTING: usize = 7;
     let mut store = testing::store()?;
+    let small = testing::limited_project(&mut store, "small", vec![(Limit::LogMib, Some(1))])?;
+    store.set_scope(Scope::Project(small.id));
     let mut first = None;
     let mut app = RetainedLog::default();
     app.append(0, &vec![240; LOG_CAPACITY + 4])?;
-    for index in 0..=COMPLETION_RETENTION {
+    for index in 0..=FITTING {
         let mut input = spec(format!("bounded-{index}"));
         input.auto_remove = true;
         let instance = store
@@ -262,8 +265,8 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    assert_eq!(rows, COMPLETION_RETENTION);
-    assert_eq!(bytes, 2 * LOG_CAPACITY * COMPLETION_RETENTION);
+    assert_eq!(rows, FITTING);
+    assert_eq!(bytes, 2 * LOG_CAPACITY * FITTING);
     let id = first.ok_or("missing first result")?;
     let evicted = store
         .get_completion_log(id, LogStream::Application)?

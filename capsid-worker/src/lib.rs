@@ -1,6 +1,7 @@
 mod admission;
 mod budget;
 mod feed;
+mod gpu;
 mod launch;
 pub mod management;
 mod reconcile;
@@ -13,7 +14,7 @@ use std::{
     env::consts::{ARCH, OS},
     fs,
     num::NonZeroU8,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Child,
     sync::OnceLock,
     thread,
@@ -22,7 +23,7 @@ use std::{
 
 use capsid_attempt::network::NetworkOptions;
 use capsid_checkpoint::{self as checkpoint, ledger};
-use capsid_core::{ErrorReport, diagnostic, files, len_u64, procfs, units::GIB};
+use capsid_core::{files, len_u64, procfs, units::GIB};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -35,11 +36,11 @@ use capsid_placement::{
     node::{Capability, Capacity, DEFAULT_CPU_OVERCOMMIT, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
 };
-use capsid_runtime::{DockerDriver, Drivers};
+use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
 use rustix::{fs::statvfs, process};
 
-use crate::admission::Admission;
+use crate::{admission::Admission, gpu::Monitor};
 pub use crate::{
     admission::reserved_memory_mib,
     budget::{HostBudget, Share, UploadAllocation},
@@ -47,38 +48,6 @@ pub use crate::{
     launch::validate_image,
     retention::admit_metadata,
 };
-
-// Keeps only the Docker features this host's engine can run.
-fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
-    let DockerDriver { settings, engine } = docker;
-    settings.gpus = engine.gpus().unwrap_or_else(|error| {
-        diagnostic::warning!("docker GPUs are unavailable: {}", error.report());
-        Vec::new()
-    });
-    if let Some(runtime) = settings.gvisor.clone()
-        && let Err(error) = engine.probe(probes, settings, &runtime, None)
-    {
-        diagnostic::warning!(
-            "gvisor runtime {runtime} is unavailable: {}",
-            error.report()
-        );
-        settings.gvisor = None;
-    }
-
-    if let Some(runtime) = settings.gvisor_gpu.clone() {
-        let probed = match settings.gpus.first() {
-            Some(gpu) => engine.probe(probes, settings, &runtime, Some(gpu)),
-            None => Err(capsid_runtime::Error::unsupported("docker has no GPUs")),
-        };
-        if let Err(error) = probed {
-            diagnostic::warning!(
-                "gvisor GPU runtime {runtime} is unavailable: {}",
-                error.report()
-            );
-            settings.gvisor_gpu = None;
-        }
-    }
-}
 
 // Where a node keeps its state and how it runs instances.
 pub struct Host {
@@ -94,6 +63,8 @@ pub struct Host {
     pub cpu_overcommit: NonZeroU8,
 
     pub storage: StorageOptions,
+
+    pub gpus: Options,
 }
 
 impl Host {
@@ -105,6 +76,7 @@ impl Host {
             network: NetworkOptions::default(),
             cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
             storage: StorageOptions::default(),
+            gpus: Options::default(),
         }
     }
 }
@@ -153,6 +125,7 @@ pub struct Worker {
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
     containers_collected: Option<Instant>,
+    images_collected: Option<Instant>,
     history_cursor: Option<InstanceId>,
     admission: Admission,
     network: NetworkOptions,
@@ -160,6 +133,7 @@ pub struct Worker {
     // it per poll.
     compatibility: OnceLock<Option<Compatibility>>,
     cpu_overcommit: NonZeroU8,
+    gpus: Monitor,
 }
 
 // What a worker that only pretends to run its sandboxes has room for.
@@ -172,7 +146,7 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
     storage_available_bytes: 16 * 1024 * GIB,
     checkpoint_total_bytes: 4 * 1024 * GIB,
     checkpoint_free_bytes: 4 * 1024 * GIB,
-    gpus: 0,
+    gpus: Vec::new(),
 };
 
 impl Worker {
@@ -202,13 +176,6 @@ impl Worker {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
-        if self.drivers.gvisor() {
-            capabilities.insert(Capability::Gvisor);
-        }
-
-        if self.drivers.gvisor_gpu() {
-            capabilities.insert(Capability::GvisorGpus);
-        }
         capabilities
     }
 
@@ -228,7 +195,10 @@ impl Worker {
 
     fn capacity(&self) -> Result<Capacity> {
         if fault::simulated(&self.root) {
-            return Ok(SIMULATED_CAPACITY);
+            return Ok(Capacity {
+                gpus: self.gpus()?,
+                ..SIMULATED_CAPACITY
+            });
         }
 
         let memory = procfs::meminfo()?;
@@ -243,7 +213,7 @@ impl Worker {
             storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
             checkpoint_total_bytes: checkpoints.total,
             checkpoint_free_bytes: checkpoints.free,
-            gpus: self.drivers.gpus().len(),
+            gpus: self.gpus()?,
         })
     }
 
@@ -251,6 +221,7 @@ impl Worker {
         Ok(Report {
             restore: self.restore_compatibility(),
             peer_network: self.budget.peer_network(),
+            edge: None,
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(Scheduling {
@@ -259,6 +230,7 @@ impl Worker {
                 public_egress: network::preflight().is_ok(),
                 overhead_mib: SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: Budget::load()?.memory_mib(),
+                gpu_headroom_percent: self.gpus.headroom_percent,
             }),
             execution_error: None,
             id: self.journal.node_id()?,
@@ -267,8 +239,8 @@ impl Worker {
             operating_system: OS.to_owned(),
             runtimes: self.drivers.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
-            minimum_isolation: self.drivers.minimum_isolation(),
             capacity: self.capacity()?,
+            settled_at: self.journal.settled_at()?,
         })
     }
 
@@ -278,10 +250,11 @@ impl Worker {
                 Host {
                     root,
                     mode,
-                    mut drivers,
+                    drivers,
                     network,
                     cpu_overcommit,
                     storage,
+                    gpus,
                 },
             workspace_gateway,
             guest_gateway,
@@ -305,15 +278,13 @@ impl Worker {
             root.attempts(),
             root.instances(),
             root.jails(),
+            root.gvisor_images(),
+            root.stored_instances(),
         ] {
             files::private_directory(&directory)?;
         }
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
-        if let Some(docker) = &mut drivers.docker {
-            probe_docker(&root.gvisor_probes(), docker);
-        }
-
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,
@@ -324,7 +295,9 @@ impl Worker {
             network.protected_addresses.iter().copied(),
             Some(network.dns_upstream),
         )?;
+        let gpus = Monitor::start(&root, &drivers, gpus);
         let worker = Self {
+            gpus,
             private_socket,
             egress,
             budget,
@@ -338,6 +311,7 @@ impl Worker {
             children: Vec::new(),
             bootstrap_retries: HashMap::new(),
             containers_collected: None,
+            images_collected: None,
             history_cursor: None,
             admission: Admission::default(),
             network,

@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Self
 
+from capsid.dataset import Dataset
 from capsid.host import Cli, CliError
 
 # The main process waits until it is stopped, with any image's /bin/sh.
@@ -173,6 +174,16 @@ class Checkpoint:
         self.cli.json("checkpoint", "rm", self.id, timeout=CHECKPOINT_TIMEOUT)
 
 
+def _give_up(cli, name, request):
+    """Cancel a run that found no place, and say what it waited for."""
+    reason = "it took too long to start"
+    for waiting in cli.json("pending"):
+        if waiting["request"] == request:
+            reason = waiting["blocked"]["reason"]
+            cli.output("cancel", request)
+    return f"{name} didn't start within {START_TIMEOUT} s: {reason}"
+
+
 class Sandbox:
     """One long-lived sandbox; use `Sandbox.create` or `Sandbox.attach`."""
 
@@ -190,6 +201,9 @@ class Sandbox:
         cpus: int = 1,
         memory_mib: int = 512,
         writable_mib: int = 1024,
+        gpu: str | None = None,
+        datasets: "Mapping[str, str | Dataset] | None" = None,
+        runtime: str | None = None,
         egress: str = "none",
         env: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
@@ -206,14 +220,27 @@ class Sandbox:
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
         `NAME@REVISION` to keep one revision). `lifetime` (seconds) stops the
         sandbox even if this process dies. It runs on a worker that has every
-        label of `labels`, or on `node`.
+        label of `labels`, or on `node`. `gpu` takes kinds and a number, as in
+        `"a100-40gb,a100-80gb:2"`, and `datasets` maps directories to datasets;
+        with either, `runtime` is gVisor unless it says otherwise.
         """
+        import subprocess
+
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
+        request = str(uuid.uuid4())
         command: list[object] = ["run", "-d", "--name", name]
+        command += ["--request-id", request]
         command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
         command += ["--egress", egress]
+        if runtime is None:
+            runtime = "gvisor" if gpu or datasets else "firecracker"
+        command += ["--runtime", runtime]
+        if gpu is not None:
+            command += ["--gpu", gpu]
+        for target, dataset in (datasets or {}).items():
+            command += ["--dataset", f"{dataset}={target}"]
         for key, value in (env or {}).items():
             command += ["--env", f"{key}={value}"]
         for key, value in (secrets or {}).items():
@@ -229,7 +256,10 @@ class Sandbox:
         if lifetime is not None:
             command += ["--lifetime", f"{max(1, int(lifetime))}s"]
         command += [image, "--", "-c", IDLE]
-        cli.output(*command, timeout=START_TIMEOUT)
+        try:
+            cli.output(*command, timeout=START_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise SandboxError(_give_up(cli, name, request)) from None
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
         return sandbox

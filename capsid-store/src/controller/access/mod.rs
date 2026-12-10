@@ -92,6 +92,8 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
             OR (r.object_kind = 'ledger' AND NOT EXISTS (SELECT 1 FROM ledgers o
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
+            OR (r.object_kind = 'dataset' AND NOT EXISTS (SELECT 1 FROM datasets o
+                WHERE o.id = r.object_id))
             OR (r.object_kind = 'workspace' AND NOT EXISTS (SELECT 1 FROM workspaces o
                 WHERE o.id = r.object_id AND o.state <> 'removed'))
             OR (r.object_kind = 'secret' AND NOT EXISTS (SELECT 1 FROM managed_secrets o
@@ -279,6 +281,16 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
             Resource::Ledger,
             concat!(
                 "SELECT id, project, name FROM ledgers
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
+        ObjectKind::Dataset => (
+            Resource::Dataset,
+            concat!(
+                "SELECT id, project, name FROM datasets
             WHERE (id = ?1 OR name = ?1)
                 AND (",
                 in_scope!("?2"),
@@ -634,6 +646,31 @@ impl ControllerStore {
     // The pool a claim belongs to: a claim is reached through its pool.
     pub fn resolve_call(&self, target: &str) -> Result<Resolved> {
         self.resolve_record(ObjectKind::Function, Resource::Call, CALL, target)
+    }
+
+    // A function of the project itself, or the project when one above shares a
+    // function with it: who may act on the functions here may call it.
+    pub fn resolve_callable(&self, target: &str) -> Result<Resolved> {
+        let function = self.find_callable_function(target)?;
+        Ok(
+            if projects::visible(&self.connection, self.scope, function.project)? {
+                Resolved {
+                    object: Object {
+                        kind: ObjectKind::Function,
+                        id: function.id.to_string(),
+                    },
+                    project: Some(function.project),
+                    name: function.name.to_string(),
+                }
+            } else {
+                let project = self.project();
+                Resolved {
+                    object: Object::project(project),
+                    project: Some(project),
+                    name: function.name.to_string(),
+                }
+            },
+        )
     }
 
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {

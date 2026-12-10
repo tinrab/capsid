@@ -77,6 +77,30 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::REGISTRY_LOGINS],
         dispatch(registry_logins::List, &mut world.core),
     )?;
+    let scope = world.core.store.scope();
+    let sink = |host: &str| Sink {
+        url: format!("https://{host}/v1/logs"),
+        headers: Default::default(),
+    };
+    world.core.store.set_scope(Scope::Project(world.a.id));
+    let set = log_sinks::Set {
+        sink: Some(sink("a.example")),
+    };
+    dispatch(set, &mut world.core)?;
+    world.core.store.set_scope(scope);
+    assert_eq!(
+        dispatch(log_sinks::Get, &mut world.core)?,
+        SinkStatus::default()
+    );
+    let set = log_sinks::Set {
+        sink: Some(sink("b.example")),
+    };
+    dispatch(set, &mut world.core)?;
+    world.core.store.set_scope(Scope::Project(world.a.id));
+    let kept = dispatch(log_sinks::Get, &mut world.core)?;
+    assert_eq!(kept.sink, Some(sink("a.example")));
+    world.core.store.set_scope(scope);
+    cases.covered.insert(route::LOG_SINK);
     let logout = dispatch(
         registry_logins::Remove {
             registry: "registry.example".into(),

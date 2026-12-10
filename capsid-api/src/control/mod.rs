@@ -4,7 +4,9 @@ pub(crate) mod bundles;
 pub(crate) mod checkpoints;
 pub(crate) mod cluster;
 pub(crate) mod commits;
+pub(crate) mod datasets;
 pub(crate) mod durables;
+pub(crate) mod edge;
 pub(crate) mod egress;
 pub(crate) mod events;
 pub(crate) mod functions;
@@ -16,6 +18,7 @@ pub(crate) mod instances;
 pub(crate) mod issuers;
 pub(crate) mod keyring;
 pub(crate) mod ledgers;
+pub(crate) mod log_sinks;
 pub(crate) mod metrics;
 pub(crate) mod networks;
 pub(crate) mod pools;
@@ -31,6 +34,8 @@ pub(crate) mod usage;
 pub(crate) mod volumes;
 pub(crate) mod workloads;
 pub(crate) mod workspaces;
+
+pub use projects::resume as resume_project;
 
 #[cfg(test)]
 mod tests;

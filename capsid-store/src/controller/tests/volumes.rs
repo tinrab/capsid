@@ -1,5 +1,5 @@
 use capsid_core::Category;
-use capsid_model::Valid;
+use capsid_model::{Runtime, Valid};
 use capsid_protocol::copy;
 
 use crate::{
@@ -98,10 +98,21 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         target: "/data".into(),
         read_only: false,
     }];
-    validate_placed_mounts(&store.connection, ProjectId::DEFAULT, &mounts, node)?;
+    let placed = |runtime, worker| {
+        validate_placed_mounts(
+            &store.connection,
+            ProjectId::DEFAULT,
+            runtime,
+            &mounts,
+            worker,
+        )
+    };
+    placed(Runtime::Firecracker, node)?;
+    // A kernel that a customer controls may have written the file system.
+    assert!(placed(Runtime::Gvisor, node).is_err());
     let wrong = NodeId::new();
     assert!(matches!(
-        validate_placed_mounts(&store.connection, ProjectId::DEFAULT, &mounts, wrong),
+        placed(Runtime::Firecracker, wrong),
         Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
@@ -294,7 +305,11 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
             read_only: true,
         },
     ];
-    assert!(store.resolve_mounts(&aliased).is_err());
+    assert!(
+        store
+            .resolve_mounts(Runtime::Firecracker, &aliased)
+            .is_err()
+    );
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     store.remove_volume("data", RequestId::new())?;

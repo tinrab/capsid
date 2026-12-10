@@ -10,12 +10,12 @@ use capsid_model::{
     run::{self, RunIntent, RunSource, RunStage},
     time::UnixMillis,
 };
-use capsid_placement::Candidate;
+use capsid_placement::{Candidate, Choice};
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, checkpoints, egress, events, functions,
+        ControllerStore, bundles, checkpoints, datasets, egress, events, functions,
         instances::{
             self, CreationLookup, INSTANCE_BY_CREATION, find_operation_for_request, get_creation,
             get_intent, insert_instance, insert_operation, update_instance, update_intent,
@@ -280,9 +280,10 @@ impl ControllerStore {
         )?;
 
         ledgers::check(&tx, project, &run.launch.ledgers)?;
+        datasets::pin(&tx, project, &mut run.launch.datasets.clone())?;
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, project, &run.launch.workspaces)?,
-            mounts: resolve_mounts(&tx, project, &run.launch.mounts)?,
+            mounts: resolve_mounts(&tx, project, run.launch.runtime, &run.launch.mounts)?,
             request_id: request,
             project,
             run,
@@ -416,9 +417,9 @@ impl ControllerStore {
                         let tx = self.connection.write()?;
                         placement::preempt(&tx, project, request, &spec, preemption)?;
                         tx.commit()?;
-                    } else if let Some(node) = refused.reservation {
+                    } else if let Some(choice) = &refused.reservation {
                         let tx = self.connection.write()?;
-                        placement::hold(&tx, project, request, &spec, node)?;
+                        placement::hold(&tx, project, request, &spec, choice)?;
                         tx.commit()?;
                     }
                     return Err(StoreError::unplaced(refused.refusal));
@@ -468,6 +469,7 @@ impl Creator {
         let scope = self.scope;
         let project = launch_project(tx, request, replaces, project, scope)?;
         ledgers::pin(tx, project, &mut spec.ledgers)?;
+        datasets::pin(tx, project, &mut spec.datasets)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
             None => CreationLookup::Resolved(&spec),
@@ -489,8 +491,8 @@ impl Creator {
             take_name(tx, source, id, &spec)?;
         }
 
-        let worker = match place(tx, queue, project, request, &spec, placement)? {
-            Placed::Worker(worker) => worker,
+        let choice = match place(tx, queue, project, request, &spec, placement)? {
+            Placed::Worker(choice) => choice,
             Placed::Refused(mut refused) => {
                 if replaces.is_some() {
                     refused.preemption = None;
@@ -502,6 +504,7 @@ impl Creator {
                 })));
             }
         };
+        let worker = choice.node;
         placement::release(tx, request)?;
         let intent = admit_creation(tx, project, request, &spec, worker)?;
         let mut instance = Instance {
@@ -510,6 +513,8 @@ impl Creator {
             startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(tx, request)?,
             worker,
+            gpu_kind: choice.gpu,
+            network_mib: policy::network_mib(tx, project)?,
             publisher,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),
@@ -648,10 +653,11 @@ fn place(
     request: RequestId,
     spec: &InstanceSpec,
     placement: Placement<'_>,
-) -> Result<Placed<NodeId>> {
+) -> Result<Placed> {
     let target = placement.target().or(spec.placement.node);
-    let worker = match (placement.candidates(), target) {
-        (None, Some(target)) => target,
+    let choice = match (placement.candidates(), target) {
+        // Its worker chooses the kind of GPU.
+        (None, Some(node)) => Choice { node, gpu: None },
         (candidates, _) => {
             let candidates = candidates.unwrap_or_default();
             let allowed = policy::placement(tx, project, candidates, target)?
@@ -660,7 +666,7 @@ fn place(
                 .filter(|node| target.is_none_or(|target| *node == target))
                 .collect();
             match placement::select(tx, queue, project, request, spec, candidates, allowed)? {
-                Placed::Worker(worker) => worker,
+                Placed::Worker(choice) => choice,
                 Placed::Refused(mut refused) => {
                     // A worker named outright is not one to make room on.
                     if target.is_some() {
@@ -671,6 +677,7 @@ fn place(
             }
         }
     };
+    let worker = choice.node;
     placement::admit_node(tx, worker)?;
     records::ensure_capacity(tx, ACTIVE_ON_WORKER, [worker], ACTIVE_CAPACITY, || {
         StoreError::quota_exceeded(format!(
@@ -682,7 +689,7 @@ fn place(
             "worker keeps {KEPT_CAPACITY} instances, the most it may; remove stopped ones"
         ))
     })?;
-    Ok(Placed::Worker(worker))
+    Ok(Placed::Worker(choice))
 }
 
 fn admit_creation(
@@ -699,7 +706,7 @@ fn admit_creation(
     }
 
     private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
-    validate_placed_mounts(tx, project, &spec.mounts, worker)?;
+    validate_placed_mounts(tx, project, spec.runtime, &spec.mounts, worker)?;
     workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
     let intent = get_intent(tx, request)?;
     if intent.as_ref().is_some_and(|intent| {

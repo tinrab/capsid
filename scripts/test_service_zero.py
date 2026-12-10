@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Wake services from zero through two proxies and the leader, over HTTP and TCP,
-while proxies and the leader fail."""
+"""Wake services from zero through two proxies and the leader, while proxies and
+the leader fail."""
 
 import concurrent.futures
 import http.client
@@ -72,7 +72,7 @@ def main():
                 for entry in value["replicas"]
             )
 
-        def deploy(name, port, source, extra=""):
+        def deploy(name, port):
             path = root / f"{name}.toml"
             path.write_text(
                 f"""name = "{name}"
@@ -99,8 +99,9 @@ max_replicas = 3
 scale_up_window_ms = 1000
 scale_down_window_ms = {DOWN_WINDOW * 1000}
 [autoscale.source]
-{source}
-{extra}"""
+kind = "connections"
+connections_per_replica = 1
+"""
             )
             session.command("deploy", path, "-d")
 
@@ -163,10 +164,8 @@ scale_down_window_ms = {DOWN_WINDOW * 1000}
             "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
         )
         web_port, raw_port = unused_port(), unused_port()
-        deploy(
-            "web", web_port, 'kind = "http"\nconcurrency_per_replica = 1', "[http]\n"
-        )
-        deploy("raw", raw_port, 'kind = "connections"\nconnections_per_replica = 1')
+        deploy("web", web_port)
+        deploy("raw", raw_port)
         for proxy in proxies:
             grant = root / f"{proxy.root.name}-grant.json"
             session.command("cluster", "token", "--role", "proxy", "--output", grant)
@@ -194,9 +193,9 @@ scale_down_window_ms = {DOWN_WINDOW * 1000}
 
         started = time.monotonic()
         assert get(proxies[0].address, proxies[0].port) == (200, b"web\n")
-        report["http_wake_seconds"] = time.monotonic() - started
+        report["proxy_wake_seconds"] = time.monotonic() - started
         assert asleep("raw")
-        report.check("an http request to a proxy wakes a service on another worker")
+        report.check("a connection to a proxy wakes a service on another worker")
 
         started = time.monotonic()
         with socket.create_connection(("127.0.0.1", raw_port), timeout=70) as early:
@@ -204,7 +203,7 @@ scale_down_window_ms = {DOWN_WINDOW * 1000}
             reply = b""
             while part := early.recv(4096):
                 reply += part
-        report["tcp_wake_seconds"] = time.monotonic() - started
+        report["leader_wake_seconds"] = time.monotonic() - started
         report.check(
             "a tcp connection waits for a replica, with what it sent",
             reply.endswith(b"raw\n"),

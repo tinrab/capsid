@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
-    publication::{HttpInspection, PublicationTarget, Route},
+    publication::{PublicationTarget, Route},
     time::{BootId, UnixMillis},
     versions,
 };
@@ -19,8 +19,6 @@ pub struct ConnectionMetrics {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http: Option<HttpInspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<ConnectionMetrics>,
     pub schema_version: u32,

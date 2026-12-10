@@ -191,11 +191,7 @@ fn describe_blocked(
 ) -> io::Result<()> {
     writeln!(out, "blocked\t{replica}\t{}", blocked.reason)?;
     for worker in &blocked.workers {
-        writeln!(
-            out,
-            "refused\t{replica}\tworker={}\t{}",
-            worker.node, worker.rejection
-        )?;
+        writeln!(out, "refused\t{replica}\tworker={}\t{worker}", worker.node)?;
     }
     Ok(())
 }
@@ -270,18 +266,12 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
         describe_update(out, status, inspection.workload.healthy)?;
     }
 
-    if let Some(http) = inspection
-        .publication
-        .as_ref()
-        .and_then(|publication| publication.http.as_ref())
-    {
+    if let Some(publication) = &inspection.publication {
         writeln!(
             out,
-            "http\twaiting={}\tactive={}\thold={}\tfull={}",
-            http.waiting,
-            http.active.values().sum::<u32>(),
-            http.admission.hold,
-            http.admission.full
+            "connections\twaiting={}\tactive={}",
+            publication.waiting,
+            publication.connections.values().sum::<u32>(),
         )?;
     }
 

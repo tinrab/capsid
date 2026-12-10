@@ -2,6 +2,7 @@ mod boot;
 mod conversion;
 mod files;
 mod guest;
+pub mod gvisor;
 pub mod host;
 mod monitor;
 pub mod snapshot;

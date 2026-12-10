@@ -8,6 +8,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
+use capsid_image::Owners;
 use capsid_model::AttemptId;
 use capsid_runtime::{
     DiskSource, Host, LaunchSpec, RuntimeConfig,
@@ -74,7 +75,12 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
     let staging = state.instance(config.instance).host_root_staging();
-    Ok(host::unpack(&image.archive, &image.manifest, &staging)?)
+    Ok(host::unpack(
+        &image.archive,
+        &image.manifest,
+        &staging,
+        Owners::Dropped,
+    )?)
 }
 
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
@@ -100,7 +106,7 @@ pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     match host::init(&sandbox)? {}
 }
 
-fn read_config(state: &StateRoot, attempt: AttemptId) -> Result<SupervisorConfig> {
+pub(crate) fn read_config(state: &StateRoot, attempt: AttemptId) -> Result<SupervisorConfig> {
     let config: SupervisorConfig = capsid_host::read_json(&state.attempt(attempt).supervisor())?;
     if config.attempt != attempt {
         return Err(Error::internal(
@@ -113,8 +119,8 @@ fn read_config(state: &StateRoot, attempt: AttemptId) -> Result<SupervisorConfig
 fn settings(config: &SupervisorConfig) -> Result<&Host> {
     match &config.runtime {
         RuntimeConfig::Host(host) => Ok(host),
-        RuntimeConfig::Firecracker(_) | RuntimeConfig::Docker(_) => Err(Error::internal(
-            "the attempt does not run in the host runtime",
-        )),
+        RuntimeConfig::Firecracker(_) | RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) => Err(
+            Error::internal("the attempt does not run in the host runtime"),
+        ),
     }
 }

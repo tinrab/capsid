@@ -3,27 +3,36 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_artifact::image;
+use capsid_artifact::{ArtifactCache, image};
 use capsid_attempt::{SupervisorConfig, private_network};
 use capsid_bundle as bundle;
 use capsid_core::files;
+use capsid_dataset as dataset;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateRoot, secret::LaunchEnvironment};
+use capsid_host::{StateRoot, secret::LaunchEnvironment, systemd::UnitLimits};
 use capsid_model::{
-    AttemptId, EgressPolicy, Instance, InstanceSpec, Isolation, Runtime, RuntimeMode, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceSpec, Runtime, RuntimeMode, Validate,
     private_network::Network,
 };
 use capsid_network as network;
 use capsid_protocol::network::PROXY_ADDRESS;
-use capsid_runtime::{Channel, Purpose};
+use capsid_runtime::{
+    Channel, Purpose,
+    gpu::{self, Assignment},
+};
 use capsid_task::{Invocation, Placement, Task, spawn_helper};
 use capsid_volume as volume;
 
 use crate::{Worker, admission::reserved_memory_mib};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+const SUPERVISOR_TASKS: u64 = 64;
+
+// gVisor backs the sandbox's threads with threads on the host.
+const GVISOR_TASKS: u64 = 8192;
 
 // Checks a spec against the prepared image it names and the limits of a
 // launch, which any host that holds the image can do.
@@ -70,33 +79,14 @@ impl Worker {
 
     pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
         validate_image(&self.root, spec)?;
-        if spec.isolation == Isolation::Gvisor && !self.drivers.gvisor() {
-            return Err(Error::unsupported(
-                "this worker has no working gvisor runtime",
-            ));
-        }
-
-        if usize::from(spec.resources.gpus) > self.drivers.gpus().len() {
-            return Err(Error::unsupported(format!(
-                "this worker has {} GPUs for docker instances",
-                self.drivers.gpus().len()
-            )));
-        }
-
-        if spec.isolation == Isolation::Gvisor
-            && spec.resources.gpus > 0
-            && !self.drivers.gvisor_gpu()
+        self.drivers.runtime(spec.runtime)?;
+        if spec.runtime == Runtime::Gvisor
+            && !spec.mounts.is_empty()
+            && self.mode == RuntimeMode::DiagnosticUnjailed
         {
             return Err(Error::unsupported(
-                "this worker has no working gvisor GPU runtime",
+                "an unjailed worker cannot mount volumes for gvisor instances, which takes root",
             ));
-        }
-
-        if spec.runtime == Runtime::Docker && spec.isolation < self.drivers.minimum_isolation() {
-            return Err(Error::denied(format!(
-                "this worker runs docker instances only with {} isolation",
-                self.drivers.minimum_isolation()
-            )));
         }
 
         for mount in &spec.mounts {
@@ -125,7 +115,11 @@ impl Worker {
         self.validate_egress(spec.egress, spec.runtime)
     }
 
-    pub(crate) fn prepare_and_launch(&mut self, instance: &Instance) -> Result<()> {
+    pub(crate) fn prepare_and_launch(
+        &mut self,
+        instance: &Instance,
+        gpus: Option<Assignment>,
+    ) -> Result<()> {
         let mut validation = LaunchEnvironment::new(&instance.spec.environment);
         let address = PROXY_ADDRESS;
         match gateway::proxied(instance.spec.egress) {
@@ -136,12 +130,22 @@ impl Worker {
             Proxied::Nothing => {}
         }
 
+        if let Some(gpus) = &gpus {
+            validation.configure_gpus(&gpus.uuids(), gpu::library_path(instance.spec.runtime));
+        }
+
         validation.validate_launch(
             &instance.spec.argv,
             &instance.spec.process,
             &instance.startup_workspaces,
         )?;
         drop(validation);
+        // The cache evicts the images that were unused for the longest first.
+        ArtifactCache::open(&self.root).mark_used(&instance.spec.image)?;
+        for key in instance.spec.datasets.iter().filter_map(dataset::Key::of) {
+            dataset::check_out(&self.root, &key)?;
+        }
+
         let directory = self.root.attempt(instance.attempt);
         files::private_directory(&directory)?;
         let private_context = self.private_context(instance)?;
@@ -162,15 +166,17 @@ impl Worker {
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,
-            require_existing_disk: instance.previous_attempt.is_some(),
+            require_existing_disk: self.root.stored_instance(instance.id).try_exists()?,
             purpose: Purpose::Application,
             network: self.network.clone(),
+            network_mib: instance.network_mib,
             project: instance.project,
             instance: instance.id,
             attempt: instance.attempt,
             spec: instance.spec.clone(),
             mode: self.mode,
             runtime: self.drivers.runtime(instance.spec.runtime)?,
+            gpus,
         };
         Channel::of(&self.root, &config.launch()).check()?;
         capsid_host::atomic_json(&directory.supervisor(), &config)?;
@@ -229,8 +235,14 @@ impl Worker {
         let placement = if self.mode == RuntimeMode::Jailed {
             Placement::Unit {
                 attempt,
-                memory_mib: reserved_memory_mib(spec)?,
-                vcpus: u64::from(spec.resources.vcpus),
+                limits: UnitLimits {
+                    memory_mib: reserved_memory_mib(spec)?,
+                    vcpus: u64::from(spec.resources.vcpus),
+                    tasks: match spec.runtime {
+                        Runtime::Gvisor => GVISOR_TASKS,
+                        Runtime::Firecracker | Runtime::Docker | Runtime::Host => SUPERVISOR_TASKS,
+                    },
+                },
             }
         } else {
             Placement::Child

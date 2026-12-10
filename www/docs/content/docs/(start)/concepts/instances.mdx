@@ -18,14 +18,15 @@ A stopped instance keeps its files, and `capsid start` brings it back.
 
 The **runtime** decides what the environment is made of.
 
-| Runtime       | What it is                                                | Use it for                              |
-| ------------- | --------------------------------------------------------- | --------------------------------------- |
-| `firecracker` | A small VM with its own kernel. The default               | Anything, and always for untrusted code |
-| `docker`      | A container. Add `--isolation gvisor` for more protection | GPUs, or hosts without KVM              |
-| `host`        | A normal process                                          | Your own tools on your own machine      |
+| Runtime       | What it is                                          | Use it for                              |
+| ------------- | --------------------------------------------------- | --------------------------------------- |
+| `firecracker` | A small VM with its own kernel. The default         | Anything, and always for untrusted code |
+| `gvisor`      | A container with a kernel of its own, in user space | Untrusted code on hosts without KVM     |
+| `docker`      | A container on the host's kernel                    | Images you trust                        |
+| `host`        | A normal process                                    | Your own tools on your own machine      |
 
 Pick one with `--runtime`.
-A daemon offers `docker` if you start it with `--docker-socket`, and `host` with `--allow-host-runtime`.
+A daemon offers `gvisor` if it finds gVisor's `runsc`, `docker` if you start it with `--docker-socket`, and `host` with `--allow-host-runtime`.
 A project's profile must allow the runtime too.
 
 `capsid run --local` uses the `host` runtime without any setup.

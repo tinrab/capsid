@@ -34,6 +34,8 @@ In a cluster, it's on the worker that runs the instance, and Capsid doesn't pick
 A service's port is on the leading controller's host instead, wherever its replicas are.
 It works without `--egress`, since answering isn't the same as calling out.
 
+For HTTP from the internet, with names, keys, and TLS, use [routes](/docs/concepts/routes).
+
 For a quick look, you don't need to publish anything.
 `capsid forward` connects a port on your machine to one in the instance, also when the instance is on another host.
 

@@ -2,20 +2,25 @@ mod calls;
 mod catalogue;
 mod runners;
 
-use capsid_database::{Resource, Result, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     FunctionId,
     function::{Function, Revision, State},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
-use crate::{
-    named::{self, Named},
-    scope::in_scope,
+pub use self::calls::{Followed, Interruption, Readable};
+pub(crate) use self::{
+    calls::counts,
+    catalogue::in_scope,
+    runners::{idle, launch_source, list as runners, owning_runner, retire, starting, warm},
 };
-
-pub use self::calls::Interruption;
-pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting};
+use crate::{
+    controller::{events, projects::path_to},
+    named::{self, Named},
+    scope::{Scope, in_scope},
+};
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 
@@ -49,7 +54,35 @@ fn find(connection: &Connection, id: FunctionId) -> Result<Function> {
     named::find_id::<Function>(connection, &id)
 }
 
+pub(crate) fn name(connection: &Connection, id: FunctionId) -> Result<String> {
+    Ok(find(connection, id)?.name.to_string())
+}
+
+// A function in scope, or the nearest one that a project above shares.
+pub(crate) fn find_callable(
+    connection: &Connection,
+    scope: Scope,
+    target: impl Into<Target<FunctionId>>,
+) -> Result<Function> {
+    let target = target.into();
+    if let Some(function) = named::get_named(connection, scope, &target)? {
+        return Ok(function);
+    }
+
+    if let Some(project) = scope.project() {
+        for above in path_to(connection, project)?.iter().rev() {
+            let found: Option<Function> =
+                named::get_named(connection, Scope::Project(above.id), &target)?;
+            if let Some(function) = found.filter(|function| function.shared) {
+                return Ok(function);
+            }
+        }
+    }
+    Err(StoreError::missing(Resource::Function, target.to_string()))
+}
+
 fn update(connection: &Connection, function: &Function) -> Result<()> {
+    let before = find(connection, function.id)?;
     records::update(
         connection,
         UPDATE_FUNCTION,
@@ -60,7 +93,8 @@ fn update(connection: &Connection, function: &Function) -> Result<()> {
         ],
         Resource::Function,
         function.id,
-    )
+    )?;
+    events::record(connection, Some(&before), function, UnixMillis::now())
 }
 
 fn revision(connection: &Connection, function: FunctionId, number: u32) -> Result<Revision> {

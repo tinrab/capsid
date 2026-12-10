@@ -218,6 +218,7 @@ fn test_local_builds_hold_a_share_of_the_queue_and_start_in_turns() -> Result {
 fn ready(content: &[u8]) -> State {
     State::Ready {
         image: Box::new(PreparedRecord {
+            stored_mib: 1,
             id: ContentDigest::of(content),
             manifest: ContentDigest::of(b"manifest"),
             defaults: ImageDefaults {

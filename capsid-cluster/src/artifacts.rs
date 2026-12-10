@@ -1,18 +1,18 @@
 use std::{
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
 };
 
 use capsid_artifact::{
-    ArtifactCache, ManifestSpec, WriterKind,
+    ArtifactCache, ManifestSpec, RENEW_INTERVAL, Writer, WriterKind,
     image::{file_digest, import_manifest, transfer_objects},
 };
 use capsid_bundle as bundle;
 use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_core::len_u64;
+use capsid_core::{len_u64, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::TransferId;
+use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::ContentDigest;
 use tokio::task;
 
@@ -34,13 +34,16 @@ pub(crate) fn read_object_chunk(
         return Err(Error::invalid("artifact offset exceeds content"));
     }
 
-    let mut file = File::open(directory.join(object.hex()))?;
+    let file = File::open(directory.join(object.hex()))?;
     if file.metadata()?.len() != spec.bytes {
         return Err(Error::internal(
             "cached artifact length differs from its manifest",
         ));
     }
+    Ok(read_chunk(file, offset)?)
+}
 
+pub(crate) fn read_chunk(mut file: File, offset: u64) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(CHUNK_BYTES);
     file.take(len_u64(CHUNK_BYTES)).read_to_end(&mut bytes)?;
@@ -78,44 +81,104 @@ where
         )
     })?;
     for object in &objects {
-        let existing = root.artifact(&object.digest);
-        let cached = task::block_in_place(|| -> Result<bool> {
-            Ok(existing.is_file()
-                && existing.metadata()?.len() == object.bytes
-                && file_digest(&existing)? == object.digest)
-        })?;
-        if cached {
-            continue;
-        }
-
-        let mut staging = task::block_in_place(|| -> Result<_> {
-            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
-        })?;
-        let mut offset = 0;
-        while offset < object.bytes {
-            let bytes = chunk(&object.digest, offset).await?;
-            let expected = (object.bytes - offset).min(len_u64(CHUNK_BYTES));
-            if len_u64(bytes.len()) != expected {
-                return Err(Error::invalid(
-                    "artifact chunk length differs from its manifest",
-                ));
-            }
-
-            task::block_in_place(|| staging.write_all(&bytes))?;
-            offset += expected;
-        }
-
-        task::block_in_place(|| -> Result<()> {
-            staging.as_file().sync_all()?;
-            // Publication verifies the object's digest.
-            writer.publish(object, staging.path())
-        })?;
+        copy_object(root, &writer, object, |offset| {
+            chunk(&object.digest, offset)
+        })
+        .await?;
     }
     task::block_in_place(|| -> Result<()> {
         import_manifest(root, image, manifest, &writer)?;
         writer.finish()?;
         cache.lock()?.consume(transfer)?;
         Ok(())
+    })
+}
+
+// Copies the archive of an image into this host's cache.
+pub(crate) async fn fetch_archive<F, R>(
+    root: &StateRoot,
+    object: &ObjectSpec,
+    chunk: F,
+) -> Result<()>
+where
+    F: FnMut(u64) -> R,
+    R: Future<Output = Result<Vec<u8>>>,
+{
+    let cache = ArtifactCache::open(root);
+    let transfer = TransferId::new();
+    let writer = task::block_in_place(|| {
+        cache.reserve(transfer, vec![object.clone()], None, WriterKind::Transfer)
+    })?;
+    copy_object(root, &writer, object, chunk).await?;
+    task::block_in_place(|| -> Result<()> {
+        writer.finish()?;
+        cache.lock()?.consume(transfer)
+    })
+}
+
+// Copies an object that the cache lacks, after the part that an earlier copy
+// left.
+async fn copy_object<F, R>(
+    root: &StateRoot,
+    writer: &Writer,
+    object: &ObjectSpec,
+    mut chunk: F,
+) -> Result<()>
+where
+    F: FnMut(u64) -> R,
+    R: Future<Output = Result<Vec<u8>>>,
+{
+    let mut renewal = Every::new(RENEW_INTERVAL);
+    let existing = root.artifact(&object.digest);
+    let cached = task::block_in_place(|| -> Result<bool> {
+        Ok(existing.is_file()
+            && existing.metadata()?.len() == object.bytes
+            && file_digest(&existing)? == object.digest)
+    })?;
+    if cached {
+        return Ok(());
+    }
+
+    let (partial, mut file, mut offset) = task::block_in_place(|| -> Result<_> {
+        let partial = writer.partial(object)?;
+        let file = File::options()
+            .append(true)
+            .create(true)
+            .open(partial.path())?;
+        let mut held = file.metadata()?.len();
+        if held > object.bytes {
+            file.set_len(0)?;
+            held = 0;
+        }
+
+        Ok((partial, file, held))
+    })?;
+    while offset < object.bytes {
+        let bytes = chunk(offset).await?;
+        let expected = (object.bytes - offset).min(len_u64(CHUNK_BYTES));
+        if len_u64(bytes.len()) != expected {
+            return Err(Error::invalid(
+                "artifact chunk length differs from its manifest",
+            ));
+        }
+
+        task::block_in_place(|| -> Result<()> {
+            file.write_all(&bytes)?;
+            if renewal.due() {
+                writer.renew()?;
+            }
+            Ok(())
+        })?;
+        offset += expected;
+    }
+
+    task::block_in_place(|| -> Result<()> {
+        file.sync_all()?;
+        drop(file);
+        // Publication verifies the object's digest, and renews first: a
+        // resumed object may need no chunk.
+        writer.renew()?;
+        writer.publish_partial(object, &partial)
     })
 }
 

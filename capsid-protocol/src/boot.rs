@@ -11,7 +11,14 @@ pub const CONTAINER_CHANNEL: &str = "/.capsid/channel";
 
 pub const CONTAINER_DATA: &str = "/.capsid/data";
 
+// What a gVisor sandbox changed on top of its image, read-only.
+pub const CONTAINER_UPPER: &str = "/.capsid/upper";
+
 pub const BOOT_FILE: &str = "boot.json";
+
+// An agent that is being saved has no socket in the channel directory, and makes
+// one again once the host put this file there.
+pub const RELISTEN_FILE: &str = "relisten";
 
 const MAX_CONFIG_BYTES: usize = 4096;
 
@@ -21,6 +28,9 @@ pub enum Platform {
     Vm,
 
     Container,
+
+    // A gVisor sandbox, laid out as a container.
+    Gvisor,
 
     // A process tree in a user namespace on the host, laid out as a container.
     Host,

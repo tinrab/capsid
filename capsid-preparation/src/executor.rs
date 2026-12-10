@@ -185,7 +185,7 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
-        Runtime::Docker | Runtime::Host => {
+        Runtime::Gvisor | Runtime::Docker | Runtime::Host => {
             prepare_container(root, &directory, &config, &mut snapshot)
         }
     };
@@ -543,6 +543,7 @@ fn publish_output(
         id,
         manifest: resolution.manifest,
         defaults: resolution.defaults,
+        stored_mib: output_bytes.div_ceil(MIB),
         assets: config.assets.fingerprint(),
         conversion: Some(key),
     };
@@ -562,9 +563,9 @@ fn prepare_container(
     config: &Config,
     snapshot: &mut Snapshot,
 ) -> Result<Completed> {
-    let limits = ImageLimits::default();
+    let limits = ImageLimits::DIRECTORY;
     let archive = root.artifact(&config.request.archive);
-    let size_bytes = check_source(&archive)?;
+    let size_bytes = check_source(&archive, config.request.runtime)?;
     let layout = directory.layout();
     let resolved = capsid_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
@@ -594,6 +595,9 @@ fn prepare_container(
             id,
             manifest: resolved.manifest,
             defaults: resolved.defaults,
+            stored_mib: size_bytes
+                .saturating_add(resolved.expanded_bytes)
+                .div_ceil(MIB),
             assets: config.request.runtime.to_string(),
             conversion: None,
         },

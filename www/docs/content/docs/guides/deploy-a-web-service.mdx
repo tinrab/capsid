@@ -177,13 +177,29 @@ The next connection starts a replica and waits for it, for up to a minute.
 
 Set a readiness check, so that the connection isn't passed on before your program listens.
 
-By default, Capsid sees only connections, and an open one keeps the service running.
+On a published port, Capsid sees only connections, and an open one keeps the service running.
 Silent ones are closed after 5 minutes, or sooner with `idle_timeout_ms` under `[tcp]`.
+With a route, it counts requests instead.
 
-If your service speaks HTTP, let it count requests instead:
+Waking needs TCP and a leader.
+A UDP packet wakes nothing, and while the controllers elect a leader, connections wait.
+
+## Give it a name, keys, and TLS
+
+A published port is one port on one host, and anyone who can reach it can use it.
+For clients on the internet, use a [route](/docs/concepts/routes).
+
+Start the daemon with an edge.
+To try it on your machine:
+
+```sh
+sudo capsid daemon --edge 127.0.0.1:8000
+```
+
+In the manifest, replace `published_ports` with the port that your program listens on, and count requests:
 
 ```toml
-[http]
+exposed_ports = [80]
 
 [autoscale]
 min_replicas = 0
@@ -194,16 +210,35 @@ kind = "http"
 concurrency_per_replica = 4
 ```
 
-You can't add `[http]` to a service that's already there.
-Remove it first with `capsid workload rm web`, then deploy the new file.
+You can't take the ports away from a service that's already there.
+Remove it with `capsid workload rm web`, and deploy the new file.
 
-A browser that keeps an idle connection open then doesn't keep the service running.
+Then make the route and a key:
+
+```sh
+capsid deploy web.toml
+capsid route put web --service web --port 80 --concurrency 4
+capsid key create me
+```
+
+The route's address is in `url`, and the key in `secret`:
+
+```sh
+curl http://web.localhost:8000 -H "Authorization: Bearer csk_…"
+```
+
+On a server, let the edge listen on `0.0.0.0:443`, and give it a directory with your certificates:
+
+```sh
+sudo capsid daemon --edge 0.0.0.0:443 --edge-certificates /etc/capsid/certificates
+capsid route put web --service web --port 80 --host web.example.com
+```
+
+A browser that keeps an idle connection open doesn't keep the service running.
 An open WebSocket does.
 
-When no worker has room for a replica, the client gets a 503 at once, with `Retry-After`.
-
-Waking needs TCP and a leader.
-A UDP packet wakes nothing, and while the controllers elect a leader, connections wait.
+When an update replaces a replica, its requests get 5 seconds to finish.
+If yours take longer, raise `drain_timeout_ms` under `[update]`.
 
 ## Remove
 

@@ -44,9 +44,12 @@ pub enum Route {
     Image,
     Artifact,
     Upload,
+    DatasetUpload,
     Egress,
     EgressCredential,
     Guest,
+    Edge,
+    LogSinks,
     DirectAttachment,
     Attachments,
     Attachment,
@@ -107,7 +110,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 36] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -130,9 +133,12 @@ impl Route {
         Self::Image,
         Self::Artifact,
         Self::Upload,
+        Self::DatasetUpload,
         Self::Egress,
         Self::EgressCredential,
         Self::Guest,
+        Self::Edge,
+        Self::LogSinks,
         Self::DirectAttachment,
         Self::Attachments,
         Self::Attachment,
@@ -187,6 +193,10 @@ impl Route {
                 request_limit: UPLOAD_BODY_LIMIT,
                 ..post("/worker/v1/upload", Leader, Bulk, BODY_LIMIT)
             },
+            Self::DatasetUpload => Attributes {
+                request_limit: UPLOAD_BODY_LIMIT,
+                ..post("/worker/v1/dataset-upload", Leader, Bulk, BODY_LIMIT)
+            },
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,
                 ..post("/worker/v1/egress", Leader, Bulk, EGRESS_BODY_LIMIT)
@@ -205,6 +215,14 @@ impl Route {
             Self::Guest => Attributes {
                 response_limit: GUEST_RESPONSE_LIMIT,
                 ..post("/worker/v1/guest", Leader, Bulk, UPLOAD_BODY_LIMIT)
+            },
+            Self::Edge => Attributes {
+                response_limit: GUEST_RESPONSE_LIMIT,
+                ..post("/worker/v1/edge", Leader, Bulk, UPLOAD_BODY_LIMIT)
+            },
+            Self::LogSinks => Attributes {
+                response_limit: EXECUTION_BODY_LIMIT,
+                ..leader("/worker/v1/log-sinks")
             },
             Self::DirectAttachment => leader("/worker/v1/direct-attachment"),
             Self::Attachments => Attributes {

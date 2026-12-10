@@ -1,88 +1,61 @@
 use std::collections::BTreeMap;
 
+use capsid_cluster_protocol::sessions::Availability;
+use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::{
-    ObservedState, ProjectId,
-    usage::{Meter, Query},
-};
-use capsid_store::Scope;
+use capsid_model::{NodeId, cluster::Role, gpu::Gpu, time::UnixMillis};
+use capsid_store::{Measures, Scope};
 
-// Instances of one project in one observed state.
-pub(crate) struct InstanceCount {
-    pub project: String,
-
-    pub state: &'static str,
-
-    pub count: u64,
-}
-
-// One project's use of one meter over the retained hours, in thousandths.
-pub(crate) struct UsageTotal {
-    pub project: String,
-
-    pub meter: Meter,
-
-    pub milli: u64,
-}
-
-// What the metrics endpoint reports from the controller's records, with
-// projects by name.
-pub(crate) struct Gauges {
-    pub instances: Vec<InstanceCount>,
-
-    pub suspended: Vec<String>,
-
-    pub usage: Vec<UsageTotal>,
-}
-
+// What the selected project and those below it did and have.
 pub(crate) struct Measure;
 
 impl Request for Measure {
+    type Reply = Measures;
+
+    fn run(self, context: Context<'_>) -> Result<Measures> {
+        let store = context.store;
+        let scope = store.scope().project().map_or(Scope::All, Scope::Subtree);
+        Ok(store.measures(scope)?)
+    }
+}
+
+// What only an operator sees.
+pub(crate) struct Gauges {
+    pub measures: Measures,
+
+    // Whether each worker can be reached.
+    pub workers: BTreeMap<NodeId, bool>,
+
+    pub gpus: Vec<(NodeId, Gpu)>,
+
+    // By the kinds asked for: how many wait, and since when the first does.
+    pub gpu_waits: BTreeMap<String, (u64, UnixMillis)>,
+}
+
+pub(crate) struct MeasureCluster;
+
+impl Request for MeasureCluster {
     type Reply = Gauges;
 
     fn run(self, context: Context<'_>) -> Result<Gauges> {
-        let store = context.store;
-        let projects = store.list_projects()?;
-        let name = |id: ProjectId| {
-            projects
-                .iter()
-                .find(|project| project.id == id)
-                .map_or_else(|| id.to_string(), |project| project.name.clone())
-        };
-        let mut instances = BTreeMap::<(String, &'static str), u64>::new();
-        for instance in store.all_instances()? {
-            if instance.observed != ObservedState::Removed {
-                *instances
-                    .entry((name(instance.project), instance.observed.kind().as_str()))
-                    .or_default() += 1;
-            }
-        }
-
-        let usage = store
-            .usage_totals(Scope::All, &Query::default())?
+        let nodes = worker_inventory(context.root, context.store)?
+            .map_or_else(Vec::new, |(_, nodes)| nodes);
+        let workers = nodes
+            .iter()
+            .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
+            .map(|node| (node.id, node.availability == Availability::Online))
+            .collect();
+        let gpus = nodes
             .into_iter()
-            .map(|total| UsageTotal {
-                project: name(total.project),
-                meter: total.meter,
-                milli: total.milli,
-            })
+            .filter_map(|node| Some((node.id, node.report?.capacity.gpus)))
+            .flat_map(|(node, gpus)| gpus.into_iter().map(move |gpu| (node, gpu)))
             .collect();
         Ok(Gauges {
-            instances: instances
-                .into_iter()
-                .map(|((project, state), count)| InstanceCount {
-                    project,
-                    state,
-                    count,
-                })
-                .collect(),
-            suspended: projects
-                .iter()
-                .filter(|project| project.suspension.is_some())
-                .map(|project| project.name.clone())
-                .collect(),
-            usage,
+            measures: context.store.measures(Scope::All)?,
+            workers,
+            gpus,
+            gpu_waits: context.store.gpu_waits(context.wall),
         })
     }
 }

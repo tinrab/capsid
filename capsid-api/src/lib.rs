@@ -9,8 +9,10 @@ mod cluster;
 mod commits;
 mod control;
 mod conversion;
+mod datasets;
 mod delegations;
 mod durables;
+mod edge;
 mod egress;
 mod events;
 mod functions;
@@ -24,6 +26,7 @@ mod instances;
 mod issuers;
 mod keyring;
 mod ledgers;
+mod log_sinks;
 mod metrics;
 mod networks;
 mod pages;
@@ -50,6 +53,7 @@ mod volumes;
 mod workloads;
 mod workspaces;
 
+pub use control::resume_project;
 pub use server::{Config, bind, serve};
 pub(crate) use state::{
     ApiState, OCTET_STREAM, PeerSocket, client_disconnected, octet_stream, proxy_session,

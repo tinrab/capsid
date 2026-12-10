@@ -96,7 +96,7 @@ pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Res
             )));
         }
     };
-    let mut spec = run.resolve(&image.id, &image.defaults)?;
+    let mut spec = run.resolve(&image)?;
     (spec.mounts, spec.workspaces) = storage;
     let input = NamedCreation {
         run: run.clone(),
@@ -140,7 +140,9 @@ fn admit(context: &Context<'_>, run: &RunSpec) -> Result<(Vec<VolumeMount>, Vec<
     context
         .store
         .validate_private_attachment(run.launch.private_network.as_ref())?;
-    let mounts = context.store.resolve_mounts(&run.launch.mounts)?;
+    let mounts = context
+        .store
+        .resolve_mounts(run.launch.runtime, &run.launch.mounts)?;
     let workspaces = context.store.resolve_workspaces(&run.launch.workspaces)?;
     Ok((mounts, workspaces))
 }
@@ -229,7 +231,7 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
     }
 
     let _guard = ArtifactCache::open(context.root).try_lock()?;
-    let mut spec = intent.run.resolve(&image.id, &image.defaults)?;
+    let mut spec = intent.run.resolve(&image)?;
     spec.mounts.clone_from(&intent.mounts);
     spec.workspaces.clone_from(&intent.workspaces);
     let input = NamedCreation {

@@ -29,8 +29,8 @@ pub use files::{
     sync_parent,
 };
 pub use layout::{
-    AttemptDir, CacheDir, CheckpointDir, ClusterDir, FETCHED, IMAGE_MANIFEST, ImageDir,
-    InstanceDir, MANIFEST, PeerDir, PreparationDir, PublisherDir, StateRoot, VolumeDir,
+    AttemptDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, FETCHED, IMAGE_MANIFEST,
+    ImageDir, InstanceDir, MANIFEST, PeerDir, PreparationDir, PublisherDir, StateRoot, VolumeDir,
     VolumeExportDir,
 };
 pub use lock_file::{FileLock, lock_file, lock_state, try_lock_file, try_lock_file_shared};

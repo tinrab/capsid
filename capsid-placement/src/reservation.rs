@@ -2,7 +2,7 @@ use std::ops::{Add, AddAssign};
 
 use capsid_core::units::mib;
 use capsid_egress::gateway;
-use capsid_model::{EgressPolicy, Isolation, Resources, Runtime, volume};
+use capsid_model::{EgressPolicy, Resources, Runtime, volume};
 use capsid_runtime::docker;
 
 use crate::Demand;
@@ -68,7 +68,6 @@ pub struct Footprint<'a> {
     pub egress: EgressPolicy,
     pub private_network: bool,
     pub runtime: Runtime,
-    pub isolation: Isolation,
 }
 
 impl<'a> From<&'a Demand> for Footprint<'a> {
@@ -78,26 +77,23 @@ impl<'a> From<&'a Demand> for Footprint<'a> {
             egress: demand.egress,
             private_network: demand.private_network,
             runtime: demand.runtime,
-            isolation: demand.isolation,
         }
     }
 }
 
 impl Footprint<'_> {
     pub fn supervisor_memory_mib(&self) -> u64 {
-        match (self.runtime, self.isolation) {
-            (Runtime::Firecracker, _) => SUPERVISOR_MEMORY_MIB,
-            (Runtime::Docker | Runtime::Host, Isolation::Standard) => {
-                CONTAINER_SUPERVISOR_MEMORY_MIB
-            }
-            (Runtime::Docker | Runtime::Host, Isolation::Gvisor) => GVISOR_SUPERVISOR_MEMORY_MIB,
+        match self.runtime {
+            Runtime::Firecracker => SUPERVISOR_MEMORY_MIB,
+            Runtime::Gvisor => GVISOR_SUPERVISOR_MEMORY_MIB,
+            Runtime::Docker | Runtime::Host => CONTAINER_SUPERVISOR_MEMORY_MIB,
         }
     }
 
     // A networked container has a second container that holds its namespace.
     fn holder_memory_mib(&self) -> u64 {
         match self.runtime {
-            Runtime::Firecracker | Runtime::Host => 0,
+            Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
             Runtime::Docker => docker::HOLDER_MEMORY_MIB,
         }
     }

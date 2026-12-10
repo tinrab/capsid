@@ -54,8 +54,8 @@ pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()
 
     let config: SupervisorConfig = capsid_host::read_json(&root.attempt(attempt).supervisor())?;
     if matches!(config.runtime, RuntimeConfig::Docker(_)) {
-        return Err(Error::invalid(
-            "a volume that a container mounts cannot be backed up",
+        return Err(Error::unsupported(
+            "a volume that a docker container mounts cannot be backed up",
         ));
     }
 
@@ -69,6 +69,12 @@ pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()
     // A read-only mount has no writes to settle.
     if config.spec.mounts[index].read_only {
         return copy_data(root, volume, backup);
+    }
+
+    if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
+        return Err(Error::unsupported(
+            "a volume that a running gvisor sandbox writes cannot be backed up; stop the sandbox first",
+        ));
     }
 
     let device = to_u8(index, "volume device index")?;

@@ -5,10 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_api::resume_project;
 use capsid_artifact::payload;
 use capsid_authority::Changed;
 use capsid_bundle as bundle;
-use capsid_cluster_registry::placement::placement_candidates;
+use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::{Context, Core, Job};
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
@@ -17,7 +18,7 @@ use capsid_job::{self as job, group, runs};
 use capsid_model::WorkloadId;
 use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
-use capsid_store::Requester;
+use capsid_store::{Requester, Scope};
 use capsid_supervisor::snapshot;
 use capsid_workload::{
     self as workload, autoscale, functions, pool, publishers::Publishers, sources,
@@ -70,13 +71,29 @@ pub(crate) fn report<T, E: StdError>(step: &str, result: Result<T, E>) -> Option
         .ok()
 }
 
-// Adds to the usage buckets, then suspends the projects a budget stops.
+// Adds to the usage buckets, then suspends the projects a budget stops and
+// resumes those that have room in it again.
 fn meter(context: &mut Context<'_>) -> Result<()> {
-    if !context.store.sample_usage(context.wall)? {
+    let workers = worker_inventory(context.root, context.store)?;
+    let settled = workers
+        .into_iter()
+        .flat_map(|(_, nodes)| nodes)
+        .filter_map(|node| Some((node.id, node.report?.settled_at)))
+        .collect();
+    if !context.store.sample_usage(context.wall, &settled)? {
         return Ok(());
     }
 
-    for transition in context.store.enforce_budgets(context.wall)? {
+    let enforced = context.store.enforce_budgets(context.wall)?;
+    for id in enforced.restored {
+        let project = context.store.find_project(id)?;
+        let resumed = resume_project(context, project);
+        context.store.set_scope(Scope::All);
+        let name = resumed?.project.path;
+        diagnostic::info!("resumed project {name}, whose budget has room again");
+    }
+
+    for transition in enforced.suspended {
         let project = &transition.project;
         let reason = project
             .suspension

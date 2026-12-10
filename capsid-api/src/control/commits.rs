@@ -34,6 +34,8 @@ pub(crate) struct Base {
     pub argv: Vec<String>,
 
     pub process: ProcessSettings,
+
+    pub runtime: Runtime,
 }
 
 impl Request for Source {
@@ -45,9 +47,12 @@ impl Request for Source {
 
     fn run(self, context: Context<'_>) -> Result<Base> {
         let instance = context.store.find_instance(&self.target)?;
-        if instance.spec.runtime != Runtime::Firecracker {
+        if !matches!(
+            instance.spec.runtime,
+            Runtime::Firecracker | Runtime::Gvisor
+        ) {
             return Err(Error::unsupported(
-                "commit takes a Firecracker sandbox; a container's agent cannot see its changes",
+                "commit takes a Firecracker or gVisor sandbox; this one's agent cannot see its changes",
             ));
         }
 
@@ -92,6 +97,7 @@ impl Request for Source {
             manifest: image.manifest.clone(),
             argv: instance.spec.argv.clone(),
             process: instance.spec.process.clone(),
+            runtime: instance.spec.runtime,
         })
     }
 }

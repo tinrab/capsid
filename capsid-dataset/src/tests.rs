@@ -1,0 +1,318 @@
+use std::{
+    collections::BTreeSet,
+    fs::{self, Permissions},
+    io,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::Path,
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
+
+use capsid_core::{Category, sync, testing::Result};
+use capsid_error::Error;
+use capsid_host::StateRoot;
+use capsid_model::{
+    AttemptId, DatasetId, InstanceId, ProjectId,
+    dataset::{Entry, Missing},
+};
+use capsid_protocol::ContentDigest;
+
+use super::*;
+
+// Small pieces, so that a file takes several.
+const PIECE: usize = 4;
+
+fn root(directory: &Path, name: &str) -> StateRoot {
+    StateRoot::new(directory.join(name))
+}
+
+// A model as Hugging Face keeps it, with links to its content.
+fn model(directory: &Path, content: &str) -> Result<Scanned> {
+    let model = directory.join("model");
+    if model.exists() {
+        fs::remove_dir_all(&model)?;
+    }
+
+    fs::create_dir_all(model.join("blobs"))?;
+    fs::write(model.join("blobs/weights"), content)?;
+    fs::write(model.join("blobs/copy"), content)?;
+    fs::write(model.join("run.sh"), "#!/bin/sh")?;
+    fs::set_permissions(model.join("run.sh"), Permissions::from_mode(0o755))?;
+    symlink("blobs/weights", model.join("model.safetensors"))?;
+    Ok(scan(&model, u64::MAX)?)
+}
+
+async fn copy(
+    from: &StateRoot,
+    to: &StateRoot,
+    key: &Key,
+    fail_after: usize,
+) -> Result<usize, Error> {
+    let sent = Mutex::new(0);
+    fetch(to, key, |digest, offset| {
+        let piece = match &digest {
+            None => read(from, key, None, offset, PIECE),
+            Some(digest) => {
+                let mut sent = sync::lock(&sent);
+                *sent += 1;
+                if *sent > fail_after {
+                    Err(Error::busy("the connection broke"))
+                } else {
+                    read(from, key, Some(digest), offset, PIECE)
+                }
+            }
+        };
+        async move { piece }
+    })
+    .await?;
+    let sent = *sync::lock(&sent);
+    Ok(sent)
+}
+
+#[test]
+fn test_a_version_is_laid_out_once_with_its_links_and_modes() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let scanned = model(directory.path(), "weights of a model")?;
+    let key = adopt(&root, ProjectId::DEFAULT, &scanned)?;
+    let tree = check_out(&root, &key)?;
+    assert_eq!(check_out(&root, &key)?, tree);
+    assert_eq!(
+        fs::read_to_string(tree.join("model.safetensors"))?,
+        "weights of a model"
+    );
+    // Both names are links to one stored file.
+    let weights = fs::metadata(tree.join("blobs/weights"))?;
+    assert_eq!(weights.ino(), fs::metadata(tree.join("blobs/copy"))?.ino());
+    assert_eq!(weights.mode() & 0o777, 0o444);
+    assert_eq!(fs::metadata(tree.join("run.sh"))?.mode() & 0o777, 0o555);
+    // What was scanned can change without changing the version.
+    fs::write(directory.path().join("model/blobs/weights"), "changed")?;
+    assert_eq!(
+        fs::read_to_string(tree.join("blobs/weights"))?,
+        "weights of a model"
+    );
+    assert_eq!(scan(&tree, u64::MAX)?.manifest, scanned.manifest);
+    Ok(())
+}
+
+#[test]
+fn test_links_that_lead_outside_are_refused() -> Result {
+    let directory = tempfile::tempdir()?;
+    fs::write(directory.path().join("secret"), "secret")?;
+    let data = directory.path().join("data");
+    fs::create_dir(&data)?;
+    symlink("../secret", data.join("link"))?;
+    assert!(scan(&data, u64::MAX).is_err());
+    fs::remove_file(data.join("link"))?;
+    symlink(directory.path().join("secret"), data.join("link"))?;
+    assert!(scan(&data, u64::MAX).is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_interrupted_copy_goes_on_where_it_stopped() -> Result {
+    let directory = tempfile::tempdir()?;
+    let (from, to) = (root(directory.path(), "a"), root(directory.path(), "b"));
+    let scanned = model(directory.path(), "twenty bytes of data")?;
+    let key = adopt(&from, ProjectId::DEFAULT, &scanned)?;
+    assert!(copy(&from, &to, &key, 3).await.is_err());
+    assert!(!holds(&to, &key));
+    let rest = copy(&from, &to, &key, usize::MAX).await?;
+    // 20 and 9 bytes take 8 pieces of 4, of which 3 are here.
+    assert_eq!(rest, 5);
+    assert!(holds(&to, &key));
+    check_out(&to, &key)?;
+    Ok(())
+}
+
+#[test]
+fn test_a_file_with_other_content_is_dropped() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let mut file = Missing {
+        digest: ContentDigest::of(b"right"),
+        bytes: 5,
+        offset: 0,
+    };
+    let project = ProjectId::DEFAULT;
+    assert_eq!(receive(&root, project, &file, b"wr", None)?, 2);
+    // A sender that lost count learns what is here.
+    assert_eq!(receive(&root, project, &file, b"wr", None)?, 2);
+    file.offset = 2;
+    assert!(receive(&root, project, &file, b"ong, and longer", None).is_err());
+    assert!(receive(&root, project, &file, b"ong", None).is_err());
+    file.offset = 0;
+    assert_eq!(receive(&root, project, &file, b"right", None)?, 5);
+    let key = |project| Key {
+        project,
+        manifest: ContentDigest::of(b""),
+    };
+    let piece = read(&root, &key(project), Some(&file.digest), 1, 3)?;
+    assert_eq!(piece, b"igh");
+    // Another project does not see it.
+    let other = ProjectId::new();
+    let unseen = read(&root, &key(other), Some(&file.digest), 0, 3);
+    assert_eq!(
+        unseen.err().map(|error| error.category()),
+        Some(Category::Busy)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_room_comes_from_the_version_unused_the_longest() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let mut keys = Vec::new();
+    for (age, content) in [(30, "a"), (20, "b"), (10, "c")] {
+        let content = content.repeat(64 * 1024);
+        let key = adopt(
+            &root,
+            ProjectId::DEFAULT,
+            &model(directory.path(), &content)?,
+        )?;
+        let tree = check_out(&root, &key)?;
+        let used = SystemTime::now() - Duration::from_secs(age);
+        fs::File::open(tree)?.set_modified(used)?;
+        keys.push(key);
+    }
+
+    let used = BTreeSet::from([keys[0].clone()]);
+    limit(&root, Some(200 * 1024))?;
+    make_room(&root, &used, 64 * 1024)?;
+    let held: Vec<bool> = keys.iter().map(|key| holds(&root, key)).collect();
+    assert_eq!(held, [true, false, true]);
+    check_out(&root, &keys[2])?;
+    limit(&root, Some(100 * 1024))?;
+    assert!(make_room(&root, &used, 64 * 1024).is_err());
+    assert!(holds(&root, &keys[0]));
+    Ok(())
+}
+
+#[test]
+fn test_a_sweep_keeps_recorded_versions_and_recent_uploads() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let key = adopt(
+        &root,
+        ProjectId::DEFAULT,
+        &model(directory.path(), "weights")?,
+    )?;
+    sweep(&root, &BTreeSet::new())?;
+    assert!(holds(&root, &key));
+    sweep(&root, &BTreeSet::from([key.clone()]))?;
+    check_out(&root, &key)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
+    let directory = tempfile::tempdir()?;
+    let (worker, controller) = (root(directory.path(), "w"), root(directory.path(), "c"));
+    fs::create_dir(&*worker)?;
+    model(directory.path(), "trained weights")?;
+    let (instance, attempt) = (InstanceId::new(), AttemptId::new());
+    let written = directory.path().join("model");
+    let project = ProjectId::DEFAULT;
+    collect(
+        &worker,
+        &written,
+        instance,
+        attempt,
+        DatasetId::new(),
+        project,
+        u64::MAX,
+    )?;
+    settle(&worker, attempt, true)?;
+    let output = outputs(&worker)?.pop().ok_or("no output")?;
+    assert!(output.wanted);
+    upload(&worker, &output.key, PIECE, |file, data| {
+        let received = receive(&controller, project, &file, &data, None);
+        async move { received }
+    })
+    .await?;
+    assert!(!holds(&controller, &output.key));
+    complete(&controller, &output.key)?;
+    check_out(&controller, &output.key)?;
+    discard(&worker, &output)?;
+    assert_eq!(outputs(&worker)?.len(), 0);
+
+    collect(
+        &worker,
+        &written,
+        instance,
+        attempt,
+        DatasetId::new(),
+        project,
+        u64::MAX,
+    )?;
+    settle(&worker, attempt, false)?;
+    assert_eq!(outputs(&worker)?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn test_a_version_costs_what_its_files_have() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let mut scanned = model(directory.path(), "weights")?;
+    let project = ProjectId::DEFAULT;
+    adopt(&root, project, &scanned)?;
+    for entry in scanned.manifest.entries.values_mut() {
+        if let Entry::File { bytes, .. } = entry {
+            *bytes = 0;
+        }
+    }
+    assert!(store_manifest(&root, project, &scanned.manifest).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_files_that_no_version_names_have_a_bound() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let content = vec![7; 64 * 1024];
+    let file = |content: &[u8]| Missing {
+        digest: ContentDigest::of(content),
+        bytes: 64 * 1024,
+        offset: 0,
+    };
+    let most = Some(100 * 1024);
+    let project = ProjectId::DEFAULT;
+    receive(&root, project, &file(&content), &content, most)?;
+    let other = vec![8; 64 * 1024];
+    assert!(receive(&root, project, &file(&other), &other, most).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_file_with_holes_is_refused_before_it_is_read() -> Result {
+    let directory = tempfile::tempdir()?;
+    let data = directory.path().join("data");
+    fs::create_dir(&data)?;
+    fs::File::create(data.join("holes"))?.set_len(1 << 40)?;
+    assert!(scan(&data, 1 << 20).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_one_copy_serves_every_name_of_a_program() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let data = directory.path().join("data");
+    fs::create_dir(&data)?;
+    for name in ["a", "b"] {
+        fs::write(data.join(name), "program")?;
+        fs::set_permissions(data.join(name), Permissions::from_mode(0o755))?;
+    }
+    let key = adopt(&root, ProjectId::DEFAULT, &scan(&data, u64::MAX)?)?;
+    let tree = check_out(&root, &key)?;
+    let inode = |name| Ok::<_, io::Error>(fs::metadata(tree.join(name))?.ino());
+    assert_eq!(inode("a")?, inode("b")?);
+    assert_eq!(
+        fs::metadata(tree.join("a"))?.permissions().mode() & 0o777,
+        0o555
+    );
+    Ok(())
+}

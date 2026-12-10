@@ -5,11 +5,13 @@ use std::{
 
 use capsid_core::{len_u64, units::mib};
 use capsid_model::{
-    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort,
-    Resources, Runtime, WorkloadId,
+    EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
+    Runtime, WorkloadId,
     cluster::Labels,
+    dataset,
     execution::ACTIVE_CAPACITY,
-    placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
+    gpu::{Gpu, Kind, Kinds},
+    placement::{GpuRoom, Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,8 @@ use crate::{
 };
 
 const PER_MILLE: u64 = 1000;
+
+const PERCENT: u64 = 100;
 
 pub struct Candidate {
     pub node: NodeId,
@@ -35,7 +39,6 @@ pub struct Demand {
     pub egress: EgressPolicy,
     pub private_network: bool,
     pub runtime: Runtime,
-    pub isolation: Isolation,
     pub workspaces: bool,
     // Bound on the worker's own host, unless the instance is a service's
     // replica, whose service listens for it.
@@ -44,6 +47,17 @@ pub struct Demand {
     // `None` until an image reference is resolved.
     #[serde(default)]
     pub image: Option<ContentDigest>,
+    #[serde(default)]
+    pub image_mib: u64,
+    // The versions of datasets that it reads, by their manifests, with sizes.
+    #[serde(default)]
+    pub datasets: BTreeMap<ContentDigest, u64>,
+    // The kind of GPU that placement chose, once it has.
+    #[serde(default)]
+    pub gpu_kind: Option<Kind>,
+    // The kinds that its project may use now.
+    #[serde(default)]
+    pub gpu_kinds: Kinds,
     // Volumes the first placement of a stateful replica creates on the worker.
     #[serde(default)]
     pub volumes_mib: u64,
@@ -60,10 +74,13 @@ impl From<&InstanceSpec> for Demand {
             egress: spec.egress,
             private_network: spec.private_network.is_some(),
             runtime: spec.runtime,
-            isolation: spec.isolation,
             workspaces: !spec.workspaces.is_empty(),
             published_ports: spec.published_ports.clone(),
             image: Some(spec.image.clone()),
+            image_mib: spec.image_mib,
+            datasets: versions(&spec.datasets),
+            gpu_kind: None,
+            gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
             priority: spec.priority,
             preemptible: spec.preemptible,
@@ -78,15 +95,26 @@ impl From<&Launch> for Demand {
             egress: launch.egress,
             private_network: launch.private_network.is_some(),
             runtime: launch.runtime,
-            isolation: launch.isolation,
             workspaces: !launch.workspaces.is_empty(),
             published_ports: launch.published_ports.clone(),
             image: None,
+            image_mib: 0,
+            datasets: versions(&launch.datasets),
+            gpu_kind: None,
+            gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
             priority: launch.priority,
             preemptible: launch.preemptible,
         }
     }
+}
+
+fn versions(mounts: &[dataset::Mount]) -> BTreeMap<ContentDigest, u64> {
+    mounts
+        .iter()
+        .filter_map(dataset::Mount::content)
+        .map(|(_, content)| (content.manifest.clone(), content.mib))
+        .collect()
 }
 
 impl Demand {
@@ -168,27 +196,39 @@ pub struct Inputs<'a> {
     // The images that instances of each worker ran of late, which it likely
     // still has.
     pub images: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
+    // The versions of datasets, by their manifests, that instances of each
+    // worker read of late.
+    pub datasets: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
+}
+
+// The worker for an instance, and the kind of GPU that it gets there.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Choice {
+    pub node: NodeId,
+    pub gpu: Option<Kind>,
 }
 
 // The instances to stop so that a worker takes the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preemption {
-    pub node: NodeId,
+    pub choice: Choice,
     pub victims: Vec<InstanceId>,
 }
 
 // How a worker ranks once the hard rules accept it; lower is better.
-type Rank = (Reverse<u32>, usize, usize, Load, NodeId);
+type Rank = (usize, Reverse<u32>, usize, usize, u64, Load, Choice);
 
 // A worker whose CPUs would not be shared goes first, then one that has the
 // image, then the one that promised the smallest share of its CPUs.
-type Load = (bool, bool, u64);
+type Load = (bool, u64, bool, u64);
 
 // Queued work explains, worker by worker, whether it waits for capacity or
-// for a capable worker. The ranking is lexicographic: the preferences the
-// worker satisfies, then the replicas in its spread value, then the replicas
-// on the worker, then its load.
-pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refusal> {
+// for a capable worker. The ranking is lexicographic: the kind of GPU the
+// request named first, the preferences the worker satisfies, the replicas in
+// its spread value, the replicas on the worker, the GPUs it would have left,
+// and its load. The fewest GPUs left go first, so that whole hosts stay free
+// for large requests, and work without a GPU goes to hosts without one.
+pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<Choice, Refusal> {
     let mut choices = Vec::new();
     let mut rejected = Vec::new();
     for node in inputs.nodes.iter().filter(|node| request.allows(node)) {
@@ -197,14 +237,26 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refus
             Err(rejection) => rejected.push(WorkerRejection {
                 node: node.candidate.node,
                 rejection,
+                gpus: if matches!(
+                    rejection,
+                    Rejection::Gpus
+                        | Rejection::Capacity {
+                            resource: Resource::Gpus
+                        }
+                ) {
+                    gpu_rooms(inputs, node, request)
+                } else {
+                    Vec::new()
+                },
             }),
         }
     }
 
     choices.sort_unstable();
     choices
-        .first()
-        .map(|&(.., node)| node)
+        .into_iter()
+        .next()
+        .map(|(.., choice)| choice)
         .ok_or_else(|| Refusal::new(rejected))
 }
 
@@ -262,8 +314,19 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
             }
 
             victims.extend(resident.id);
-            if evaluate(inputs, node, request, &victims).is_err() {
+            let Ok((.., choice)) = evaluate(inputs, node, request, &victims) else {
                 continue;
+            };
+            // Some were passed on the way whose stop makes no room, such as
+            // ones without the GPU that is missing. The most important of
+            // them are spared first.
+            for id in victims.clone().into_iter().rev() {
+                let fewer: Vec<_> = victims.iter().copied().filter(|&kept| kept != id).collect();
+                if evaluate(inputs, node, request, &fewer)
+                    .is_ok_and(|(.., without)| without == choice)
+                {
+                    victims = fewer;
+                }
             }
 
             let in_use: Vec<_> = inputs
@@ -278,13 +341,7 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
             let highest = in_use.iter().max().copied().unwrap_or_default();
             let key = (in_use.len(), victims.len(), highest, node.candidate.node);
             if found.as_ref().is_none_or(|(best, _)| key < *best) {
-                found = Some((
-                    key,
-                    Preemption {
-                        node: node.candidate.node,
-                        victims: victims.clone(),
-                    },
-                ));
+                found = Some((key, Preemption { choice, victims }));
             }
 
             break;
@@ -300,7 +357,7 @@ pub fn reserve(
     inputs: &Inputs<'_>,
     request: &Request<'_>,
     ending: &BTreeSet<InstanceId>,
-) -> Option<NodeId> {
+) -> Option<Choice> {
     let kept: BTreeSet<NodeId> = inputs
         .residents
         .iter()
@@ -326,15 +383,15 @@ pub fn reserve(
                 .collect();
             let excluded: Vec<InstanceId> =
                 leaving.iter().filter_map(|resident| resident.id).collect();
-            evaluate(inputs, node, request, &excluded).ok()?;
+            let (.., choice) = evaluate(inputs, node, request, &excluded).ok()?;
             let vcpus: u64 = leaving
                 .iter()
                 .map(|resident| u64::from(resident.demand.resources.vcpus))
                 .sum();
-            Some((vcpus, node.candidate.node))
+            Some((vcpus, choice))
         })
         .min()
-        .map(|(_, node)| node)
+        .map(|(_, choice)| choice)
 }
 
 // The rank of a worker that may take the request once `excluded` stop, or
@@ -383,24 +440,31 @@ fn evaluate(
     }
 
     host_ports(inputs, node.candidate.node, request, excluded)?;
+    let gpus = choose_gpus(inputs, node, request, excluded)?;
     let cpu = load(inputs, node, capabilities, peer_memory, request, excluded)?;
     let capacity = &report.capacity;
-    let cached = request.demand.image.as_ref().is_some_and(|image| {
-        inputs
-            .images
-            .get(&node.candidate.node)
-            .is_some_and(|images| images.contains(image))
-    });
+    let cached = has_image(inputs, node, request.demand);
+    let (preference, left, kind) = match gpus {
+        Some((preference, left, kind)) => (preference, left, Some(kind)),
+        None => (0, len_u64(capacity.gpus.len()), None),
+    };
     Ok((
+        preference,
         Reverse(request.rules.preference(&capabilities.labels)),
         spread(inputs, node, request),
         siblings,
+        left,
         (
             cpu > len_u64(capacity.logical_cpus),
+            // A dataset is usually larger than an image.
+            missing_datasets_mib(inputs, node, request.demand),
             !cached,
             cpu.saturating_mul(PER_MILLE) / capacity.vcpus.max(1),
         ),
-        node.candidate.node,
+        Choice {
+            node: node.candidate.node,
+            gpu: kind,
+        },
     ))
 }
 
@@ -580,17 +644,11 @@ fn missing_capability(
     capabilities: &Scheduling,
     demand: &Demand,
 ) -> Option<Rejection> {
-    let gvisor = demand.isolation == Isolation::Gvisor;
     if !report.has(Capability::Execution) || !report.native_platform() {
         Some(Rejection::Execution)
     } else if !report.runtimes.contains(&demand.runtime) {
         Some(Rejection::Runtime)
-    } else if (gvisor && !report.has(Capability::Gvisor))
-        || (gvisor && demand.resources.gpus > 0 && !report.has(Capability::GvisorGpus))
-        || (demand.runtime == Runtime::Docker && demand.isolation < report.minimum_isolation)
-    {
-        Some(Rejection::Isolation)
-    } else if u64::from(demand.resources.gpus) > len_u64(report.capacity.gpus) {
+    } else if !offers_gpus(report, demand) {
         Some(Rejection::Gpus)
     } else if demand.workspaces && !report.has(Capability::WorkspaceData) {
         Some(Rejection::Workspaces)
@@ -609,12 +667,217 @@ fn missing_capability(
     }
 }
 
+// The GPUs of the worker that would do for the request, with how much it
+// prefers each.
+fn suitable<'a>(
+    report: &'a Report,
+    demand: &'a Demand,
+) -> impl Iterator<Item = (usize, &'a Gpu)> + 'a {
+    report
+        .capacity
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.offered(demand.runtime) && demand.gpu_kinds.contains(&gpu.kind))
+        .filter_map(|gpu| {
+            let wanted = demand.resources.gpu.as_ref()?;
+            let preference = wanted.preference(&gpu.kind, gpu.memory_mib)?;
+            Some((preference, gpu))
+        })
+}
+
+fn offers_gpus(report: &Report, demand: &Demand) -> bool {
+    let mut kinds: BTreeMap<&Kind, u8> = BTreeMap::new();
+    for (_, gpu) in suitable(report, demand) {
+        let count = kinds.entry(&gpu.kind).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    let wanted = demand.resources.gpu_count();
+    wanted == 0 || kinds.into_values().any(|count| count >= wanted)
+}
+
+// The kind of GPU the instance gets on this worker, with its place in the
+// request's order and how many GPUs of the kind stay free.
+fn choose_gpus(
+    inputs: &Inputs<'_>,
+    node: &Node<'_>,
+    request: &Request<'_>,
+    excluded: &[InstanceId],
+) -> Result<Option<(usize, u64, Kind)>, Rejection> {
+    let demand = request.demand;
+    let wanted = u64::from(demand.resources.gpu_count());
+    if wanted == 0 {
+        return Ok(None);
+    }
+
+    let mut best = None;
+    let mut refusal = Rejection::Capacity {
+        resource: Resource::Gpus,
+    };
+    for (kind, room) in gpus_by_kind(inputs, node, request, excluded) {
+        let Some(left) = room.free.checked_sub(wanted + room.promised) else {
+            continue;
+        };
+        match left.checked_sub(room.held) {
+            Some(left) => {
+                let choice = (room.preference, left, kind.clone());
+                if best.as_ref().is_none_or(|best| choice < *best) {
+                    best = Some(choice);
+                }
+            }
+            None => refusal = Rejection::Held,
+        }
+    }
+    best.map(Some).ok_or(refusal)
+}
+
+// The GPUs of one kind on a worker that would do for a request.
+#[derive(Default)]
+struct KindUsage {
+    preference: usize,
+    usable: u64,
+    free: u64,
+    // For instances that were placed here and have no GPU yet.
+    promised: u64,
+    // For work that goes first.
+    held: u64,
+}
+
+fn gpus_by_kind<'a>(
+    inputs: &Inputs<'_>,
+    node: &'a Node<'_>,
+    request: &'a Request<'_>,
+    excluded: &[InstanceId],
+) -> BTreeMap<&'a Kind, KindUsage> {
+    let report = &node.candidate.report;
+    let residents = || {
+        inputs
+            .residents
+            .iter()
+            .filter(|resident| resident.worker == node.candidate.node)
+    };
+    // A container keeps its GPUs until it is removed; other runtimes give them
+    // back at a stop.
+    let released = |holder: InstanceId| {
+        Some(holder) == request.restarting
+            || excluded.contains(&holder)
+                && residents().any(|resident| {
+                    resident.id == Some(holder) && resident.demand.runtime != Runtime::Docker
+                })
+    };
+    let mut kinds: BTreeMap<&Kind, KindUsage> = BTreeMap::new();
+    for (preference, gpu) in suitable(report, request.demand) {
+        let usage = kinds.entry(&gpu.kind).or_default();
+        usage.preference = preference;
+        usage.usable += 1;
+        usage.free += u64::from(gpu.holder.is_none_or(released));
+    }
+
+    let promised = |kind: &Kind, held: bool| -> u64 {
+        residents()
+            .filter(|resident| {
+                resident.demand.gpu_kind.as_ref() == Some(kind)
+                    && resident.standing != Standing::Dormant
+                    && (resident.standing == Standing::Held) == held
+                    && resident.id.is_none_or(|id| {
+                        Some(id) != request.restarting
+                            && !excluded.contains(&id)
+                            && report
+                                .capacity
+                                .gpus
+                                .iter()
+                                .all(|gpu| gpu.holder != Some(id))
+                    })
+            })
+            .map(|resident| u64::from(resident.demand.resources.gpu_count()))
+            .sum()
+    };
+    for (kind, usage) in &mut kinds {
+        usage.promised = promised(kind, false);
+        usage.held = promised(kind, true);
+    }
+    kinds
+}
+
+// What a refused request hears about the kinds it named, or, when any would
+// do, about all that the worker has.
+fn gpu_rooms(inputs: &Inputs<'_>, node: &Node<'_>, request: &Request<'_>) -> Vec<GpuRoom> {
+    let kinds = gpus_by_kind(inputs, node, request, &[]);
+    let room = |kind: &Kind| {
+        let usage = kinds.get(kind);
+        GpuRoom {
+            kind: kind.clone(),
+            usable: usage.map_or(0, |usage| usage.usable),
+            free: usage.map_or(0, |usage| {
+                usage.free.saturating_sub(usage.promised + usage.held)
+            }),
+        }
+    };
+    match &request.demand.resources.gpu {
+        Some(wanted) if !wanted.kinds.is_empty() => wanted.kinds.iter().map(room).collect(),
+        _ => kinds.keys().map(|kind| room(kind)).collect(),
+    }
+}
+
+// The CPUs and memory that work without a GPU leaves alone on this worker: the
+// part of them that the operator set aside, for each GPU that nobody has.
+fn kept_for_gpus(
+    inputs: &Inputs<'_>,
+    node: &Node<'_>,
+    capabilities: &Scheduling,
+    request: &Request<'_>,
+) -> (u64, u64) {
+    let capacity = &node.candidate.report.capacity;
+    let gpus = len_u64(capacity.gpus.len());
+    if gpus == 0 || request.demand.resources.gpu.is_some() || request.restarting.is_some() {
+        return (0, 0);
+    }
+
+    let offered = capacity
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.runtimes.iter().any(|&runtime| gpu.offered(runtime)))
+        .count();
+    let used: u64 = inputs
+        .residents
+        .iter()
+        .filter(|resident| {
+            resident.worker == node.candidate.node && resident.standing != Standing::Dormant
+        })
+        .map(|resident| u64::from(resident.demand.resources.gpu_count()))
+        .sum();
+    let free = len_u64(offered).saturating_sub(used);
+    let part = |total: u64| {
+        total.saturating_mul(u64::from(capabilities.gpu_headroom_percent)) * free / (gpus * PERCENT)
+    };
+    (part(capacity.vcpus), part(capacity.memory_total_mib))
+}
+
+// What the worker must still copy of the datasets.
+fn missing_datasets_mib(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> u64 {
+    let held = inputs.datasets.get(&node.candidate.node);
+    demand
+        .datasets
+        .iter()
+        .filter(|(manifest, _)| !held.is_some_and(|held| held.contains(*manifest)))
+        .map(|(_, mib)| mib)
+        .sum()
+}
+
+fn has_image(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> bool {
+    demand.image.as_ref().is_some_and(|image| {
+        inputs
+            .images
+            .get(&node.candidate.node)
+            .is_some_and(|images| images.contains(image))
+    })
+}
+
 // What the residents of a worker use.
 #[derive(Default)]
 struct Usage {
     active: u64,
     cpu: u64,
-    gpus: u64,
     memory_mib: u64,
     disk_bytes: u64,
 }
@@ -623,10 +886,6 @@ impl Usage {
     fn add(&mut self, demand: &Demand, memory_mib: u64, restarting: bool, dormant: bool) {
         if !dormant {
             self.active += 1;
-        }
-
-        if !restarting {
-            self.gpus = self.gpus.saturating_add(u64::from(demand.resources.gpus));
         }
 
         if !restarting && !dormant {
@@ -665,13 +924,18 @@ fn load(
     let mut own = Usage {
         active: u64::from(request.restarting.is_none()),
         cpu: u64::from(demand.resources.vcpus),
-        gpus: u64::from(demand.resources.gpus),
         memory_mib: memory(demand)
             .saturating_add(authority_memory)
             .saturating_add(peer_memory)
             .saturating_add(node.reserved.memory_mib),
         disk_bytes: writable
             .saturating_add(mib(demand.volumes_mib))
+            .saturating_add(if has_image(inputs, node, demand) {
+                0
+            } else {
+                mib(demand.image_mib)
+            })
+            .saturating_add(mib(missing_datasets_mib(inputs, node, demand)))
             .saturating_add(node.reserved.disk_bytes),
     };
     let mut held = Usage::default();
@@ -717,8 +981,6 @@ fn load(
             Some(Resource::Instances)
         } else if usage.cpu > capacity.vcpus {
             Some(Resource::Cpu)
-        } else if usage.gpus > len_u64(capacity.gpus) {
-            Some(Resource::Gpus)
         } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
             || !Reservations::default().fits_memory(available_mib, memory(demand))
         {
@@ -736,12 +998,22 @@ fn load(
     let total = Usage {
         active: own.active + held.active,
         cpu: own.cpu.saturating_add(held.cpu),
-        gpus: own.gpus.saturating_add(held.gpus),
         memory_mib: own.memory_mib.saturating_add(held.memory_mib),
         disk_bytes: own.disk_bytes.saturating_add(held.disk_bytes),
     };
     if short(&total).is_some() {
         return Err(Rejection::Held);
+    }
+
+    let (kept_vcpus, kept_mib) = kept_for_gpus(inputs, node, capabilities, request);
+    if short(&Usage {
+        cpu: total.cpu.saturating_add(kept_vcpus),
+        memory_mib: total.memory_mib.saturating_add(kept_mib),
+        ..total
+    })
+    .is_some()
+    {
+        return Err(Rejection::GpuRoom);
     }
     Ok(own.cpu)
 }

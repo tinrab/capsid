@@ -14,21 +14,22 @@ use capsid_attachment::{
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::Claim;
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated, len_u64};
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::Streams;
 use capsid_host::{
     AttemptDir, StateRoot,
     net::{self, write_frame},
 };
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, ObservedState, RequestId, TicketId, Validate,
+    AttemptId, CallId, DesiredState, Instance, ObservedState, RequestId, TicketId, Validate,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,
     time::UnixMillis,
 };
-use capsid_protocol::{GuestResult, copy, forwarding, ports, reason, session};
+use capsid_protocol::{GuestResult, MAX_RESULT_CHUNK, copy, forwarding, ports, reason, session};
 use capsid_runtime::{Channel, DeadlineStream};
 use capsid_worker::management::transfer;
 use capsid_worker_journal::WorkerJournal;
@@ -63,14 +64,21 @@ const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct Attachments {
     poller: SessionPoller<WorkerSession>,
     link: MemberLink,
+    streams: Streams,
 }
 
 impl Attachments {
-    pub fn start(root: StateRoot, link: MemberLink, management: ManagementHandle) -> Self {
+    pub fn start(
+        root: StateRoot,
+        link: MemberLink,
+        management: ManagementHandle,
+        streams: Streams,
+    ) -> Self {
         let work = Tickets {
             root,
             link: link.clone(),
             management,
+            streams: streams.clone(),
             channels: JoinSet::new(),
             active: BTreeMap::new(),
             poll_error: Repeated::default(),
@@ -78,6 +86,7 @@ impl Attachments {
         Self {
             poller: SessionPoller::start("worker attachment poll", work),
             link,
+            streams,
         }
     }
 
@@ -86,6 +95,7 @@ impl Attachments {
             current: self.poller.subscribe(),
             management,
             link: self.link.clone(),
+            streams: self.streams.clone(),
         }
     }
 
@@ -102,6 +112,7 @@ struct Tickets {
     root: StateRoot,
     link: MemberLink,
     management: ManagementHandle,
+    streams: Streams,
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
@@ -128,10 +139,10 @@ impl Tickets {
         }
 
         let root = self.root.clone();
-        let management = self.management.clone();
+        let (management, streams) = (self.management.clone(), self.streams.clone());
         self.channels.spawn(async move {
             let id = ticket.id;
-            if let Err(error) = serve(&root, session, ticket, management).await {
+            if let Err(error) = serve(&root, session, ticket, management, streams).await {
                 diagnostic::error!("worker attachment {id}: {}", error.report());
             }
             id
@@ -174,7 +185,12 @@ pub enum Prepared {
     },
     WorkspaceData(UnixStream),
     Result(Vec<u8>),
-    Stream(UnixStream),
+    Stream {
+        key: (AttemptId, CallId),
+        offset: u64,
+        wait: Duration,
+    },
+    Guest(UnixStream),
 }
 
 fn ended(directory: &AttemptDir) -> Result<bool> {
@@ -259,6 +275,19 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         return framed(&match fs::read(directory.result()).ignore_not_found()? {
             Some(result) => GuestResult::result_chunk(&result, offset),
             None => GuestResult::NoResult,
+        });
+    }
+
+    if let Operation::Stream {
+        call,
+        offset,
+        wait_ms,
+    } = ticket.operation
+    {
+        return Ok(Prepared::Stream {
+            key: (ticket.target.attempt, call),
+            offset,
+            wait: Duration::from_millis(wait_ms).min(MAX_LOG_WAIT),
         });
     }
 
@@ -376,7 +405,7 @@ impl Running<'_> {
                         action: action.clone(),
                     },
                 )?;
-                Ok(Prepared::Stream(detach(wire)?))
+                Ok(Prepared::Guest(detach(wire)?))
             }
             Operation::Control { request_id, action } => {
                 if !matches!(
@@ -404,13 +433,14 @@ impl Running<'_> {
                     },
                 )?;
                 // The controller consumes the guest's first event before upgrading the public API.
-                Ok(Prepared::Stream(detach(wire)?))
+                Ok(Prepared::Guest(detach(wire)?))
             }
-            Operation::ManagedCopy { .. } | Operation::Logs { .. } | Operation::Result { .. } => {
-                Err(Error::internal(
-                    "attachment operation reached application execution",
-                ))
-            }
+            Operation::ManagedCopy { .. }
+            | Operation::Logs { .. }
+            | Operation::Result { .. }
+            | Operation::Stream { .. } => Err(Error::internal(
+                "attachment operation reached application execution",
+            )),
         }
     }
 
@@ -458,6 +488,7 @@ async fn serve(
     session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
+    streams: Streams,
 ) -> Result<()> {
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
@@ -472,7 +503,7 @@ async fn serve(
         },
     )
     .await?;
-    answer(root, session, ticket, channel, management).await
+    answer(root, session, ticket, channel, management, streams).await
 }
 
 pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
@@ -481,6 +512,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     ticket: Ticket,
     mut channel: T,
     management: ManagementHandle,
+    streams: Streams,
 ) -> Result<()> {
     let directory = root.to_owned();
     let prepared = task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
@@ -495,7 +527,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             Error::failure(error.category(), "sending attachment handshake").with_source(error)
         })?;
     match prepared {
-        Ok(prepared) => transfer(root, prepared, channel, management).await,
+        Ok(prepared) => transfer(root, prepared, channel, management, &streams).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
             let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
@@ -509,6 +541,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
+    streams: &Streams,
 ) -> Result<()> {
     match prepared {
         Prepared::WorkspaceData(socket) => {
@@ -528,7 +561,33 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             channel.write_all(&bytes).await?;
             channel.shutdown().await?;
         }
-        Prepared::Stream(socket) => {
+        Prepared::Stream { key, offset, wait } => {
+            let deadline = time::Instant::now() + wait;
+            match streams.read(key, offset, deadline).await {
+                Ok(bytes) => {
+                    let mut offset = offset;
+                    // An empty frame is the last one.
+                    for chunk in bytes.chunks(MAX_RESULT_CHUNK).chain([&[][..]]) {
+                        let frame = GuestResult::Stream {
+                            offset,
+                            bytes: chunk.to_vec(),
+                        };
+                        write_frame(&mut channel, &frame).await?;
+                        offset += len_u64(chunk.len());
+                    }
+                }
+                Err(error) => {
+                    let frame = GuestResult::Error {
+                        category: error.category(),
+                        message: reason::of(&error),
+                    };
+                    write_frame(&mut channel, &frame).await?;
+                }
+            }
+
+            channel.shutdown().await?;
+        }
+        Prepared::Guest(socket) => {
             let mut guest = TokioUnixStream::from_std(socket)?;
             net::copy(&mut channel, &mut guest).await?;
         }

@@ -62,8 +62,8 @@ pub fn limited_project(
 
 pub fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -90,6 +90,8 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        datasets: Vec::new(),
+        tags: Default::default(),
     }
 }
 
@@ -101,7 +103,8 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
             vcpus: 1,
             memory_mib: 128,
             writable_mib: 32,
-            gpus: 0,
+            gpu: None,
+            shm_mib: None,
         },
         ..spec(name)
     }
@@ -149,6 +152,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
     Report {
         restore: None,
         peer_network: None,
+        edge: None,
         capabilities: capabilities.iter().copied().collect(),
         ingress: None,
         scheduling: None,
@@ -159,7 +163,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
         diagnostic_unjailed: true,
-        minimum_isolation: Default::default(),
+        settled_at: Default::default(),
         capacity: Capacity {
             logical_cpus: 1,
             vcpus: 1,
@@ -169,7 +173,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
             storage_available_bytes: 1 << 30,
             checkpoint_total_bytes: 1 << 40,
             checkpoint_free_bytes: 1 << 40,
-            gpus: Default::default(),
+            gpus: Vec::new(),
         },
     }
 }
@@ -187,7 +191,7 @@ pub fn candidate(node: NodeId) -> Candidate {
         storage_available_bytes: 64 << 30,
         checkpoint_total_bytes: 1 << 40,
         checkpoint_free_bytes: 1 << 40,
-        gpus: 0,
+        gpus: Vec::new(),
     };
     report.scheduling = Some(Scheduling {
         labels: Labels::default(),
@@ -195,6 +199,7 @@ pub fn candidate(node: NodeId) -> Candidate {
         public_egress: true,
         overhead_mib: 128,
         public_egress_mib: 256,
+        gpu_headroom_percent: 0,
     });
     Candidate { node, report }
 }

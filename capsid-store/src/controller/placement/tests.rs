@@ -7,14 +7,16 @@ use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, Valid, VolumeId,
+    DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
+    Runtime, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
+    gpu,
     job::{self, Outcome, group},
-    placement::{Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
+    placement::{GpuRoom, Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment,
     run::RunSource,
+    testing::gpu,
     time::UnixMillis,
     versions,
     workload::{Spec, Workload},
@@ -556,6 +558,7 @@ fn candidate(cpu: usize) -> Candidate {
         report: Report {
             restore: None,
             peer_network: None,
+            edge: None,
             ingress: None,
             capabilities: [Capability::Volumes, Capability::Execution].into(),
             id: node,
@@ -565,7 +568,7 @@ fn candidate(cpu: usize) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
                     .unwrap_or_else(|error| panic!("invalid test labels: {error}")),
@@ -573,6 +576,7 @@ fn candidate(cpu: usize) -> Candidate {
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 logical_cpus: cpu,
@@ -583,7 +587,7 @@ fn candidate(cpu: usize) -> Candidate {
                 storage_available_bytes: 8 << 30,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         },
     }
@@ -839,37 +843,35 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
                 rejection: Rejection::Capacity {
                     resource: Shortage::Cpu,
                 },
+                gpus: Vec::new()
             },
             WorkerRejection {
                 node: nodes.0,
                 rejection: Rejection::Execution,
+                gpus: Vec::new()
             },
         ]
     );
     assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));
     let mut gvisor = spec.clone();
-    gvisor.isolation = Isolation::Gvisor;
-    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's isolation"));
+    gvisor.runtime = Runtime::Gvisor;
+    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's runtime"));
     let mut docker = spec.clone();
     docker.runtime = Runtime::Docker;
-    let mut strict = candidate(1);
-    strict.report.runtimes.insert(Runtime::Docker);
-    strict.report.minimum_isolation = Isolation::Gvisor;
-    assert!(blocked(&docker, &[strict])?.contains("instance's isolation"));
-    let mut gpu = docker.clone();
-    gpu.resources.gpus = 1;
+    let mut with_request = docker.clone();
+    with_request.resources.gpu = Some("any".parse()?);
     let docker_worker = || {
         let mut worker = candidate(1);
         worker.report.runtimes.insert(Runtime::Docker);
         worker
     };
-    assert!(blocked(&gpu, &[docker_worker()])?.contains("enough GPUs"));
+    assert!(blocked(&with_request, &[docker_worker()])?.contains("enough GPUs"));
     let mut with_gpu = docker_worker();
-    with_gpu.report.capacity.gpus = 1;
+    with_gpu.report.capacity.gpus = vec![gpu("one", "l4-24gb")];
     with_gpu.report.capacity.vcpus = 0;
-    assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
+    assert!(blocked(&with_request, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
-    capable.report.capabilities.insert(Capability::Gvisor);
+    capable.report.runtimes.insert(Runtime::Gvisor);
     assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
     assert!(blocked(&spec, &[])?.contains("no worker is online"));
     Ok(())
@@ -1079,10 +1081,12 @@ fn test_rules_require_labels_and_taints_the_instance_tolerates() -> Result {
             WorkerRejection {
                 node: workers[1].node,
                 rejection: Rejection::Taint,
+                gpus: Vec::new()
             },
             WorkerRejection {
                 node: workers[0].node,
                 rejection: Rejection::Labels,
+                gpus: Vec::new()
             },
         ]
     );
@@ -1390,4 +1394,176 @@ fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result
     );
     assert_eq!(store.find_instance("spare")?.desired, DesiredState::Stopped);
     Ok(())
+}
+
+fn gpu_worker(gpus: &[(&str, &str)]) -> Candidate {
+    let mut worker = candidate(8);
+    worker.report.runtimes = BTreeSet::from([Runtime::Gvisor, Runtime::Docker]);
+    worker.report.capacity.gpus = gpus.iter().map(|(uuid, kind)| gpu(uuid, kind)).collect();
+    worker
+}
+
+fn place_gpu(
+    store: &mut ControllerStore,
+    name: &str,
+    runtime: Runtime,
+    request: &str,
+    priority: u8,
+    workers: &[Candidate],
+) -> Result<Option<Instance>> {
+    let (mut run, mut spec) = input(name)?;
+    spec.runtime = runtime;
+    spec.resources.gpu = Some(request.parse()?);
+    spec.priority = priority.try_into()?;
+    spec.preemptible = true;
+    run.run.launch.runtime = runtime;
+    run.run.launch.resources = spec.resources.clone();
+    match store.create_instance(
+        new_instance(RequestId::new(), spec)
+            .run(run)
+            .scheduled(workers),
+    ) {
+        Ok(creation) => Ok(Some(creation.instance)),
+        Err(StoreError::Unplaced(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[test]
+fn test_gpus_go_by_the_order_of_kinds_and_fill_hosts_that_are_in_use() -> Result {
+    let mut store = testing::store()?;
+    let workers = [
+        gpu_worker(&[("a1", "a100-80gb"), ("a2", "a100-80gb")]),
+        gpu_worker(&[
+            ("h1", "h100-80gb"),
+            ("h2", "h100-80gb"),
+            ("h3", "h100-80gb"),
+            ("h4", "h100-80gb"),
+        ]),
+        gpu_worker(&[("h5", "h100-80gb"), ("h6", "h100-80gb")]),
+    ];
+    let mut place = |name: &str, request: &str| {
+        place_gpu(&mut store, name, Runtime::Gvisor, request, 50, &workers)
+    };
+    let kind = |instance: &Instance| instance.gpu_kind.as_ref().map(ToString::to_string);
+
+    // The smaller host is left with fewer, so the four stay together.
+    let first = place("first", "h100-80gb,a100-80gb")?.ok_or("no place for the first")?;
+    assert_eq!(first.worker, workers[2].node);
+    assert_eq!(kind(&first).as_deref(), Some("h100-80gb"));
+    let four = place("four", "h100-80gb:4")?.ok_or("no place for four")?;
+    assert_eq!(four.worker, workers[1].node);
+    let second = place("second", "h100-80gb,a100-80gb")?.ok_or("no place for the second")?;
+    assert_eq!(second.worker, workers[2].node);
+    // The kind named first is gone, and both GPUs of a request are alike.
+    let pair = place("pair", "h100-80gb,a100-80gb:2")?.ok_or("no place for the pair")?;
+    assert_eq!(kind(&pair).as_deref(), Some("a100-80gb"));
+    assert!(place("late", "any")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn test_preemption_stops_only_what_gives_its_gpu_back() -> Result {
+    for (runtime, gives_back) in [(Runtime::Gvisor, true), (Runtime::Docker, false)] {
+        let mut store = testing::store()?;
+        let mut workers = [gpu_worker(&[("one", "h100-80gb")])];
+        let holder = place_gpu(&mut store, "holder", runtime, "any", 10, &workers)?
+            .ok_or("no place for the holder")?;
+        // This one has no GPU, so stopping it would help nobody.
+        let (run, mut bystander) = input("bystander")?;
+        bystander.runtime = Runtime::Gvisor;
+        bystander.preemptible = true;
+        bystander.priority = 5.try_into()?;
+        store.create_instance(
+            new_instance(RequestId::new(), bystander)
+                .run(run)
+                .scheduled(&workers),
+        )?;
+        workers[0].report.capacity.gpus[0].holder = Some(holder.id);
+        assert!(place_gpu(&mut store, "urgent", Runtime::Gvisor, "any", 90, &workers)?.is_none());
+        assert_eq!(
+            store.find_instance("holder")?.desired == DesiredState::Stopped,
+            gives_back
+        );
+        assert_eq!(
+            store.find_instance("bystander")?.desired,
+            DesiredState::Running
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_gpu_that_failed_or_that_a_stopped_container_holds_is_not_free() -> Result {
+    let mut store = testing::store()?;
+    let mut workers = [gpu_worker(&[("one", "h100-80gb"), ("two", "h100-80gb")])];
+    workers[0].report.capacity.gpus[0].holder = Some(InstanceId::new());
+    workers[0].report.capacity.gpus[1].state = gpu::State::Unhealthy {
+        reason: "Reset".to_owned(),
+    };
+    assert!(place_gpu(&mut store, "first", Runtime::Gvisor, "any", 50, &workers)?.is_none());
+    workers[0].report.capacity.gpus[1].state = gpu::State::Ready;
+    assert!(place_gpu(&mut store, "first", Runtime::Gvisor, "any", 50, &workers)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn test_work_without_a_gpu_leaves_room_for_the_free_ones() -> Result {
+    let mut store = testing::store()?;
+    let mut workers = [gpu_worker(&[("one", "h100-80gb"), ("two", "h100-80gb")])];
+    let capacity = &mut workers[0].report.capacity;
+    capacity.vcpus = 8;
+    capacity.memory_total_mib = 1 << 20;
+    capacity.memory_available_mib = 1 << 20;
+    if let Some(scheduling) = &mut workers[0].report.scheduling {
+        scheduling.gpu_headroom_percent = 50;
+    }
+    let mut place = |name: &str, vcpus: u8, workers: &[Candidate]| -> Result<_> {
+        let (run, mut spec) = input(name)?;
+        spec.runtime = Runtime::Gvisor;
+        spec.resources.vcpus = vcpus;
+        let new = new_instance(RequestId::new(), spec).run(run);
+        match store.create_instance(new.scheduled(workers)) {
+            Ok(_) => Ok(None),
+            Err(StoreError::Unplaced(refusal)) => Ok(Some(refusal.workers[0].rejection)),
+            Err(error) => Err(error.into()),
+        }
+    };
+    assert_eq!(place("first", 4, &workers)?, None);
+    assert_eq!(place("second", 1, &workers)?, Some(Rejection::GpuRoom));
+    // With both GPUs out of service, nothing waits for them.
+    for gpu in &mut workers[0].report.capacity.gpus {
+        gpu.state = gpu::State::Withdrawn {
+            reason: "maintenance".to_owned(),
+        };
+    }
+    assert_eq!(place("second", 1, &workers)?, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_refusal_says_what_each_kind_lacked() {
+    let worker = |free, usable| WorkerRejection {
+        node: NodeId::new(),
+        rejection: Rejection::Capacity {
+            resource: Shortage::Gpus,
+        },
+        gpus: vec![
+            GpuRoom {
+                kind: gpu("one", "h100-80gb").kind,
+                usable,
+                free,
+            },
+            GpuRoom {
+                kind: gpu("two", "a100-80gb").kind,
+                usable: 0,
+                free: 0,
+            },
+        ],
+    };
+    assert_eq!(
+        Refusal::new(vec![worker(1, 4), worker(0, 2)]).to_string(),
+        "placement blocked: compatible workers lack free GPUs (h100-80gb: 1 of 6 free, \
+         a100-80gb: none); waiting for capacity"
+    );
 }

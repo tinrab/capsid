@@ -20,7 +20,7 @@ The runtime appends fragments to it: [egress-protected.nft](egress-protected.nft
 [node.nft](node.nft) is the node-side table for one instance uplink, and [protection.nft](protection.nft) replaces the protected node addresses in it.
 The table name starts with `capsid_`, and its `lease4` and `protected4` sets hold the uplink address and the protected node addresses; `src/policy.rs` names them for the ownership checks.
 
-[limits.json](limits.json) bounds active flows, new-flow churn, packet and byte rates, and the DNS forwarder's workers, address space, and descriptors.
+[limits.json](limits.json) bounds active flows, new-flow churn, packets and bursts for each MiB a second of the instance's network speed, and the DNS forwarder's workers, address space, and descriptors.
 
 ## Why the node checks destinations twice
 

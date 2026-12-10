@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import example_models
 from guest_images import build_guest_packages, digest
 
 REPO = Path(__file__).resolve().parent.parent
@@ -22,6 +23,7 @@ FIXTURES = REPO / "fixtures"
 PYTHON = [sys.executable]
 POSTGRES = "docker.io/library/postgres@sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3"
 PYTHON_IMAGE = "docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+LLAMA = "ghcr.io/ggml-org/llama.cpp@sha256:9dcc280118c4cf888cf9cdcf9c6ddfbcab19ef53593d5da451ee5f83c3b2437a"
 WHEEL = "six==1.17.0"
 WHEEL_NAME = "six-1.17.0-py2.py3-none-any.whl"
 WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
@@ -44,8 +46,9 @@ def script(name):
 
 
 class Fixture:
-    def __init__(self, name, output, inputs, build):
+    def __init__(self, name, output, inputs, build, large=False):
         self.name, self.output, self.inputs, self.build = name, output, inputs, build
+        self.large = large
 
     @property
     def stamp(self):
@@ -114,7 +117,7 @@ def fixtures():
             build,
         )
 
-    def fetched(name, reference):
+    def fetched(name, reference, large=False):
         return Fixture(
             name,
             FIXTURES / "oci" / name,
@@ -135,6 +138,7 @@ def fixtures():
                     staging,
                 ]
             ),
+            large,
         )
 
     def workspace(name, *flags):
@@ -230,10 +234,18 @@ def fixtures():
         oci("private-network"),
         fetched("postgres", POSTGRES),
         fetched("python", PYTHON_IMAGE),
+        fetched("llama", LLAMA, large=True),
         workspace("workspace", "--agent-mounts", "--builder-assets", builder),
         workspace("workspace-sshfs"),
         image("ledger", "ledgers"),
         image("crawler", "crawler"),
+        image("batch", "batch"),
+        Fixture(
+            "models",
+            FIXTURES / "models",
+            lambda: {"script": script("example_models.py")},
+            example_models.fetch,
+        ),
         isolate(),
         Fixture(
             "wheel",
@@ -249,6 +261,9 @@ def main():
     parser.add_argument(
         "--force", action="append", default=[], help="rebuild this fixture by name"
     )
+    parser.add_argument(
+        "--large", action="store_true", help="also fetch what takes several GB"
+    )
     parser.add_argument("--list", action="store_true", help="list fixture names")
     args = parser.parse_args()
     if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
@@ -261,6 +276,8 @@ def main():
     if unknown := set(args.force) - names:
         parser.error(f"unknown fixtures: {', '.join(sorted(unknown))}")
     for fixture in every:
+        if fixture.large and not args.large:
+            continue
         inputs = fixture.inputs()
         if fixture.name not in args.force and fixture.current(inputs):
             print(f"current: {fixture.name}", flush=True)

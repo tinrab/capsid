@@ -33,7 +33,7 @@
 
 - [capsid-host](./capsid-host): Linux host primitives that the Capsid crates share: durable files, the state layout, processes, systemd units, and stream relays.
 - [capsid-identity](./capsid-identity): Cluster identity for Capsid: a certificate authority, member and grant certificates, and TLS configurations.
-- [capsid-runtime](./capsid-runtime): Runs Capsid instances as Firecracker microVMs, as Docker containers under runc or gVisor, or as host processes in a user namespace.
+- [capsid-runtime](./capsid-runtime): Runs Capsid instances as Firecracker microVMs, as gVisor sandboxes, as Docker containers, or as host processes in a user namespace.
 - [capsid-task](./capsid-task): The command line with which the Capsid binary re-executes itself as a supervisor, preparer, or network helper.
 - [capsid-client](./capsid-client): The HTTP client for the Capsid daemon API, over its Unix socket, HTTPS, or SSH.
 - [capsid-egress](./capsid-egress): Controls what Capsid guests reach on the network: access policies, grants, the egress gateway, and a pinning DNS resolver.

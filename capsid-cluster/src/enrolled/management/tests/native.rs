@@ -252,6 +252,7 @@ fn native_drivers() -> Result<Drivers> {
             firecracker: find("firecracker")?,
             jailer: find("jailer")?,
         }),
+        gvisor: None,
         docker: None,
         host: None,
     })

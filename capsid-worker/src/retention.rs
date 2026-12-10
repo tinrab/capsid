@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use capsid_attempt::Snapshot;
+use capsid_attempt::{Snapshot, logs};
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
@@ -36,6 +36,9 @@ impl Worker {
             .list_execution_collections(self.history_cursor)?
         {
             self.history_cursor = Some(attempt.instance);
+            if logs::awaits_export(&self.root, attempt.id)? {
+                continue;
+            }
             match self
                 .collect_attempt_files(&attempt)
                 .and_then(|record| Ok(self.journal.collected_execution(&record)?))

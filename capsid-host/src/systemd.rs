@@ -116,9 +116,24 @@ pub fn unit_name(attempt: AttemptId) -> String {
     format!("capsid-vm-{attempt}.service")
 }
 
-// Runs `executable` as the attempt's transient service, bounded by the memory
-// and CPU the attempt reserved; the caller appends the program's arguments.
-pub fn run_command(attempt: AttemptId, memory_mib: u64, vcpus: u64, executable: &Path) -> Command {
+// What an attempt's transient service may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitLimits {
+    pub memory_mib: u64,
+
+    pub vcpus: u64,
+
+    pub tasks: u64,
+}
+
+// Runs `executable` as the attempt's transient service, bounded by what the
+// attempt reserved; the caller appends the program's arguments.
+pub fn run_command(attempt: AttemptId, limits: UnitLimits, executable: &Path) -> Command {
+    let UnitLimits {
+        memory_mib,
+        vcpus,
+        tasks,
+    } = limits;
     let mut command = Command::new("systemd-run");
     command
         .args([
@@ -127,8 +142,8 @@ pub fn run_command(attempt: AttemptId, memory_mib: u64, vcpus: u64, executable: 
             "--service-type=exec",
             "--property=Restart=no",
             "--property=KillMode=control-group",
-            "--property=TasksMax=64",
         ])
+        .arg(format!("--property=TasksMax={tasks}"))
         .arg(format!("--unit={}", unit_name(attempt)))
         .arg(format!("--property=MemoryMax={memory_mib}M"))
         // File data waiting for a slow disk counts too, and can't be dropped.

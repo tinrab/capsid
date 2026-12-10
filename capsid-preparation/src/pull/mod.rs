@@ -7,7 +7,6 @@ use capsid_artifact::Roots;
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
-use capsid_image::MAX_SOURCE_BYTES;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
     ProjectId, RegistryReference, RequestId,
@@ -25,8 +24,6 @@ use crate::Controller;
 
 const PLAN_LIMIT: u64 = 40 * MIB;
 
-const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
-
 const MAX_ACQUISITIONS: usize = 2;
 
 const MAX_QUEUED: u64 = 128;
@@ -37,9 +34,11 @@ const MAX_ROOT_CERTIFICATES: usize = 16;
 
 const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * 1024;
 
+// What a pull may take before its image is known; a larger image is checked
+// against the free disk once it is.
 pub const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
-    disk_bytes: 4 * SOURCE_LIMIT,
+    disk_bytes: 16 * 1024 * MIB,
 };
 
 pub fn registry_options(

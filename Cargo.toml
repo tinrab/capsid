@@ -20,7 +20,9 @@ members = [
     "capsid-core",
     "capsid-daemon",
     "capsid-database",
+    "capsid-dataset",
     "capsid-disk",
+    "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
     "capsid-error",
@@ -83,7 +85,9 @@ default-members = [
     "capsid-core",
     "capsid-daemon",
     "capsid-database",
+    "capsid-dataset",
     "capsid-disk",
+    "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
     "capsid-error",
@@ -137,6 +141,7 @@ capsid-authority = { version = "0.1.0-alpha.2", path = "capsid-authority" }
 capsid-worker-journal = { version = "0.1.0-alpha.2", path = "capsid-worker-journal" }
 capsid-image-catalog = { version = "0.1.0-alpha.2", path = "capsid-image-catalog" }
 capsid-database = { version = "0.1.0-alpha.2", path = "capsid-database" }
+capsid-dataset = { version = "0.1.0-alpha.2", path = "capsid-dataset" }
 capsid-placement = { version = "0.1.0-alpha.2", path = "capsid-placement" }
 capsid-api = { version = "0.1.0-alpha.2", path = "capsid-api" }
 capsid-cluster = { version = "0.1.0-alpha.2", path = "capsid-cluster" }
@@ -171,6 +176,7 @@ capsid-fault = { version = "0.1.0-alpha.2", path = "capsid-fault" }
 capsid-error = { version = "0.1.0-alpha.2", path = "capsid-error" }
 capsid-daemon = { version = "0.1.0-alpha.2", path = "capsid-daemon" }
 capsid-client = { version = "0.1.0-alpha.2", path = "capsid-client" }
+capsid-edge = { version = "0.1.0-alpha.2", path = "capsid-edge" }
 capsid-egress = { version = "0.1.0-alpha.2", path = "capsid-egress" }
 capsid-file = { version = "0.1.0-alpha.2", path = "capsid-file" }
 capsid-guest = { version = "0.1.0-alpha.2", path = "capsid-guest" }
@@ -228,6 +234,7 @@ rusqlite = { version = "0.40", features = [
     "fallible_uint",
 ] }
 rustix = "1"
+ruzstd = "0.8.3"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }

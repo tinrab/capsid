@@ -10,6 +10,7 @@ use capsid_model::{
     ObservedState, OperationId, ProjectId, Resources, Runtime, StartupStage,
     cluster::{Role, WorkerSession},
     execution::{Command, Delivery},
+    project::DEFAULT_NETWORK_MIB,
     restart::Control,
     versions,
 };
@@ -19,8 +20,8 @@ use crate::WorkerJournal;
 
 pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
     Ok(InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -46,12 +47,15 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
             vcpus: 1,
             memory_mib: 128,
             writable_mib: 32,
-            gpus: 0,
+            gpu: None,
+            shm_mib: None,
         },
         identity: Default::default(),
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        datasets: Vec::new(),
+        tags: Default::default(),
     })
 }
 
@@ -95,6 +99,8 @@ impl Fixture {
             startup_workspaces: Vec::new(),
             job_group: None,
             worker: session.node,
+            gpu_kind: None,
+            network_mib: DEFAULT_NETWORK_MIB,
             publisher: None,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),

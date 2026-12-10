@@ -75,6 +75,7 @@ fn run_network(path: &OsStr) -> io::Result<()> {
         attempt,
         NetworkPlan {
             options: config.network,
+            mib_per_second: 8,
             uplink: Uplink::Restricted {
                 authority: config.context,
             },

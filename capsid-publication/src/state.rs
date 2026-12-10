@@ -5,7 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{Entries, PublisherDir, StateRoot};
 use capsid_model::{
     PublishedPort, WorkloadId,
-    publication::{Admission, Http, Publication, Route, Tcp},
+    publication::{Admission, Publication, Route, Tcp},
     versions,
 };
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,6 @@ pub(crate) struct Config {
     pub schema_version: u32,
     pub workload: WorkloadId,
     pub ports: Vec<PublishedPort>,
-    #[serde(default)]
-    pub http: Option<Http>,
     pub tcp: Tcp,
 }
 
@@ -105,7 +103,6 @@ impl<'a> PublisherState<'a> {
         {
             return Ok(Publication {
                 sampled_at: snapshot.metrics.map(|metrics| metrics.collected_at),
-                http: snapshot.http,
                 generation: Some(snapshot.generation),
                 targets: snapshot.targets,
                 bound: snapshot.bound,
@@ -117,7 +114,6 @@ impl<'a> PublisherState<'a> {
         }
         Ok(Publication {
             sampled_at: None,
-            http: None,
             generation: None,
             targets: Vec::new(),
             bound: false,
@@ -162,19 +158,17 @@ impl<'a> PublisherState<'a> {
         load_route(&self.directory.route()).ignore_not_found()
     }
 
-    pub fn configure(&self, ports: &[PublishedPort], http: Option<&Http>, tcp: &Tcp) -> Result<()> {
+    pub fn configure(&self, ports: &[PublishedPort], tcp: &Tcp) -> Result<()> {
         let config = Config {
             schema_version: versions::STATE_RECORD,
             workload: self.id,
             ports: ports.to_vec(),
-            http: http.cloned(),
             tcp: tcp.clone(),
         };
         match capsid_host::read_json_optional::<Config>(&self.directory.config())? {
             Some(old)
                 if old.schema_version == versions::STATE_RECORD
                     && old.workload == self.id
-                    && old.http == config.http
                     && old.tcp == config.tcp
                     && PublishedPort::same_bindings(&old.ports, &config.ports) =>
             {

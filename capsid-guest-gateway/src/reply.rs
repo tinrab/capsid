@@ -1,7 +1,7 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
     FunctionId, event,
-    function::{Answer, Next, Submitted},
+    function::{Answer, KeptPart, Next, Part, StreamPage, Submitted},
     ledger::LedgerReply,
     private_network::ServiceView,
     script::{Claimed, HostView, LoadedVersion},
@@ -61,6 +61,12 @@ pub enum GuestReply {
 
     Answers(Vec<Answer>),
 
+    Stream(StreamPage),
+
+    Part(Part),
+
+    KeptPart(KeptPart),
+
     Done,
 }
 
@@ -107,6 +113,9 @@ replies! {
     Service(view) => ServiceView = view;
     Submitted(submitted) => Submitted = submitted;
     Answers(answers) => Vec<Answer> = answers;
+    Stream(page) => StreamPage = page;
+    Part(part) => Part = part;
+    KeptPart(kept) => KeptPart = kept;
 }
 
 impl TryFrom<GuestReply> for Next {

@@ -68,6 +68,7 @@ impl Fixture {
         let report = Report {
             restore: None,
             peer_network: None,
+            edge: None,
             ingress: None,
             capabilities: [
                 Capability::Management,
@@ -83,13 +84,14 @@ impl Fixture {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),
                 taints: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 storage_total_bytes: 8 * 1024 * 1024 * 1024,
@@ -100,7 +102,7 @@ impl Fixture {
                 storage_available_bytes: 8 * 1024 * 1024 * 1024,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         };
         let mut fixture = Self {

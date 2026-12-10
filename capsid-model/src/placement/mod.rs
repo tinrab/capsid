@@ -6,7 +6,7 @@ use capsid_core::named_enum;
 use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
-use crate::{NodeId, ProjectId, RequestId, time::UnixMillis};
+use crate::{NodeId, ProjectId, RequestId, gpu, time::UnixMillis};
 
 pub use self::rules::{
     MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations,
@@ -73,9 +73,9 @@ pub enum Rejection {
 
     Runtime,
 
-    Isolation,
-
     Gpus,
+
+    GpuRoom,
 
     Taint,
 
@@ -102,8 +102,10 @@ impl fmt::Display for Rejection {
             Self::Storage => formatter.write_str("does not hold the mounted volumes"),
             Self::Execution => formatter.write_str("no compatible execution platform"),
             Self::Runtime => formatter.write_str("does not run the instance's runtime"),
-            Self::Isolation => formatter.write_str("does not provide the instance's isolation"),
             Self::Gpus => formatter.write_str("has fewer GPUs than the instance needs"),
+            Self::GpuRoom => {
+                formatter.write_str("its free CPU and memory are kept for work that uses its GPUs")
+            }
             Self::Taint => formatter.write_str("has a taint the instance does not tolerate"),
             Self::Labels => formatter.write_str("lacks the required labels"),
             Self::Node => formatter.write_str("is not the node the instance names"),
@@ -118,6 +120,51 @@ pub struct WorkerRejection {
     pub node: NodeId,
 
     pub rejection: Rejection,
+
+    // For a lack of GPUs: the kinds that would do, as the request orders them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<GpuRoom>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GpuRoom {
+    pub kind: gpu::Kind,
+
+    // Those that the project and the runtime may use.
+    pub usable: u64,
+
+    pub free: u64,
+}
+
+impl fmt::Display for GpuRoom {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { kind, usable, free } = self;
+        if *usable == 0 {
+            write!(formatter, "{kind}: none")
+        } else {
+            write!(formatter, "{kind}: {free} of {usable} free")
+        }
+    }
+}
+
+impl fmt::Display for WorkerRejection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.rejection.fmt(formatter)?;
+        write_rooms(formatter, &self.gpus)
+    }
+}
+
+fn write_rooms(formatter: &mut fmt::Formatter<'_>, rooms: &[GpuRoom]) -> fmt::Result {
+    for (index, room) in rooms.iter().enumerate() {
+        let before = if index == 0 { " (" } else { ", " };
+        write!(formatter, "{before}{room}")?;
+    }
+
+    if !rooms.is_empty() {
+        formatter.write_str(")")?;
+    }
+    Ok(())
 }
 
 // Every worker placement considered and why each refused, the reason that
@@ -133,6 +180,21 @@ impl Refusal {
         workers.sort_unstable_by_key(|worker| (worker.rejection, worker.node));
         Self { workers }
     }
+
+    // The GPUs of all workers together.
+    fn gpus(&self) -> Vec<GpuRoom> {
+        let mut rooms: Vec<GpuRoom> = Vec::new();
+        for room in self.workers.iter().flat_map(|worker| &worker.gpus) {
+            match rooms.iter_mut().find(|sum| sum.kind == room.kind) {
+                Some(sum) => {
+                    sum.usable += room.usable;
+                    sum.free += room.free;
+                }
+                None => rooms.push(room.clone()),
+            }
+        }
+        rooms
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -141,6 +203,13 @@ impl fmt::Display for Refusal {
             return formatter.write_str("placement blocked: no worker is online");
         };
         match first.rejection {
+            Rejection::Capacity {
+                resource: Resource::Gpus,
+            } => {
+                formatter.write_str("placement blocked: compatible workers lack free GPUs")?;
+                write_rooms(formatter, &self.gpus())?;
+                formatter.write_str("; waiting for capacity")
+            }
             Rejection::Capacity { resource } => write!(
                 formatter,
                 "placement blocked: compatible workers lack unreserved {resource}; waiting for capacity"
@@ -179,14 +248,15 @@ impl fmt::Display for Refusal {
                 "placement blocked: no online worker advertises a compatible execution platform",
             ),
             Rejection::Runtime => formatter.write_str(
-                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers docker with --docker-socket, and host with --allow-host-runtime",
-            ),
-            Rejection::Isolation => formatter.write_str(
-                "placement blocked: no online worker provides the instance's isolation",
+                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers docker with --docker-socket, gvisor when it finds runsc, and host with --allow-host-runtime",
             ),
             Rejection::Gpus => {
-                formatter.write_str("placement blocked: no online worker has enough GPUs")
+                formatter.write_str("placement blocked: no online worker has enough GPUs")?;
+                write_rooms(formatter, &self.gpus())
             }
+            Rejection::GpuRoom => formatter.write_str(
+                "placement blocked: the CPU and memory that are free are kept for work that uses GPUs",
+            ),
             Rejection::Taint => formatter.write_str(
                 "placement blocked: every worker that fits has a taint the instance does not tolerate",
             ),

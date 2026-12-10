@@ -36,7 +36,7 @@ pub(crate) enum Command {
     Pull(PullArgs),
 
     #[command(
-        about = "Save a running Firecracker sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's"
+        about = "Save a running Firecracker or gVisor sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's"
     )]
     Commit(CommitArgs),
 }
@@ -46,6 +46,12 @@ pub(crate) struct CommitArgs {
     sandbox: Selector,
 
     name: String,
+
+    #[arg(
+        long,
+        help = "The runtime to prepare the image for; the sandbox's own by default"
+    )]
+    runtime: Option<Runtime>,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -177,6 +183,7 @@ async fn commit(client: &Client, args: CommitArgs, output: Output) -> Result<Exi
     let request = CommitRequest {
         request_id: args.request.announce("commit", output),
         name: args.name,
+        runtime: args.runtime,
     };
     let preparation: Preparation = client
         .post(&route::instance_commit(&args.sandbox), &request)

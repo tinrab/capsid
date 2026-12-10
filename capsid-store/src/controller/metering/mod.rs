@@ -1,29 +1,36 @@
+mod intervals;
+mod ledger;
+pub(crate) mod prices;
+
 use std::collections::BTreeMap;
 
 use capsid_core::units::{HOUR_MS, MIB, MINUTE_MS};
-use capsid_database::{Result, records};
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    Instance, ObservedState, ProjectId,
+    Instance, NodeId, ProjectId,
     checkpoint::{self, Checkpoint},
+    cluster::Labels,
+    price::{Cost, List, Money},
+    project::{Budget, Measure},
     time::UnixMillis,
     usage::{
-        Bucket, Export, Grouping, MAX_EXPORT_HOURS, Meter, Query, RETENTION_MS, Total, hour_of,
+        Bucket, Export, Grouping, Item, MAX_EXPORT_HOURS, MILLI, Meter, Query, RETENTION_MS, Total,
+        hour_of,
     },
     volume::{self, Volume, backup::Backup},
 };
 use rusqlite::{Connection, params};
 
+pub(crate) use intervals::{forget_worker, observe};
+pub(crate) use ledger::{Ledger, Owner};
+
 use crate::{
-    controller::{ControllerStore, projects::quota},
-    scope::{Scope, in_scope},
+    controller::{ControllerStore, datasets},
+    scope::Scope,
 };
 
 // How often the leader adds to the buckets.
 const SAMPLE_MS: u64 = MINUTE_MS;
-
-// A controller that was down longer than this bills the gap only up to it:
-// what ran while no controller watched is not known.
-const MAX_GAP_MS: u64 = 10 * MINUTE_MS;
 
 // The latest time SQLite stores.
 const LATEST: UnixMillis = UnixMillis::from_ms(i64::MAX.unsigned_abs());
@@ -34,13 +41,16 @@ const SET_CLOCK: &str = "
     INSERT INTO usage_clock (id, sampled_at) VALUES (1, ?1)
     ON CONFLICT(id) DO UPDATE SET sampled_at = excluded.sampled_at";
 
-const ADD: &str = "
-    INSERT INTO usage_buckets (hour, project, meter, resource, name, milli)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-    ON CONFLICT(hour, project, meter, resource)
-    DO UPDATE SET milli = milli + excluded.milli, name = excluded.name";
-
 const PRUNE: &str = "DELETE FROM usage_buckets WHERE hour < ?1";
+
+const REPORTED: &str = "SELECT sequence FROM meter_reports WHERE source = ?1";
+
+const PUT_REPORTED: &str = "
+    INSERT INTO meter_reports (source, sequence, reported_at) VALUES (?1, ?2, ?3)
+    ON CONFLICT(source) DO UPDATE
+    SET sequence = excluded.sequence, reported_at = excluded.reported_at";
+
+const PRUNE_REPORTED: &str = "DELETE FROM meter_reports WHERE reported_at < ?1";
 
 // Children draw from their parent's budget, which the parent is metered for.
 const INSTANCES: &str = "
@@ -55,100 +65,62 @@ const BACKUPS: &str = "SELECT record FROM volume_backups";
 
 const CHECKPOINTS: &str = "SELECT record FROM checkpoints";
 
-const BUCKETS: &str = concat!(
-    "
-    SELECT hour, project, meter, resource, name, milli FROM usage_buckets
-    WHERE (",
-    in_scope!("?1"),
-    ")
-        AND hour >= ?2 AND hour < ?3
-    ORDER BY hour, project, meter, resource"
-);
+// A bucket keeps its project's ancestry, so the usage of a project that is gone
+// still counts for the projects above it.
+const BUCKETS: &str = "
+    SELECT hour, used, project, ancestry, meter, gpu, owner, name, tags, milli
+    FROM usage_buckets
+    WHERE (?1 IS NULL OR ancestry GLOB ?1) AND hour >= ?2 AND hour < ?3
+    ORDER BY hour, project, owner, meter, gpu, tags, used";
 
-const SINCE: &str = concat!(
-    "
+const SINCE: &str = "
     SELECT COALESCE(SUM(milli), 0) FROM usage_buckets
-    WHERE (",
-    in_scope!("?1"),
-    ")
-        AND meter = ?2 AND hour >= ?3"
-);
+    WHERE ancestry GLOB ?1 AND meter = ?2 AND (?3 IS NULL OR gpu = ?3) AND hour >= ?4";
 
-// What one resource holds of one meter while the sample lasts.
-struct Reading {
-    project: ProjectId,
+const BY_ITEM_SINCE: &str = "
+    SELECT meter, gpu, used, SUM(milli) FROM usage_buckets
+    WHERE ancestry GLOB ?1 AND hour >= ?2
+    GROUP BY meter, gpu, used";
 
-    meter: Meter,
-
-    resource: String,
-
-    name: String,
-
-    units: u64,
-}
-
-fn read(
-    readings: &mut Vec<Reading>,
-    project: ProjectId,
-    resource: (&str, String, String),
-    held: &[(Meter, u64)],
-) {
-    let (kind, id, name) = resource;
-    for &(meter, units) in held {
-        if units > 0 {
-            readings.push(Reading {
-                project,
-                meter,
-                resource: format!("{kind}/{id}"),
-                name: format!("{kind}/{name}"),
-                units,
-            });
-        }
-    }
-}
-
-fn measure(connection: &Connection) -> Result<Vec<Reading>> {
-    let mut readings = Vec::new();
+// What is stored, whether or not anything runs, with its size.
+fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
+    let untagged = Labels::default();
+    let mut stored = Vec::new();
     for instance in records::list::<Instance>(connection, INSTANCES, [])? {
-        let mut held = vec![(
+        stored.push((
+            Owner::of(connection, &instance)?,
             Meter::DiskMibSeconds,
             u64::from(instance.spec.resources.writable_mib),
-        )];
-        if matches!(instance.observed, ObservedState::Running { .. }) {
-            let running = quota::running(&instance.spec);
-            held.extend([
-                (Meter::VcpuSeconds, running.vcpus),
-                (Meter::MemoryMibSeconds, running.memory_mib),
-                (Meter::GpuSeconds, running.gpus),
-                (Meter::InstanceSeconds, 1),
-            ]);
-        }
-
-        let resource = (
-            "instance",
-            instance.id.to_string(),
-            instance.spec.name.to_string(),
-        );
-        read(&mut readings, instance.project, resource, &held);
+        ));
     }
 
     for volume in records::list::<Volume>(connection, VOLUMES, [])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
-            let resource = (
-                "volume",
-                volume.id.to_string(),
-                volume.spec.name.to_string(),
-            );
-            let held = [(Meter::DiskMibSeconds, volume.spec.size_mib)];
-            read(&mut readings, volume.project, resource, &held);
+            let (id, name) = (volume.id, &volume.spec.name);
+            stored.push((
+                Owner::new(volume.project, "volume", id, name, &untagged),
+                Meter::DiskMibSeconds,
+                volume.spec.size_mib,
+            ));
         }
     }
 
     for backup in records::list::<Backup>(connection, BACKUPS, [])? {
-        let id = backup.id.to_string();
-        let name = backup.name.clone().unwrap_or_else(|| id.clone());
-        let held = [(Meter::SnapshotMibSeconds, backup.spec.size_mib)];
-        read(&mut readings, backup.project, ("backup", id, name), &held);
+        let name = backup.name.unwrap_or_else(|| backup.id.to_string());
+        stored.push((
+            Owner::new(backup.project, "backup", backup.id, name, &untagged),
+            Meter::SnapshotMibSeconds,
+            backup.spec.size_mib,
+        ));
+    }
+
+    for (dataset, bytes) in datasets::sizes(connection)? {
+        let name = dataset.name.to_string();
+        stored.push((
+            Owner::new(dataset.project, "dataset", dataset.id, name, &untagged),
+            Meter::DatasetMibSeconds,
+            bytes.div_ceil(MIB),
+        ));
     }
 
     for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [])? {
@@ -157,34 +129,34 @@ fn measure(connection: &Connection) -> Result<Vec<Reading>> {
             checkpoint::State::Deleted | checkpoint::State::Failed { .. }
         ) && let Some(manifest) = &checkpoint.manifest
         {
-            let id = checkpoint.id.to_string();
-            let name = checkpoint.name.clone().unwrap_or_else(|| id.clone());
-            let held = [(
+            let (project, id) = (checkpoint.project, checkpoint.id);
+            let name = checkpoint.name.clone().unwrap_or_else(|| id.to_string());
+            stored.push((
+                Owner::new(project, "checkpoint", id, name, &untagged),
                 Meter::SnapshotMibSeconds,
                 manifest.stored_bytes().div_ceil(MIB),
-            )];
-            read(
-                &mut readings,
-                checkpoint.project,
-                ("checkpoint", id, name),
-                &held,
-            );
+            ));
         }
     }
-
-    Ok(readings)
+    Ok(stored)
 }
 
-// The span from `from` to `to`, split where hours begin.
-fn hours(from: u64, to: u64) -> Vec<(u64, u64)> {
-    let mut spans = Vec::new();
-    let mut start = from;
-    while start < to {
-        let end = (start - start % HOUR_MS + HOUR_MS).min(to);
-        spans.push((start, end));
-        start = end;
-    }
-    spans
+fn item(meter: &str, gpu: &str) -> Result<Item> {
+    Ok(Item {
+        meter: meter.parse()?,
+        gpu: if gpu.is_empty() {
+            None
+        } else {
+            Some(gpu.parse()?)
+        },
+    })
+}
+
+// A bucket as it is stored, with where its project is or was.
+struct Row {
+    ancestry: String,
+
+    bucket: Bucket,
 }
 
 fn buckets(
@@ -192,125 +164,159 @@ fn buckets(
     scope: Scope,
     from: UnixMillis,
     to: UnixMillis,
-) -> Result<Vec<Bucket>> {
-    let rows = records::rows(
-        connection,
-        BUCKETS,
-        params![scope.glob(), from, to],
-        |row| {
-            Ok((
-                row.get::<_, UnixMillis>(0)?,
-                row.get::<_, ProjectId>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, u64>(5)?,
-            ))
-        },
-    )?;
-    rows.into_iter()
-        .map(|(hour, project, meter, resource, name, milli)| {
-            Ok(Bucket {
-                hour,
-                project,
-                meter: meter.parse()?,
-                resource,
-                name,
-                milli,
-            })
-        })
-        .collect()
+) -> Result<Vec<Row>> {
+    let mut statement = connection.prepare_cached(BUCKETS)?;
+    let mut rows = statement.query(params![scope.glob(), from, to])?;
+    let mut buckets = Vec::new();
+    while let Some(row) = rows.next()? {
+        buckets.push(Row {
+            ancestry: row.get(3)?,
+            bucket: Bucket {
+                hour: row.get(0)?,
+                used: row.get(1)?,
+                project: row.get(2)?,
+                item: item(&row.get::<_, String>(4)?, &row.get::<_, String>(5)?)?,
+                owner: row.get(6)?,
+                name: row.get(7)?,
+                tags: records::decode(&row.get::<_, String>(8)?)?,
+                milli: row.get(9)?,
+                cost: None,
+            },
+        });
+    }
+    Ok(buckets)
+}
+
+// The project in `ancestry` right below the scope's project, or a top-level one
+// for every project; the scope's project stands for itself.
+fn child_within(scope: Scope, ancestry: &str) -> Result<ProjectId> {
+    let path: Vec<&str> = ancestry.split('/').filter(|id| !id.is_empty()).collect();
+    let root = scope.project().map(|project| project.to_string());
+    let below = path
+        .iter()
+        .position(|id| Some(*id) == root.as_deref())
+        .map_or(0, |index| index + 1);
+    path.get(below)
+        .or_else(|| path.last())
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| StoreError::corrupt("stored usage names no project"))
+}
+
+#[derive(Default)]
+struct Sum {
+    milli: u64,
+
+    cost: Option<Cost>,
+}
+
+impl Sum {
+    fn add(&mut self, bucket: &Bucket, prices: &List) {
+        self.milli = self.milli.saturating_add(bucket.milli);
+        if let Some(price) = prices.price(&bucket.item, bucket.used) {
+            self.cost.get_or_insert_default().add(bucket.milli, price);
+        }
+    }
 }
 
 impl ControllerStore {
-    // Adds what ran and what was stored since the last sample, split where
-    // hours begin; returns whether it sampled.
-    pub fn sample_usage(&mut self, now: UnixMillis) -> Result<bool> {
+    // Adds what ran and what was stored since the last sample; returns whether
+    // it was time to. `settled` says up to when each worker has reported what
+    // its attempts held.
+    pub fn sample_usage(
+        &mut self,
+        now: UnixMillis,
+        settled: &BTreeMap<NodeId, UnixMillis>,
+    ) -> Result<bool> {
         let due = |last: Option<UnixMillis>| last.is_none_or(|last| now >= last.after(SAMPLE_MS));
         if !due(sampled_at(&self.connection)?) {
             return Ok(false);
         }
 
         let tx = self.connection.write()?;
-        let last = sampled_at(&tx)?;
-        if let Some(last) = last {
-            let from = last.max(now.before(MAX_GAP_MS)).as_ms();
-            let readings = measure(&tx)?;
-            for (start, end) in hours(from, now.as_ms()) {
-                let hour = hour_of(UnixMillis::from_ms(start));
-                for reading in &readings {
-                    records::execute(
-                        &tx,
-                        ADD,
-                        params![
-                            hour,
-                            reading.project,
-                            reading.meter.as_str(),
-                            reading.resource,
-                            reading.name,
-                            reading.units.saturating_mul(end - start)
-                        ],
-                    )?;
-                }
+        let mut ledger = Ledger::open(&tx)?;
+        intervals::advance(&tx, &mut ledger, settled)?;
+        if let Some(last) = sampled_at(&tx)? {
+            let span = (last.max(now.before(RETENTION_MS)), now);
+            for (owner, meter, units) in stored(&tx)? {
+                ledger.add_span(&owner, &meter.into(), units, span)?;
             }
         }
 
-        let expired = now.before(RETENTION_MS);
-        records::execute(&tx, PRUNE, [hour_of(expired)])?;
+        ledger.write(&tx)?;
+        records::execute(&tx, PRUNE, [hour_of(now.before(RETENTION_MS))])?;
         records::execute(&tx, SET_CLOCK, [now])?;
         tx.commit()?;
         Ok(true)
     }
 
-    // Totals in the scope's projects.
+    // Totals in the scope's projects, at the prices that apply to the scope.
     pub fn usage_totals(&self, scope: Scope, query: &Query) -> Result<Vec<Total>> {
+        if query.by == Grouping::Tag && query.tag.is_none() {
+            return Err(StoreError::invalid("name the tag whose values to add up"));
+        }
+
         let from = query.from.map_or_else(UnixMillis::default, hour_of);
         let to = query.to.unwrap_or(LATEST).min(LATEST);
-        let mut totals: BTreeMap<(ProjectId, Meter, Option<String>, Option<UnixMillis>), u64> =
+        let prices = prices::list(&self.connection, scope.project())?;
+        let mut sums: BTreeMap<(ProjectId, Meter, Option<String>, Option<UnixMillis>), Sum> =
             BTreeMap::new();
-        let mut children: BTreeMap<ProjectId, (ProjectId, String)> = BTreeMap::new();
-        for bucket in buckets(&self.connection, scope, from, to)? {
+        for Row { ancestry, bucket } in buckets(&self.connection, scope, from, to)? {
             let (project, name, hour) = match query.by {
                 Grouping::Meter => (bucket.project, None, None),
-                Grouping::Resource => (bucket.project, Some(bucket.name), None),
-                Grouping::Hour => (bucket.project, None, Some(bucket.hour)),
-                Grouping::Child => {
-                    let (child, path) = if let Some(found) = children.get(&bucket.project) {
-                        found.clone()
-                    } else {
-                        let child = self.child_within(scope, bucket.project)?;
-                        let found = (child, self.find_project(child)?.path);
-                        children.insert(bucket.project, found.clone());
-                        found
-                    };
-                    (child, Some(path), None)
+                Grouping::Owner => (bucket.project, Some(bucket.name.clone()), None),
+                Grouping::Function => match bucket.name.strip_prefix("function/") {
+                    Some(name) => (bucket.project, Some(name.to_owned()), None),
+                    None => continue,
+                },
+                Grouping::Gpu => match &bucket.item.gpu {
+                    Some(kind) => (bucket.project, Some(kind.to_string()), None),
+                    None => continue,
+                },
+                Grouping::Tag => {
+                    let value = query.tag.as_deref().and_then(|key| bucket.tags.get(key));
+                    (bucket.project, value.map(str::to_owned), None)
                 }
+                Grouping::Hour => (bucket.project, None, Some(bucket.hour)),
+                Grouping::Child => (child_within(scope, &ancestry)?, None, None),
             };
-            let total = totals
-                .entry((project, bucket.meter, name, hour))
-                .or_default();
-            *total = total.saturating_add(bucket.milli);
+            sums.entry((project, bucket.item.meter, name, hour))
+                .or_default()
+                .add(&bucket, &prices);
         }
-        Ok(totals
+
+        let mut paths = BTreeMap::new();
+        if query.by == Grouping::Child {
+            for (project, ..) in sums.keys() {
+                // A project that is gone has only its ID left.
+                let path = match self.find_project(*project) {
+                    Ok(project) => project.path,
+                    Err(error) if error.is_not_found() => project.to_string(),
+                    Err(error) => return Err(error),
+                };
+                paths.insert(*project, path);
+            }
+        }
+        Ok(sums
             .into_iter()
-            .map(|((project, meter, name, hour), milli)| Total {
+            .map(|((project, meter, name, hour), sum)| Total {
                 project,
                 meter,
-                name,
+                name: name.or_else(|| paths.get(&project).cloned()),
                 hour,
-                milli,
+                milli: sum.milli,
+                cost: sum.cost.map(Cost::money),
             })
             .collect())
     }
 
-    // Closed hours after `after`, at most a day of them.
-    pub fn export_usage(&self, after: Option<UnixMillis>) -> Result<Export> {
+    // Closed hours of the scope's projects after `after`, at most a day of them.
+    pub fn export_usage(&self, scope: Scope, after: Option<UnixMillis>) -> Result<Export> {
         let tx = self.connection.snapshot()?;
         let closed_before = hour_of(sampled_at(&tx)?.unwrap_or_default());
         let from = after.map_or_else(UnixMillis::default, |after| hour_of(after).after(HOUR_MS));
-        let first = buckets(&tx, Scope::All, from, closed_before)?
+        let first = buckets(&tx, scope, from, closed_before)?
             .first()
-            .map(|bucket| bucket.hour);
+            .map(|row| row.bucket.hour);
         let Some(first) = first else {
             return Ok(Export {
                 buckets: Vec::new(),
@@ -320,7 +326,16 @@ impl ControllerStore {
         };
 
         let to = first.after(MAX_EXPORT_HOURS * HOUR_MS).min(closed_before);
-        let buckets = buckets(&tx, Scope::All, first, to)?;
+        let prices = prices::list(&tx, scope.project())?;
+        let buckets: Vec<Bucket> = buckets(&tx, scope, first, to)?
+            .into_iter()
+            .map(|Row { mut bucket, .. }| {
+                let mut sum = Sum::default();
+                sum.add(&bucket, &prices);
+                bucket.cost = sum.cost.map(Cost::money);
+                bucket
+            })
+            .collect();
         let next = buckets.last().map(|bucket| bucket.hour).or(after);
         Ok(Export {
             buckets,
@@ -330,43 +345,79 @@ impl ControllerStore {
     }
 }
 
-// Adds `milli` of `meter` to a resource's bucket for `hour`, for meters that
-// a reporter measures instead of the sampler.
-pub(crate) fn add(
-    connection: &Connection,
-    hour: UnixMillis,
-    project: ProjectId,
-    meter: Meter,
-    resource: &str,
-    name: &str,
-    milli: u64,
-) -> Result<()> {
-    records::execute(
-        connection,
-        ADD,
-        params![hour, project, meter.as_str(), resource, name, milli],
-    )?;
-    Ok(())
+// When the leader last sampled; budgets count usage as of then.
+// Whether a numbered report of a source is new. One that arrives twice, since
+// its sender heard no answer, is counted once.
+pub(crate) fn first(tx: &Connection, source: &str, sequence: u64, now: UnixMillis) -> Result<bool> {
+    let last: Option<u64> = records::value(tx, REPORTED, [source])?;
+    if last.is_some_and(|last| last >= sequence) {
+        return Ok(false);
+    }
+
+    records::execute(tx, PUT_REPORTED, params![source, sequence, now])?;
+    records::execute(tx, PRUNE_REPORTED, [now.before(RETENTION_MS)])?;
+    Ok(true)
 }
 
-// When the leader last sampled; budgets count usage as of then.
 pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> {
     records::value(connection, CLOCK, [])
 }
 
-// A project's use of one meter since `from`, in thousandths.
-pub(crate) fn metered_since(
+const PERCENT: u128 = 100;
+
+// What a project and everything below it used of a budget since `from`, in
+// hundredths of the budget.
+pub(crate) fn percent_used(
     connection: &Connection,
-    scope: Scope,
-    meter: Meter,
+    project: ProjectId,
+    budget: &Budget,
     from: UnixMillis,
-) -> Result<u64> {
-    let milli: Option<u64> = records::value(
-        connection,
-        SINCE,
-        params![scope.glob(), meter.as_str(), hour_of(from)],
-    )?;
-    Ok(milli.unwrap_or_default())
+) -> Result<u128> {
+    let glob = Scope::Subtree(project).glob();
+    let from = hour_of(from);
+    let (used, amount) = match &budget.measure {
+        Measure::Item(item) => {
+            let gpu = item.gpu.as_ref().map(ToString::to_string);
+            let params = params![glob, item.meter.as_str(), gpu, from];
+            let used: Option<u64> = records::value(connection, SINCE, params)?;
+            (
+                u128::from(used.unwrap_or_default()),
+                u128::from(budget.amount) * u128::from(MILLI),
+            )
+        }
+        Measure::Cost => {
+            let prices = prices::list(connection, Some(project))?;
+            let cost = cost_since(connection, &prices, glob, from)?;
+            (cost.parts(), Money::whole(budget.amount).parts())
+        }
+    };
+    Ok(used
+        .saturating_mul(PERCENT)
+        .checked_div(amount)
+        .unwrap_or(PERCENT))
+}
+
+fn cost_since(
+    connection: &Connection,
+    prices: &List,
+    glob: Option<String>,
+    from: UnixMillis,
+) -> Result<Money> {
+    let mut cost = Cost::default();
+    let rows = records::rows(connection, BY_ITEM_SINCE, params![glob, from], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, UnixMillis>(2)?,
+            row.get::<_, u64>(3)?,
+        ))
+    })?;
+    for (meter, gpu, used, milli) in rows {
+        if let Some(price) = prices.price(&item(&meter, &gpu)?, used) {
+            cost.add(milli, price);
+        }
+    }
+    Ok(cost.money())
 }
 
 #[cfg(test)]

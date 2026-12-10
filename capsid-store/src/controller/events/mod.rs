@@ -6,9 +6,12 @@ use capsid_database::{
 use capsid_model::{
     Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
     durable::Durable,
-    event::{Change, Detail, Event, Kind, MAX_EVENTS, Page, Phase, RETENTION_MS},
+    edge::Route,
+    event::{Change, Detail, Event, Kind, MAX_EVENTS, MAX_SHARE, Page, Phase, RETENTION_MS},
+    function::Function,
     issuer::Credential,
     job::{self, Run, group::Group},
+    pool::Pool,
     run::{self, RunIntent},
     time::UnixMillis,
     volume::Volume,
@@ -17,7 +20,11 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{
+        ControllerStore,
+        gpus::Observed,
+        projects::{self, Notice},
+    },
     conversion::to_u64,
     scope::{Scope, in_scope},
 };
@@ -25,15 +32,40 @@ use crate::{
 const REMOVED: &str = "removed";
 
 const INSERT_EVENT: &str = "
-    INSERT INTO events (at, project, kind, object, name, record)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    INSERT INTO events (at, project, kind, object, name, record, top)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
-const TRIM: &str = "DELETE FROM events WHERE at < ?1 OR sequence <= ?2";
+// How many events are written between two looks for those to drop.
+const TRIM_EVERY: u64 = 64;
+
+const EXPIRED: &str = "SELECT MAX(sequence) FROM events WHERE at < ?1";
+
+const TRIM_EXPIRED: &str = "DELETE FROM events WHERE at < ?1";
+
+// The newest event of a tree that is one too many.
+const BEYOND: &str = "
+    SELECT sequence FROM events WHERE top = ?1 ORDER BY sequence DESC LIMIT 1 OFFSET ?2";
+
+const TRIM: &str = "DELETE FROM events WHERE top = ?1 AND sequence <= ?2";
+
+const LARGEST: &str = "
+    SELECT top, COUNT(*) AS held, SUM(COUNT(*)) OVER () FROM events
+    GROUP BY top ORDER BY held DESC LIMIT 1";
+
+// Up to where events of a tree are gone; those that expired are under no tree.
+const TRIMMED: &str = "
+    INSERT INTO event_trims (top, sequence) VALUES (?1, ?2)
+    ON CONFLICT(top) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)";
+
+const EVERY_TREE: &str = "";
 
 const JOB_WORKLOAD: &str =
     "SELECT project, json_extract(record, '$.name') FROM workloads WHERE id = ?1";
 
-const BOUNDS: &str = "SELECT MIN(sequence), MAX(sequence) FROM events";
+const LAST: &str = "SELECT COALESCE(MAX(sequence), 0) FROM events";
+
+const GONE: &str = "
+    SELECT COALESCE(MAX(sequence), 0) FROM event_trims WHERE ?1 IS NULL OR top IN ('', ?1)";
 
 const PAGE: &str = concat!(
     "
@@ -316,6 +348,205 @@ impl Evented for Group {
     }
 }
 
+impl Evented for Function {
+    const KIND: Kind = Kind::Function;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.revision != after.revision) {
+            details.push(Detail::Deployed {
+                revision: after.revision,
+            });
+        }
+
+        let sandboxes = |function: &Self| (function.warm, function.max_sandboxes);
+        if before.is_none_or(|before| sandboxes(before) != sandboxes(after)) {
+            details.push(Detail::Sandboxes {
+                warm: after.warm,
+                max: after.max_sandboxes,
+            });
+        }
+
+        details.extend(blocked(
+            before.and_then(|before| before.blocked.as_ref()),
+            after.blocked.as_ref(),
+        ));
+        details
+    }
+}
+
+impl Evented for Pool {
+    const KIND: Kind = Kind::Pool;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.revision != after.revision) {
+            details.push(Detail::Deployed {
+                revision: after.revision,
+            });
+        }
+
+        details.extend(blocked(
+            before.and_then(|before| before.blocked.as_ref()),
+            after.blocked.as_ref(),
+        ));
+        details
+    }
+}
+
+// A reason that is new.
+fn blocked(before: Option<&String>, after: Option<&String>) -> Option<Detail> {
+    after
+        .filter(|reason| before != Some(reason))
+        .map(|reason| Detail::Reason {
+            reason: reason.clone(),
+        })
+}
+
+// A route, or what is left of one that was removed.
+pub(crate) struct Routed<'a> {
+    pub route: &'a Route,
+
+    pub removed: bool,
+}
+
+impl Evented for Routed<'_> {
+    const KIND: Kind = Kind::Route;
+
+    fn project(&self) -> ProjectId {
+        self.route.project
+    }
+
+    fn object(&self) -> String {
+        self.route.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.route.name.to_string())
+    }
+
+    // Who may call is what matters most about it.
+    fn state(&self) -> String {
+        if self.removed {
+            REMOVED.to_owned()
+        } else {
+            self.route.spec.access.to_string()
+        }
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let place = |routed: &Self| {
+            let route = routed.route;
+            (
+                format!("{}{}", route.host, route.spec.path),
+                route.spec.target.to_string(),
+            )
+        };
+        let (address, target) = place(after);
+        if before.is_some_and(|before| place(before) == (address.clone(), target.clone())) {
+            return Vec::new();
+        }
+        vec![Detail::Route { address, target }]
+    }
+}
+
+// GPUs belong to the operator, whose project is the default one.
+impl Evented for Observed {
+    const KIND: Kind = Kind::Gpu;
+
+    fn project(&self) -> ProjectId {
+        ProjectId::DEFAULT
+    }
+
+    fn object(&self) -> String {
+        self.uuid.clone()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.kind.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.name().to_owned()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.node != after.node) {
+            details.push(Detail::Worker { worker: after.node });
+        }
+
+        if let Some(reason) = after.state.reason()
+            && before.and_then(|before| before.state.reason()) != Some(reason)
+        {
+            details.push(Detail::Reason {
+                reason: reason.to_owned(),
+            });
+        }
+        details
+    }
+}
+
+impl Evented for Notice {
+    const KIND: Kind = Kind::Budget;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.project.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.clone()
+    }
+
+    fn details(_before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let reason = after.reason.clone();
+        reason
+            .into_iter()
+            .map(|reason| Detail::Reason { reason })
+            .collect()
+    }
+}
+
 // The event for a write of `after`, which replaced `before`.
 pub(crate) fn record<T: Evented>(
     connection: &Connection,
@@ -502,17 +733,53 @@ fn append(
             event.object,
             event.name,
             encode(&event)?,
+            top(connection, event.project)?,
         ],
     )?;
     let sequence = to_u64(connection.last_insert_rowid(), "event sequence")?;
-    records::execute(
-        connection,
-        TRIM,
-        params![
-            event.at.before(RETENTION_MS),
-            sequence.saturating_sub(MAX_EVENTS),
-        ],
-    )?;
+    if sequence.is_multiple_of(TRIM_EVERY) {
+        trim(connection, event.project, event.at)?;
+    }
+    Ok(())
+}
+
+// The top-level project of a project, which may be gone.
+fn top(connection: &Connection, project: ProjectId) -> Result<ProjectId> {
+    match projects::path_ids(connection, project) {
+        Ok(path) => Ok(path.first().copied().unwrap_or(project)),
+        Err(error) if error.is_not_found() => Ok(project),
+        Err(error) => Err(error),
+    }
+}
+
+fn trim(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<()> {
+    let old = now.before(RETENTION_MS);
+    let expired: Option<u64> = records::one_row(connection, EXPIRED, [old], |row| row.get(0))?;
+    if let Some(expired) = expired {
+        records::execute(connection, TRIM_EXPIRED, [old])?;
+        records::execute(connection, TRIMMED, params![EVERY_TREE, expired])?;
+    }
+
+    keep(connection, top(connection, project)?, MAX_SHARE)?;
+    let largest: Option<(ProjectId, u64, u64)> = records::row(connection, LARGEST, [], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    if let Some((largest, held, total)) = largest
+        && total > MAX_EVENTS
+    {
+        keep(connection, largest, held.saturating_sub(total - MAX_EVENTS))?;
+    }
+    Ok(())
+}
+
+// Keeps the newest events of a tree.
+fn keep(connection: &Connection, top: ProjectId, count: u64) -> Result<()> {
+    let beyond: Option<u64> =
+        records::row(connection, BEYOND, params![top, count], |row| row.get(0))?;
+    if let Some(beyond) = beyond {
+        records::execute(connection, TRIM, params![top, beyond])?;
+        records::execute(connection, TRIMMED, params![top, beyond])?;
+    }
     Ok(())
 }
 
@@ -676,12 +943,15 @@ impl ControllerStore {
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
         let tx = self.connection.snapshot()?;
-        let (first, last): (Option<u64>, Option<u64>) =
-            records::one_row(&tx, BOUNDS, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let last = last.unwrap_or(0);
+        let last: u64 = records::one_row(&tx, LAST, [], |row| row.get(0))?;
         let after = filter.after.unwrap_or(0);
-        let truncated =
-            filter.after.is_some() && first.is_some_and(|first| after.saturating_add(1) < first);
+        let tree = filter
+            .scope
+            .project()
+            .map(|project| top(&tx, project))
+            .transpose()?;
+        let gone: u64 = records::one_row(&tx, GONE, [tree], |row| row.get(0))?;
+        let truncated = filter.after.is_some() && after < gone;
         let kinds = serde_json::to_string(
             &filter
                 .kinds

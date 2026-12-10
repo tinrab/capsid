@@ -48,6 +48,7 @@ fn test_cached_prepared_manifest_bytes_must_match_their_content_identity() -> Re
     let key = ConversionKey::create(&manifest, "assets")?;
     let conversion = Conversion::claim(&state, &key)?;
     conversion.publish(&PreparedRecord {
+        stored_mib: 1,
         id: id.clone(),
         manifest,
         assets: "assets".to_owned(),

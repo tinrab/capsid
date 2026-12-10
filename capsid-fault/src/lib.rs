@@ -191,6 +191,19 @@ pub fn simulated(root: &StateRoot) -> bool {
     matches!(Fault::armed(root, "simulate_sandboxes"), Ok(Some(_)))
 }
 
+// What a suite wants the NVIDIA driver to have said; `hang` stands for a driver
+// that does not answer.
+pub fn gpus(root: &StateRoot) -> Option<String> {
+    loop {
+        let answer = fs::read_to_string(Fault::armed(root, "gpus").ok()??.flag).ok()?;
+        if answer.trim() != "hang" {
+            return Some(answer);
+        }
+
+        thread::sleep(HOLD_INTERVAL);
+    }
+}
+
 pub fn restart_delay(root: &StateRoot, normal: Duration) -> Duration {
     if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
         FAST_RESTART_DELAY

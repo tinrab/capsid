@@ -2,13 +2,12 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs::{self, File},
-    io::{self, Read},
+    io,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
 use capsid_core::IgnoreNotFound;
-use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
 use crate::{Error, Result, selection::LayerEncoding};
@@ -25,20 +24,24 @@ pub struct LayerFile {
     pub encoding: LayerEncoding,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owners {
+    // Files keep the owners and full modes that the image gives them.
+    Kept,
+
+    // Everything belongs to the process that unpacks.
+    Dropped,
+}
+
 // Applies one OCI layer to the root at `target`, on top of the layers before
 // it. The caller confines the process to `target` first, as the host runtime
 // does with a chroot inside a user namespace, so no link in the layer can
-// reach outside it. Owners are not kept: everything belongs to the process.
-// Set-ID bits are dropped by `tar`, and device nodes are skipped, since an
-// unprivileged namespace cannot make them.
-pub fn apply_layer(layer: LayerFile, target: &Path) -> Result<()> {
-    let reader: Box<dyn Read> = match layer.encoding {
-        LayerEncoding::Tar => Box::new(layer.file),
-        LayerEncoding::Gzip => Box::new(MultiGzDecoder::new(layer.file)),
-    };
-    let mut archive = Archive::new(reader);
-    archive.set_preserve_ownerships(false);
-    archive.set_preserve_permissions(false);
+// reach outside it. Device nodes are skipped: an unprivileged namespace cannot
+// make them, and every runtime provides its own.
+pub fn apply_layer(layer: LayerFile, target: &Path, owners: Owners) -> Result<()> {
+    let mut archive = Archive::new(layer.encoding.decode(layer.file));
+    archive.set_preserve_ownerships(owners == Owners::Kept);
+    archive.set_preserve_permissions(owners == Owners::Kept);
     archive.set_preserve_mtime(true);
     archive.set_unpack_xattrs(false);
     archive.set_overwrite(true);

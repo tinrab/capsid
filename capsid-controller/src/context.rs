@@ -95,10 +95,7 @@ impl Context<'_> {
             PullPolicy::Never,
             RequestId::new(),
         )? {
-            Selection::Ready { image, .. } => Ok((
-                image.manifest.clone(),
-                run.resolve(&image.id, &image.defaults)?,
-            )),
+            Selection::Ready { image, .. } => Ok((image.manifest.clone(), run.resolve(&image)?)),
             Selection::Pending(_) => Err(Error::conflict(
                 "the image is still being prepared; retry once its preparation is ready",
             )),

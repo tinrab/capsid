@@ -14,6 +14,7 @@ capsid_core::uuid_id!(
     RevisionId,
     VolumeId,
     LedgerId,
+    DatasetId,
     EgressGrantId,
     OperationId,
     ReplicaId,
@@ -39,6 +40,8 @@ capsid_core::uuid_id!(
     IssuerId,
     CredentialId,
     HookId,
+    RouteId,
+    ApiKeyId,
 );
 
 #[cfg(feature = "sql")]
@@ -53,6 +56,7 @@ capsid_core::sql_text!(
     RevisionId,
     VolumeId,
     LedgerId,
+    DatasetId,
     EgressGrantId,
     OperationId,
     ReplicaId,
@@ -78,6 +82,8 @@ capsid_core::sql_text!(
     IssuerId,
     CredentialId,
     HookId,
+    RouteId,
+    ApiKeyId,
 );
 
 impl ProjectId {

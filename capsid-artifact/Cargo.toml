@@ -27,7 +27,8 @@ futures-util.workspace = true
 hyper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+rustix = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt-multi-thread"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]

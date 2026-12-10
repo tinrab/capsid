@@ -11,26 +11,29 @@ installed, which needs public egress and so root; run it in the test VM.
 1,000 inputs while one worker and the leading controller are lost.
 """
 
-import hashlib
+import contextlib
 import http.client
 import json
 import os
 import socket
 import subprocess
 import sys
+import time
 from functools import partial
 
 from acceptance_arguments import suite_parser
+from acceptance_http import unused_port
 from acceptance_network import stop
 from acceptance_process import terminal, wait_until
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from cluster_fixture import free_endpoint, join, start_worker
+from cluster_fixture import free_endpoint, join, start_worker, stop_attempts
 from committed_image import commit
+from terminal_session import interactive
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
-from capsid.options import DEFAULT_IMAGE, PYTHON  # noqa: E402
+from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 HOST_TAINT = "host=controller"
 INPUTS = 1000
@@ -117,7 +120,7 @@ def total(sizes):
     return add.remote(sum(size.map([b"x" * count for count in sizes])), 100)
 
 
-@app.function(image=IMAGE, packages=["six==1.17.0"], memory_mib=256, writable_mib=512)
+@app.function(image=capsid.Image(IMAGE).pip("six==1.17.0"), memory_mib=256, writable_mib=512)
 def packaged():
     import six
 
@@ -224,6 +227,153 @@ def version(seconds=0, suffix=""):
 if __name__ == "__main__":
     app.deploy()
     print("{{}}")
+"""
+
+MODEL = """
+import asyncio
+import json
+import os
+import threading
+import time
+
+import capsid
+
+app = capsid.App("served", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+IMAGE = os.environ.get("TEST_IMAGE", "")
+RUNTIME = os.environ.get("TEST_RUNTIME") or "firecracker"
+BUILT = capsid.Image(IMAGE or "base").run(
+    "echo one > /built", memory_mib=256, writable_mib=256, egress="none"
+).run("echo two >> /built", memory_mib=256, writable_mib=256, egress="none")
+SMALL = dict(image=BUILT, memory_mib=256, writable_mib=256, runtime=RUNTIME)
+
+
+@app.cls(**SMALL, calls_per_sandbox=4, max_sandboxes=4, timeout=6, stop_grace=8)
+class Model:
+    size: str = capsid.parameter(default="7b")
+
+    @capsid.enter
+    def load(self):
+        time.sleep(2)
+        self.loads = 1
+        print("loaded", self.size, flush=True)
+
+    @capsid.method
+    async def where(self, seconds=0):
+        await asyncio.sleep(seconds)
+        return [self.size, capsid.identity()["instance"]]
+
+    @capsid.method
+    def built(self):
+        return open("/built").read().split()
+
+    @capsid.method
+    def words(self, count, seconds=0):
+        for number in range(count):
+            yield f"w{number} "
+            time.sleep(seconds)
+
+    @capsid.method
+    def blocks(self, count):
+        for number in range(count):
+            yield bytes([number]) * 300_000
+
+    @capsid.method
+    def turn(self, text):
+        return text[::-1]
+
+    @capsid.method
+    def refuse(self):
+        raise ValueError("only for the project")
+
+    @capsid.method
+    def stuck(self):
+        while True:
+            time.sleep(0.05)
+
+    @capsid.exit
+    def close(self):
+        print("closed", self.size, flush=True)
+
+
+@app.cls(**SMALL)
+class Broken:
+    @capsid.enter
+    def load(self):
+        raise OSError("no weights here")
+
+    @capsid.method
+    def run(self):
+        return 1
+
+
+@app.function(**SMALL, timeout=120)
+def turned(data):
+    return data[::-1]
+
+
+@app.function(**SMALL, batch=8, batch_wait=1, max_sandboxes=1)
+def halves(numbers):
+    return [
+        [number // 2, len(numbers)] if number % 2 == 0 else ValueError(str(number))
+        for number in numbers
+    ]
+
+
+def train(text):
+    with open("/out/model", "w") as file:
+        file.write(text)
+    if text == "bad":
+        raise ValueError(text)
+    return len(text)
+
+
+# The sandbox doesn't know the runtime, and needs only the function itself.
+trained = capsid.Dataset("trained", cli=app._cli)
+if RUNTIME == "gvisor":
+    train = app.function(**SMALL, datasets={"/out": trained.new()})(train)
+
+
+if __name__ == "__main__":
+    if RUNTIME == "gvisor":
+        trained.create()
+    app.deploy()
+    seen = {}
+    if RUNTIME == "gvisor":
+        seen["trained"] = [train.remote("good")]
+        try:
+            train.remote("bad")
+        except ValueError as error:
+            seen["trained"].append(str(error))
+    model = Model()
+    seen["first"] = list(model.where.map([0.5] * 4))
+    seen["built"] = model.built.remote()
+    seen["large"] = Model(size="70b").where.remote()
+    arrived = []
+    for word in model.words.stream(4, 0.5):
+        arrived.append([word, time.monotonic()])
+    seen["words"] = [word for word, _ in arrived]
+    seen["spread"] = arrived[-1][1] - arrived[0][1]
+    blocks = []
+    for block in model.blocks.stream(12):
+        time.sleep(0.05)
+        blocks.append(len(block) == 300_000 and block[0])
+    seen["blocks"] = blocks
+    seen["halves"] = [
+        str(value) if isinstance(value, Exception) else value
+        for value in halves.map(range(16), return_exceptions=True)
+    ]
+    data = os.urandom(5_000_000)
+    seen["turned"] = turned.remote(data) == data[::-1]
+    # One call ends at its timeout while another of the same sandbox goes on.
+    stuck = model.stuck.spawn()
+    beside = model.where.spawn(5)
+    try:
+        stuck.get()
+    except TimeoutError:
+        seen["timeout"] = True
+    seen["beside"] = beside.get()
+    seen["after"] = model.where.remote()
+    print(json.dumps(seen))
 """
 
 LOOKUP = """
@@ -523,36 +673,323 @@ def check_deployed(report, session, args):
     report.check("removed functions are gone")
 
 
+def holder(session, function, call):
+    """The sandbox that runs a call."""
+    for entry in session.json("function", "inspect", function)["calls"]:
+        if entry["id"] == call and entry["state"]["kind"] == "running":
+            return entry["place"]["instance"]
+    return None
+
+
+def check_route(report, session):
+    """Call a class over HTTP, as a client without an SDK does."""
+    route = ["--function", "served-model", "--host", "model.example", "--path", "/m"]
+    session.command("route", "put", "model", *route)
+    key = session.json("key", "create", "client")["secret"]
+    other = session.json("key", "create", "other")["secret"]
+
+    def send(method, path, body=None, secret=key, **headers):
+        client = http.client.HTTPConnection("127.0.0.1", session.edge, timeout=90)
+        sent = {"Host": "model.example", "Authorization": f"Bearer {secret}"}
+        sent |= {name.replace("_", "-"): value for name, value in headers.items()}
+        data = None if body is None else json.dumps(body)
+        client.request(method, path, body=data, headers=sent)
+        return client, client.getresponse()
+
+    def ask(*arguments, **options):
+        client, response = send(*arguments, **options)
+        with contextlib.closing(client):
+            return response.status, response.read().decode(), response.headers
+
+    session.wait(lambda: ask("POST", "/m/where", {})[0] == 200, 60)
+    status, body, _ = ask("POST", "/m/turn", {"text": "abc"})
+    report.check(
+        "a route calls a method with the fields of a JSON object",
+        (status, json.loads(body)) == (200, "cba"),
+    )
+    text = "0123456789" * 300_000
+    status, body, _ = ask("POST", "/m/turn", {"text": text})
+    report.check(
+        "values of 3 MB go through a route",
+        status == 200 and json.loads(body) == text[::-1],
+    )
+    status, body, _ = ask("POST", "/m/refuse", {})
+    report.check(
+        "a function's error stays in its project",
+        status == 500 and "only for" not in body,
+    )
+
+    status, _, headers = ask(
+        "POST", "/m/turn", {"text": "later"}, Prefer="respond-async"
+    )
+    place = headers["Location"]
+    ended = session.wait(
+        lambda: (found := ask("GET", place))[0] != 202 and found[:2], 60
+    )
+    report.check(
+        "only the caller reads the result of a call that it sent off",
+        (status, ended) == (202, (200, '"retal"'))
+        and ask("GET", place, secret=other)[0] == 404,
+    )
+
+    client, response = send(
+        "POST", "/m/words", {"count": 3, "seconds": 1}, Accept="text/event-stream"
+    )
+    arrived = []
+    with contextlib.closing(client):
+        while line := response.readline():
+            if line.strip():
+                arrived.append((time.monotonic(), line.decode().strip()))
+    report["events"] = arrived
+    report.check(
+        "what a method yields arrives as events while it runs",
+        [line for _, line in arrived] == [f'data: "w{n} "' for n in range(3)]
+        and arrived[-1][0] - arrived[0][0] > 1,
+    )
+
+    client, response = send(
+        "POST", "/m/words", {"count": 99, "seconds": 0.5}, Accept="text/event-stream"
+    )
+    call = response.headers["capsid-call"]
+    assert response.readline()
+    # Both hold the connection.
+    response.close()
+    client.close()
+
+    def outcome():
+        for entry in session.json("function", "inspect", "served-model")["calls"]:
+            if entry["id"] == call:
+                return entry["state"]
+        return None
+
+    ended = session.wait(
+        lambda: (
+            (state := outcome()) is None
+            or state["kind"] == "finished"
+            and state["outcome"]
+        ),
+        5,
+    )
+    report["left"] = ended
+    report.check(
+        "a call ends when its client leaves",
+        ended is True or ended["kind"] == "cancelled",
+    )
+
+    def counted():
+        """The edge tells what it answered every 10 seconds."""
+        samples = session.metrics("/v1/project-metrics")
+        of = 'project="default",route="model"'
+        errors = samples.get(f'capsid_route_requests_total{{{of},status="500"}}')
+        return samples if errors else None
+
+    samples = session.wait(counted, 30)
+    of = 'project="default",function="served-model"'
+    ended_as = {
+        result: samples.get(
+            f'capsid_function_calls_ended_total{{{of},result="{result}"}}', 0
+        )
+        for result in ("returned", "raised", "cancelled")
+    }
+    report["ended"] = ended_as
+    report.check(
+        "a project's metrics count its calls and the answers of its routes",
+        min(ended_as.values()) >= 1
+        and samples[f"capsid_function_setup_seconds_count{{{of}}}"] >= 1
+        and samples[
+            'capsid_route_request_seconds_count{project="default",route="model"}'
+        ]
+        >= 6
+        and not any(name.startswith("capsid_api_requests") for name in samples),
+    )
+    session.command("route", "rm", "model")
+    for name in ("client", "other"):
+        session.command("key", "rm", name)
+
+
+def check_models(report, session, args):
+    """Classes that hold state between calls."""
+    project = report.root / "project"
+    (project / "model.py").write_text(MODEL)
+    seen = run(report, session, args, "model.py", TEST_RUNTIME=args.runtime)
+    report["models"] = seen
+    sandbox = seen["first"][0][1]
+    report.check(
+        "calls share an object that was set up once",
+        seen["first"] == [["7b", sandbox]] * 4,
+    )
+    report.check("an image has what each step left", seen["built"] == ["one", "two"])
+    report.check(
+        "other parameters have sandboxes of their own",
+        seen["large"][0] == "70b" and seen["large"][1] != sandbox,
+    )
+    report.check(
+        "a stream arrives while its call runs",
+        seen["words"] == ["w0 ", "w1 ", "w2 ", "w3 "] and seen["spread"] > 1,
+    )
+    report.check(
+        "a stream larger than its buffer waits for a slow reader",
+        seen["blocks"] == list(range(12)),
+    )
+    report.check("values of 5 MB go both ways", seen["turned"])
+    halves = seen["halves"]
+    report.check(
+        "calls of a batch have results of their own",
+        [value if type(value) is str else value[0] for value in halves]
+        == [str(n) if n % 2 else n // 2 for n in range(16)]
+        and max(value[1] for value in halves[::2]) > 1,
+    )
+    report.check(
+        "a call that times out ends alone",
+        seen["timeout"] and seen["beside"][1] == seen["after"][1] == sandbox,
+    )
+
+    if args.runtime == "gvisor":
+        versions = session.wait(
+            lambda: session.json("dataset", "inspect", "trained")["versions"], 60
+        )
+        report["trained"] = versions
+        report.check(
+            "a call that returns publishes the version it wrote",
+            seen["trained"] == [4, "bad"] and len(versions) == 1,
+        )
+
+    check_route(report, session)
+
+    # A stopped sandbox gives back what it can't finish.
+    name = "served-model"
+    call = session.json("function", "call", name, "3", "--method", "where", "--detach")[
+        "call"
+    ]
+    held = session.wait(lambda: holder(session, name, call), 60)
+    session.command("stop", held, timeout=60)
+    result = session.json("function", "result", call, timeout=120)
+    report["stopped"] = {"held": held, "result": result}
+    report.check("a sandbox that stops finishes its call first", result == ["7b", held])
+    # One that can't be finished in time goes to another sandbox.
+    call = session.json("function", "call", name, "--method", "stuck", "--detach")[
+        "call"
+    ]
+    held = session.wait(lambda: holder(session, name, call), 60)
+    stopped = time.monotonic()
+    session.command("stop", held, timeout=60)
+    session.wait(
+        lambda: holder(session, name, call) not in (None, held),
+        60,
+    )
+    record = session.json("function", "inspect", name)["calls"]
+    report["handed_back"] = {
+        "seconds": time.monotonic() - stopped,
+        "call": next(entry for entry in record if entry["id"] == call),
+    }
+    report.check("a call that takes too long moves to another sandbox")
+    session.command("function", "cancel", call)
+
+    streamed = session.command(
+        "function", "call", name, "3", "--method", "words", "--stream", timeout=120
+    )
+    report.check("the CLI prints a stream", streamed == "w0 w1 w2 ")
+    broken = subprocess.Popen(
+        [str(session.capsid), "--socket", str(session.socket_path), "function", "call"]
+        + [name, "100", "0.1", "--method", "words", "--stream"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=session.environment,
+    )
+    first = broken.stdout.read(6)
+    [latest] = [
+        entry
+        for entry in session.json("function", "inspect", name)["calls"]
+        if entry["state"]["kind"] == "running"
+    ]
+    session.command("stop", latest["place"]["instance"], expected=None, timeout=60)
+    _, stderr = broken.communicate(timeout=120)
+    report["broken_stream"] = [first.decode(), stderr.decode()]
+    report.check(
+        "a stream that was read doesn't start over",
+        broken.returncode == 1 and b"broke off" in stderr,
+    )
+
+    status, shown = interactive(
+        session, "function", "shell", name, "--", "/bin/sh", "-c", "cat /built; ls"
+    )
+    report["shell"] = shown
+    report.check(
+        "a shell has the function's image and code",
+        status == 0 and "two" in shown and "model.py" in shown,
+    )
+
+    scaled = session.json("function", "scale", name, "--warm", 1, "--max", 2)
+    report.check(
+        "a function scales without a new revision",
+        (scaled["revision"], scaled["warm"], scaled["max_sandboxes"]) == (1, 1, 2),
+    )
+    before = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
+    (project / "model.py").write_text(MODEL.replace("timeout=6", "timeout=7"))
+    run(report, session, args, "model.py", TEST_RUNTIME=args.runtime)
+    session.json("function", "rollback", name)
+    after = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
+    report.check("an earlier revision is deployed again", before == after == 6000)
+
+    failed = session.execute(
+        "function",
+        "call",
+        "served-broken",
+        "--method",
+        "run",
+        expected=1,
+        timeout=300,
+    )
+    report["broken_setup"] = failed.stderr
+    report.check(
+        "calls of a class that can't be set up fail with its traceback",
+        "no weights here" in failed.stderr and "in load" in failed.stderr,
+    )
+    blocked = session.json("function", "inspect", "served-broken")["function"]
+    report.check(
+        "inspect shows the traceback", "no weights here" in blocked.get("blocked", "")
+    )
+    for function in session.json("function", "ls"):
+        session.command("function", "rm", function["name"])
+    session.wait(lambda: session.json("function", "ls") == [], 120)
+
+
 def single(args, report):
     root = report.root
+    edge = unused_port()
     session = CliSession(
         args.capsid.resolve(),
         root,
         report.directory,
         args.diagnostic_unjailed,
         args.assets.resolve(),
+        daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
+    session.edge = edge
+    # After the daemon, which would start them again.
+    report.defer(lambda: stop_attempts(root))
     report.defer(session.stop_daemon)
     session.start()
     session.command("pull", args.image, timeout=900)
+    if args.runtime != "firecracker":
+        session.command("pull", "--runtime", args.runtime, args.image, timeout=900)
     project = root / "project"
     project.mkdir()
     (project / "tasks.py").write_text(TASKS)
     (project / "main.py").write_text(MAIN)
     (project / "data.txt").write_text("one")
-    if args.packages:
+    if args.models:
+        check_models(report, session, args)
+    elif args.packages:
         seen = run(report, session, args, "main.py", TEST_PACKAGES="1")
         report["seen"] = seen
         report.check(
             "pip packages are installed into a reusable committed image",
             seen["packaged"] == "1.17.0",
         )
-        # The SDK names the image by the function's image, Python version,
-        # and packages.
-        key = json.dumps([args.image, PYTHON, ["six==1.17.0"]])
-        packaged = "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
         images = [entry["name"] for entry in session.json("image", "ls")]
-        report.check("the package image is kept", packaged in images)
+        packaged = any(name.startswith("build-") for name in images)
+        report.check("the package image is kept", packaged)
     else:
         seen = run(report, session, args, "main.py")
         report["seen"] = seen
@@ -560,6 +997,7 @@ def single(args, report):
         session.wait(lambda: session.json("function", "ls") == [], 120)
         report.check("the functions go when app.run() ends")
         check_deployed(report, session, args)
+        check_models(report, session, args)
     session.wait(lambda: session.json("ps") == [], 120)
     session.wait(lambda: terminal(root), 60)
     report.check("no sandbox outlives its function")
@@ -772,6 +1210,8 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--packages", action="store_true")
+    parser.add_argument("--models", action="store_true", help="check only classes")
+    parser.add_argument("--runtime", default="firecracker")
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
     with suite(args, "cfn", image=args.image) as report:

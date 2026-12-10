@@ -74,7 +74,7 @@ async fn receive_artifact(
         .and_then(|v| v.parse().ok())
         .ok_or_else(|| Error::invalid("artifact uploads require Content-Length"))?;
     if length == 0 || length > MAX_SOURCE_BYTES {
-        return Err(Error::invalid("artifact must contain 1 byte to 4 GiB"));
+        return Err(Error::invalid("artifact must contain 1 byte to 64 GiB"));
     }
 
     let permit = state.session(&state.uploads, "artifact upload")?;
@@ -178,7 +178,7 @@ async fn push_image(
     let (reference, manifest) = (source.reference, source.manifest);
     let unpacked = layout.clone();
     let image = task::spawn_blocking(move || -> Result<_> {
-        unpack_transport(File::open(archive)?, &unpacked, &ImageLimits::default())?;
+        unpack_transport(File::open(archive)?, &unpacked, &ImageLimits::DIRECTORY)?;
         Ok(published(&unpacked, reference.as_deref(), &manifest)?)
     })
     .await??;

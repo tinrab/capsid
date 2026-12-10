@@ -27,14 +27,21 @@ use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::{network::PROXY_ADDRESS, reason};
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
-    BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
+    BootFiles, Channel, DiskSource, Launcher, Process, Purpose, RuntimeConfig,
     docker::Engine,
     firecracker::{self, VmmFiles},
+    gpu,
+    gvisor::Writable,
 };
 use capsid_task::{Invocation, Task};
 use rustix::process::geteuid;
 
-use crate::{files as management, host, monitor::Monitor, snapshot, startup};
+use crate::{
+    files as management, gvisor, host,
+    monitor::Monitor,
+    snapshot::{self, Programs},
+    startup,
+};
 
 // Why an attempt ended before its runtime started. An `Error` is the
 // supervisor's own failure; the others are the attempt's outcome.
@@ -71,6 +78,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         status,
         engine: None,
         snapshot: None,
+        setup: None,
         clone: None,
     }
     .run();
@@ -276,8 +284,10 @@ pub(crate) struct Attempt<'a> {
     pub config: &'a SupervisorConfig,
     pub status: Status,
     engine: Option<Engine>,
+    // Of a guest that has booted, and of one whose application is set up.
     pub snapshot: Option<snapshot::Plan>,
-    clone: Option<snapshot::Restore>,
+    pub setup: Option<snapshot::Plan>,
+    pub clone: Option<snapshot::Restore>,
 }
 
 struct Launched {
@@ -312,7 +322,7 @@ impl Attempt<'_> {
             capsid_host::detach_supervisor_session()?;
         }
 
-        let environment = proxy_environment(self.config)?;
+        let environment = launch_environment(self.config)?;
         let mut disk = match self.claim_resources() {
             Ok(disk) => disk,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
@@ -322,7 +332,9 @@ impl Attempt<'_> {
         // On the host runtime the application binds its published ports itself.
         let host_ports = match self.config.runtime {
             RuntimeConfig::Host(_) => &[],
-            RuntimeConfig::Firecracker(_) | RuntimeConfig::Docker(_) => self.config.host_ports(),
+            RuntimeConfig::Firecracker(_) | RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) => {
+                self.config.host_ports()
+            }
         };
         let publications = match TcpPorts::bind(host_ports) {
             Ok(publications) => publications,
@@ -363,6 +375,7 @@ impl Attempt<'_> {
         fault::point(self.state, "supervisor_preparation", self.id())?;
         startup::record(self.directory, self.id(), startup::Boundary::Preparation)?;
         self.prepare(disk.as_mut())
+            .and_then(|()| self.mark_stored())
             .map_err(Ending::PreparationFailed)?;
         if self.stop_requested()? {
             return Err(Ending::Stopped);
@@ -431,6 +444,27 @@ impl Attempt<'_> {
                 Some(disk) => self.prepare_vm(disk),
                 None => Err(Error::internal("firecracker attempts claim their disks")),
             },
+            RuntimeConfig::Gvisor(settings) => {
+                let private = self.state.instance(self.config.instance);
+                files::private_directory(&private)?;
+                let root = capsid_runtime::directory(self.state, &self.config.launch());
+                let programs = snapshot::gvisor::programs(settings)?;
+                let programs = Programs::gvisor(self.config, &programs);
+                // What an instance keeps between its attempts.
+                let kept = match Writable::of(self.state, self.config.instance, self.config.mode) {
+                    Writable::Disk(path) | Writable::Directory(path) => path,
+                };
+                self.claim_snapshot(&programs, &root, &kept)?;
+                if let Some(disk) = disk {
+                    self.ensure_private_disk(disk, &private, &private.private_disk())?;
+                }
+
+                gvisor::prepare(self.state, self.config, &self.config.launch())?;
+                if let Some(clone) = &self.clone {
+                    snapshot::gvisor::stand_in(self.state, self.config, &clone.sockets)?;
+                }
+                Ok(())
+            }
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
                 Ok(self
@@ -439,6 +473,16 @@ impl Attempt<'_> {
             }
             RuntimeConfig::Host(_) => host::prepare(self.state, self.config, &self.config.launch()),
         }
+    }
+
+    fn mark_stored(&self) -> Result<()> {
+        let mark = self.state.stored_instance(self.config.instance);
+        if !mark.try_exists()? {
+            files::private_directory(&self.state.stored_instances())?;
+            File::create(&mark)?.sync_all()?;
+            capsid_host::sync_directory(self.state.stored_instances())?;
+        }
+        Ok(())
     }
 
     fn prepare_vm(&mut self, claims: &mut DiskClaims) -> Result<()> {
@@ -454,10 +498,26 @@ impl Attempt<'_> {
 
         let disk = private.private_disk();
         self.snapshot = snapshot::plan(config, &files)?;
-        if let Some(plan) = &mut self.snapshot
-            && !disk.try_exists()?
-        {
-            match snapshot::claim(state, config, plan, &root, &disk) {
+        self.claim_snapshot(&Programs::of(&files), &root, &disk)?;
+        self.ensure_private_disk(claims, &private, &disk)?;
+        Ok(firecracker::configure(&launch, &files, &root, &disk)?)
+    }
+
+    // Uses a snapshot for a new instance, if this worker has one.
+    fn claim_snapshot(&mut self, programs: &Programs<'_>, root: &Path, disk: &Path) -> Result<()> {
+        let (state, config) = (self.state, self.config);
+        let environment = launch_environment(config)?;
+        let environment = environment
+            .as_ref()
+            .map_or(&config.spec.environment, LaunchEnvironment::expose);
+        self.setup = snapshot::plan_setup(config, programs, environment)?;
+        // A guest after its setup saves more than one that has only booted.
+        for plan in [&mut self.setup, &mut self.snapshot].into_iter().flatten() {
+            if self.clone.is_some() || disk.try_exists()? {
+                break;
+            }
+
+            match snapshot::claim(state, config, plan, root, disk) {
                 Ok(clone) => self.clone = clone,
                 Err(error) => {
                     plan.capture = false;
@@ -471,9 +531,7 @@ impl Attempt<'_> {
                 }
             }
         }
-
-        self.ensure_private_disk(claims, &private, &disk)?;
-        Ok(firecracker::configure(&launch, &files, &root, &disk)?)
+        Ok(())
     }
 
     fn ensure_private_disk(
@@ -522,7 +580,7 @@ impl Attempt<'_> {
         let link = match (&config.runtime, config.mode) {
             // The host runtime shares the host's network.
             (RuntimeConfig::Host(_), _) => return Ok(None),
-            (RuntimeConfig::Docker(_), _) => GuestLink::Veth,
+            (RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_), _) => GuestLink::Veth,
             (RuntimeConfig::Firecracker(_), RuntimeMode::Jailed) => GuestLink::Tap {
                 owner: capsid_host::NOBODY,
             },
@@ -532,6 +590,7 @@ impl Attempt<'_> {
         };
         let plan = NetworkPlan {
             options: config.network.clone(),
+            mib_per_second: config.network_mib,
             uplink: Uplink::new(public_egress, config.restricted_context.clone()),
             private: config.private_context.clone(),
             link,
@@ -564,6 +623,15 @@ impl Attempt<'_> {
                 )?;
                 Ok(Process::Child(child))
             }
+            RuntimeConfig::Gvisor(_) => {
+                let mut command = gvisor::command(self.state, self.id());
+                let child = match disk {
+                    Some(disk) => disk.spawn(&mut command)?,
+                    None => command.spawn()?,
+                };
+                let launcher = gvisor::start(Launcher::new(child), &self.config.launch(), network)?;
+                Ok(Process::Launcher(launcher))
+            }
             RuntimeConfig::Docker(settings) => {
                 let engine = Engine::connect(&settings.socket)?;
                 let instance = self.config.instance;
@@ -573,7 +641,11 @@ impl Attempt<'_> {
                     network.attach_container(holder, self.config.launch().network)?;
                 }
 
-                Ok(Process::Container(engine.start(instance, networked)?))
+                let container = engine.start(instance, networked)?;
+                if let Some(disk) = disk {
+                    disk.adopt(container.id())?;
+                }
+                Ok(Process::Container(container))
             }
             RuntimeConfig::Host(_) => Ok(Process::Child(
                 host::command(self.state, self.id()).spawn()?,
@@ -606,18 +678,16 @@ impl Attempt<'_> {
             restore::load(self.config, root)?;
         }
 
-        if let Some(clone) = &self.clone {
-            let key = self.snapshot.as_ref().map(|plan| plan.key().clone());
-            if let Err(error) = snapshot::resume(self.config, root, clone) {
+        if let Some(clone) = &mut self.clone {
+            let resumed = snapshot::resume(self.state, self.config, root, clone);
+            clone.release();
+            if let Err(error) = resumed {
                 // A snapshot that does not restore is not offered to the next attempt.
-                if let Some(plan) = &self.snapshot {
-                    snapshot::discard_plan(self.state, plan)?;
-                }
-
                 let reason = reason::truncate(&format!("snapshot restore: {}", error.report()));
+                snapshot::fail(self.state, clone, &reason)?;
                 startup::snapshot(
                     self.directory,
-                    self.id(),
+                    self.config.attempt,
                     snapshot::Use::RestoreFailed {
                         reason: reason.clone(),
                     },
@@ -630,9 +700,13 @@ impl Attempt<'_> {
                 return Ok(());
             }
 
-            if let Some(key) = key {
-                startup::snapshot(self.directory, self.id(), snapshot::Use::Restored { key })?;
-            }
+            startup::snapshot(
+                self.directory,
+                self.config.attempt,
+                snapshot::Use::Restored {
+                    key: clone.key().clone(),
+                },
+            )?;
         }
 
         launched
@@ -684,7 +758,7 @@ impl Attempt<'_> {
     }
 
     fn release_disks(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
-        if let RuntimeConfig::Firecracker(_) = &self.config.runtime {
+        if disk.is_some() && !matches!(self.config.runtime, RuntimeConfig::Docker(_)) {
             firecracker::flush(
                 &self.state.instance(self.config.instance).private_disk(),
                 &volume_backings(self.state, self.config),
@@ -694,18 +768,25 @@ impl Attempt<'_> {
     }
 }
 
-fn proxy_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
+// What the host adds to the application's environment.
+fn launch_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
     let proxied = gateway::proxied(config.spec.egress);
-    if proxied == Proxied::Nothing {
+    if proxied == Proxied::Nothing && config.gpus.is_none() {
         return Ok(None);
     }
 
     let mut launch = LaunchEnvironment::new(&config.spec.environment);
     let address = PROXY_ADDRESS;
-    if proxied == Proxied::Brokers {
-        launch.configure_broker(address);
-    } else {
-        launch.configure_proxy(address, config.spec.private_network.as_ref());
+    match proxied {
+        Proxied::Everything => {
+            launch.configure_proxy(address, config.spec.private_network.as_ref());
+        }
+        Proxied::Brokers => launch.configure_broker(address),
+        Proxied::Nothing => {}
+    }
+
+    if let Some(gpus) = &config.gpus {
+        launch.configure_gpus(&gpus.uuids(), gpu::library_path(config.spec.runtime));
     }
 
     launch.validate_launch(
@@ -717,8 +798,8 @@ fn proxy_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironme
 }
 
 fn claim_disks(state: &StateRoot, config: &SupervisorConfig) -> Result<Option<DiskClaims>> {
-    match &config.runtime {
-        RuntimeConfig::Firecracker(_) => {
+    match (&config.runtime, config.mode) {
+        (RuntimeConfig::Firecracker(_), _) | (RuntimeConfig::Gvisor(_), RuntimeMode::Jailed) => {
             let disks = iter::once(Disk::Instance(config.instance))
                 .chain(
                     config
@@ -730,9 +811,28 @@ fn claim_disks(state: &StateRoot, config: &SupervisorConfig) -> Result<Option<Di
                 .collect();
             DiskClaims::acquire(state, disks, config.attempt).map(Some)
         }
-        // A container has no host disk files, and its instance has one container;
-        // a host-runtime instance has one root directory.
-        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Ok(None),
+        // Docker would let two containers write to one volume. They may read it
+        // together.
+        (RuntimeConfig::Docker(_), _) => {
+            let mut written = config
+                .spec
+                .mounts
+                .iter()
+                .filter(|mount| !mount.read_only)
+                .map(|mount| Disk::Volume(mount.volume))
+                .peekable();
+            if written.peek().is_none() {
+                return Ok(None);
+            }
+
+            // Recovery finds an attempt's claims by its instance's disk.
+            let disks = iter::once(Disk::Instance(config.instance))
+                .chain(written)
+                .collect();
+            DiskClaims::acquire(state, disks, config.attempt).map(Some)
+        }
+        // The instance has one directory of its own and no volumes.
+        (RuntimeConfig::Gvisor(_) | RuntimeConfig::Host(_), _) => Ok(None),
     }
 }
 
@@ -740,17 +840,14 @@ fn capture_serial(
     process: &mut Process,
     directory: &AttemptDir,
 ) -> Result<Option<JoinHandle<capsid_host::Result<()>>>> {
-    let Process::Child(child) = process else {
-        return Ok(None);
+    let Some((stdout, stderr)) = process.take_output() else {
+        return match process {
+            Process::Container(_) => Ok(None),
+            Process::Child(_) | Process::Launcher(_) => {
+                Err(Error::internal("missing runtime output"))
+            }
+        };
     };
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| Error::internal("missing VMM stdout"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| Error::internal("missing VMM stderr"))?;
     Ok(Some(output::capture(
         stdout,
         stderr,

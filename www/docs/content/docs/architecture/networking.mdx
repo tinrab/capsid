@@ -55,7 +55,10 @@ So that one guest can't swamp the host, each network has limits:
 | Open connections    | 1,024                                |
 | New connections     | 128 a second, after a burst of 1,024 |
 | Bandwidth, each way | 8 MiB a second                       |
-| Packets, each way   | 20,000 a second                      |
+| Packets, each way   | 2,500 for each MiB of the bandwidth  |
+
+A [profile](/docs/reference/profiles) can set another bandwidth with `--network-speed`.
+The `default` project has 1 GiB a second.
 
 ## DNS
 

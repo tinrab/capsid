@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, result};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ChildBudget, Isolation, OperationKind, Runtime, bundle,
+    ChildBudget, OperationKind, Runtime, bundle,
     ledger::{self, Binding},
     project,
     time::{self, UnixMillis},
@@ -121,7 +121,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
 }
 
 #[test]
-fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
+fn test_children_run_on_their_parents_runtime() -> Result {
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
@@ -130,18 +130,12 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
             limits: Default::default(),
         })?,
     )?;
-    let parent = parent_on(
-        &mut store,
-        Some(budget()),
-        Runtime::Docker,
-        Isolation::Gvisor,
-    )?;
+    let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
     let Child {
         workload: child, ..
     } = spawn(&mut store, &parent, RequestId::new(), child("a")?)?;
     let revision = store.find_workload_revision(child.revision)?;
-    assert_eq!(revision.spec.launch.runtime, Runtime::Docker);
-    assert_eq!(revision.spec.launch.isolation, Isolation::Gvisor);
+    assert_eq!(revision.spec.launch.runtime, Runtime::Gvisor);
     Ok(())
 }
 
@@ -376,20 +370,13 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
             limits: Default::default(),
         })?,
     )?;
-    // Firecracker has no GPUs, so the parent runs where the project allows them
-    // to be asked for, and the project's policy is what refuses.
-    let parent = parent_on(
-        &mut store,
-        Some(budget()),
-        Runtime::Docker,
-        Isolation::Gvisor,
-    )?;
+    let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
     let mut gpu = child("gpu")?;
-    gpu.template.launch.resources.gpus = 1;
+    gpu.template.launch.resources.gpu = Some("any".parse()?);
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), gpu),
         Err(ref error) if error.category() == Category::PermissionDenied
-            && error.to_string().contains("does not allow GPUs")
+            && error.to_string().contains("children cannot have GPUs")
     ));
     Ok(())
 }

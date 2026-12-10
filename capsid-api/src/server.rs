@@ -33,10 +33,10 @@ use crate::{
     access::{self, Gate, Routes, Transport},
     activity, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
-    durables, egress, events, functions, grants, groups, health, hooks, identity, images,
-    instances, issuers, keyring, ledgers, metrics, networks, pools, profiles, projects,
-    registry_logins, relocations, scratch, scripts, secrets, tls, top, usage, volumes, workloads,
-    workspaces,
+    datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
+    images, instances, issuers, keyring, ledgers, log_sinks, metrics, networks, pools, profiles,
+    projects, registry_logins, relocations, scratch, scripts, secrets, tls, top, usage, volumes,
+    workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -181,6 +181,7 @@ pub(crate) fn routes() -> Routes {
         networks::routes(),
         ledgers::routes(),
         secrets::routes(),
+        edge::routes(),
         issuers::routes(),
         hooks::routes(),
         commits::routes(),
@@ -196,6 +197,7 @@ pub(crate) fn routes() -> Routes {
         cache::routes(),
         checkpoints::routes(),
         relocations::routes(),
+        datasets::routes(),
         pools::routes(),
         functions::routes(),
         durables::routes(),
@@ -204,6 +206,7 @@ pub(crate) fn routes() -> Routes {
         profiles::routes(),
         grants::routes(),
         usage::routes(),
+        log_sinks::routes(),
         metrics::routes(),
         events::routes(),
         top::routes(),

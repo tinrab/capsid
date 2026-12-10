@@ -1,0 +1,77 @@
+---
+title: Share a model between sandboxes
+description: Download a model from Hugging Face into a Capsid dataset with a token that stays secret, and read it from any number of sandboxes.
+---
+
+A model can take longer to download than to load.
+In this guide, a sandbox downloads one into a [dataset](/docs/concepts/datasets), and others read it from there.
+
+You need a worker with the `gvisor` runtime, and a Hugging Face token if the model asks for one.
+
+## Download the model
+
+Store the token as a secret, and create the dataset:
+
+```sh
+printf '%s' "$HF_TOKEN" | capsid secret put hf-token
+capsid dataset create smollm
+```
+
+Then download the files in a sandbox that writes a new version:
+
+```sh
+capsid pull --runtime gvisor docker.io/library/python:3.13-slim
+capsid run --rm --runtime gvisor --egress public \
+  --memory-mib 2048 --writable-mib 8192 \
+  --secret-env HF_TOKEN=hf-token \
+  --dataset smollm:new=/model \
+  docker.io/library/python:3.13-slim -- sh -c '
+    pip install --quiet huggingface_hub &&
+    hf download HuggingFaceTB/SmolLM2-135M-Instruct --local-dir /model &&
+    rm -rf /model/.cache'
+```
+
+`--writable-mib` has to cover the model and the installed packages.
+
+The version appears a moment after the program ends:
+
+```sh
+capsid dataset inspect smollm
+```
+
+## Read it
+
+```sh
+capsid run --rm --runtime gvisor --dataset smollm=/model \
+  docker.io/library/python:3.13-slim -- ls -l /model
+```
+
+The first sandbox on each worker waits for the copy, and `capsid ps` says so.
+The next ones start right away.
+
+In a file:
+
+```toml
+[[datasets]]
+dataset = "smollm"
+target = "/model"
+```
+
+## Use files you already have
+
+```sh
+capsid dataset put smollm ./model
+```
+
+If the upload breaks off, run the command again.
+It sends only what is missing.
+
+## Let customers read it
+
+If the dataset is in a project above your customers' projects, share it:
+
+```sh
+capsid dataset share smollm --with subtree
+```
+
+They mount it by the same name.

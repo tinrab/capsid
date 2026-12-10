@@ -23,5 +23,5 @@ pub use membership::{Connectivity, Membership};
 pub use names::{
     LOCAL_CONTROLLER, controller_name, grant_uri, member_uri, proxy_name, server_name, worker_name,
 };
-pub use pem::certificates;
+pub use pem::{certificates, key};
 pub use tls::{Credentials, api_client, api_server, client, node_server, public_client, server};

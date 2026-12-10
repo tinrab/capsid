@@ -9,7 +9,7 @@ use std::{
 use capsid_core::{IgnoreNotFound, files};
 use capsid_host::StateRoot;
 pub use capsid_image::remove_root;
-use capsid_image::{ImageLimits, VerifiedImage, apply_layer, unpack_transport};
+use capsid_image::{ImageLimits, Owners, VerifiedImage, apply_layer, unpack_transport};
 use capsid_model::InstanceId;
 use capsid_protocol::{
     ContentDigest,
@@ -116,11 +116,20 @@ pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>) -> Result<()> {
 }
 
 // Unpacks the image in `archive` into `staging/root`. It runs in a process of
-// its own that enters a user namespace and chroots into the new root before it
-// writes a single layer, so nothing in the image reaches outside it.
-pub fn unpack(archive: &Path, manifest: &ContentDigest, staging: &Path) -> Result<()> {
-    enter_user_namespace(CloneFlags::CLONE_NEWNS)?;
-    let limits = ImageLimits::default();
+// its own that chroots into the new root before it writes a single layer, so
+// nothing in the image reaches outside it. Keeping the files' owners takes
+// root; otherwise the process enters a user namespace first.
+pub fn unpack(
+    archive: &Path,
+    manifest: &ContentDigest,
+    staging: &Path,
+    owners: Owners,
+) -> Result<()> {
+    if owners == Owners::Dropped {
+        enter_user_namespace(CloneFlags::CLONE_NEWNS)?;
+    }
+
+    let limits = ImageLimits::DIRECTORY;
     let layout = staging.join(LAYOUT);
     unpack_transport(File::open(archive)?, &layout, &limits)?;
     let image = VerifiedImage::load(&layout, None, &limits)?;
@@ -136,7 +145,7 @@ pub fn unpack(archive: &Path, manifest: &ContentDigest, staging: &Path) -> Resul
     chroot(&root)?;
     chdir("/")?;
     for layer in layers {
-        apply_layer(layer, Path::new("/"))?;
+        apply_layer(layer, Path::new("/"), owners)?;
     }
     Ok(())
 }
@@ -219,7 +228,7 @@ pub fn init(sandbox: &Sandbox) -> Result<Infallible> {
     Err(Error::internal("the guest agent did not start").with_source(error))
 }
 
-fn enter_user_namespace(flags: CloneFlags) -> Result<()> {
+pub(crate) fn enter_user_namespace(flags: CloneFlags) -> Result<()> {
     let (uid, gid) = (Uid::current(), Gid::current());
     unshare(CloneFlags::CLONE_NEWUSER | flags)?;
     // An unprivileged process may map only itself, and only after it gives

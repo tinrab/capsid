@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
@@ -14,7 +14,7 @@ use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
 use tokio::{fs::File as AsyncFile, io::AsyncWriteExt, task};
 
-use crate::{ArtifactCache, TransferReceipt, Writer, WriterKind};
+use crate::{ArtifactCache, RENEW_INTERVAL, TransferReceipt, Writer, WriterKind};
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -82,6 +82,7 @@ impl Upload {
         let length = self.object.bytes;
         let mut hasher = Hasher::default();
         let mut count = 0u64;
+        let mut renewal = Every::new(RENEW_INTERVAL);
         while let Some(chunk) =
             capsid_host::with_deadline(STALL_TIMEOUT, "artifact upload chunk", body.next()).await?
         {
@@ -89,6 +90,10 @@ impl Upload {
             count += len_u64(chunk.len());
             if count > length {
                 return Err(Error::invalid("artifact exceeds declared length"));
+            }
+
+            if renewal.due() {
+                task::block_in_place(|| self.writer.renew())?;
             }
 
             hasher.update(&chunk);

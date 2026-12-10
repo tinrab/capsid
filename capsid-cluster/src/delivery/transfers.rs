@@ -1,9 +1,15 @@
-use std::{future, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    future,
+    time::Duration,
+};
 
+use capsid_artifact::{ArtifactCache, image::transfer_objects};
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
-use capsid_cluster_protocol::Route;
-use capsid_core::{Category, ErrorReport, throttle::Every};
+use capsid_cluster_protocol::{CHUNK_BYTES, Route};
+use capsid_core::{Category, ErrorReport, throttle::Every, units};
+use capsid_dataset::{self as dataset, Key, Output};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::{MemberLink, load_membership};
@@ -29,8 +35,8 @@ use crate::{
     artifacts,
     delivery::{Loop, RETRY_INTERVAL, Status},
     dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, Image, ImageRequest, Subject, Upload,
-        VolumeChunk,
+        Artifact, Asset, BundleChunk, CheckpointChunk, DatasetChunk, DatasetStep, DatasetUpload,
+        Image, ImageRequest, Subject, Upload, VolumeChunk,
     },
     enrolled::Signals,
     polling::SessionWork,
@@ -121,6 +127,11 @@ pub(crate) struct Transfers {
     // for a management grant.
     application: bool,
     bundles: Lane,
+    // Versions of datasets that instances here read.
+    datasets: Lane,
+    // New versions that they wrote, and the one tried last.
+    outputs: Lane,
+    sent: Option<Output>,
     // Checkpoints that instances here restore from, and the one tried last.
     restores: Lane,
     restored: Option<CheckpointId>,
@@ -147,6 +158,9 @@ impl Transfers {
             images: Lane::default(),
             application: false,
             bundles: Lane::default(),
+            datasets: Lane::default(),
+            outputs: Lane::default(),
+            sent: None,
             restores: Lane::default(),
             restored: None,
             exports: Lane::default(),
@@ -154,10 +168,12 @@ impl Transfers {
         }
     }
 
-    fn lanes(&mut self) -> [&mut Lane; 5] {
+    fn lanes(&mut self) -> [&mut Lane; 7] {
         [
             &mut self.images,
             &mut self.bundles,
+            &mut self.datasets,
+            &mut self.outputs,
             &mut self.restores,
             &mut self.exports,
             &mut self.volumes,
@@ -169,6 +185,7 @@ impl Transfers {
             root: self.root.clone(),
             link: self.link.clone(),
             session,
+            beside_controller: self.beside_controller,
         }
     }
 
@@ -199,6 +216,35 @@ impl Transfers {
             self.bundles.start(Some((instance, None)), async move {
                 leader.fetch_bundle(instance, &id).await
             });
+        }
+        Ok(())
+    }
+
+    fn fetch_dataset(&mut self, session: WorkerSession) -> Result<()> {
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        if let Some((instance, mib, key)) = missing_dataset(&self.root, &journal)? {
+            let leader = self.leader(session);
+            self.datasets.start(Some((instance, None)), async move {
+                leader.fetch_dataset(instance, mib, &key).await
+            });
+        }
+        Ok(())
+    }
+
+    // One that the controller refuses, such as for a full project, is tried again
+    // after the others.
+    fn send_output(&mut self, session: WorkerSession) -> Result<()> {
+        let mut outputs = dataset::outputs(&self.root)?;
+        outputs.retain(|output| output.wanted);
+        let after = outputs
+            .iter()
+            .position(|output| Some(output) == self.sent.as_ref())
+            .map_or(0, |last| last + 1);
+        if let Some(output) = outputs.get(after).or_else(|| outputs.first()).cloned() {
+            self.sent = Some(output.clone());
+            let leader = self.leader(session);
+            self.outputs
+                .start(None, async move { leader.send_output(&output).await });
         }
         Ok(())
     }
@@ -262,6 +308,13 @@ impl Transfers {
             bundle::sweep(&self.root, &referenced)?;
         }
 
+        let attempts = journal
+            .list_execution_instances()?
+            .into_iter()
+            .map(|instance| instance.attempt)
+            .collect();
+        dataset::retain(&self.root, &attempts)?;
+
         let restores = journal
             .list_restore_sources()?
             .into_iter()
@@ -283,6 +336,18 @@ impl Transfers {
             && let Err(error) = self.fetch_bundle(session)
         {
             self.bundles.fail(Some(error));
+        }
+
+        if self.datasets.idle()
+            && let Err(error) = self.fetch_dataset(session)
+        {
+            self.datasets.fail(Some(error));
+        }
+
+        if self.outputs.idle()
+            && let Err(error) = self.send_output(session)
+        {
+            self.outputs.fail(Some(error));
         }
 
         if self.restores.idle()
@@ -351,6 +416,23 @@ fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
     root.image(image).manifest().is_file()
 }
 
+// The images that instances here, stopped ones included, start from.
+fn used_images(journal: &WorkerJournal) -> Result<HashSet<ContentDigest>> {
+    let mut images: HashSet<_> = journal
+        .list_execution_instances()?
+        .into_iter()
+        .filter(|instance| instance.observed != ObservedState::Removed)
+        .map(|instance| instance.spec.image)
+        .collect();
+    images.extend(
+        journal
+            .list_management_intents()?
+            .into_iter()
+            .filter_map(|intent| intent.runtime_image),
+    );
+    Ok(images)
+}
+
 fn missing_application_image(
     root: &StateRoot,
     journal: &WorkerJournal,
@@ -395,6 +477,39 @@ fn missing_bundle(root: &StateRoot) -> Result<Option<(InstanceId, ContentDigest)
         }))
 }
 
+fn missing_dataset(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Option<(InstanceId, u64, Key)>> {
+    for instance in journal.list_execution_instances()? {
+        if instance.desired != DesiredState::Running {
+            continue;
+        }
+
+        for mount in &instance.spec.datasets {
+            if let (Some(key), Some((_, content))) = (Key::of(mount), mount.content())
+                && !dataset::holds(root, &key)
+            {
+                return Ok(Some((instance.id, content.mib, key)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// The versions that instances here read, stopped ones included, and those that
+// wait to be sent.
+fn used_datasets(root: &StateRoot, journal: &WorkerJournal) -> Result<BTreeSet<Key>> {
+    let mut used: BTreeSet<_> = journal
+        .list_execution_instances()?
+        .iter()
+        .filter(|instance| instance.observed != ObservedState::Removed)
+        .flat_map(|instance| instance.spec.datasets.iter().filter_map(Key::of))
+        .collect();
+    used.extend(dataset::outputs(root)?.into_iter().map(|output| output.key));
+    Ok(used)
+}
+
 fn missing_checkpoints(root: &StateRoot) -> Result<Vec<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
@@ -416,6 +531,7 @@ struct Leader {
     root: StateRoot,
     link: MemberLink,
     session: WorkerSession,
+    beside_controller: bool,
 }
 
 impl Leader {
@@ -429,7 +545,15 @@ impl Leader {
         let Some(image) = self.link.call(&request).await? else {
             return Ok(());
         };
-        check_image_ownership(&WorkerJournal::open(&self.root.worker_db())?, &image)?;
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        check_image_ownership(&journal, &image)?;
+        // A controller on this host prunes the cache they share.
+        if !self.beside_controller {
+            let objects = transfer_objects(&image.id, &image.manifest)?;
+            let keep = used_images(&journal)?;
+            let cache = ArtifactCache::open(&self.root);
+            task::block_in_place(|| cache.make_room(&keep, &objects))?;
+        }
         self.install(&image).await
     }
 
@@ -459,6 +583,68 @@ impl Leader {
             async move { self.artifact(&request).await }
         })
         .await
+    }
+
+    fn make_room(&self, bytes: u64) -> Result<()> {
+        // A controller on this host keeps every version anyway.
+        if self.beside_controller {
+            return Ok(());
+        }
+
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        let used = used_datasets(&self.root, &journal)?;
+        task::block_in_place(|| dataset::make_room(&self.root, &used, bytes))
+    }
+
+    async fn fetch_dataset(&self, instance: InstanceId, mib: u64, key: &Key) -> Result<()> {
+        self.make_room(units::mib(mib))?;
+        let fetched = dataset::fetch(&self.root, key, |file, offset| {
+            let request = Artifact::Dataset(DatasetChunk {
+                session: self.session,
+                instance,
+                version: key.clone(),
+                file,
+                offset,
+            });
+            async move { self.artifact(&request).await }
+        })
+        .await;
+        self.unless_busy(fetched).await
+    }
+
+    async fn send_output(&self, output: &Output) -> Result<()> {
+        let call = |step| DatasetUpload {
+            session: self.session,
+            output: output.clone(),
+            step,
+        };
+        let sent = async {
+            dataset::upload(&self.root, &output.key, CHUNK_BYTES, |file, data| {
+                let request = call(DatasetStep::Piece { file, data });
+                async move { self.link.call(&request).await }
+            })
+            .await?;
+            self.link.call(&call(DatasetStep::Publish)).await
+        }
+        .await;
+        match sent {
+            Ok(_) => {
+                dataset::discard(&self.root, output)?;
+                // It can be evicted now, and counts as what was used last.
+                self.make_room(0)
+            }
+            // The dataset or the instance is gone. Any other refusal may pass, such
+            // as that of a stale session or a full project, but not forever.
+            Err(error)
+                if error.category() == Category::NotFound
+                    || error.category() == Category::QuotaExceeded
+                        && dataset::expired(&self.root, output)? =>
+            {
+                dataset::discard(&self.root, output)?;
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     // A restore on another worker than the checkpoint's source waits here until
@@ -613,7 +799,7 @@ mod tests {
         },
     };
 
-    use capsid_artifact::{ArtifactCache, image, testing};
+    use capsid_artifact::{image, testing};
     use capsid_core::testing::Result;
 
     use super::*;
@@ -659,6 +845,7 @@ mod tests {
             let leader = Leader {
                 link: MemberLink::new(directory.clone(), Role::Worker),
                 root: directory,
+                beside_controller: false,
                 session: WorkerSession {
                     cluster: capsid_model::ClusterId::new(),
                     node: capsid_model::NodeId::new(),

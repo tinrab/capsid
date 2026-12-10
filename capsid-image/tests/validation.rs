@@ -49,7 +49,7 @@ fn fixture(root: &Path, architecture: &str, diff_id: Option<&str>) -> Result<Val
 fn test_verifies_content_chain_and_preserves_process_metadata() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "amd64", None)?;
-    let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
     assert_eq!(image.defaults.argv(), ["/bin/echo", "works"]);
     assert_eq!(image.defaults.environment["VALUE"], "last=with-equals");
     assert_eq!(
@@ -62,7 +62,7 @@ fn test_verifies_content_chain_and_preserves_process_metadata() -> Result {
     );
     image.select_for_unpack(root.path())?;
     assert_eq!(
-        VerifiedImage::load(root.path(), Some("capsid"), &ImageLimits::default())?.manifest,
+        VerifiedImage::load(root.path(), Some("capsid"), &ImageLimits::DISK)?.manifest,
         image.manifest
     );
     Ok(())
@@ -80,14 +80,14 @@ fn test_modified_blob_and_wrong_diff_id_are_rejected() -> Result {
         .join("blobs/sha256")
         .join(manifest.strip_prefix("sha256:").ok_or("bad digest")?);
     fs::write(path, b"changed")?;
-    assert!(VerifiedImage::load(root.path(), None, &ImageLimits::default()).is_err());
+    assert!(VerifiedImage::load(root.path(), None, &ImageLimits::DISK).is_err());
     fixture(
         root.path(),
         "amd64",
         Some(&format!("sha256:{}", "0".repeat(64))),
     )?;
     assert!(
-        VerifiedImage::load(root.path(), None, &ImageLimits::default())
+        VerifiedImage::load(root.path(), None, &ImageLimits::DISK)
             .is_err_and(|error| error.to_string().contains("DiffID"))
     );
     Ok(())
@@ -97,11 +97,11 @@ fn test_modified_blob_and_wrong_diff_id_are_rejected() -> Result {
 fn test_platform_and_expansion_limits_fail_before_unpacking() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "arm64", None)?;
-    assert!(VerifiedImage::load(root.path(), None, &ImageLimits::default()).is_err());
+    assert!(VerifiedImage::load(root.path(), None, &ImageLimits::DISK).is_err());
     fixture(root.path(), "amd64", None)?;
     let limits = ImageLimits {
         expanded_bytes: 4,
-        ..ImageLimits::default()
+        ..ImageLimits::DISK
     };
     assert!(VerifiedImage::load(root.path(), None, &limits).is_err());
     Ok(())
@@ -150,7 +150,7 @@ fn test_unsupported_config_profiles_do_not_hide_the_supported_index_entry() -> R
         let unsupported = with_config(root.path(), &supported, changes)?;
         index["manifests"] = json!([unsupported, supported]);
         fs::write(root.path().join("index.json"), serde_json::to_vec(&index)?)?;
-        let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+        let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
         assert_eq!(
             image.manifest.to_string(),
             supported["digest"].as_str().ok_or("missing digest")?
@@ -169,7 +169,7 @@ fn test_unsupported_descriptor_features_do_not_create_ambiguous_selection() -> R
         json!({"os":"linux","architecture":"amd64","os.features":["required-feature"]});
     index["manifests"] = json!([unsupported, supported]);
     fs::write(root.path().join("index.json"), serde_json::to_vec(&index)?)?;
-    let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
     assert_eq!(
         image.manifest.to_string(),
         supported["digest"].as_str().ok_or("missing digest")?
@@ -195,7 +195,7 @@ fn test_transport_links_cannot_write_outside_its_owned_layout() -> Result {
         unpack_transport(
             Cursor::new(bytes),
             &temporary.path().join("layout"),
-            &ImageLimits::default()
+            &ImageLimits::DISK
         )
         .is_err()
     );
@@ -208,7 +208,7 @@ fn test_transport_links_cannot_write_outside_its_owned_layout() -> Result {
 fn test_command_overrides_preserve_argument_arrays_and_clear_entrypoint_defaults() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "amd64", None)?;
-    let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
     let command = vec!["literal;not-a-shell".to_owned()];
     assert_eq!(
         image.defaults.resolve_argv(&[], None),
@@ -240,7 +240,7 @@ fn test_docker_save_archives_have_an_explicit_unsupported_format_error() -> Resu
         unpack_transport(
             archive.as_slice(),
             &temporary.path().join("layout"),
-            &ImageLimits::default()
+            &ImageLimits::DISK
         )
         .is_err_and(|error| error
             .to_string()
@@ -291,7 +291,7 @@ fn test_docker_schema_two_adapts_only_private_metadata_for_umoci() -> Result {
         root.path().join("index.json"),
         serde_json::to_vec(&json!({"schemaVersion":2,"manifests":[descriptor]}))?,
     )?;
-    let verified = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    let verified = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
     let original_identity = verified.manifest.clone();
     verified.select_for_unpack(root.path())?;
     assert_eq!(verified.manifest, original_identity);
@@ -303,7 +303,7 @@ fn test_docker_schema_two_adapts_only_private_metadata_for_umoci() -> Result {
         )?,
         bytes
     );
-    let private = VerifiedImage::load(root.path(), Some("capsid"), &ImageLimits::default())?;
+    let private = VerifiedImage::load(root.path(), Some("capsid"), &ImageLimits::DISK)?;
     assert_ne!(private.manifest, original_identity);
     assert_eq!(private.defaults, verified.defaults);
     let normalized: Value = serde_json::from_slice(&fs::read(
@@ -331,7 +331,7 @@ fn test_docker_schema_two_adapts_only_private_metadata_for_umoci() -> Result {
 fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "amd64", None)?;
-    let base = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    let base = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
 
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_ustar();
@@ -363,7 +363,7 @@ fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment()
         },
     )?;
 
-    let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
+    let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
     assert_eq!(image.manifest, manifest);
     assert_ne!(image.manifest, base.manifest);
     assert_eq!(image.defaults.entrypoint, ["/bin/echo"]);

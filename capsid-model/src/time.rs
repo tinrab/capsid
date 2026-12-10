@@ -1,6 +1,7 @@
 use std::{
     fmt,
     ops::{Add, Sub},
+    str::FromStr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,6 +18,19 @@ use crate::{Error, Result, Validate};
 )]
 #[serde(transparent)]
 pub struct UnixMillis(u64);
+
+// A time with its offset from UTC, such as `2027-01-01T00:00:00Z`.
+impl FromStr for UnixMillis {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        value
+            .parse()
+            .ok()
+            .and_then(Self::from_jiff)
+            .ok_or_else(|| Error::invalid("a time is written like 2027-01-01T00:00:00Z"))
+    }
+}
 
 impl UnixMillis {
     pub const MAX: Self = Self(u64::MAX);

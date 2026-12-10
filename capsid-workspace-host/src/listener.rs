@@ -46,6 +46,9 @@ pub trait AttemptGateway: Send + Sync + 'static {
     // Connections one attempt holds at once.
     const ATTEMPT_CONNECTIONS: usize;
 
+    // Whether an instance that was told to stop is served until it ends.
+    const SERVES_STOPPING: bool;
+
     // Whether a connecting peer is the attempt's VMM; each gateway decides
     // which runtimes it serves and how strictly it matches the process.
     fn admits(&self, attempt: &Attempt, peer: Peer) -> Result<bool>;
@@ -73,7 +76,7 @@ pub fn listen<G: AttemptGateway>(
         host: Arc::new(Semaphore::new(host_connections)),
     };
     let task = ServiceTask::spawn(G::NAME, move |stop| watch.run(updates, stop));
-    (InstanceFeed::new(instances), task)
+    (InstanceFeed::new(instances, G::SERVES_STOPPING), task)
 }
 
 struct Watch<G> {

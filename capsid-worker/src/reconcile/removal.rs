@@ -1,6 +1,7 @@
 use std::fs;
 
 use capsid_attempt::Snapshot;
+use capsid_core::IgnoreNotFound;
 use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -50,17 +51,20 @@ impl Worker {
         }
 
         let private = self.root.instance(instance.id);
-        // An image unpacked for the host runtime may hold directories its
-        // owner cannot write.
+        // What an instance or its image wrote may hold directories their owner
+        // cannot write.
         host::remove_root(&private.host_root())?;
         host::remove_root(&private.host_root_staging())?;
+        host::remove_root(&private.writable())?;
         if private.exists() {
             fs::remove_dir_all(private)?;
         }
 
+        fs::remove_file(self.root.stored_instance(instance.id)).ignore_not_found()?;
         for parent in [
             self.root.attempts(),
             self.root.instances(),
+            self.root.stored_instances(),
             self.root.firecracker_jails(),
         ] {
             if parent.exists() {

@@ -70,20 +70,38 @@ Images that belong to an instance, a workload, a pool, or a durable class always
 Controllers copy prepared images to each other, and their names are in the replicated store, so a new leader can run the same images by the same names.
 An import or pull that was still running when the leader died has to be started again.
 A worker fetches the ones it needs from a controller, in pieces, and checks the hashes itself.
+While it does, `capsid inspect` says that the worker is fetching the image.
+
+Cached images may take half of the filesystem, or what you set with `--image-storage`, such as `--image-storage 500GiB`.
+A worker that needs room removes the images that no instance on it uses, starting with the one that was unused for the longest.
+A controller keeps its images until you run `capsid image prune`.
+The scheduler counts the disk that an image still needs on a worker.
 
 ## How commit works
 
 `capsid commit` saves a sandbox's changes as a new image.
 
-Your changes are all on the private disk, since the image's disk is read-only.
-The guest agent pauses the sandbox's processes, reads that disk, and sends the changes to the host as one more layer.
-The daemon adds the layer to the original image's archive and prepares the result like any other image, in a builder VM.
+Your changes are all in the instance's writable files, since the image's files are read-only.
+The guest agent pauses the sandbox's processes, reads those files, and sends the changes to the host as one more layer.
+The daemon adds the layer to the original image's archive and prepares the result like any other image.
 
-That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned, or if another controller prepared it.
+That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned.
+The other controllers keep copies of the archives of named images, so commit also works after another controller takes over.
 
 ## Limits
 
-An image can have up to 4 GiB of layers, 128 layers, and 500,000 files.
+An image can have up to 128 layers, compressed with gzip, zstd, or not at all.
+How large it can be depends on the runtime:
+
+| Runtime                    | Layers as downloaded | Unpacked | Files     |
+| -------------------------- | -------------------- | -------- | --------- |
+| `firecracker`              | 4 GiB                | 8 GiB    | 500,000   |
+| `gvisor`, `docker`, `host` | 64 GiB               | 64 GiB   | 4,000,000 |
+
+A pull has no time limit of its own.
+It fails when the registry sends nothing for 10 seconds, three times in a row, or is slower than 256 KiB a second.
+A pull or a copy to a worker that breaks off goes on where it stopped, for up to a day.
+
 Capsid takes `linux/amd64` images.
 
 ## Where the code is

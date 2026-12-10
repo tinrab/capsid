@@ -1,7 +1,5 @@
 mod conversion;
-mod http;
 mod listener;
-mod ports;
 mod publisher;
 mod record;
 pub mod routing;
@@ -11,7 +9,6 @@ mod tcp;
 #[cfg(test)]
 mod testing;
 
-pub use ports::{Counts, ServicePorts};
 pub use publisher::serve_publisher;
 pub use record::{ConnectionMetrics, Snapshot};
 pub use sample::{ConnectionSample, connection_sample};

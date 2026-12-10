@@ -1,0 +1,108 @@
+use std::collections::BTreeMap;
+
+use capsid_database::{Result, records};
+use capsid_model::{
+    DesiredState, Instance, NodeId,
+    gpu::{Gpu, Kind, State},
+    time::UnixMillis,
+};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use crate::controller::{
+    ControllerStore, events, functions, instances, placement, pools, workloads,
+};
+
+// A GPU that is back keeps its row, so that the change names its worker.
+const PUT: &str = "
+    INSERT INTO gpu_withdrawals (uuid, node, reason) VALUES (?1, ?2, ?3)
+    ON CONFLICT(uuid) DO UPDATE SET node = excluded.node, reason = excluded.reason";
+
+const WITHDRAWN: &str = "
+    SELECT uuid, reason FROM gpu_withdrawals
+    WHERE node = ?1 AND reason IS NOT NULL ORDER BY uuid";
+
+const OBSERVED: &str = "SELECT record FROM gpu_states WHERE uuid = ?1";
+
+const OBSERVE: &str = "INSERT OR REPLACE INTO gpu_states (uuid, record) VALUES (?1, ?2)";
+
+// What the last report said about a GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Observed {
+    pub(crate) uuid: String,
+    pub(crate) node: NodeId,
+    pub(crate) kind: Kind,
+    pub(crate) state: State,
+}
+
+// Whether an owner starts another instance in the place of this one. A job or
+// a single instance ends as its program does.
+fn replaceable(connection: &Connection, instance: &Instance) -> Result<bool> {
+    Ok(instance.desired == DesiredState::Running
+        && (functions::owning_runner(connection, instance.id)?.is_some()
+            || pools::waiting(connection, instance.id)?.is_some()
+            || workloads::owner(connection, instance.id)?
+                .is_some_and(|workload| workload.job.is_none())))
+}
+
+impl ControllerStore {
+    // Tells what changed about a worker's GPUs, and replaces what runs on one
+    // that failed.
+    pub fn observe_gpus(&mut self, node: NodeId, gpus: &[Gpu], now: UnixMillis) -> Result<()> {
+        for gpu in gpus {
+            let seen = Observed {
+                uuid: gpu.uuid.clone(),
+                node,
+                kind: gpu.kind.clone(),
+                state: gpu.state.clone(),
+            };
+            let before: Option<Observed> = records::get(&self.connection, OBSERVED, [&gpu.uuid])?;
+            let holder = match (&gpu.state, gpu.holder) {
+                (State::Unhealthy { .. }, Some(holder)) => {
+                    instances::get(&self.connection, holder)?
+                        .filter(|instance| instance.worker == node)
+                }
+                _ => None,
+            };
+            let failed = match holder {
+                Some(instance) if replaceable(&self.connection, &instance)? => Some(instance.id),
+                _ => None,
+            };
+            if before.as_ref() == Some(&seen) && failed.is_none() {
+                continue;
+            }
+
+            let tx = self.connection.write()?;
+            if before.as_ref() != Some(&seen) {
+                records::execute(&tx, OBSERVE, params![gpu.uuid, records::encode(&seen)?])?;
+                events::record(&tx, before.as_ref(), &seen, now)?;
+            }
+
+            if let (Some(instance), Some(reason)) = (failed, gpu.state.reason()) {
+                let reason = format!("its GPU failed: {reason}");
+                placement::displace(&tx, instance, &reason, now)?;
+            }
+
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    // Takes a GPU out of service for a reason, or puts it back without one. What
+    // runs on it goes on.
+    pub fn withdraw_gpu(&mut self, node: NodeId, uuid: &str, reason: Option<&str>) -> Result<()> {
+        let tx = self.connection.write()?;
+        records::execute(&tx, PUT, params![uuid, node, reason])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn withdrawn_gpus(&self, node: NodeId) -> Result<BTreeMap<String, String>> {
+        Ok(records::rows(&self.connection, WITHDRAWN, [node], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .into_iter()
+        .collect())
+    }
+}

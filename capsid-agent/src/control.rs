@@ -67,8 +67,9 @@ impl<'a> Control<'a> {
     }
 
     pub(crate) fn serve(&mut self) -> Result<()> {
-        let listener = self.transport.listen(ports::GUEST)?;
+        let mut listener = self.transport.listen(ports::GUEST)?;
         println!("{} version={VERSION}", console::AGENT_READY);
+        let mut relistened = false;
         while !self.agent.tick()? {
             self.update()?;
             if let Some(mut stream) = listener.accept_within(ACCEPT_POLL)?
@@ -76,6 +77,12 @@ impl<'a> Control<'a> {
             {
                 diagnostic::warning!("guest request failed: {}", error.report());
             }
+
+            if self.agent.is_quiesced() && !relistened {
+                listener = self.transport.relisten(listener, ports::GUEST)?;
+            }
+
+            relistened = self.agent.is_quiesced();
         }
 
         self.attachments = None;

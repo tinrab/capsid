@@ -6,11 +6,13 @@ use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     PoolId, ProjectId, RequestId,
     pool::{self, Pool, State},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    controller::events,
     named::{self, Named},
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -61,10 +63,6 @@ impl Named for Pool {
     );
 }
 
-pub(crate) fn name(connection: &Connection, id: PoolId) -> Result<String> {
-    Ok(find(connection, id)?.spec.name.to_string())
-}
-
 const HAS_WAITING_CLAIMS: &str = "
     SELECT EXISTS(
         SELECT 1 FROM pool_claims
@@ -75,11 +73,16 @@ pub(crate) fn has_waiting_claims(connection: &Connection, id: PoolId) -> Result<
     records::exists(connection, HAS_WAITING_CLAIMS, [id])
 }
 
+pub(crate) fn name(connection: &Connection, id: PoolId) -> Result<String> {
+    Ok(find(connection, id)?.spec.name.to_string())
+}
+
 fn find(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
 
 fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
+    let before: Pool = named::find_id(connection, &record.id)?;
     records::update(
         connection,
         UPDATE_POOL,
@@ -90,7 +93,8 @@ fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
         ],
         Resource::Pool,
         record.id,
-    )
+    )?;
+    events::record(connection, Some(&before), record, UnixMillis::now())
 }
 
 // A project's pool receipts and the claims on its pools share one request

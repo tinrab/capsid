@@ -89,8 +89,13 @@ CREATE TABLE IF NOT EXISTS volume_backups (
 );
 CREATE INDEX IF NOT EXISTS volume_backups_project ON volume_backups(project);
 CREATE INDEX IF NOT EXISTS volume_backups_volume ON volume_backups(volume, state);
+-- `position` orders the logs in both tables, and `bytes` is what a log takes
+-- from what its project may keep.
 CREATE TABLE IF NOT EXISTS completion_logs (
     instance TEXT PRIMARY KEY REFERENCES instances(id),
+    project TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
     application BLOB NOT NULL,
     serial BLOB NOT NULL
 );
@@ -169,8 +174,15 @@ CREATE TABLE IF NOT EXISTS execution_assignments (
 CREATE TABLE IF NOT EXISTS remote_attempt_logs (
     attempt TEXT PRIMARY KEY,
     instance TEXT NOT NULL REFERENCES instances(id),
+    project TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
     application TEXT NOT NULL,
     serial TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS log_sinks (
+    project TEXT PRIMARY KEY,
+    record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS remote_management (
     id TEXT PRIMARY KEY,
@@ -291,6 +303,7 @@ CREATE TABLE IF NOT EXISTS function_runners (
     request TEXT PRIMARY KEY,
     function TEXT NOT NULL REFERENCES functions(id),
     revision INTEGER NOT NULL,
+    parameters TEXT NOT NULL,
     state TEXT NOT NULL,
     record TEXT NOT NULL
 );
@@ -301,8 +314,12 @@ CREATE TABLE IF NOT EXISTS function_calls (
     function TEXT NOT NULL,
     project TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    -- The values its sandbox is set up with, as JSON with sorted names.
+    parameters TEXT NOT NULL,
     -- The order in which calls were sent, which rows of one change don't keep.
     position INTEGER NOT NULL,
+    -- Whether nobody waits for it, so that others go first.
+    batch INTEGER NOT NULL,
     state TEXT NOT NULL,
     -- When a queued call may start, or a finished or expired one goes.
     due INTEGER NOT NULL,
@@ -313,7 +330,7 @@ CREATE TABLE IF NOT EXISTS function_calls (
     result TEXT,
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS function_calls_queue ON function_calls(function, state, revision, position);
+CREATE INDEX IF NOT EXISTS function_calls_queue ON function_calls(function, state, revision, parameters, batch, position);
 CREATE INDEX IF NOT EXISTS function_calls_position ON function_calls(position);
 CREATE INDEX IF NOT EXISTS function_calls_project ON function_calls(project, state);
 CREATE INDEX IF NOT EXISTS function_calls_due ON function_calls(state, due);
@@ -335,6 +352,13 @@ CREATE TABLE IF NOT EXISTS image_names (
     PRIMARY KEY(project, name, runtime)
 );
 CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS gpu_withdrawals (
+    uuid TEXT PRIMARY KEY,
+    node TEXT NOT NULL,
+    reason TEXT
+);
+-- What each GPU was like at the last look.
+CREATE TABLE IF NOT EXISTS gpu_states (uuid TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS placement_holds (
     request TEXT PRIMARY KEY,
     node TEXT NOT NULL,
@@ -467,6 +491,25 @@ CREATE TABLE IF NOT EXISTS issuers (
     record TEXT NOT NULL,
     UNIQUE(project, name)
 );
+CREATE TABLE IF NOT EXISTS edge_routes (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    path TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name),
+    UNIQUE(host, path)
+);
+CREATE TABLE IF NOT EXISTS edge_nodes (node TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    secret_sha256 TEXT UNIQUE NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
 CREATE TABLE IF NOT EXISTS credentials (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -531,6 +574,30 @@ CREATE TABLE IF NOT EXISTS egress_terminated (
     instance TEXT NOT NULL REFERENCES instances(id),
     record TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS datasets (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
+CREATE TABLE IF NOT EXISTS dataset_versions (
+    dataset TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(dataset, number)
+);
+CREATE TABLE IF NOT EXISTS dataset_files (
+    dataset TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY(dataset, number, digest)
+);
+CREATE INDEX IF NOT EXISTS dataset_files_project ON dataset_files(project, digest);
 CREATE TABLE IF NOT EXISTS ledgers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -581,7 +648,14 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL,
     object TEXT NOT NULL,
     name TEXT,
-    record TEXT NOT NULL
+    record TEXT NOT NULL,
+    -- The top-level project whose share it counts for.
+    top TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_top ON events(top, sequence);
+CREATE TABLE IF NOT EXISTS event_trims (
+    top TEXT PRIMARY KEY,
+    sequence INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE INDEX IF NOT EXISTS events_project ON events(project, sequence);
@@ -628,21 +702,56 @@ CREATE TABLE IF NOT EXISTS profiles (
     record TEXT NOT NULL,
     PRIMARY KEY(owner, name)
 );
-CREATE TABLE IF NOT EXISTS script_meter_reports (
-    attempt TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS meter_reports (
+    source TEXT PRIMARY KEY,
     sequence INTEGER NOT NULL,
     reported_at INTEGER NOT NULL
 );
+-- Totals that only grow, for metrics. `object` is a function or a route, or
+-- empty for the project itself.
+CREATE TABLE IF NOT EXISTS counters (
+    project TEXT NOT NULL,
+    counter TEXT NOT NULL,
+    object TEXT NOT NULL,
+    label TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY(project, counter, object, label)
+);
+CREATE INDEX IF NOT EXISTS counters_object ON counters(object);
 CREATE TABLE IF NOT EXISTS usage_buckets (
     hour INTEGER NOT NULL,
+    used INTEGER NOT NULL,
     project TEXT NOT NULL,
+    ancestry TEXT NOT NULL,
     meter TEXT NOT NULL,
-    resource TEXT NOT NULL,
+    gpu TEXT NOT NULL,
+    owner TEXT NOT NULL,
     name TEXT NOT NULL,
+    tags TEXT NOT NULL,
     milli INTEGER NOT NULL,
-    PRIMARY KEY(hour, project, meter, resource)
+    PRIMARY KEY(hour, project, owner, meter, gpu, tags, used)
 );
-CREATE INDEX IF NOT EXISTS usage_buckets_project ON usage_buckets(project, meter, hour);
+CREATE TABLE IF NOT EXISTS usage_intervals (
+    attempt TEXT PRIMARY KEY,
+    node TEXT NOT NULL,
+    closed INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_intervals_node ON usage_intervals(node);
+CREATE TABLE IF NOT EXISTS prices (
+    project TEXT NOT NULL,
+    item TEXT NOT NULL,
+    from_hour INTEGER NOT NULL,
+    price TEXT,
+    PRIMARY KEY(project, item, from_hour)
+);
+CREATE TABLE IF NOT EXISTS budget_marks (
+    project TEXT NOT NULL,
+    budget TEXT NOT NULL,
+    period INTEGER NOT NULL,
+    percent INTEGER NOT NULL,
+    PRIMARY KEY(project, budget)
+);
 CREATE TABLE IF NOT EXISTS usage_clock (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     sampled_at INTEGER NOT NULL

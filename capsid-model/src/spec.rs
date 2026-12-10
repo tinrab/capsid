@@ -14,10 +14,13 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    cluster::Labels,
+    dataset,
     error::{Error, Result},
     event,
+    image::PreparedRecord,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
@@ -188,9 +191,6 @@ pub struct Launch {
     pub runtime: Runtime,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub isolation: Isolation,
-
-    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
 
     // Which instances this one may displace when a worker has no room, and
@@ -200,17 +200,26 @@ pub struct Launch {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub preemptible: bool,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<dataset::Mount>,
+
+    // For the owner's accounting; usage can be read by tag.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub tags: Labels,
 }
 
 impl Launch {
     pub fn demand(&self) -> Demand<'_> {
         Demand {
-            isolation: self.isolation,
             egress: self.egress,
             private_network: self.private_network.is_some(),
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
-            gpus: self.resources.gpus,
+            datasets: &self.datasets,
+            vcpus: self.resources.vcpus,
+            gpus: self.resources.gpu.is_some(),
+            shared_memory: self.resources.shm_mib.is_some(),
             published_ports: &self.published_ports,
         }
     }
@@ -249,10 +258,11 @@ impl Launch {
             identity: Delivery::default(),
             resources: Resources::default(),
             runtime: Runtime::default(),
-            isolation: Isolation::default(),
             placement: Rules::default(),
             priority: Priority::default(),
             preemptible: false,
+            datasets: Vec::new(),
+            tags: Labels::default(),
         }
     }
 
@@ -331,6 +341,20 @@ impl Validate for Launch {
                 .map(|mount| mount.target.as_str())
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
+        dataset::Mount::validate_all(
+            &self.datasets,
+            self.workspaces
+                .iter()
+                .map(|mount| mount.target.as_str())
+                .chain(self.mounts.iter().map(|mount| mount.target.as_str()))
+                .chain(self.bundles.iter().map(|mount| mount.target.as_str())),
+        )?;
+        if self.datasets.iter().any(dataset::Mount::writes) && !self.restart.is_never() {
+            return Err(Error::invalid(
+                "a new version of a dataset is published when its sandbox ends; set restart to never",
+            ));
+        }
+
         PublishedPort::validate_all(&self.published_ports)?;
         tcp_ports(
             &self.published_ports,
@@ -385,11 +409,8 @@ pub struct RunSpec {
 
 impl RunSpec {
     // The image's defaults apply where the run leaves a setting out.
-    pub fn resolve(
-        &self,
-        prepared: &ContentDigest,
-        defaults: &ImageDefaults,
-    ) -> Result<InstanceSpec> {
+    pub fn resolve(&self, prepared: &PreparedRecord) -> Result<InstanceSpec> {
+        let defaults = &prepared.defaults;
         let launch = &self.launch;
         let process = launch.process(process_defaults(defaults)?);
         process.validate()?;
@@ -399,7 +420,8 @@ impl RunSpec {
         environment.extend(launch.environment.clone());
         Ok(InstanceSpec {
             name: self.name.clone(),
-            image: prepared.clone(),
+            image: prepared.id.clone(),
+            image_mib: prepared.stored_mib,
             argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
             environment,
             secrets: launch.secrets.clone(),
@@ -422,10 +444,11 @@ impl RunSpec {
             identity: launch.identity.clone(),
             resources: launch.resources.clone(),
             runtime: launch.runtime,
-            isolation: launch.isolation,
             placement: launch.placement.clone(),
             priority: launch.priority,
             preemptible: launch.preemptible,
+            datasets: launch.datasets.clone(),
+            tags: launch.tags.clone(),
         })
     }
 }
@@ -454,6 +477,10 @@ pub struct InstanceSpec {
     pub name: Name,
 
     pub image: ContentDigest,
+
+    // What the image takes on a worker that does not have it yet.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub image_mib: u64,
 
     pub argv: Vec<String>,
 
@@ -521,9 +548,6 @@ pub struct InstanceSpec {
     pub runtime: Runtime,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub isolation: Isolation,
-
-    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
 
     // Which instances this one may displace when a worker has no room, and
@@ -533,17 +557,26 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub preemptible: bool,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<dataset::Mount>,
+
+    // For the owner's accounting; usage can be read by tag.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub tags: Labels,
 }
 
 impl InstanceSpec {
     pub fn demand(&self) -> Demand<'_> {
         Demand {
-            isolation: self.isolation,
             egress: self.egress,
             private_network: self.private_network.is_some(),
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
-            gpus: self.resources.gpus,
+            datasets: &self.datasets,
+            vcpus: self.resources.vcpus,
+            gpus: self.resources.gpu.is_some(),
+            shared_memory: self.resources.shm_mib.is_some(),
             published_ports: &self.published_ports,
         }
     }
@@ -600,6 +633,14 @@ impl Validate for InstanceSpec {
                 .iter()
                 .map(|mount| mount.target.as_str())
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
+        )?;
+        dataset::Mount::validate_all(
+            &self.datasets,
+            self.workspaces
+                .iter()
+                .map(|mount| mount.target.as_str())
+                .chain(self.mounts.iter().map(|mount| mount.target.as_str()))
+                .chain(self.bundles.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
         if let Some(attachment) = &self.private_network {
@@ -670,8 +711,7 @@ mod tests {
                 serde_json::json!({"published_ports": ["8080:80"]}),
                 "80 cannot become 8080",
             ),
-            (serde_json::json!({"isolation": "gvisor"}), "docker runtime"),
-            (serde_json::json!({"resources": {"gpus": 1}}), "GPUs"),
+            (serde_json::json!({"resources": {"gpu": {}}}), "GPUs"),
             (
                 serde_json::json!({"mounts": [{"volume": "data", "target": "/data"}]}),
                 "volumes",
@@ -706,7 +746,15 @@ mod tests {
             user: "0".to_owned(),
             stop_signal: "SIGTERM".to_owned(),
         };
-        let resolved = spec.resolve(&ContentDigest::of(b"image"), &defaults)?;
+        let resolved = spec.resolve(&PreparedRecord {
+            id: ContentDigest::of(b"image"),
+            manifest: ContentDigest::of(b"manifest"),
+            defaults,
+            stored_mib: 20,
+            assets: "assets".to_owned(),
+            conversion: None,
+        })?;
+        assert_eq!(resolved.image_mib, 20);
         assert_eq!(resolved.process.init, spec.launch.init);
         assert_eq!(resolved.process.sidecars, spec.launch.sidecars);
         assert_eq!(resolved.process.pre_stop, ["/app/drain"]);

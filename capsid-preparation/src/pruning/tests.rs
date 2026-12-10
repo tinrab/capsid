@@ -56,8 +56,10 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let created = store.create_instance(new_instance(
         RequestId::new(),
         InstanceSpec {
+            datasets: Vec::new(),
+            tags: Default::default(),
+            image_mib: 0,
             lifetime_ms: None,
-            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
@@ -141,6 +143,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     capsid_host::atomic_json(
         &directory.supervisor(),
         &SupervisorConfig {
+            gpus: None,
             restricted_context: None,
             restore: None,
             startup_workspaces: Vec::new(),
@@ -149,6 +152,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             require_existing_disk: false,
             purpose: Purpose::Application,
             network: Default::default(),
+            network_mib: 8,
             project: created.instance.project,
             instance: created.instance.id,
             attempt,
@@ -190,6 +194,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     capsid_host::atomic_json(
         &directory.join(READY_RECORD),
         &PreparedRecord {
+            stored_mib: 1,
             id: id.clone(),
             manifest: ContentDigest::read(b"manifest".as_slice())?,
             defaults: ImageDefaults {

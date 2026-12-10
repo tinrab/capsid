@@ -261,6 +261,16 @@ pub fn observe_workers(context: &mut Context<'_>) -> Result<()> {
         context
             .store
             .observe_worker_availability(epoch, context.wall, &workers)?;
+        for node in &nodes {
+            if node.role == Role::Worker
+                && node.availability == Availability::Online
+                && let Some(report) = &node.report
+            {
+                context
+                    .store
+                    .observe_gpus(node.id, &report.capacity.gpus, context.wall)?;
+            }
+        }
     }
     Ok(())
 }

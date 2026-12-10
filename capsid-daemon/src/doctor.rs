@@ -10,8 +10,8 @@ use std::{
 
 use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{effective_capabilities, find_executable};
-use capsid_model::versions;
-use capsid_runtime::{Host, docker::Engine, firecracker};
+use capsid_model::{RuntimeMode, versions};
+use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
 use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
     process,
@@ -27,9 +27,7 @@ pub struct DoctorOptions {
 
     pub docker_socket: Option<PathBuf>,
 
-    pub gvisor_runtime: Option<String>,
-
-    pub gvisor_gpu_runtime: Option<String>,
+    pub runsc: Option<PathBuf>,
 
     pub host_runtime: bool,
 }
@@ -47,6 +45,11 @@ enum ProbeError {
 
 const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
+
+const MAX_MAP_COUNT: &str = "/proc/sys/vm/max_map_count";
+
+// The kernel's old default, 65530, is too low for sandboxes with large models.
+const MINIMUM_MAP_COUNT: u64 = 262_144;
 
 const KVM_API_VERSION: i32 = 12;
 
@@ -150,8 +153,10 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
 
 fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     if let Some(socket) = &options.docker_socket {
-        inspect_docker(options, socket, report);
+        inspect_docker(socket, report);
     }
+
+    inspect_gvisor(options, report);
 
     if options.host_runtime {
         report.checks.push(Check::from_result(
@@ -208,8 +213,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     ));
 }
 
-// The gVisor checks run only against an engine the client could reach.
-fn inspect_docker(options: &DoctorOptions, socket: &Path, report: &mut DoctorReport) {
+fn inspect_docker(socket: &Path, report: &mut DoctorReport) {
     let engine = match Engine::connect(socket) {
         Ok(engine) => engine,
         Err(error) => {
@@ -226,25 +230,41 @@ fn inspect_docker(options: &DoctorOptions, socket: &Path, report: &mut DoctorRep
         engine.describe().map_err(failed("Docker Engine")),
         DOCKER_REMEDY,
     ));
-    if let Some(runtime) = &options.gvisor_runtime {
-        report.checks.push(Check::from_result(
-            "gvisor",
-            engine
-                .gvisor_arguments(runtime, false)
-                .map_err(failed(format!("gVisor runtime {runtime}"))),
-            "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
-        ));
-    }
+}
 
-    if let Some(runtime) = &options.gvisor_gpu_runtime {
-        report.checks.push(Check::from_result(
-            "gvisor_gpu",
-            engine
-                .gvisor_arguments(runtime, true)
-                .map_err(failed(format!("gVisor GPU runtime {runtime}"))),
-            "Register the runtime with --nvproxy, --host-uds=all, and --overlay2=none, and pin --nvproxy-driver-version to the host's NVIDIA driver or leave it out to detect it.",
-        ));
+// gVisor is optional, so a host without `runsc` passes.
+fn inspect_gvisor(options: &DoctorOptions, report: &mut DoctorReport) {
+    let Some(runsc) = options.runsc.clone().or_else(Gvisor::locate) else {
+        return;
+    };
+    let mode = RuntimeMode::selected(!process::geteuid().is_root());
+    report.checks.push(Check::from_result(
+        "gvisor",
+        Gvisor::probe(&runsc, mode)
+            .map(|version| format!("{version}; {}", runsc.display()))
+            .map_err(failed("gVisor")),
+        "Put a working runsc on PATH or name it with --runsc; without root it also needs unprivileged user namespaces.",
+    ));
+    report.checks.push(Check::from_result(
+        "memory_maps",
+        memory_maps(),
+        "Set vm.max_map_count to 1048576, for example in /etc/sysctl.d; gVisor maps the memory of a large model in many pieces.",
+    ));
+}
+
+fn memory_maps() -> Result<String, ProbeError> {
+    let value =
+        fs::read_to_string(MAX_MAP_COUNT).map_err(failed(format!("read {MAX_MAP_COUNT}")))?;
+    let count: u64 = value
+        .trim()
+        .parse()
+        .map_err(failed(format!("parse {MAX_MAP_COUNT}")))?;
+    if count < MINIMUM_MAP_COUNT {
+        return Err(ProbeError::Unmet(format!(
+            "vm.max_map_count is {count}, below {MINIMUM_MAP_COUNT}"
+        )));
     }
+    Ok(format!("vm.max_map_count is {count}"))
 }
 
 fn probe_kvm() -> Result<String, ProbeError> {

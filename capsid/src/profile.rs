@@ -3,11 +3,14 @@ use std::process::ExitCode;
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
+    Runtime,
     api::route,
     cluster::Labels,
+    edge::Hosts,
+    gpu,
     placement::Tolerations,
     profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
-    project::{Budget, EgressMode, Limit, PortRange, RuntimeChoice, parse_mib},
+    project::{Budget, EgressMode, Limit, PortRange, parse_mib},
 };
 use clap::{Args, Subcommand};
 
@@ -24,8 +27,12 @@ struct QuotaArgs {
     #[arg(long, value_parser = parse_mib)]
     memory: Option<u64>,
 
-    #[arg(long)]
-    gpus: Option<u64>,
+    #[arg(
+        long,
+        value_name = "COUNT|KIND=COUNT",
+        help = "GPUs in all, or of one kind, such as `h100-80gb=4`; repeat for several, and `none` as the count clears one"
+    )]
+    gpus: Vec<gpu::Limit>,
 
     #[arg(long)]
     instances: Option<u64>,
@@ -46,8 +53,24 @@ struct QuotaArgs {
     ledgers: Option<u64>,
 
     #[arg(long)]
+    datasets: Option<u64>,
+
+    #[arg(long, value_parser = parse_mib, value_name = "SIZE", help = "What datasets hold together, such as 2TiB")]
+    dataset_size: Option<u64>,
+
+    #[arg(long)]
+    routes: Option<u64>,
+
+    #[arg(long)]
+    api_keys: Option<u64>,
+
+    #[arg(long, value_parser = parse_mib, value_name = "SIZE", help = "What the logs of ended instances hold together, such as 64MiB; the oldest go first")]
+    logs: Option<u64>,
+
+    #[arg(long)]
     pools: Option<u64>,
 
+    #[arg(long)]
     functions: Option<u64>,
 
     #[arg(long)]
@@ -77,13 +100,17 @@ impl QuotaArgs {
         [
             (Limit::Vcpus, self.vcpus),
             (Limit::MemoryMib, self.memory),
-            (Limit::Gpus, self.gpus),
             (Limit::Instances, self.instances),
             (Limit::DiskMib, self.disk),
             (Limit::SnapshotMib, self.snapshots),
             (Limit::Sessions, self.sessions),
             (Limit::Networks, self.networks),
+            (Limit::Routes, self.routes),
+            (Limit::ApiKeys, self.api_keys),
             (Limit::Ledgers, self.ledgers),
+            (Limit::Datasets, self.datasets),
+            (Limit::DatasetMib, self.dataset_size),
+            (Limit::LogMib, self.logs),
             (Limit::Pools, self.pools),
             (Limit::Functions, self.functions),
             (Limit::DurableClasses, self.durable_classes),
@@ -136,12 +163,22 @@ pub(crate) struct PolicyArgs {
     #[arg(
         long,
         value_delimiter = ',',
-        help = "Allowed runtimes, such as `firecracker` or `docker/gvisor`"
+        help = "Allowed runtimes, such as `firecracker` or `gvisor`"
     )]
-    runtimes: Option<Vec<RuntimeChoice>>,
+    runtimes: Option<Vec<Runtime>>,
 
-    #[arg(long)]
-    gpus_allowed: Option<bool>,
+    #[arg(
+        long,
+        help = "The kinds of GPU that instances may ask for: `all`, `none`, or kinds with commas, such as `h100-80gb,l4-24gb`"
+    )]
+    gpu_kinds: Option<gpu::Kinds>,
+
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "The runtimes in which an instance may have a GPU; `docker` shares the host's kernel with it"
+    )]
+    gpu_runtimes: Option<Vec<Runtime>>,
 
     #[arg(long, help = "An inclusive range such as 20000-20999, or `none`")]
     host_ports: Option<String>,
@@ -149,8 +186,24 @@ pub(crate) struct PolicyArgs {
     #[arg(long)]
     public_bind: Option<bool>,
 
+    #[arg(
+        long,
+        help = "The host names of a project's routes: `any`, `none`, or a domain such as apps.example, with the names below it"
+    )]
+    hosts: Option<Hosts>,
+
+    #[arg(long, help = "Whether a route may be open to callers without a key")]
+    public_routes: Option<bool>,
+
     #[arg(long)]
     egress: Option<EgressMode>,
+
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        help = "How much an instance may send, and how much receive, in a second, such as `64MiB`"
+    )]
+    network_speed: Option<u64>,
 
     #[arg(long = "placement", value_parser = parse::label, help = "Labels every placement in a project must match")]
     placement: Vec<(String, String)>,
@@ -165,13 +218,13 @@ pub(crate) struct PolicyArgs {
     tolerations: Option<Tolerations>,
 
     #[arg(
-        long = "issuer-destination",
-        help = "Where the project's issuers may connect: `any`, `public`, or HOST:PORT; repeat for several. Replaces the current list"
+        long = "destination",
+        help = "Where Capsid may connect for the project, for database issuers and log sinks: `any`, `public`, or HOST:PORT; repeat for several. Replaces the current list"
     )]
-    issuer_destinations: Vec<String>,
+    destinations: Vec<String>,
 
-    #[arg(long, conflicts_with = "issuer_destinations")]
-    clear_issuer_destinations: bool,
+    #[arg(long, conflicts_with = "destinations")]
+    clear_destinations: bool,
 }
 
 impl PolicyArgs {
@@ -190,18 +243,23 @@ impl PolicyArgs {
         } else {
             Some(Labels::from_pairs(self.placement)?)
         };
-        let issuer_destinations = (self.clear_issuer_destinations
-            || !self.issuer_destinations.is_empty())
-        .then(|| self.issuer_destinations.into_iter().collect());
+        let destinations = (self.clear_destinations || !self.destinations.is_empty())
+            .then(|| self.destinations.into_iter().collect());
         Ok(PolicyUpdate {
             runtimes: self.runtimes.map(|runtimes| runtimes.into_iter().collect()),
-            gpus: self.gpus_allowed,
+            gpu_kinds: self.gpu_kinds,
+            gpu_runtimes: self
+                .gpu_runtimes
+                .map(|runtimes| runtimes.into_iter().collect()),
             host_ports,
             public_bind: self.public_bind,
+            hosts: self.hosts,
+            public_routes: self.public_routes,
             egress: self.egress,
+            network_mib: self.network_speed.map(u32::try_from).transpose()?,
             placement,
             tolerations: self.tolerations,
-            issuer_destinations,
+            destinations,
         })
     }
 }
@@ -234,8 +292,17 @@ impl LimitArgs {
             .map(|(limit, value)| (limit, Some(value)))
             .collect();
         limits.extend(self.unset.into_iter().map(|limit| (limit, None)));
+        let mut gpu_kinds = Vec::new();
+        for gpu::Limit { kind, count } in self.quota.gpus {
+            match kind {
+                Some(kind) => gpu_kinds.push((kind, count)),
+                None => limits.push((Limit::Gpus, count.map(u64::from))),
+            }
+        }
+
         LimitsUpdate {
             limits,
+            gpu_kinds,
             budgets: self.spend.budgets(),
             requests_per_minute: self.spend.requests_per_minute.map(|rate| rate.0),
             token_requests_per_minute: self.spend.token_requests_per_minute.map(|rate| rate.0),

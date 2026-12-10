@@ -26,7 +26,7 @@ use crate::{
     controller::{
         ControllerStore, checkpoints, failure,
         instances::{self, Capture, update_instance},
-        management, pools, retention,
+        management, metering, pools, retention,
     },
     conversion::to_i64,
 };
@@ -475,6 +475,12 @@ impl ControllerStore {
         management::apply_observations(&tx, &management)?;
         checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
         pools::observe_lease(&tx, id, observation.lease.as_ref())?;
+        if let Some(span) = observation.held
+            && observation.instance.attempt == current.attempt
+        {
+            metering::observe(&tx, &current, span)?;
+        }
+
         records::execute(
             &tx,
             UPDATE_EXECUTION_ASSIGNMENT,
@@ -607,6 +613,7 @@ impl ControllerStore {
                         observed,
                         cleanup: CleanupState::ResourcesRemoved,
                     }),
+                    held: None,
                     completion: Some(Default::default()),
                 },
             }),

@@ -21,6 +21,7 @@ fn claims() -> Claims {
         project: ProjectId::new(),
         project_path: "acme/web".to_owned(),
         workload: Some("api".to_owned()),
+        function: None,
         instance: InstanceId::new(),
         instance_name: "api-1".to_owned(),
         attempt: AttemptId::new(),

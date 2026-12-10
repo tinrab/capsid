@@ -1,15 +1,102 @@
-use capsid_core::len_u64;
+use std::collections::BTreeMap;
+
+use capsid_core::{is_default, len_u64, units::KIB};
 use capsid_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{
-    Validate,
+    SECRET_NAME, Validate,
     error::{Error, Result},
 };
 
 pub const LOG_CAPACITY: usize = capsid_protocol::LOG_RETENTION_BYTES;
 
-pub const COMPLETION_RETENTION: usize = 128;
+// What the logs of ended instances hold together in the cluster.
+pub const MAX_KEPT_MIB: u64 = 512;
+
+// What keeping a log takes besides its text.
+pub const KEPT_OVERHEAD: u64 = KIB;
+
+const MAX_HEADERS: usize = 16;
+
+const MAX_URL_BYTES: usize = 2048;
+
+// Where workers send the logs of a project and of those below it, as OTLP over
+// HTTP with JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sink {
+    pub url: String,
+
+    // The names of the project's secrets that hold their values.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+impl Sink {
+    pub fn parse(url: &str) -> Result<Url> {
+        Url::parse(url)
+            .ok()
+            .filter(|parsed| {
+                url.len() <= MAX_URL_BYTES
+                    && matches!(parsed.scheme(), "http" | "https")
+                    && parsed.host_str().is_some_and(|host| !host.is_empty())
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.fragment().is_none()
+            })
+            .ok_or_else(|| {
+                Error::invalid(
+                    "a log sink is a URL such as https://otel.example/v1/logs, without credentials",
+                )
+            })
+    }
+}
+
+impl Validate for Sink {
+    fn validate(&self) -> Result<()> {
+        Self::parse(&self.url)?;
+        let token = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+        if self.headers.len() > MAX_HEADERS
+            || !self
+                .headers
+                .keys()
+                .all(|name| !name.is_empty() && name.len() <= 64 && name.bytes().all(token))
+            || self.headers.contains_key("host")
+            || self.headers.contains_key("content-length")
+        {
+            return Err(Error::invalid(format!(
+                "a log sink has at most {MAX_HEADERS} headers, with names in lowercase such as x-api-key"
+            )));
+        }
+
+        for secret in self.headers.values() {
+            SECRET_NAME.validate(secret)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSink {
+    // Without one, the logs go where a project above sends them, if it does.
+    pub sink: Option<Sink>,
+}
+
+// The sink that applies to a project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SinkStatus {
+    // The project's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<Sink>,
+
+    // A project above has one, which applies without an own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub inherited: bool,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +194,31 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
+
+    #[test]
+    fn test_a_sink_is_a_plain_url_with_headers_from_secrets() {
+        let sink = |url: &str, header: &str| Sink {
+            url: url.into(),
+            headers: [(header.to_owned(), "otel-key".to_owned())].into(),
+        };
+        let url = "https://otel.example/v1/logs";
+        assert!(sink(url, "authorization").validate().is_ok());
+        assert!(
+            sink("http://10.0.0.5:4318/v1/logs", "x-api-key")
+                .validate()
+                .is_ok()
+        );
+        for (url, header) in [
+            ("https://key:word@otel.example/", "x-api-key"),
+            ("file:///etc/passwd", "x-api-key"),
+            ("otel.example", "x-api-key"),
+            (url, "X-Api-Key"),
+            (url, "host"),
+            (url, "a\r\nb"),
+        ] {
+            assert!(sink(url, header).validate().is_err(), "{url} {header}");
+        }
+    }
 
     #[test]
     fn test_retained_log_bounds_memory_and_reports_lost_history() -> Result {

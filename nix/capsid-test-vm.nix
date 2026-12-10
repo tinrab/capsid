@@ -1,24 +1,17 @@
 # A disposable NixOS VM where Capsid's suites run as root: jailed Firecracker
-# (nested KVM), Docker with gVisor configured as Capsid needs, and host
-# networking changes, none of which touch the development machine.
+# (nested KVM), gVisor, Docker, and host networking changes, none of which touch
+# the development machine.
 #
 # The repository and a results directory are shared from the host at runtime
 # (`CAPSID_REPO`, `CAPSID_RESULTS`), and the host's Nix store is mounted read-only,
 # so binaries built on the host run unchanged. `scripts/vm.py` drives it.
 {
   pkgs,
-  lib,
   modulesPath,
   firecracker,
   guest,
   ...
 }:
-let
-  gvisorArguments = [
-    "--host-uds=all"
-    "--overlay2=none"
-  ];
-in
 {
   imports = [ (modulesPath + "/virtualisation/qemu-vm.nix") ];
 
@@ -30,7 +23,7 @@ in
     cores = 8;
     diskSize = 40960;
     graphics = false;
-    # Firecracker and runsc-kvm inside the VM need the host's VMX.
+    # Firecracker inside the VM needs the host's VMX.
     qemu.options = [ "-cpu host,+invtsc,migratable=off" ];
     forwardPorts = [
       {
@@ -51,19 +44,7 @@ in
         writable = true;
       };
     };
-    docker = {
-      enable = true;
-      daemon.settings.runtimes = {
-        runsc = {
-          path = lib.getExe' pkgs.gvisor "runsc";
-          runtimeArgs = gvisorArguments;
-        };
-        runsc-kvm = {
-          path = lib.getExe' pkgs.gvisor "runsc";
-          runtimeArgs = [ "--platform=kvm" ] ++ gvisorArguments;
-        };
-      };
-    };
+    docker.enable = true;
   };
 
   boot.kernelModules = [ "kvm-intel" ];

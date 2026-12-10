@@ -15,6 +15,7 @@ include.workspace = true
 [dependencies]
 capsid-core.workspace = true
 axum.workspace = true
+capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
 capsid-authority.workspace = true

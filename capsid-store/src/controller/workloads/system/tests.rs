@@ -32,6 +32,7 @@ fn worker(labels: Labels, taints: Labels) -> Candidate {
         public_egress: false,
         overhead_mib: 0,
         public_egress_mib: 0,
+        gpu_headroom_percent: 0,
     });
     Candidate {
         node: report.id,
@@ -143,6 +144,7 @@ fn test_system_replicas_follow_workers_but_stay_through_drains_and_outages() -> 
         public_egress: false,
         overhead_mib: 0,
         public_egress_mib: 0,
+        gpu_headroom_percent: 0,
     });
     let unreachable = workers.remove(2).node;
     let forgotten = workers.remove(2).node;

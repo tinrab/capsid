@@ -624,6 +624,13 @@ impl Client {
         self.post_bytes(path, bytes).await
     }
 
+    pub async fn put_bytes<R: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<R> {
+        let reply = self
+            .send_buffered(Method::PUT, path, bytes.into(), HeaderMap::new())
+            .await?;
+        Ok(serde_json::from_slice(&reply.bytes)?)
+    }
+
     pub async fn put_secret(
         &self,
         name: &SecretName,

@@ -34,6 +34,9 @@ pub enum Error {
     #[error("registry transport failed")]
     Transport(#[source] reqwest::Error),
 
+    #[error("registry stopped sending")]
+    Stalled,
+
     #[error("registry returned HTTP {0}")]
     Status(u16),
 
@@ -69,10 +72,17 @@ impl Error {
             | Self::Json(_)
             | Self::Certificate(_) => FailureCategory::InvalidInput,
             Self::Limit(_) => FailureCategory::ResourceLimit,
-            Self::Transport(_) | Self::Status(_) => FailureCategory::ContentUnavailable,
+            Self::Transport(_) | Self::Stalled | Self::Status(_) => {
+                FailureCategory::ContentUnavailable
+            }
             Self::Image(error) => error.image_category(),
             Self::Io(_) => FailureCategory::Unclassified,
         }
+    }
+
+    // Whether a transfer that failed this way may go on where it stopped.
+    pub(crate) fn interrupted(&self) -> bool {
+        matches!(self, Self::Transport(_) | Self::Stalled)
     }
 
     pub(crate) fn deadline() -> Self {

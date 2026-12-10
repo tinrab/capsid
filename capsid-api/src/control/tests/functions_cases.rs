@@ -30,6 +30,29 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::FUNCTION_REMOVE],
         dispatch(functions::Remove { target: target() }, &mut world.core),
     );
+    cases.hidden(
+        &[route::FUNCTION_SCALE],
+        dispatch(
+            functions::Scale {
+                target: target(),
+                request: function::ScaleRequest {
+                    warm: Some(1),
+                    max_sandboxes: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::FUNCTION_ROLLBACK],
+        dispatch(
+            functions::RollBack {
+                target: target(),
+                revision: None,
+            },
+            &mut world.core,
+        ),
+    );
     for target in [target(), world.call.function.to_string()] {
         cases.hidden(
             &[route::FUNCTION_CALLS],
@@ -38,35 +61,34 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     target: target.clone(),
                     request: function::SubmitRequest {
                         calls: vec![function::NewCall {
+                            stream: false,
+                            parameters: Default::default(),
                             id: CallId::new(),
                             input: function::Payload {
+                                parts: Vec::new(),
                                 format: function::Format::Json,
                                 data: b"{}".to_vec(),
                             },
                         }],
                         keep_ms: None,
+                        batch: false,
                     },
                 },
                 &mut world.core,
             ),
         );
         cases.hidden(
-            &[route::FUNCTION_ANSWERS],
+            &[
+                route::FUNCTION_ANSWERS,
+                route::FUNCTION_STREAM,
+                route::FUNCTION_PARTS,
+                route::FUNCTION_RESULT,
+                route::FUNCTION_CANCEL,
+            ],
             dispatch(
                 functions::Find {
-                    target: target.clone(),
-                },
-                &mut world.core,
-            ),
-        );
-        cases.hidden(
-            &[route::FUNCTION_CANCEL],
-            dispatch(
-                functions::Cancel {
                     target,
-                    request: function::CancelRequest {
-                        calls: BTreeSet::from([world.call.id]),
-                    },
+                    caller: world.caller.clone(),
                 },
                 &mut world.core,
             ),

@@ -92,10 +92,6 @@ impl Backends {
         Ok(Self { endpoints, split })
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.endpoints.is_empty()
-    }
-
     // The endpoints that publish `binding`, in the order this pick tries
     // them, advancing `cursor`: round robin, weighted by the split.
     pub(crate) fn candidates(

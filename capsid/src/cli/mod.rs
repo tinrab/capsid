@@ -9,11 +9,11 @@ use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rule
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
-    events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger, limits,
-    node, output::Output, peer, pending, pool, private_network, profile, project, proxy, recovery,
-    registry, script, secret, service, session, ssh, token, top, usage, volume, workload,
-    workspace,
+    access, activity, api, bundle, checkpoint, cluster, context, daemon, dataset, doctor, durable,
+    egress, events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger,
+    limits, log_sink, node, output::Output, peer, pending, pool, price, private_network, profile,
+    project, proxy, recovery, registry, route, script, secret, service, session, ssh, token, top,
+    usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -22,7 +22,7 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit pool bundle
-  Resources            volume network secret issuer keyring identity egress workspace
+  Resources            volume dataset network route key secret issuer keyring identity egress workspace
                        ledger hook
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version";
@@ -148,6 +148,12 @@ pub(crate) enum DaemonCommands {
     #[command(subcommand)]
     Bundle(bundle::Command),
 
+    #[command(
+        subcommand,
+        about = "Versioned files, such as model weights, that many sandboxes read"
+    )]
+    Dataset(dataset::Command),
+
     #[command(subcommand)]
     Network(private_network::Command),
 
@@ -163,6 +169,12 @@ pub(crate) enum DaemonCommands {
     )]
     Issuer(issuer::Command),
 
+    #[command(subcommand, about = "Routes from host names to services and functions")]
+    Route(route::Command),
+
+    #[command(subcommand, about = "API keys for the callers of a project's routes")]
+    Key(route::KeyCommand),
+
     #[command(
         subcommand,
         about = "Admission hooks: scripts or HTTPS endpoints that may refuse or change each deploy, create, and run"
@@ -174,6 +186,12 @@ pub(crate) enum DaemonCommands {
         about = "Workload identity: the keys that sign each attempt's tokens and certificates, and the documents verifiers read"
     )]
     Identity(identity::Command),
+
+    #[command(
+        subcommand,
+        about = "Where the logs of a project are sent, as OTLP over HTTP"
+    )]
+    LogSink(log_sink::Command),
 
     #[command(subcommand)]
     Registry(registry::Command),
@@ -233,6 +251,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(about = "What the selected project used, or every project with --all-projects")]
     Usage(usage::UsageArgs),
+
+    #[command(
+        subcommand,
+        about = "What projects pay for what they use, in a currency of your own"
+    )]
+    Price(price::Command),
 }
 
 impl DaemonCommands {
@@ -255,11 +279,15 @@ impl DaemonCommands {
             Self::Volume(command) => volume::run(command, client, output).await,
             Self::Bundle(command) => bundle::run(command, client, output).await,
             Self::Network(command) => private_network::run(command, client, output).await,
+            Self::Dataset(command) => dataset::run(command, client, output).await,
             Self::Ledger(command) => ledger::run(command, client, output).await,
             Self::Secret(command) => secret::run(command, client, output).await,
             Self::Issuer(command) => issuer::run(command, client, output).await,
+            Self::Route(command) => route::run(command, client, output).await,
+            Self::Key(command) => route::run_key(command, client, output).await,
             Self::Hook(command) => hook::run(command, client, output).await,
             Self::Identity(command) => identity::run(command, client, output).await,
+            Self::LogSink(command) => log_sink::run(command, client, output).await,
             Self::Registry(command) => registry::run(command, client, output).await,
             Self::Egress(command) => egress::run(command, client, output).await,
             Self::Workspace(command) => workspace::run(command, client, output).await,
@@ -279,6 +307,7 @@ impl DaemonCommands {
             Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,
             Self::Usage(args) => usage::run(args, client, output).await,
+            Self::Price(command) => price::run(command, client, output).await,
         }
     }
 }

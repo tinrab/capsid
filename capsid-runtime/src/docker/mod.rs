@@ -1,11 +1,8 @@
-mod probe;
-
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt, fs,
     future::Future,
     io::Write as _,
-    os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::Duration,
@@ -15,7 +12,7 @@ use bollard::{
     API_DEFAULT_VERSION, Docker as Client,
     errors::Error as DockerError,
     models::{
-        ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType,
+        ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType, ResourcesUlimits,
         SystemInfoCgroupVersionEnum, VolumeCreateRequest,
     },
     query_parameters::{
@@ -23,9 +20,13 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::mib};
+use capsid_core::{
+    Category, ErrorReport, IgnoreNotFound, files,
+    units::{MIB, mib},
+};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
-use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
+use capsid_image::remove_root;
+use capsid_model::{InstanceId, VolumeId};
 use capsid_protocol::{
     ContentDigest,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform},
@@ -42,7 +43,13 @@ use tokio_util::io::ReaderStream;
 use crate::{
     DiskSource, Error, Exit, LaunchSpec, Result, boot_config,
     conversion::{to_i32, to_i64, to_u32},
+    gpu::Assignment,
 };
+
+// What a guest may have in its channel at once.
+const MAX_CHANNEL_FILES: usize = 64;
+
+const MAX_CHANNEL_BYTES: u64 = MIB;
 
 // Docker limits a container's CPU in billionths of a CPU.
 const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
@@ -51,19 +58,22 @@ const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
 const CPU_SHARES_PER_VCPU: i64 = 1024;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+
+// The engine unpacks an image while it loads it, so a larger one gets longer.
+const LOAD_BYTES_PER_SECOND: u64 = 8 * MIB;
 const AGENT: &str = "/.capsid/agent";
 const RUN_DIRECTORY: &str = "/run/capsid";
+
+// Named outright: an engine whose default runtime is NVIDIA's would hand GPUs
+// to containers that asked for none.
+const RUNTIME: &str = "runc";
 const PIDS_LIMIT: i64 = 4096;
 const POLL: Duration = Duration::from_millis(50);
-const GPU_KIND: &str = "nvidia.com/gpu";
+pub const GPU_KIND: &str = "nvidia.com/gpu";
 const MINIMUM_API: (u32, u32) = (1, 44);
 
 // How long closing an engine waits for its runtime's threads.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-
-// gVisor takes over the interfaces of the namespace it starts in, so the holder
-// always runs under runc, whatever the instance's isolation.
-const HOLDER_RUNTIME: &str = "runc";
 
 pub const HOLDER_MEMORY_MIB: u64 = 16;
 
@@ -86,18 +96,6 @@ pub struct Docker {
     pub socket: PathBuf,
 
     pub agent: PathBuf,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gvisor: Option<String>,
-
-    #[serde(default)]
-    pub minimum_isolation: Isolation,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gvisor_gpu: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gpus: Vec<String>,
 }
 
 pub struct ContainerImage {
@@ -174,9 +172,12 @@ impl Engine {
         )?;
         let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
-        let archive = image.archive.clone();
-        let manifest = image.manifest.clone();
-        let mut body = spec(state, launch, docker, &reference, &channel)?;
+        let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
+        if !require_existing {
+            self.load_image(image)?;
+        }
+
+        let body = spec(state, launch, docker, &reference, &channel)?;
         let holder = if launch.network == Network::Isolated {
             None
         } else {
@@ -184,17 +185,6 @@ impl Engine {
                 holder_name(launch.instance),
                 holder_spec(state, launch, docker, &reference)?,
             ))
-        };
-        let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
-        let gpus = usize::from(launch.spec.resources.gpus);
-        let available = docker.gpus.clone();
-        let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
-        // Concurrent supervisors must not hand one GPU to two containers, so the
-        // lock stays held until the container that names the devices exists.
-        let _gpu_lock = if gpus > 0 {
-            Some(capsid_host::lock_file(&state.docker_gpus_lock())?)
-        } else {
-            None
         };
         self.call(move |client| async move {
             if let Some(existing) = inspect(&client, &name).await? {
@@ -208,14 +198,6 @@ impl Engine {
 
             if require_existing {
                 return Err(Error::internal(MISSING_CONTAINER));
-            }
-
-            if client.inspect_image(&reference).await.is_err() {
-                load_archive(&client, &archive, &manifest).await?;
-            }
-
-            if gpus > 0 {
-                assign_gpus(&client, &owner, available, gpus, &mut body).await?;
             }
 
             if let Some((holder, holder_body)) = holder {
@@ -232,6 +214,20 @@ impl Engine {
                 )
                 .await?;
             Ok(())
+        })
+    }
+
+    fn load_image(&self, image: &ContainerImage) -> Result<()> {
+        let archive = image.archive.clone();
+        let manifest = image.manifest.clone();
+        self.call(move |client| async move {
+            if client.inspect_image(&manifest.to_string()).await.is_ok() {
+                return Ok(());
+            }
+
+            let bytes = archive.metadata()?.len();
+            let timeout = TIMEOUT + Duration::from_secs(bytes / LOAD_BYTES_PER_SECOND);
+            load_archive(&client.with_timeout(timeout), &archive, &manifest).await
         })
     }
 
@@ -299,22 +295,19 @@ impl Engine {
         })
     }
 
-    pub fn gpus(&self) -> Result<Vec<String>> {
+    // The GPUs that the engine can pass on, by the names CDI gives them: an
+    // index, a UUID, or both.
+    pub fn gpus(&self) -> Result<BTreeSet<String>> {
         self.call(|client| async move {
             let info = client.info().await?;
-            let mut gpus: Vec<_> = info
+            Ok(info
                 .discovered_devices
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|device| device.source.as_deref() == Some("cdi"))
                 .filter_map(|device| device.id)
-                .filter(|id| {
-                    id.split_once('=')
-                        .is_some_and(|(kind, name)| kind == GPU_KIND && name != "all")
-                })
-                .collect();
-            gpus.sort();
-            Ok(gpus)
+                .filter_map(|id| Some(id.strip_prefix(GPU_KIND)?.strip_prefix('=')?.to_owned()))
+                .collect())
         })
     }
 
@@ -335,43 +328,6 @@ impl Engine {
                 .into_iter()
                 .filter_map(|container| container.labels?.get(INSTANCE_LABEL)?.parse().ok())
                 .collect())
-        })
-    }
-
-    pub fn gvisor_arguments(&self, runtime: &str, gpu: bool) -> Result<String> {
-        let runtime = runtime.to_owned();
-        let host_driver = if gpu { Some(nvidia_driver()?) } else { None };
-        self.call(move |client| async move {
-            let info = client.info().await?;
-            let registered = info
-                .runtimes
-                .unwrap_or_default()
-                .remove(&runtime)
-                .ok_or_else(|| Error::internal(format!("docker has no runtime named {runtime}")))?;
-            let arguments = registered.runtime_args.unwrap_or_default();
-            let missing: Vec<_> = ["--host-uds=all", "--overlay2=none"]
-                .into_iter()
-                .chain(host_driver.as_ref().map(|_| "--nvproxy"))
-                .filter(|wanted| !arguments.iter().any(|argument| argument == wanted))
-                .collect();
-            if !missing.is_empty() {
-                return Err(Error::internal(format!(
-                    "{runtime} lacks {}",
-                    missing.join(" and ")
-                )));
-            }
-
-            let pinned = arguments
-                .iter()
-                .find_map(|argument| argument.strip_prefix("--nvproxy-driver-version="));
-            if let (Some(host), Some(pinned)) = (&host_driver, pinned)
-                && host != pinned
-            {
-                return Err(Error::internal(format!(
-                    "{runtime} pins NVIDIA driver {pinned}, but the host runs {host}"
-                )));
-            }
-            Ok(format!("{runtime} runs with {}", arguments.join(" ")))
         })
     }
 
@@ -506,44 +462,58 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
     Ok(())
 }
 
+// A guest can write to its channel, whatever its size.
+fn clear(channel: &Path) -> Result<()> {
+    for entry in fs::read_dir(channel)? {
+        remove_root(&entry?.path())?;
+    }
+    Ok(())
+}
+
+// Nothing else bounds what a guest writes to its channel, which is on the host's
+// disk. The agent and the host put only sockets and a few small files there.
+pub fn check_channel(state: &StateRoot, instance: InstanceId) -> Result<()> {
+    let channel = channel_directory(state, instance);
+    let Some(entries) = fs::read_dir(&channel).ignore_not_found()? else {
+        return Ok(());
+    };
+    let mut bytes: u64 = 0;
+    for (index, entry) in entries.enumerate() {
+        let Some(metadata) = entry?.metadata().ignore_not_found()? else {
+            continue;
+        };
+        bytes = bytes.saturating_add(metadata.len());
+        if index >= MAX_CHANNEL_FILES || metadata.is_dir() || bytes > MAX_CHANNEL_BYTES {
+            clear(&channel)?;
+            return Err(Error::invalid(
+                "the program filled the directory of the guest agent's sockets",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<PathBuf> {
     let channel = channel_directory(state, instance);
     files::private_directory(&channel)?;
-    for entry in fs::read_dir(&channel)? {
-        let entry = entry?;
-        if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
-            fs::remove_file(entry.path())?;
-        }
-    }
+    clear(&channel)?;
     Ok(channel)
 }
 
-// The caller holds the GPU lock.
-async fn assign_gpus(
-    client: &Client,
-    owner: &str,
-    available: Vec<String>,
-    gpus: usize,
-    body: &mut ContainerCreateBody,
-) -> Result<()> {
-    let assigned = assigned_gpus(client, owner).await?;
-    let free: Vec<_> = available
-        .into_iter()
-        .filter(|device| !assigned.contains(device))
-        .take(gpus)
+// The GPUs as a container asks for them. They never change while it exists.
+fn device_requests(gpus: &Assignment) -> Option<Vec<DeviceRequest>> {
+    let names: Vec<String> = gpus
+        .devices
+        .iter()
+        .filter_map(|device| device.cdi.clone())
         .collect();
-    if free.len() < gpus {
-        return Err(Error::from(PendingReason::GpuCapacity));
-    }
-
-    if let Some(host) = &mut body.host_config {
-        host.device_requests = Some(vec![DeviceRequest {
+    (!names.is_empty()).then(|| {
+        vec![DeviceRequest {
             driver: Some("cdi".to_owned()),
-            device_ids: Some(free),
+            device_ids: Some(names),
             ..Default::default()
-        }]);
-    }
-    Ok(())
+        }]
+    })
 }
 
 pub(crate) fn spec(
@@ -567,7 +537,7 @@ pub(crate) fn spec(
             (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
         ])),
         host_config: Some(HostConfig {
-            mounts: Some(mounts(launch, docker, channel)),
+            mounts: Some(mounts(state, launch, docker, channel)),
             // Sockets, identity files, and up to 16 secret files of 64 KiB, as
             // the guest agent mounts it in a VM.
             tmpfs: Some(HashMap::from([(
@@ -585,17 +555,33 @@ pub(crate) fn spec(
             memory: Some(memory),
             memory_swap: Some(memory),
             pids_limit: Some(PIDS_LIMIT),
+            shm_size: Some(to_i64(
+                mib(resources.shared_memory_mib().into()),
+                "shared memory size",
+            )?),
+            // The memory limit counts locked memory.
+            ulimits: Some(vec![ResourcesUlimits {
+                name: Some("memlock".to_owned()),
+                soft: Some(-1),
+                hard: Some(-1),
+            }]),
             cap_drop: Some(vec!["NET_RAW".to_owned()]),
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             init: Some(false),
-            runtime: container_runtime(launch, docker)?,
+            runtime: Some(RUNTIME.to_owned()),
+            device_requests: launch.gpus.and_then(device_requests),
             ..Default::default()
         }),
         ..Default::default()
     })
 }
 
-fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount> {
+fn mounts(
+    state: &StateRoot,
+    launch: &LaunchSpec<'_>,
+    docker: &Docker,
+    channel: &Path,
+) -> Vec<Mount> {
     let bind = |source: &Path, target: &str, read_only: bool| Mount {
         target: Some(target.to_owned()),
         source: Some(source.to_string_lossy().into_owned()),
@@ -610,6 +596,11 @@ fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount
         read_only: Some(mount.read_only),
         ..Default::default()
     });
+    let datasets = launch.spec.datasets.iter().filter_map(|mount| {
+        let (project, content) = mount.content()?;
+        let source = state.dataset_tree(project, &content.manifest);
+        Some(bind(&source, &mount.target, true))
+    });
     [
         bind(&docker.agent, AGENT, true),
         bind(channel, CONTAINER_CHANNEL, false),
@@ -621,24 +612,8 @@ fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount
     ]
     .into_iter()
     .chain(volumes)
+    .chain(datasets)
     .collect()
-}
-
-// The OCI runtime Docker starts the container under; `None` is Docker's
-// default, runc.
-fn container_runtime(launch: &LaunchSpec<'_>, docker: &Docker) -> Result<Option<String>> {
-    let runtime = match (launch.spec.isolation, launch.spec.resources.gpus) {
-        (Isolation::Standard, _) => return Ok(None),
-        (Isolation::Gvisor, 0) => docker
-            .gvisor
-            .clone()
-            .ok_or_else(|| Error::unsupported("this worker has no working gvisor runtime"))?,
-        (Isolation::Gvisor, _) => docker
-            .gvisor_gpu
-            .clone()
-            .ok_or_else(|| Error::unsupported("this worker has no working gvisor GPU runtime"))?,
-    };
-    Ok(Some(runtime))
 }
 
 // The holder's image is the instance's, which is already loaded; it runs only
@@ -678,46 +653,11 @@ fn holder_spec(
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             readonly_rootfs: Some(true),
             init: Some(false),
-            runtime: Some(HOLDER_RUNTIME.to_owned()),
+            runtime: Some(RUNTIME.to_owned()),
             ..Default::default()
         }),
         ..Default::default()
     })
-}
-
-async fn assigned_gpus(client: &Client, owner: &str) -> Result<Vec<String>> {
-    let containers = client
-        .list_containers(Some(ListContainersOptions {
-            all: true,
-            filters: Some(HashMap::from([(
-                "label".to_owned(),
-                vec![owner.to_owned()],
-            )])),
-            ..Default::default()
-        }))
-        .await?;
-    let mut assigned = Vec::new();
-    for container in containers {
-        let Some(id) = container.id else { continue };
-        let Some(details) = client
-            .inspect_container(&id, None)
-            .await
-            .map_err(Error::from)
-            .ignore_not_found()?
-        else {
-            continue;
-        };
-        assigned.extend(
-            details
-                .host_config
-                .and_then(|host| host.device_requests)
-                .into_iter()
-                .flatten()
-                .filter(|request| request.driver.as_deref() == Some("cdi"))
-                .flat_map(|request| request.device_ids.unwrap_or_default()),
-        );
-    }
-    Ok(assigned)
 }
 
 async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {
@@ -741,24 +681,6 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
         ))
     })?;
     Ok(())
-}
-
-fn nvidia_driver() -> Result<String> {
-    let version = fs::read_to_string("/proc/driver/nvidia/version")
-        .map_err(|error| Error::internal(format!("no NVIDIA driver: {}", error.report())))?;
-    driver_version(&version).ok_or_else(|| Error::internal("unreadable NVIDIA driver version"))
-}
-
-fn driver_version(text: &str) -> Option<String> {
-    let line = text.lines().next()?;
-    line.split_whitespace()
-        .find(|word| {
-            word.split('.').count() >= 2
-                && word
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        })
-        .map(str::to_owned)
 }
 
 pub fn forget_image(state: &StateRoot, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {

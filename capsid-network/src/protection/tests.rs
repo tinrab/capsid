@@ -73,6 +73,7 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         supervisor: capsid_host::process_identity(process::id())?,
         slot: 1,
         options: NetworkOptions::default(),
+        mib_per_second: 8,
         uplink: Uplink::Public { broker: None },
         private_context: None,
         node_addresses: Vec::new(),

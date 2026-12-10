@@ -62,21 +62,45 @@ Each replica also gets `CAPSID_WORKLOAD`, `CAPSID_REPLICA`, and `CAPSID_REPLICA_
 
 ### `[resources]`
 
-| Field          | Default | Range                      |
-| -------------- | ------- | -------------------------- |
-| `vcpus`        | 1       | 1 to 32                    |
-| `memory_mib`   | 512     | 128 to 32,768              |
-| `writable_mib` | 2,048   | 32 to 262,144              |
-| `gpus`         | 0       | Needs the `docker` runtime |
+| Field          | Default                 | Range                    |
+| -------------- | ----------------------- | ------------------------ |
+| `vcpus`        | 1                       | 1 to 255, and 32 in a VM |
+| `memory_mib`   | 512                     | 128 and up               |
+| `writable_mib` | 2,048                   | 32 and up                |
+| `gpu`          | none                    | See [GPUs](#gpus)        |
+| `shm_mib`      | 64, or 1,024 with a GPU | 1 to `memory_mib`        |
+
+An instance can be as large as your largest worker, within the [ceilings](/docs/reference/profiles) of the project.
+
+`shm_mib` is the size of `/dev/shm` in a `gvisor` or `docker` container.
+What's in it counts as memory.
+In a VM, `/dev/shm` can take up to half of the memory, and you can't set it.
+
+### GPUs
+
+```toml
+runtime = "gvisor"
+
+[resources.gpu]
+kinds = ["h100-80gb", "a100-80gb"]
+count = 2
+```
+
+| Field        | Default | Meaning                                      |
+| ------------ | ------- | -------------------------------------------- |
+| `kinds`      | any     | Kinds of GPU, the one you'd like most first  |
+| `count`      | 1       | How many, up to 64. All are of the same kind |
+| `memory_mib` | none    | The least memory that each must have         |
+
+A kind is the GPU's model and memory. `capsid node gpus` lists the ones you have.
+GPUs need the `gvisor` or `docker` runtime, and a [profile](/docs/reference/profiles#policy) that allows the kind.
 
 ### Runtime
 
-| Field       | Default       | Meaning                                       |
-| ----------- | ------------- | --------------------------------------------- |
-| `runtime`   | `firecracker` | `firecracker`, `docker`, or `host`            |
-| `isolation` | `standard`    | `gvisor` runs a Docker container under gVisor |
+`runtime` is `firecracker` (the default), `gvisor`, `docker`, or `host`.
 
-The `docker` runtime has no workspaces.
+The `gvisor` and `docker` runtimes have no workspaces.
+With `gvisor`, volumes need a worker that runs as root.
 The `host` runtime needs `egress = "public"`, and has no volumes, workspaces, private networks, or GPUs.
 Its published ports must have the same number on both sides.
 
@@ -172,38 +196,12 @@ One replica takes up to 128 connections.
 When every replica is full, new connections are closed.
 The leader's host and each `capsid proxy serve` count for themselves.
 
-Services with `[http]` have their own `max_connections`, and can't have this table.
-Like `[http]`, it can't change later: remove the service and deploy it again.
-
-### `[http]`
-
-Makes the published ports speak HTTP/1.1, so that Capsid can count requests, and hold them while a replica starts.
-`capsid proxy serve` does the same for a service with this table.
-WebSockets and other upgrades work.
-
-| Field                   | Default | Range                  |
-| ----------------------- | ------- | ---------------------- |
-| `max_connections`       | 256     | 1 to 1,024             |
-| `max_waiting`           | 32      | 1 to 1,024             |
-| `max_active`            | 256     | 1 to 1,024             |
-| `header_bytes`          | 16,384  | 8,192 to 65,536        |
-| `body_bytes`            | 1 MiB   | up to 8 MiB            |
-| `buffer_bytes`          | 8 MiB   | `body_bytes` to 16 MiB |
-| `header_timeout_ms`     | 10,000  | up to an hour          |
-| `body_timeout_ms`       | 30,000  | up to an hour          |
-| `activation_timeout_ms` | 60,000  | up to an hour          |
-| `upstream_timeout_ms`   | 30,000  | up to an hour          |
-| `response_timeout_ms`   | 300,000 | up to an hour          |
-
-`buffer_bytes` is for the bodies of all requests that no replica has answered yet.
-When it or `max_waiting` is used up, or no worker has room for a replica, the client gets a 503 with `Retry-After`.
-After `activation_timeout_ms`, it gets a 504.
-A request is sent to one replica only, and isn't repeated if that fails.
+This table can't change later: remove the service and deploy it again.
 
 ## Storage
 
 Each `[[mounts]]` entry mounts a volume that you created with `capsid volume create`.
-A workload with one can have only one replica.
+A workload with one can have only one replica, and needs the runtime that the volume was created for.
 
 | Field       | Default  | Meaning                 |
 | ----------- | -------- | ----------------------- |
@@ -223,6 +221,9 @@ There can be at most 4.
 | `backups`    | none     | A schedule and a count, such as `{ schedule = "0 3 * * *", keep = 7 }`. Times are in UTC |
 
 Each `[[workspaces]]` entry mounts a shared workspace: `workspace`, `target`, which is a path below `/workspaces`, and `access`, which is `read_only` unless you set `read_write`.
+
+Each `[[datasets]]` entry mounts a [dataset](/docs/concepts/datasets): `dataset`, its name, `target`, and `version`, which is a number, `"newest"`, which is the default, or `"new"` to write the next version.
+An instance takes at most 8, and `"new"` needs the `gvisor` runtime and `restart` set to `never`.
 
 Each `[[bundles]]` entry puts a code bundle into the guest: `bundle`, its digest, and `target`.
 There can be at most 4.
@@ -286,6 +287,11 @@ Two fields outside the table decide who gives way when the cluster is full:
 | `priority`    | 50      | 0 to 100                                                   |
 | `preemptible` | `false` | Whether work with a higher priority may stop this workload |
 
+### `[tags]`
+
+Up to 32 names and values for your own accounting, such as `team = "search"`.
+`capsid usage --by tag --tag team` adds up what each value used.
+
 ### `[disruption]`
 
 Set one of `min_ready` and `max_unavailable`.
@@ -295,7 +301,7 @@ Changing only this table doesn't start an update.
 ### System workloads
 
 With `kind = "system"`, `[placement]` takes only `labels` and `tolerate`.
-These aren't allowed: `replicas`, `[autoscale]`, `[volumes]`, `[http]`, and published ports.
+These aren't allowed: `replicas`, `[autoscale]`, `[volumes]`, and published ports.
 
 If no worker matches, the workload's state is `no-workers`, and it starts when one does.
 A worker that matches but is full gets its replica when there's room.
@@ -325,7 +331,7 @@ System workloads also stop the old replica first.
 
 | Field                  | Default | Meaning                                                  |
 | ---------------------- | ------- | -------------------------------------------------------- |
-| `min_replicas`         | 1       | With 0, the next connection or report wakes it           |
+| `min_replicas`         | 1       | With 0, the next connection, request, or report wakes it |
 | `max_replicas`         | 2       | Up to 256                                                |
 | `cpu_percent`          | none    | Adds replicas when theirs are busier than this. 1 to 100 |
 | `scale_up_window_ms`   | 5,000   | How long the load must be high. 0 to a day               |
@@ -333,11 +339,11 @@ System workloads also stop the old replica first.
 
 `[autoscale.source]` says what to measure:
 
-| `kind`        | Fields                                                                                |
-| ------------- | ------------------------------------------------------------------------------------- |
-| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8. Counts private calls too  |
-| `http`        | `concurrency_per_replica`, 1 to 1,024. Needs `[http]`                                 |
-| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length |
+| `kind`        | Fields                                                                                                                 |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8. Counts private calls too                                   |
+| `http`        | `concurrency_per_replica`, 1 to 1,024. Counts requests of [routes](/docs/reference/route), so it needs `exposed_ports` |
+| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length                                  |
 
 The count follows the load: 20 connections with 8 for each replica need 3 replicas.
 It at most doubles every 15 seconds, or grows by 4 if that's more, and at most halves in the same time.

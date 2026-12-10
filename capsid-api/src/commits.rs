@@ -17,7 +17,7 @@ use capsid_host::{
 };
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, Process, pack_layout, unpack_transport};
 use capsid_model::{
-    RequestId, Runtime, TransferId,
+    RequestId, TransferId,
     access::ObjectKind,
     api::{CommitRequest, route},
     image::{ImportRequest, ObjectSpec, Preparation},
@@ -77,6 +77,7 @@ async fn commit(
     )
     .await??;
 
+    let runtime = request.runtime.unwrap_or(base.runtime);
     let root = Arc::clone(&state.root);
     let directory = scratch.path().to_owned();
     let object =
@@ -103,7 +104,7 @@ async fn commit(
         name: request.name,
         reference: None,
         manifest: None,
-        runtime: Runtime::Firecracker,
+        runtime,
     };
     state.reply(Import { request, transfer }).await
 }
@@ -211,7 +212,7 @@ fn compose(
     unpack_transport(
         File::open(root.artifact(&base.archive))?,
         &layout,
-        &ImageLimits::default(),
+        &ImageLimits::DIRECTORY,
     )?;
     capsid_image::extend(
         &layout,

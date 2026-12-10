@@ -24,7 +24,7 @@ use capsid_model::{
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::copy;
-use capsid_runtime::{Channel, Drivers, ManagementRuntime, Purpose};
+use capsid_runtime::{Channel, Drivers, ManagementRuntime, Purpose, gvisor::Writable};
 use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib};
@@ -319,12 +319,14 @@ impl Controller {
                     runtime: boot.runtime,
                 },
                 network: Default::default(),
+                network_mib: instance.network_mib,
                 project: instance.project,
                 instance: instance.id,
                 attempt,
                 spec,
                 mode: self.mode,
                 runtime: self.drivers.runtime(instance.spec.runtime)?,
+                gpus: None,
             },
             phase: Phase::Open,
             disposal: Disposal::Retain,
@@ -345,6 +347,9 @@ impl Controller {
                 .instance(instance.id)
                 .private_disk()
                 .try_exists()?,
+            Runtime::Gvisor => match Writable::of(&self.root, instance.id, self.mode) {
+                Writable::Disk(path) | Writable::Directory(path) => path.try_exists()?,
+            },
             Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
             Runtime::Host => self.root.instance(instance.id).host_root().try_exists()?,
         })

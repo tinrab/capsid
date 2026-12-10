@@ -2,22 +2,18 @@ use capsid_database::{Result, records};
 use capsid_model::{
     AttemptId, InstanceId, Validate,
     execution::Completion,
-    logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
+    logs::{LogStream, RetainedLog},
 };
 use rusqlite::params;
 
-use crate::controller::ControllerStore;
+use crate::controller::{ControllerStore, instances, kept_logs};
 
 const PUT_LOGS: &str = "
-    INSERT INTO remote_attempt_logs (attempt, instance, application, serial)
-    VALUES (?1, ?2, ?3, ?4)
+    INSERT INTO remote_attempt_logs
+        (attempt, instance, application, serial, project, position, bytes)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
     ON CONFLICT(attempt) DO UPDATE SET
-        application = excluded.application, serial = excluded.serial";
-
-const TRIM_LOGS: &str = "
-    DELETE FROM remote_attempt_logs WHERE rowid NOT IN (
-        SELECT rowid FROM remote_attempt_logs ORDER BY rowid DESC LIMIT ?1
-    )";
+        application = excluded.application, serial = excluded.serial, bytes = excluded.bytes";
 
 const APPLICATION_LOG: &str =
     "SELECT application FROM remote_attempt_logs WHERE instance = ?1 AND attempt = ?2";
@@ -35,6 +31,8 @@ impl ControllerStore {
         completion.application.validate()?;
         completion.serial.validate()?;
         let tx = self.connection.write()?;
+        let project = instances::find(&tx, instance)?.project;
+        let entry = kept_logs::entry(&tx, [&completion.application, &completion.serial])?;
         records::execute(
             &tx,
             PUT_LOGS,
@@ -42,10 +40,13 @@ impl ControllerStore {
                 attempt,
                 instance,
                 records::encode(&completion.application)?,
-                records::encode(&completion.serial)?
+                records::encode(&completion.serial)?,
+                project,
+                entry.position,
+                entry.bytes
             ],
         )?;
-        records::execute(&tx, TRIM_LOGS, [COMPLETION_RETENTION])?;
+        kept_logs::trim(&tx, project)?;
         tx.commit()?;
         Ok(())
     }

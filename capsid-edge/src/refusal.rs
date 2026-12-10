@@ -1,0 +1,88 @@
+use http_body_util::{BodyExt as _, Full};
+use hyper::{
+    Response, StatusCode,
+    body::Bytes,
+    header::{self, HeaderValue},
+};
+
+use crate::body::ResponseBody;
+
+// Seconds, for a client that may try again.
+const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
+
+// Why the edge answers a request itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Invalid,
+    Arguments,
+    NoRoute,
+    Unauthorized,
+    Rate,
+    Spent,
+    TooLarge,
+    Busy,
+    Unavailable,
+    Failed,
+    TimedOut,
+    Raised,
+    Cancelled,
+}
+
+impl Refusal {
+    pub(crate) fn status(self) -> StatusCode {
+        match self {
+            Self::Invalid | Self::Arguments => StatusCode::BAD_REQUEST,
+            Self::NoRoute => StatusCode::NOT_FOUND,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Rate | Self::Spent => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Busy | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Failed => StatusCode::BAD_GATEWAY,
+            Self::TimedOut => StatusCode::GATEWAY_TIMEOUT,
+            Self::Raised => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Cancelled => StatusCode::GONE,
+        }
+    }
+
+    // As OpenAI's clients read an error.
+    pub(crate) fn body(self) -> &'static str {
+        match self {
+            Self::Invalid => r#"{"error":{"message":"the request is invalid"}}"#,
+            Self::Arguments => {
+                r#"{"error":{"message":"the request body has to be a JSON object with the arguments"}}"#
+            }
+            Self::NoRoute => r#"{"error":{"message":"there is nothing at this address"}}"#,
+            Self::Unauthorized => r#"{"error":{"message":"the route needs a valid API key"}}"#,
+            Self::Rate => r#"{"error":{"message":"the API key has made too many requests"}}"#,
+            Self::Spent => r#"{"error":{"message":"the budget for requests is used up"}}"#,
+            Self::TooLarge => r#"{"error":{"message":"the request body is too large"}}"#,
+            Self::Busy => r#"{"error":{"message":"too many requests are waiting"}}"#,
+            Self::Unavailable => r#"{"error":{"message":"the service is not running"}}"#,
+            Self::Failed => r#"{"error":{"message":"the service closed the connection"}}"#,
+            Self::TimedOut => r#"{"error":{"message":"the service took too long"}}"#,
+            Self::Raised => r#"{"error":{"message":"the function failed"}}"#,
+            Self::Cancelled => r#"{"error":{"message":"the call was cancelled"}}"#,
+        }
+    }
+
+    pub(crate) fn response(self) -> Response<ResponseBody> {
+        let body = Full::new(Bytes::from_static(self.body().as_bytes()));
+        let mut response = Response::new(body.map_err(|never| match never {}).boxed());
+        *response.status_mut() = self.status();
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        match self {
+            Self::Unauthorized => {
+                headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            Self::Rate | Self::Busy | Self::Unavailable => {
+                headers.insert(header::RETRY_AFTER, RETRY_AFTER);
+            }
+            _ => {}
+        }
+        response
+    }
+}

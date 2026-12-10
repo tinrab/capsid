@@ -22,6 +22,7 @@ use capsid_model::{
     AttemptId, NodeId,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
     cluster::Role,
+    edge::calls as edge,
     time::UnixMillis,
     versions,
 };
@@ -41,7 +42,9 @@ use zeroize::Zeroizing;
 use crate::{
     controllers::{self, artifacts, keyring},
     dispatch::{Caller, DirectCall, ImageRequest, WorkerCall, WorkerReport, WorkerRequest},
+    edge::calls::{self, RouteCallRequest},
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
+    log_export::LogSinksRequest,
     transport::{Connection, require_peer},
 };
 
@@ -100,6 +103,17 @@ pub(crate) async fn handle(
         Route::EnrollHost => reply(enroll_host(request, connection).await, JSON),
         Route::Enroll => reply(enroll(request, connection).await, JSON),
         Route::Guest => json_reply(guest(request, peer, connection).await),
+        Route::Edge => json_reply(edge_call(request, peer, connection).await),
+        Route::LogSinks => {
+            worker_call::<LogSinksRequest>(
+                request,
+                route,
+                peer,
+                connection,
+                "invalid log sink request",
+            )
+            .await
+        }
         Route::WorkspaceData => workspaces::open(request, peer, connection.clone())
             .await
             .unwrap_or_else(|error| failure(&error)),
@@ -119,6 +133,9 @@ pub(crate) async fn handle(
         }
         Route::Artifact => reply(transfers::artifact(request, peer, connection).await, BINARY),
         Route::Upload => json_reply(transfers::upload(request, peer, connection).await),
+        Route::DatasetUpload => {
+            json_reply(transfers::upload_dataset(request, peer, connection).await)
+        }
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => {
             worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")
@@ -281,6 +298,26 @@ async fn guest(
         parse(&body(request, Route::Guest).await?, "invalid guest request")?;
     let owner = connection.owner()?;
     guest::answer(
+        &owner.commits,
+        &connection.attachments,
+        &request.call,
+        || submit(connection, peer.clone(), request.clone()),
+    )
+    .await
+}
+
+async fn edge_call(
+    request: Request<Incoming>,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+) -> Result<edge::Reply> {
+    let peer = require_peer(peer)?;
+    let request: RouteCallRequest = parse(
+        &body(request, Route::Edge).await?,
+        "invalid call through a route",
+    )?;
+    let owner = connection.owner()?;
+    calls::answer(
         &owner.commits,
         &connection.attachments,
         &request.call,

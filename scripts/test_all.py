@@ -37,6 +37,8 @@ HOST = [
     ("sandboxes-cluster", "cluster", "test_sandboxes.py", [UNJAILED, "--cluster"]),
     ("web", "core", "test_web.py", [UNJAILED]),
     ("schedules", "core", "test_schedules.py", [UNJAILED]),
+    ("logs", "core", "test_logs.py", [UNJAILED]),
+    ("function-snapshots", "core", "test_function_snapshots.py", [UNJAILED]),
     ("snapshots", "core", "test_snapshots.py", [UNJAILED]),
     ("durables", "core", "test_durables.py", [UNJAILED]),
     ("scripts", "core", "test_scripts.py", [UNJAILED]),
@@ -60,7 +62,6 @@ HOST = [
     ("image-jobs", "images", "test_image_jobs.py", [UNJAILED]),
     ("image-services", "images", "test_image_services.py", [UNJAILED]),
     ("queue-scale-zero", "images", "test_queue_scale_zero.py", [UNJAILED]),
-    ("http-activation", "images", "test_http_activation.py", [UNJAILED]),
     ("warm-sandbox-pools", "images", "test_warm_sandbox_pools.py", [UNJAILED]),
     ("pool-cluster", "cluster", "test_pool_cluster.py", []),
     ("ha", "cluster", "test_ha.py", [UNJAILED]),
@@ -69,6 +70,7 @@ HOST = [
     ("p2p-capsid-proxy", "cluster", "test_p2p_capsid.py", ["--proxy", "--files"]),
     ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),
     ("autoscale", "cluster", "test_autoscale.py", [UNJAILED]),
+    ("edge", "cluster", "test_edge.py", [UNJAILED]),
     ("service-zero", "cluster", "test_service_zero.py", [UNJAILED]),
     ("queue-autoscale", "cluster", "test_queue_autoscale.py", [UNJAILED]),
     ("scaling", "cluster", "test_scaling.py", [UNJAILED]),
@@ -79,6 +81,13 @@ HOST = [
     ("disruption", "cluster", "test_disruption.py", []),
     ("system", "cluster", "test_system.py", []),
     ("placement", "cluster", "test_placement.py", []),
+    ("gpu-cluster", "cluster", "test_gpu_cluster.py", []),
+    ("datasets", "cluster", "test_datasets.py", []),
+    ("gpus", "images", "test_gpus.py", []),
+    ("example-chat", "images", "test_examples.py", ["chat"]),
+    ("example-batch", "images", "test_examples.py", ["batch"]),
+    ("example-platform", "images", "test_examples.py", ["platform"]),
+    ("gpus-docker", "images", "test_gpus.py", ["--runtime", "docker"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",
@@ -155,12 +164,13 @@ HOST = [
 
 DOCKER = ["--runtime", "docker"]
 
-GVISOR = ["--isolation", "gvisor"]
+GVISOR = ["--runtime", "gvisor"]
 
 ROOT = [
-    ("docker-gvisor", "root", "test_docker.py", GVISOR),
+    ("containers-docker-jailed", "root", "test_containers.py", DOCKER),
+    ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
-    ("egress-docker-gvisor", "root", "test_egress.py", DOCKER + GVISOR),
+    ("egress-gvisor", "root", "test_egress.py", GVISOR),
     (
         "restricted-network-docker",
         "root",
@@ -168,10 +178,10 @@ ROOT = [
         ["--vm", "--broker", *DOCKER],
     ),
     (
-        "restricted-network-docker-gvisor",
+        "restricted-network-gvisor-jailed",
         "root",
         "test_restricted_network.py",
-        ["--vm", "--broker", *DOCKER, *GVISOR],
+        ["--vm", "--broker", "--jailed", *GVISOR],
     ),
     (
         "brokered-network-docker",
@@ -187,6 +197,8 @@ ROOT = [
         "test_guest_protocol.py",
         [],
     ),
+    ("guest-protocol-gvisor", "root", "test_guest_protocol.py", GVISOR),
+    ("guest-protocol-docker", "root", "test_guest_protocol.py", DOCKER),
     (
         "guest-protocol-enrolled",
         "root",

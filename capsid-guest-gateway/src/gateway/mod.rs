@@ -6,9 +6,7 @@ use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_membership::MemberLink;
-use capsid_model::{
-    Isolation, Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
-};
+use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES};
 use capsid_protocol::ports;
 use capsid_worker::InstanceFeed;
 use capsid_workspace_host::{Attempt, AttemptGateway, Peer, listen};
@@ -19,7 +17,7 @@ use hyper_util::{
 };
 use tokio::{net::UnixStream, sync::watch};
 
-use crate::{GuestCall, GuestOperation, GuestReply, calls::GuestCallRequest};
+use crate::{GuestCall, GuestOperation, GuestReply, Streams, calls::GuestCallRequest};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
@@ -42,6 +40,10 @@ const GUEST_CONNECTIONS: usize = 16;
 
 const MAX_LISTENERS: usize = 256;
 
+// The launcher, `runsc`, and the sandbox or gofer, with room for a process that
+// `runsc` puts between them.
+const GVISOR_PROCESS_DEPTH: usize = 5;
+
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
 pub struct Service {
@@ -51,12 +53,13 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode, link: MemberLink) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode, link: MemberLink, streams: Streams) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
             link,
             session: current,
+            streams,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
         Self {
@@ -85,6 +88,7 @@ struct Gateway {
     root: StateRoot,
     link: MemberLink,
     session: watch::Receiver<Option<WorkerSession>>,
+    streams: Streams,
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose
@@ -103,13 +107,16 @@ impl AttemptGateway for Gateway {
 
     const ATTEMPT_CONNECTIONS: usize = GUEST_CONNECTIONS;
 
+    // A function's sandbox reports its calls before it ends.
+    const SERVES_STOPPING: bool = true;
+
     // The host runtime's root is the socket's owner, as Firecracker's VMM
-    // is; Docker's process runs as the container's user, so only its pid is
-    // checked.
+    // is; a container's process runs as the container's user, and gVisor's as
+    // root or the daemon's user, so only their pids are checked.
     fn admits(&self, attempt: &Attempt, peer: Peer) -> Result<bool> {
         let uid = match attempt.instance.spec.runtime {
             Runtime::Firecracker | Runtime::Host => peer.uid == attempt.uid,
-            Runtime::Docker => true,
+            Runtime::Gvisor | Runtime::Docker => true,
         };
         Ok(uid && peer.pid.is_some_and(|pid| owned(attempt, pid)))
     }
@@ -136,18 +143,25 @@ impl AttemptGateway for Gateway {
     }
 }
 
+// Whether `peer` is the attempt's process or, on gVisor, one that its launcher
+// started: the sandbox or the gofer opens host sockets for the guest.
 fn owned(attempt: &Attempt, peer: u32) -> bool {
-    if peer == attempt.process.pid {
-        return true;
+    let depth = match attempt.instance.spec.runtime {
+        Runtime::Gvisor => GVISOR_PROCESS_DEPTH,
+        Runtime::Firecracker | Runtime::Docker | Runtime::Host => 0,
+    };
+    let mut process = peer;
+    for _ in 0..depth {
+        if process == attempt.process.pid {
+            return true;
+        }
+
+        match procfs::stat(process) {
+            Ok(stat) if stat.parent > 1 => process = stat.parent,
+            _ => return false,
+        }
     }
-    // Under gVisor the gofer, not the sandbox Docker reports, opens host
-    // sockets for the container. Both are children of the container's own
-    // shim, which runs nothing else.
-    attempt.instance.spec.isolation == Isolation::Gvisor
-        && matches!(
-            (procfs::stat(peer), procfs::stat(attempt.process.pid)),
-            (Ok(peer), Ok(container)) if peer.parent == container.parent && container.parent > 1
-        )
+    process == attempt.process.pid
 }
 
 async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {

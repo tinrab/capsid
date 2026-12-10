@@ -2,9 +2,9 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, FunctionId, Instance,
-    JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
-    ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId, FunctionId,
+    Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference,
+    PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::UnixMillis,
@@ -60,12 +60,16 @@ const BACKUPS: &str = "SELECT id FROM volume_backups WHERE project = ?1";
 const VOLUMES: &str =
     "SELECT id FROM volumes WHERE project = ?1 AND state NOT IN ('deleting', 'removed')";
 
+const DATASETS: &str = "SELECT id FROM datasets WHERE project = ?1";
+
 const LEDGERS: &str = "SELECT id FROM ledgers WHERE project = ?1 AND name IS NOT NULL";
 
 const NETWORKS: &str = "SELECT id FROM private_networks WHERE project = ?1 AND name IS NOT NULL";
 
 const EGRESS: &str =
     "SELECT id, revision FROM egress_catalog WHERE project = ?1 AND name IS NOT NULL";
+
+const ROUTES: &str = "SELECT id FROM edge_routes WHERE project = ?1";
 
 const ISSUERS: &str = "SELECT name FROM issuers WHERE project = ?1";
 
@@ -227,6 +231,13 @@ impl ControllerStore {
             );
         }
 
+        for dataset in ids::<DatasetId>(&self.connection, DATASETS, id)? {
+            refusals.note(
+                format_args!("dataset {dataset}"),
+                self.remove_dataset(dataset, None),
+            );
+        }
+
         for ledger in ids::<LedgerId>(&self.connection, LEDGERS, id)? {
             let request = step("ledger", &ledger, "remove");
             refusals.note(
@@ -249,6 +260,10 @@ impl ControllerStore {
                 format_args!("egress policy {}", reference.id),
                 self.remove_egress(request, reference),
             );
+        }
+
+        for route in ids::<RouteId>(&self.connection, ROUTES, id)? {
+            refusals.note(format_args!("route {route}"), self.remove_route(route));
         }
 
         // An issuer holds its admin secret until its users are revoked.

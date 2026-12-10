@@ -1,6 +1,6 @@
 [package]
 name = "capsid-publication"
-description = "Publishes Capsid guest ports on the host, with HTTP and TCP forwarders into the guest."
+description = "Publishes Capsid guest ports on the host, with TCP forwarders into the guest."
 version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 documentation = "https://docs.rs/capsid-publication"
 license.workspace = true
 readme = "README.md"
-keywords = ["capsid", "port-forwarding", "proxy", "tcp", "http"]
+keywords = ["capsid", "port-forwarding", "proxy", "tcp"]
 categories = ["network-programming"]
 include.workspace = true
 
@@ -23,9 +23,6 @@ capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "server", "http1"] }
-hyper-util = { workspace = true, features = ["service", "tokio"] }
 serde.workspace = true
 socket2 = { workspace = true, features = ["all"] }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }

@@ -11,7 +11,8 @@ On a single host, there's only one worker to pick, but the decision is made in t
 First, Capsid crosses out the workers that can't take the instance:
 
 - no room for its CPU, memory, disk, or GPUs;
-- a missing feature, such as the runtime, gVisor, or private networks;
+- for an instance without a GPU, room that the worker [keeps for GPU work](#gpus);
+- a missing feature, such as the runtime or private networks;
 - a label the instance requires and the worker doesn't have;
 - a taint on the worker that the instance doesn't tolerate;
 - a published port that another instance on the worker already has;
@@ -20,12 +21,14 @@ First, Capsid crosses out the workers that can't take the instance:
 
 Then it ranks what's left, in this order:
 
-1. the highest total weight of your preferences that it meets;
-2. the fewest replicas of this workload in the same group, if you spread by a label such as `zone`;
-3. the fewest replicas of this workload on the worker;
-4. whether the instance gets CPUs of its own, or has to share them;
-5. whether the worker already has the image;
-6. the smallest part of its vCPUs already promised to others.
+1. the kind of GPU that you named first, if you named several;
+2. the highest total weight of your preferences that it meets;
+3. the fewest replicas of this workload in the same group, if you spread by a label such as `zone`;
+4. the fewest replicas of this workload on the worker;
+5. the fewest GPUs it would have left;
+6. whether the instance gets CPUs of its own, or has to share them;
+7. whether the worker already has the image;
+8. the smallest part of its vCPUs already promised to others.
 
 A later step only breaks a tie in the ones before it, and the same situation always gives the same answer.
 
@@ -37,6 +40,27 @@ If no worker is left, the instance waits, and `capsid workload inspect` tells yo
 The controller decides from what the workers last reported, so it can be wrong by a moment.
 The worker checks for room again before it starts anything, and has the last word.
 
+### GPUs
+
+Because the worker with the fewest GPUs left goes first, small requests fill up one worker before they touch the next.
+Whole servers stay free for those who need 8 GPUs at once.
+For the same reason, work without a GPU goes to a worker that has none.
+
+If it has to share a worker with GPUs, it can't take everything.
+A quarter of the worker's CPUs and memory is for its GPUs, split evenly among them, and the part of each free GPU stays free.
+`--gpu-headroom` on the worker sets another part, in percent.
+
+When no GPU is free, the reason lists every kind you asked for:
+
+```text
+placement blocked: compatible workers lack free GPUs (a100-80gb: none, h100-80gb: 0 of 6 free); waiting for capacity
+```
+
+Workers look at their GPUs every 30 seconds.
+If the driver says that a GPU needs a reset or a reboot, or no longer lists it, nothing new starts there.
+Service replicas and function sandboxes on it are replaced, and their calls run again without using up a retry.
+`capsid events --kind gpu` shows when that happened, and why.
+
 ## When there's no room
 
 What finds no room waits, and tries again about once a second.
@@ -45,16 +69,20 @@ The leader keeps the waiting requests in memory, so a new leader knows them afte
 
 There are three classes, and an earlier one goes first:
 
-| Class    | What's in it                                                                                        |
-| -------- | --------------------------------------------------------------------------------------------------- |
-| `urgent` | A `capsid run`, a pool that somebody waits for, and a service with fewer replicas than its minimum  |
-| `batch`  | Jobs, function calls, and the replicas that autoscaling adds on top                                 |
-| `spare`  | Sandboxes that would only wait themselves: those that refill a pool, and the warm ones of functions |
+| Class    | What's in it                                                                                      |
+| -------- | ------------------------------------------------------------------------------------------------- |
+| `urgent` | A `capsid run`, function calls and pools that somebody waits for, and a service below its minimum |
+| `batch`  | Jobs, other function calls, warm sandboxes, and the replicas that autoscaling adds on top         |
+| `spare`  | Sandboxes that refill a pool                                                                      |
 
 Within a class, the higher priority goes first.
 Between equals, it's the project that uses the smaller part of the cluster, then whoever came first.
-The part is that of the CPUs or of the memory, whichever is larger.
+The part is that of the CPUs, the memory, or one kind of GPU, whichever is largest.
 So a project that sends 1,000 jobs doesn't keep out one that sends 4.
+
+Projects are compared from the top of the tree down.
+First come the two projects at the top, with everything below them, and only between projects of the same customer does it matter who of them uses more.
+A customer gains nothing by splitting their work into ten projects.
 
 Work that's passed over rises.
 Its priority goes up by 1 every 30 seconds, and after 10 minutes, `batch` work counts as `urgent`.
@@ -104,6 +132,7 @@ Only work with a lower priority can be stopped, and only if it's a service repli
 Jobs and instances with volumes are never stopped this way.
 
 Sandboxes that [wait in a pool](/docs/architecture/elasticity#giving-way) go before all of these, whatever the priority of the new one.
+So do idle function sandboxes beyond the `warm` ones.
 
 Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free for up to five minutes while the new one moves in.
 

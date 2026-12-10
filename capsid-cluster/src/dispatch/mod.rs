@@ -10,6 +10,7 @@ use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_core::Category;
+use capsid_dataset::{Key, Output};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
@@ -17,6 +18,8 @@ use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
+    dataset::{Manifest, Missing},
+    edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
     private_network::Network,
@@ -32,7 +35,12 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chunks::{ArtifactSource, UploadTarget};
 
 use crate::{
+    edge::{
+        Share,
+        calls::{self, Decision, RouteCallRequest},
+    },
     egress_authority::{self, EgressCall},
+    log_export::{self, LogSinks, LogSinksRequest},
     private_services::RouteTable,
     workspaces::{self, WorkspaceDataRequest},
 };
@@ -50,8 +58,13 @@ pub(crate) struct WorkerPoll {
     pub volumes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<ContentDigest>,
+    // The GPUs that the worker knows to be out of service, and why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub withdrawn_gpus: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<ContentDigest>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,7 +78,11 @@ pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_gpus: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<RouteTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Share>,
     // Why the worker keeps the routes it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes_error: Option<String>,
@@ -83,7 +100,9 @@ impl Polled {
         self.commands.is_empty()
             && self.volumes.is_none()
             && self.private_networks.is_none()
+            && self.withdrawn_gpus.is_none()
             && self.private_routes.is_none()
+            && self.edge.is_none()
             && self.strays.is_empty()
             && !self.resend
     }
@@ -110,6 +129,8 @@ pub(crate) struct WorkerReport {
     pub calls: Option<Calls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Traffic>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,6 +185,7 @@ pub(crate) struct Image {
 pub(crate) enum Artifact {
     Image(Asset),
     Bundle(BundleChunk),
+    Dataset(DatasetChunk),
     Checkpoint(CheckpointChunk),
     Volume(VolumeChunk),
 }
@@ -228,6 +250,52 @@ pub(crate) struct BundleChunk {
     pub instance: InstanceId,
     pub bundle: ContentDigest,
     pub offset: u64,
+}
+
+// A piece of a version that an instance reads: of its manifest, or of a file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatasetChunk {
+    pub session: WorkerSession,
+    pub instance: InstanceId,
+    pub version: Key,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ContentDigest>,
+    pub offset: u64,
+}
+
+// A step in sending a new version that an instance wrote.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatasetUpload {
+    pub session: WorkerSession,
+    pub output: Output,
+    pub step: DatasetStep,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DatasetStep {
+    Piece {
+        file: Missing,
+        #[serde(with = "capsid_core::encoding")]
+        data: Vec<u8>,
+    },
+    Publish,
+}
+
+// Checks that the instance writes the dataset and, with the files of the new
+// version, records it. The reply is the most that the project may have here.
+pub(crate) struct DatasetCheck {
+    pub session: WorkerSession,
+    pub output: Output,
+    pub step: DatasetChecked,
+}
+
+pub(crate) enum DatasetChecked {
+    Piece(Missing),
+    Start,
+    Publish(Manifest),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -298,6 +366,8 @@ worker_calls! {
     WorkerReport => Reported, Observations;
     ImageRequest => Option<Image>, Image;
     Upload => bool, Upload;
+    // How much of the file the controller has.
+    DatasetUpload => u64, DatasetUpload;
 }
 
 impl WorkerCall for WorkerPoll {
@@ -340,11 +410,60 @@ impl WorkerCall for UploadCheck {
     }
 }
 
+impl WorkerCall for DatasetCheck {
+    type Reply = Option<u64>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<u64>> {
+        chunks::dataset_output(worker, &self)
+    }
+}
+
 impl WorkerCall for GuestCallRequest {
     type Reply = GuestReply;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<GuestReply> {
         guest(worker, self, keyring)
+    }
+}
+
+impl WorkerCall for RouteCallRequest {
+    type Reply = Decision;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Decision> {
+        let Worker {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+        } = worker;
+        let controllers = registry.controller_nodes()?;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            let node = self.session.node;
+            if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
+                return Err(Error::denied("the worker may not be an edge"));
+            }
+            calls::decide(root, store, &self.call, now.wall)
+        })
+    }
+}
+
+impl WorkerCall for LogSinksRequest {
+    type Reply = LogSinks;
+
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<LogSinks> {
+        let Worker {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = worker;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            log_export::find(store, keyring, &self)
+        })
     }
 }
 
@@ -513,13 +632,17 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
     let node = request.session.node;
     let cluster = registry.identity.info.id;
     let nodes = registry.nodes(epoch, now.boot_ms)?;
+    let controllers = registry.controller_nodes()?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         let mut polled = Polled {
             session: request.session,
             commands: store.worker_commands(node, request.receipt.as_ref())?,
             volumes: None,
             private_networks: None,
+            withdrawn_gpus: Some(store.withdrawn_gpus(node)?)
+                .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             private_routes: None,
+            edge: None,
             private_routes_error: None,
             strays: store.worker_strays(node)?,
             resend: store.take_worker_resend(node)?,
@@ -543,6 +666,14 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
                 Err(error) => polled.private_routes_error = Some(reason::of(&error)),
             }
         }
+
+        let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;
+        routed |= report.edge.is_some() || report.serves_ingress();
+        match share.digest() {
+            Ok(digest) if request.edge.as_ref() == Some(&digest) => {}
+            Ok(_) => polled.edge = Some(share),
+            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
+        }
         Ok(Held { polled, routed })
     })
 }
@@ -562,6 +693,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
     } = worker;
     let node = request.session.node;
     let cluster = registry.identity.info.id;
+    let controllers = registry.controller_nodes()?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         store.worker_receipt(node, request.receipt.as_ref())?;
         let (mut acknowledged, mut refused) = (Vec::new(), Vec::new());
@@ -588,6 +720,14 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
 
             let snapshot = store.volume_snapshot(cluster, node)?;
             store.observe_volumes(&snapshot, facts)?;
+        }
+
+        if let Some(traffic) = &request.traffic {
+            if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
+                return Err(Error::denied("the worker may not be an edge"));
+            }
+
+            store.report_traffic(traffic, now.wall)?;
         }
 
         let (commits, now) = (store.commits(), Instant::now());

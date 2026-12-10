@@ -4,6 +4,7 @@ pub mod children;
 pub mod gateway;
 mod operation;
 mod reply;
+mod streams;
 
 pub use authority::{answer, decide_waiting, execute};
 pub use operation::{
@@ -11,6 +12,7 @@ pub use operation::{
     ScriptOperation,
 };
 pub use reply::GuestReply;
+pub use streams::Streams;
 
 #[cfg(test)]
 mod tests;

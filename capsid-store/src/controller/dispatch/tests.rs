@@ -170,6 +170,7 @@ fn observation(
         command_sequence: command.sequence,
         instance,
         ownership,
+        held: None,
         completion: None,
     })
 }

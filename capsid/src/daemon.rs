@@ -11,19 +11,19 @@ use capsid_core::units::MIB;
 use capsid_daemon::{
     BuilderConcurrency, daemon,
     host::{
-        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, MAX_CPU_OVERCOMMIT, RuntimeOptions,
-        WorkerConfig,
+        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
+        MAX_CPU_OVERCOMMIT, RuntimeOptions, Version, WorkerConfig,
     },
 };
+use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
 use capsid_model::{
-    Isolation,
     cluster::{Endpoint, Labels},
     project::parse_mib,
 };
-use clap::Args;
+use clap::{Args, value_parser};
 
 use crate::cli::parse;
 
@@ -38,14 +38,12 @@ pub(crate) struct RuntimeArgs {
     #[arg(long)]
     docker_socket: Option<PathBuf>,
 
-    #[arg(long, requires = "docker_socket")]
-    gvisor_runtime: Option<String>,
-
-    #[arg(long, requires = "docker_socket", default_value = "standard")]
-    require_isolation: Isolation,
-
-    #[arg(long, requires = "docker_socket")]
-    gvisor_gpu_runtime: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "The gVisor `runsc` to run sandboxes with; found on PATH by default"
+    )]
+    runsc: Option<PathBuf>,
 
     #[arg(
         long,
@@ -79,9 +77,48 @@ pub(crate) struct RuntimeArgs {
         long,
         value_name = "SIZE",
         value_parser = size,
+        help = "What cached images may take on this host, such as 500GiB; half of the filesystem by default"
+    )]
+    image_storage: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
+        help = "What copies of datasets may take on this worker, such as 1TiB; a quarter of the filesystem by default. A controller keeps every dataset"
+    )]
+    dataset_storage: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
         help = "What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB"
     )]
     disk_headroom: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "The NVIDIA driver versions that gVisor sandboxes may use, as JSON; replaces the list in this program"
+    )]
+    gpu_driver_list: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "VERSION",
+        help = "Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again"
+    )]
+    accept_gpu_driver: Option<Version>,
+
+    #[arg(
+        long,
+        value_name = "PERCENT",
+        default_value_t = DEFAULT_HEADROOM_PERCENT,
+        value_parser = value_parser!(u8).range(0..=100),
+        help = "How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are"
+    )]
+    gpu_headroom: u8,
 }
 
 fn size(value: &str) -> Result<u64> {
@@ -108,13 +145,16 @@ impl From<RuntimeArgs> for RuntimeOptions {
             diagnostic_unjailed: args.diagnostic_unjailed,
             guest_assets: args.guest_assets,
             docker_socket: args.docker_socket,
-            gvisor_runtime: args.gvisor_runtime,
-            require_isolation: args.require_isolation,
-            gvisor_gpu_runtime: args.gvisor_gpu_runtime,
+            runsc: args.runsc,
             allow_host_runtime: args.allow_host_runtime,
             dns_upstream: args.dns_upstream,
             egress_deny: args.egress_deny,
             cpu_overcommit: args.cpu_overcommit,
+            image_storage: args.image_storage,
+            dataset_storage: args.dataset_storage,
+            gpu_driver_list: args.gpu_driver_list,
+            accept_gpu_driver: args.accept_gpu_driver,
+            gpu_headroom: args.gpu_headroom,
             storage: StorageOptions {
                 checkpoint_bytes: args.checkpoint_storage,
                 headroom_bytes: args.disk_headroom,
@@ -134,6 +174,27 @@ struct LabelArgs {
         help = "Only instances that tolerate every taint run on this worker, as KEY=VALUE"
     )]
     taints: Vec<(String, String)>,
+
+    #[arg(
+        long,
+        help = "Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`"
+    )]
+    edge: Option<SocketAddr>,
+
+    #[arg(
+        long,
+        requires = "edge",
+        help = "A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP"
+    )]
+    edge_certificates: Option<PathBuf>,
+
+    #[arg(
+        long,
+        requires = "edge",
+        conflicts_with = "edge_certificates",
+        help = "A load balancer ends TLS on port 443 and passes requests to the edge; only it may reach the edge"
+    )]
+    edge_behind_tls: bool,
 }
 
 impl LabelArgs {
@@ -141,6 +202,11 @@ impl LabelArgs {
         Ok(Settings {
             labels: Labels::from_pairs(self.labels)?,
             taints: Labels::from_pairs(self.taints)?,
+            edge: self.edge.map(|address| Listen {
+                address,
+                certificates: self.edge_certificates,
+                behind_tls: self.edge_behind_tls,
+            }),
         })
     }
 }
@@ -152,9 +218,6 @@ pub(crate) struct DaemonArgs {
 
     #[arg(long)]
     seal_file: Option<PathBuf>,
-
-    #[arg(long)]
-    cache_limit_mib: Option<u64>,
 
     #[arg(long, default_value = "2")]
     builder_concurrency: BuilderConcurrency,
@@ -173,7 +236,7 @@ pub(crate) struct DaemonArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["labels", "taints"],
+        conflicts_with_all = ["labels", "taints", "edge"],
         help = "Run only a controller; instances go to the cluster's workers"
     )]
     no_worker: bool,
@@ -214,7 +277,6 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         runtime: args.runtime.into(),
         socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
         seal_file: args.seal_file,
-        cache_limit_mib: args.cache_limit_mib,
         builder_concurrency: args.builder_concurrency,
         registry_http_loopback: args.registry_http_loopback,
         registry_ca: args.registry_ca,

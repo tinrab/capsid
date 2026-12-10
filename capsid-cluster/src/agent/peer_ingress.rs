@@ -12,7 +12,10 @@ use capsid_placement::node::Ingress;
 use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::{attachments::direct_worker::Context, ingress_server, private_calls::CallCounter};
+use crate::{
+    attachments::direct_worker::Context,
+    ingress_server::{self, Serving},
+};
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 
@@ -26,7 +29,7 @@ impl PeerIngress {
         root: StateRoot,
         mut network: Network,
         direct: Option<Context>,
-        private: Option<CallCounter>,
+        private: Option<Serving>,
     ) -> Result<Self> {
         let handle = network
             .runtime
@@ -81,7 +84,7 @@ impl PeerIngress {
 struct Streams {
     root: StateRoot,
     direct: Option<Context>,
-    private: Option<CallCounter>,
+    private: Option<Serving>,
     data_streams: usize,
     running: JoinSet<Result<()>>,
 }

@@ -13,7 +13,9 @@ use capsid_model::{
     time::{BootId, UnixMillis},
 };
 use capsid_protocol::workspace::RequiredMount;
-use capsid_runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig, guest_network};
+use capsid_runtime::{
+    DiskSource, LaunchSpec, Purpose, RuntimeConfig, gpu::Assignment, guest_network,
+};
 use serde::{Deserialize, Serialize};
 
 pub use channel::{local_channel, supervisor_config};
@@ -55,6 +57,9 @@ pub struct SupervisorConfig {
     #[serde(default)]
     pub network: NetworkOptions,
 
+    // The speed of its network, each way, in a second.
+    pub network_mib: u32,
+
     pub project: ProjectId,
 
     pub instance: InstanceId,
@@ -66,6 +71,9 @@ pub struct SupervisorConfig {
     pub mode: RuntimeMode,
 
     pub runtime: RuntimeConfig,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpus: Option<Assignment>,
 }
 
 impl SupervisorConfig {
@@ -85,6 +93,7 @@ impl SupervisorConfig {
             } else {
                 DiskSource::Empty
             },
+            gpus: self.gpus.as_ref(),
         }
     }
 

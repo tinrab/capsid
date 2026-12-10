@@ -20,6 +20,7 @@ impl RegistrySession {
         path: &Path,
         size: u64,
     ) -> Result<()> {
+        self.begin(size);
         let blob = self.url(Endpoint::Blobs, &digest.to_string())?;
         let found = self.write(Method::HEAD, blob, None).await?;
         match found.status() {
@@ -52,6 +53,7 @@ impl RegistrySession {
             return Err(Error::invalid("push an image to a tag, not a digest"));
         }
 
+        self.begin(0);
         let url = self.url(Endpoint::Manifests, self.reference.selector())?;
         let response = self
             .write(

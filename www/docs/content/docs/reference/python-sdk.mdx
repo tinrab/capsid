@@ -12,7 +12,7 @@ Outside a sandbox, it uses the `capsid` command, so that has to be installed and
 ```python
 import capsid
 
-app = capsid.App("numbers", packages=["numpy"])
+app = capsid.App("numbers", image=capsid.Image().pip("numpy"))
 
 
 @app.function(memory_mib=1024, timeout=60)
@@ -32,13 +32,12 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 
 ### `App(name="app", ...)`
 
-| Argument   | Default               | Meaning                                                           |
-| ---------- | --------------------- | ----------------------------------------------------------------- |
-| `image`    | `python:VERSION-slim` | The image for all functions, for your Python's version            |
-| `packages` | none                  | Packages to install with pip                                      |
-| `labels`   | none                  | Labels the workers that run calls must have                       |
-| `calls`    | none                  | Functions of other apps that this one may call from its sandboxes |
-| `cli`      | `Cli()`               | How to reach Capsid                                               |
+| Argument | Default               | Meaning                                                           |
+| -------- | --------------------- | ----------------------------------------------------------------- |
+| `image`  | `python:VERSION-slim` | The name of an image, or an [`Image`](#imagebase)                 |
+| `labels` | none                  | Labels the workers that run calls must have                       |
+| `calls`  | none                  | Functions of other apps that this one may call from its sandboxes |
+| `cli`    | `Cli()`               | How to reach Capsid                                               |
 
 | Method             | Does                                                                                            |
 | ------------------ | ----------------------------------------------------------------------------------------------- |
@@ -48,26 +47,40 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 
 ### `@app.function(...)`
 
-| Argument            | Default   | Meaning                                                                        |
-| ------------------- | --------- | ------------------------------------------------------------------------------ |
-| `image`             | the app's | Another image                                                                  |
-| `packages`          | none      | More packages, added to the app's                                              |
-| `cpus`              | 1         |                                                                                |
-| `memory_mib`        | 512       |                                                                                |
-| `writable_mib`      | 2,048     |                                                                                |
-| `egress`            | `"none"`  | `"public"` for internet access                                                 |
-| `env`               | none      | Variables                                                                      |
-| `secrets`           | none      | Variables from secrets, such as `{"API_KEY": "api-key"}`                       |
-| `timeout`           | 300       | Seconds until an attempt is stopped                                            |
-| `retries`           | 0         | How often to run a failed call again, up to 10                                 |
-| `reuse`             | `False`   | Let a sandbox take another call after its first                                |
-| `calls_per_sandbox` | 1         | Calls at the same time in a sandbox, each in a thread. Needs `reuse`           |
-| `warm`              | 0         | Sandboxes to keep waiting for calls                                            |
-| `max_sandboxes`     | 32        | The most at one time, up to 256                                                |
-| `keep`              | a day     | Seconds that the result of `spawn` stays, up to 7 days                         |
-| `schedule`          | none      | A cron expression, for `app.deploy()`                                          |
-| `timezone`          | UTC       | For the schedule                                                               |
-| `concurrency`       | `"skip"`  | If the last scheduled call is still going: `"skip"`, `"queue"`, or `"replace"` |
+| Argument            | Default                                                | Meaning                                                                                                               |
+| ------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `image`             | the app's                                              | Another image                                                                                                         |
+| `cpus`              | 1                                                      |                                                                                                                       |
+| `memory_mib`        | 512                                                    |                                                                                                                       |
+| `writable_mib`      | 2,048                                                  |                                                                                                                       |
+| `gpu`               | none                                                   | Such as `"any"`, `"h100-80gb:2"`, or `"h100-80gb,a100-80gb"` in the order you prefer                                  |
+| `shm_mib`           | as in a [manifest](/docs/reference/manifest#resources) | The size of `/dev/shm`                                                                                                |
+| `datasets`          | none                                                   | Directories with [datasets](#datasetname-versionnone), such as `{"/model": "smollm:3"}`                               |
+| `runtime`           | `"firecracker"`                                        | `"gvisor"` is the default with `gpu` or `datasets`                                                                    |
+| `egress`            | `"none"`                                               | `"public"` for internet access                                                                                        |
+| `env`               | none                                                   | Variables                                                                                                             |
+| `secrets`           | none                                                   | Variables from secrets, such as `{"API_KEY": "api-key"}`                                                              |
+| `tags`              | none                                                   | Labels for [usage](/docs/concepts/usage-and-events)                                                                   |
+| `priority`          | 50                                                     | 0 to 100, as in a [manifest](/docs/reference/manifest#placement)                                                      |
+| `timeout`           | 300                                                    | Seconds until an attempt is stopped                                                                                   |
+| `setup_timeout`     | 300                                                    | Seconds to import your code, and for a class to run `enter`                                                           |
+| `retries`           | 0                                                      | How often to run a failed call again, up to 10                                                                        |
+| `reuse`             | `False`                                                | Let a sandbox take another call after its first                                                                       |
+| `calls_per_sandbox` | 1                                                      | Calls at the same time in a sandbox, each in a thread, or in one event loop if the function is `async`. Needs `reuse` |
+| `target_calls`      | `calls_per_sandbox`                                    | Calls in each sandbox before another one starts                                                                       |
+| `batch`             | none                                                   | Give the function a list with the arguments of up to this many calls                                                  |
+| `batch_wait`        | 0.1                                                    | Seconds that the first call of a batch waits for others                                                               |
+| `idle`              | 60                                                     | Seconds that a sandbox without calls stays                                                                            |
+| `max_age`           | no limit                                               | Seconds until a sandbox with `reuse` is replaced                                                                      |
+| `stop_grace`        | 10                                                     | Seconds to finish when a sandbox has to stop                                                                          |
+| `warm`              | 0                                                      | Sandboxes to keep waiting for calls                                                                                   |
+| `max_sandboxes`     | 32                                                     | The most at one time, up to 256                                                                                       |
+| `shared`            | `False`                                                | Let the projects below call it                                                                                        |
+| `snapshot`          | `False`                                                | Start sandboxes from a [copy](/docs/reference/function#snapshots) of the first, taken after its setup                 |
+| `keep`              | a day                                                  | Seconds that the result of `spawn` stays, up to 7 days                                                                |
+| `schedule`          | none                                                   | A cron expression, for `app.deploy()`                                                                                 |
+| `timezone`          | UTC                                                    | For the schedule                                                                                                      |
+| `concurrency`       | `"skip"`                                               | If the last scheduled call is still going: `"skip"`, `"queue"`, or `"replace"`                                        |
 
 [Function](/docs/reference/function) explains when sandboxes start, and what counts as a retry.
 
@@ -77,14 +90,128 @@ The function can then be called in these ways:
 | ---------------------------------------------------- | ------------------------------------------------------------------- |
 | `f(x)`                                               | Runs it here, as usual                                              |
 | `f.remote(x)`                                        | Runs it in a sandbox, and returns the value or raises the exception |
+| `f.stream(x)`                                        | Runs a generator, and yields its values as they come                |
 | `f.spawn(x)`                                         | Starts it and returns a `Call` at once                              |
 | `f.map(inputs, order=True, return_exceptions=False)` | Calls it for each input, and yields the results                     |
 
 `f.deployed_name` is its name in `capsid function ls`.
-Arguments and results can have up to 1 MiB each.
+Arguments and results can have up to 100 MiB each.
 
 `Function.lookup(app, name)` finds a function that's deployed.
 It has `remote`, `spawn`, and `map`.
+
+#### Streams
+
+```python
+@app.function()
+def count(number):
+    for value in range(number):
+        yield value
+
+
+for value in count.stream(3):
+    print(value)
+```
+
+If you leave the loop early, the call is cancelled.
+`count.remote(3)` returns a list instead.
+
+#### Batches
+
+```python
+@app.function(batch=32, batch_wait=0.05, gpu="any")
+def embed(texts):
+    return model.encode(texts)
+
+
+vector = embed.remote("one text")
+```
+
+Callers still send one value and get one back.
+The function returns a list with a result for each, and can put an exception in the place of one.
+If it raises for the whole batch, each call runs again alone, so one bad input doesn't fail the others.
+The calls can't be streams.
+
+### `@app.cls(...)`
+
+Turns a class into one whose objects live in sandboxes.
+A sandbox makes one object and keeps it for all its calls.
+
+```python
+@app.cls(gpu="any", calls_per_sandbox=4)
+class Model:
+    size: str = capsid.parameter(default="small")
+
+    @capsid.enter
+    def load(self):
+        self.model = load_model(self.size)
+
+    @capsid.method
+    def ask(self, question):
+        return self.model(question)
+
+    @capsid.exit
+    def close(self):
+        self.model.close()
+
+
+Model(size="large").ask.remote("Why?")
+```
+
+| In the class                         | Meaning                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------- |
+| `capsid.parameter()`                 | A `str`, `int`, `float`, or `bool`. Each set of values has its own sandboxes |
+| `@capsid.enter`                      | Runs before the first call                                                   |
+| `@capsid.enter(after_snapshot=True)` | Runs after those, and with `snapshot` in each copy too                       |
+| `@capsid.method`                     | Can be called with `remote`, `spawn`, and `map`                              |
+| `@capsid.exit`                       | Runs before the sandbox stops, within half of `stop_grace`                   |
+
+All of them can be `async`.
+`__init__` gets no arguments.
+
+It takes the arguments of `@app.function`, except `reuse`, which is always on, and those for schedules.
+`max_parameter_sets`, 8 by default, says how many sets of values have sandboxes at the same time.
+
+`Class.lookup(app, name)` finds a class that's deployed.
+
+### `Image(base)`
+
+An image that's built from steps:
+
+```python
+image = (
+    capsid.Image("docker.io/library/python:3.13-slim")
+    .apt("ffmpeg")
+    .pip("torch==2.9.0")
+    .run("python3 -c 'import torch'")
+)
+```
+
+| Method                           | Does                                               |
+| -------------------------------- | -------------------------------------------------- |
+| `apt(*packages)`                 | Installs Debian packages                           |
+| `pip(*packages, index_url=None)` | Installs Python packages                           |
+| `run(script, ...)`               | Runs a shell script and keeps the files it changed |
+
+Each step runs in a sandbox, and prints its output.
+Its result is kept as an image, so the step runs again only if the base image, the step, or one before it changes.
+
+`run` also takes `cpus`, `memory_mib`, `writable_mib`, `gpu`, `secrets`, `timeout`, and `egress="none"` for a step that needs no internet.
+
+### `Dataset(name, version=None)`
+
+A [dataset](/docs/concepts/datasets) for the `datasets` argument, or use its name as a string.
+Without a version, a function keeps the one that was the newest when you deployed.
+
+| Method           | Does                                                                          |
+| ---------------- | ----------------------------------------------------------------------------- |
+| `create()`       | Creates it, unless it exists                                                  |
+| `put(directory)` | Uploads a directory as a new version                                          |
+| `inspect()`      | Its versions                                                                  |
+| `new()`          | In place of the dataset, mounts an empty directory that becomes a new version |
+
+With `new()`, the version is published after the call returned, and not at all if it raised.
+That needs a function without `reuse`.
 
 ### `Call(id, function=...)`
 
@@ -97,18 +224,23 @@ It has `remote`, `spawn`, and `map`.
 | `cancel()`          | Stops it                                                                             |
 | `logs()`            | What it has printed. Not from inside a sandbox                                       |
 
-### `@app.web(...)`
+### `@app.endpoint(...)`
 
-Turns a function that serves HTTP into a service.
+Turns a function that serves HTTP into a service with a [route](/docs/reference/route).
+An edge has to run, such as with `capsid daemon --edge 127.0.0.1:8080`.
 
-| Argument    | Default    | Meaning                                                            |
-| ----------- | ---------- | ------------------------------------------------------------------ |
-| `port`      | 8000       | The port your function listens on                                  |
-| `path`      | `"/"`      | A path that answers when it's ready                                |
-| `replicas`  | 1          |                                                                    |
-| `host_port` | a free one | The port on the host. Set it if the daemon runs on another machine |
+| Argument        | Default              | Meaning                                                                        |
+| --------------- | -------------------- | ------------------------------------------------------------------------------ |
+| `port`          | 8000                 | The port your function listens on                                              |
+| `path`          | `"/"`                | A path that answers when it's ready                                            |
+| `host`          | the project's domain | The route's host                                                               |
+| `public`        | `False`              | Lets clients call it without a key                                             |
+| `min`           | 1                    | Sandboxes that always run. With 0, the first request starts one                |
+| `max`           | `min`                | The most sandboxes                                                             |
+| `concurrency`   | 64                   | Requests that one sandbox gets at once. More sandboxes start when all are full |
+| `setup_timeout` | 60                   | Seconds until `path` has to answer, up to 600                                  |
 
-It also takes `image`, `packages`, `cpus`, `memory_mib`, `writable_mib` (1,024 by default), `egress`, `env`, and `secrets`.
+It also takes the arguments of `@app.function` from `image` to `priority`, with 1,024 for `writable_mib`.
 After `app.run()` or `app.deploy()`, the address is in `f.url`.
 It can call the app's functions.
 
@@ -127,20 +259,23 @@ finally:
 
 ### `Sandbox.create(image, ...)`
 
-| Argument       | Default     | Meaning                                                   |
-| -------------- | ----------- | --------------------------------------------------------- |
-| `name`         | made up     |                                                           |
-| `cpus`         | 1           |                                                           |
-| `memory_mib`   | 512         |                                                           |
-| `writable_mib` | 1,024       |                                                           |
-| `egress`       | `"none"`    | `"public"` for internet access                            |
-| `env`          | none        | Variables                                                 |
-| `secrets`      | none        | Variables from secrets                                    |
-| `secret_files` | none        | Files from secrets, in `/run/capsid/secrets`              |
-| `workdir`      | the image's | The directory for commands                                |
-| `node`         | any         | A worker                                                  |
-| `labels`       | none        | Labels the worker must have                               |
-| `lifetime`     | no limit    | Seconds until it's stopped, even if your program has died |
+| Argument       | Default         | Meaning                                                   |
+| -------------- | --------------- | --------------------------------------------------------- |
+| `name`         | made up         |                                                           |
+| `cpus`         | 1               |                                                           |
+| `memory_mib`   | 512             |                                                           |
+| `writable_mib` | 1,024           |                                                           |
+| `gpu`          | none            | As for a function                                         |
+| `datasets`     | none            | As for a function                                         |
+| `runtime`      | `"firecracker"` | `"gvisor"` is the default with `gpu` or `datasets`        |
+| `egress`       | `"none"`        | `"public"` for internet access                            |
+| `env`          | none            | Variables                                                 |
+| `secrets`      | none            | Variables from secrets                                    |
+| `secret_files` | none            | Files from secrets, in `/run/capsid/secrets`              |
+| `workdir`      | the image's     | The directory for commands                                |
+| `node`         | any             | A worker                                                  |
+| `labels`       | none            | Labels the worker must have                               |
+| `lifetime`     | no limit        | Seconds until it's stopped, even if your program has died |
 
 `Sandbox.attach(name)` opens one that's already running.
 
@@ -212,4 +347,4 @@ The `kind` of a `RemoteError` is the name of the exception's type, or one of the
 | `capsid.Cancelled`       | Someone cancelled it, or removed the function                 |
 | `capsid.Expired`         | Its result isn't kept any more                                |
 | `capsid.VersionMismatch` | The image has another Python version than your program        |
-| `capsid.ImageBuild`      | The packages couldn't be installed                            |
+| `capsid.ImageBuild`      | A step of an image failed                                     |

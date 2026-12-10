@@ -3,6 +3,7 @@ use std::time::Duration;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
+    boot::Platform,
     checkpoint::{Action, Phase, Status},
 };
 use rustix::time::{self, ClockId, Timespec};
@@ -10,6 +11,7 @@ use rustix::time::{self, ClockId, Timespec};
 use crate::{
     agent::{Agent, MainProcess},
     barrier::Barrier,
+    platform,
 };
 
 impl Agent {
@@ -74,7 +76,11 @@ impl Agent {
             .as_mut()
             .ok_or_else(|| Error::not_found("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
-        set_realtime(realtime_ns)?;
+        // gVisor takes the time from the host.
+        if platform::current() == Platform::Vm {
+            set_realtime(realtime_ns)?;
+        }
+
         // A fork, or a sandbox restored from a boot snapshot that others
         // share, must not keep the capturing attempt's identity.
         if fork || barrier.before_launch() {

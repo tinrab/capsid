@@ -172,6 +172,15 @@ impl DiskClaims {
         })
     }
 
+    // Names a process that another program started as the disks' user, so that
+    // they stay claimed while it lives. One that already ended claims nothing.
+    pub fn adopt(&mut self, pid: u32) -> Result<()> {
+        if let Some(process) = capsid_host::inspect_process(pid)? {
+            self.save(GroupPhase::Running { process })?;
+        }
+        Ok(())
+    }
+
     pub fn release(&mut self) -> Result<()> {
         match &self.record.phase {
             GroupPhase::Reserved | GroupPhase::Exited => {}

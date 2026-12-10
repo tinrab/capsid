@@ -4,13 +4,14 @@ use capsid_model::{
     restart::{Control, Decision, Origin, Phase, Plan, decision},
     time::UnixMillis,
 };
-use capsid_placement::Candidate;
+use capsid_placement::{Candidate, Choice};
 use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore, dispatch,
     instances::{self, request_in_transaction, update_instance},
     placement,
+    projects::policy,
 };
 
 impl ControllerStore {
@@ -114,9 +115,18 @@ pub(crate) fn start_again(
     request: RequestId,
     origin: Origin<'_>,
 ) -> Result<()> {
-    let target = placement::admit_restart(tx, instance, candidates)?;
+    let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates)?;
     placement::admit_node(tx, target)?;
     request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
+    // It may get another kind of GPU than the last time, or another speed.
+    let network_mib = policy::network_mib(tx, instance.project)?;
+    if gpu != instance.gpu_kind || network_mib != instance.network_mib {
+        let mut started = instances::find(tx, instance.id)?;
+        started.gpu_kind = gpu;
+        started.network_mib = network_mib;
+        update_instance(tx, &started)?;
+    }
+
     if target != instance.worker {
         dispatch::rehome(tx, instance.id, target)?;
     }

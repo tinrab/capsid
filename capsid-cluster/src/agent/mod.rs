@@ -1,9 +1,10 @@
-use std::{fs, num::NonZeroU64, process, time::Duration};
+use std::{fs, num::NonZeroU64, process, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::gateway as guest;
+use capsid_guest_gateway::{Streams, gateway as guest};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
@@ -30,12 +31,17 @@ use capsid_workspace_host::gateway as workspace;
 pub use host::HostWorker;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
-use tokio::time;
+use tokio::{sync::watch, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    attachments::worker::Attachments, delivery::Delivery, enrolled::Enrolled, ingress_server,
-    private_calls::CallCounter, private_services, workspaces,
+    attachments::worker::Attachments,
+    delivery::Delivery,
+    edge::{Replicas, Shares},
+    enrolled::Enrolled,
+    ingress_server, log_export,
+    private_calls::CallCounter,
+    private_services, workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -305,6 +311,8 @@ pub struct Settings {
     pub labels: Labels,
 
     pub taints: Labels,
+
+    pub edge: Option<Listen>,
 }
 
 // How other hosts reach the worker's ingress.
@@ -384,9 +392,10 @@ pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivit
 
     let reach = Reach::Configured(connectivity);
     let link = MemberLink::new(root.clone(), Role::Worker);
+    let edge = settings.edge.clone();
     let mut agent = Agent::start(&root, link.clone(), reach, settings)?;
     let started = match offered(&mut host.drivers) {
-        Ok(()) => Services::start(host, link, reach, network, None).await,
+        Ok(()) => Services::start(host, link, reach, network, None, edge.as_ref()).await,
         Err(error) => Err(error),
     };
     let services = match started {
@@ -503,6 +512,8 @@ impl Agent {
             report.capabilities.insert(Capability::DirectAttachments);
         }
 
+        report.edge = services.edge.as_ref().map(Edge::entrance);
+
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&self.settings.labels);
             scheduling.taints.clone_from(&self.settings.taints);
@@ -545,6 +556,10 @@ impl Agent {
 
 // The worker's long-running services, each following the current controller session.
 struct Services {
+    edge: Option<Edge>,
+    logs: ServiceTask<Error>,
+    // For the edge and the log export, which ask the leader on their own.
+    session: watch::Sender<Option<WorkerSession>>,
     link: MemberLink,
     worker: Enrolled,
     egress: capsid_egress_authority::Authority,
@@ -564,12 +579,15 @@ impl Services {
         reach: Reach,
         network: Option<Network>,
         budget: Option<HostBudget>,
+        edge: Option<&Listen>,
     ) -> Result<Self> {
         let (root, mode) = (host.root.clone(), host.mode);
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
         let workspace_gateway =
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
-        let guest_gateway = guest::Service::start(root.clone(), mode, link.clone());
+        let streams = Streams::default();
+        let guest_gateway =
+            guest::Service::start(root.clone(), mode, link.clone(), streams.clone());
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
@@ -581,14 +599,17 @@ impl Services {
 
         let worker = Enrolled::start(worker)?;
         let calls = CallCounter::default();
+        let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
             &root,
             &link,
             worker.signals(),
             &calls,
+            &shares,
             matches!(reach, Reach::Controller),
         )?;
-        let attachments = Attachments::start(root.clone(), link.clone(), worker.management());
+        let attachments =
+            Attachments::start(root.clone(), link.clone(), worker.management(), streams);
         let private = if reach.ingress() {
             Some(private_services::Gateway::start(
                 root.clone(),
@@ -597,10 +618,20 @@ impl Services {
         } else {
             None
         };
-        let serving = private.is_some().then_some(calls.clone());
+        let serving = private.is_some().then(|| ingress_server::Serving {
+            calls: calls.clone(),
+            shares: shares.clone(),
+        });
         let direct = || attachments.direct(worker.management());
         let ingress = match reach {
-            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct(), calls)?),
+            Reach::Controller => Some(ingress_server::listen_local(
+                root.clone(),
+                direct(),
+                ingress_server::Serving {
+                    calls: calls.clone(),
+                    shares: shares.clone(),
+                },
+            )?),
             Reach::Configured(Connectivity::Direct(endpoint)) => Some(
                 ingress_server::listen(root.clone(), endpoint, Some(direct()), serving.clone())
                     .await?,
@@ -613,7 +644,19 @@ impl Services {
                 PeerIngress::start(root.clone(), network, data.then(direct), serving)
             })
             .transpose()?;
+        let session = watch::Sender::new(None);
+        let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
+        let edge = match edge {
+            Some(listen) => {
+                let replicas = Replicas::new(shares, calls, link.clone(), session.subscribe());
+                Some(Edge::start(listen, Arc::new(replicas)).await?)
+            }
+            None => None,
+        };
         Ok(Self {
+            edge,
+            logs,
+            session,
             link,
             worker,
             egress,
@@ -636,9 +679,15 @@ impl Services {
             private.check()?;
         }
 
+        if let Some(edge) = &self.edge {
+            edge.check()?;
+        }
+
         if let Some(peer) = &self.peer {
             peer.check()?;
         }
+
+        self.logs.check()?;
         self.egress.check()
     }
 
@@ -649,6 +698,7 @@ impl Services {
         self.egress.source().update(session);
         self.workspace_gateway.update(session);
         self.guest_gateway.update(session);
+        self.session.send_replace(session);
     }
 
     fn execution_error(&self) -> Option<String> {
@@ -656,6 +706,12 @@ impl Services {
     }
 
     async fn shutdown(self) -> Result<()> {
+        // First, so that its requests still find what they need.
+        let edge = match self.edge {
+            Some(edge) => edge.shutdown().await,
+            None => Ok(()),
+        };
+        let logs = self.logs.shutdown().await;
         let delivery = self.delivery.shutdown().await;
         self.workspace_gateway.shutdown().await;
         self.guest_gateway.shutdown().await;
@@ -672,12 +728,13 @@ impl Services {
             Some(peer) => peer.shutdown().await,
             None => Ok(()),
         };
-        delivery
+        edge.and(delivery)
             .and(attachments)
             .and(ingress)
             .and(self.egress.shutdown().await)
             .and(private)
             .and(peer)
+            .and(logs)
     }
 }
 

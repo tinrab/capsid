@@ -51,7 +51,7 @@ capsid run --local --layout app -p 8000:8000 app
 | Network            | Yours. A published port must have the same number on both sides, like `-p 8000:8000`             |
 | `/etc/resolv.conf` | A copy of yours                                                                                  |
 
-These don't work here: egress policies, private networks, volumes, workspaces, GPUs, and gVisor.
+These don't work here: egress policies, private networks, volumes, workspaces, and GPUs.
 Capsid refuses them instead of ignoring them.
 
 ## Use it with a daemon
@@ -61,7 +61,7 @@ The daemon has to offer it, and the project's profile has to list it:
 
 ```sh
 capsid daemon --guest-assets /opt/capsid/guest/builder.json --allow-host-runtime
-capsid profile set trusted --runtimes host/standard --host-ports 8000-8999
+capsid profile set trusted --runtimes host --host-ports 8000-8999
 capsid project create tools --profile trusted
 capsid --project tools run -d --runtime host --egress public -p 8000:8000 \
   docker.io/library/python:3.13-alpine -- python -m http.server 8000

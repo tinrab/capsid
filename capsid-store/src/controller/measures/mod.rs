@@ -1,0 +1,307 @@
+use std::collections::BTreeMap;
+
+use capsid_core::named_enum;
+use capsid_database::{Result, StoreError, records};
+use capsid_model::{
+    Instance, ProjectId,
+    metrics::Times,
+    time::UnixMillis,
+    usage::{Item, Meter},
+};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    controller::{ControllerStore, edge, functions, instances, projects},
+    scope::{Scope, in_scope},
+};
+
+const ADD: &str = "
+    INSERT INTO counters (project, counter, object, label, value) VALUES (?1, ?2, ?3, ?4, ?5)
+    ON CONFLICT(project, counter, object, label) DO UPDATE SET value = value + excluded.value";
+
+const COUNTERS: &str = concat!(
+    "SELECT project, counter, object, label, value FROM counters WHERE (",
+    in_scope!("?1"),
+    ")"
+);
+
+const FORGET: &str = "DELETE FROM counters WHERE object = ?1";
+
+const OLDEST_CALLS: &str = "
+    SELECT function, MIN(json_extract(record, '$.submitted_at')) FROM function_calls
+    WHERE state = 'queued' GROUP BY function";
+
+const SUM: &str = "sum";
+
+// What is counted for as long as its project exists. A rate needs numbers that
+// never fall, and usage goes after a while.
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub(crate) enum Counter {
+        Usage = "usage",
+        Calls = "calls",
+        CallTimes = "call_times",
+        SetupTimes = "setup_times",
+        Answers = "answers",
+        AnswerTimes = "answer_times",
+    }
+}
+
+// One object's share of a counter. Usage belongs to the project as a whole.
+pub(crate) struct Counted<'a> {
+    pub connection: &'a Connection,
+
+    pub project: ProjectId,
+
+    pub object: String,
+}
+
+impl Counted<'_> {
+    pub(crate) fn add(&self, counter: Counter, label: &str, value: u64) -> Result<()> {
+        if value > 0 {
+            records::execute(
+                self.connection,
+                ADD,
+                params![self.project, counter.as_str(), self.object, label, value],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_times(&self, counter: Counter, times: &Times) -> Result<()> {
+        self.add(counter, SUM, times.sum_ms)?;
+        for (bucket, count) in times.counts.iter().enumerate() {
+            self.add(counter, &bucket.to_string(), *count)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn forget(connection: &Connection, object: &str) -> Result<()> {
+    records::execute(connection, FORGET, [object])?;
+    Ok(())
+}
+
+pub(crate) fn usage_label(item: &Item) -> String {
+    match &item.gpu {
+        Some(kind) => format!("{}/{kind}", item.meter),
+        None => item.meter.to_string(),
+    }
+}
+
+// Projects have their paths: two nested ones may share a name.
+#[derive(Debug, Default)]
+pub struct Measures {
+    pub projects: Vec<ProjectMeasures>,
+
+    pub functions: Vec<FunctionMeasures>,
+
+    pub routes: Vec<RouteMeasures>,
+}
+
+#[derive(Debug, Default)]
+pub struct ProjectMeasures {
+    pub project: String,
+
+    pub suspended: bool,
+
+    // By state.
+    pub instances: BTreeMap<&'static str, u64>,
+
+    // Held now, by kind.
+    pub gpus: BTreeMap<String, u64>,
+
+    // Thousandths since the project began.
+    pub usage: Vec<(Meter, Option<String>, u64)>,
+}
+
+#[derive(Debug, Default)]
+pub struct FunctionMeasures {
+    pub project: String,
+
+    pub name: String,
+
+    pub queued: u64,
+
+    pub running: u64,
+
+    pub oldest_queued: Option<UnixMillis>,
+
+    // By state.
+    pub sandboxes: BTreeMap<&'static str, u64>,
+
+    // By how they ended.
+    pub calls: BTreeMap<String, u64>,
+
+    pub call_times: Times,
+
+    pub setup_times: Times,
+}
+
+#[derive(Debug, Default)]
+pub struct RouteMeasures {
+    pub project: String,
+
+    pub name: String,
+
+    // By status.
+    pub answers: BTreeMap<String, u64>,
+
+    pub times: Times,
+}
+
+type Counters = BTreeMap<(ProjectId, String), BTreeMap<(Counter, String), u64>>;
+
+fn counters(connection: &Connection, scope: Scope) -> Result<Counters> {
+    let rows = records::rows(connection, COUNTERS, [scope.glob()], |row| {
+        Ok((
+            (row.get(0)?, row.get(2)?),
+            row.get::<_, String>(1)?,
+            row.get(3)?,
+            row.get(4)?,
+        ))
+    })?;
+    let mut counters = Counters::new();
+    for (owner, counter, label, value) in rows {
+        counters
+            .entry(owner)
+            .or_default()
+            .insert((counter.parse()?, label), value);
+    }
+    Ok(counters)
+}
+
+fn labelled(
+    counted: &BTreeMap<(Counter, String), u64>,
+    wanted: Counter,
+) -> impl Iterator<Item = (&str, u64)> {
+    counted
+        .iter()
+        .filter(move |((counter, _), _)| *counter == wanted)
+        .map(|((_, label), value)| (label.as_str(), *value))
+}
+
+fn times(counted: &BTreeMap<(Counter, String), u64>, wanted: Counter) -> Result<Times> {
+    let mut times = Times::default();
+    for (label, value) in labelled(counted, wanted) {
+        if label == SUM {
+            times.sum_ms = value;
+            continue;
+        }
+
+        let bucket = label
+            .parse()
+            .ok()
+            .and_then(|bucket: usize| times.counts.get_mut(bucket))
+            .ok_or_else(|| StoreError::corrupt("a stored time has no bucket"))?;
+        *bucket = value;
+    }
+    Ok(times)
+}
+
+fn instances_of(measures: &mut ProjectMeasures, instance: &Instance) {
+    *measures
+        .instances
+        .entry(instance.observed.kind().as_str())
+        .or_default() += 1;
+    if let Some(kind) = &instance.gpu_kind {
+        let held = projects::usage::held_gpus(instance);
+        if held > 0 {
+            *measures.gpus.entry(kind.to_string()).or_default() += held;
+        }
+    }
+}
+
+impl ControllerStore {
+    pub fn measures(&self, scope: Scope) -> Result<Measures> {
+        let tx = self.connection.snapshot()?;
+        let counters = counters(&tx, scope)?;
+        let nothing = BTreeMap::new();
+        let counted = |project: ProjectId, object: String| {
+            counters.get(&(project, object)).unwrap_or(&nothing)
+        };
+
+        let mut by_project = BTreeMap::new();
+        for project in projects::in_scope(&tx, scope)? {
+            let mut usage = Vec::new();
+            for (label, milli) in labelled(counted(project.id, String::new()), Counter::Usage) {
+                let (meter, gpu) = match label.split_once('/') {
+                    Some((meter, gpu)) => (meter, Some(gpu.to_owned())),
+                    None => (label, None),
+                };
+                usage.push((meter.parse()?, gpu, milli));
+            }
+
+            by_project.insert(
+                project.id,
+                ProjectMeasures {
+                    project: project.path,
+                    suspended: project.suspension.is_some(),
+                    usage,
+                    ..ProjectMeasures::default()
+                },
+            );
+        }
+
+        for instance in instances::live(&tx, scope)? {
+            if let Some(measures) = by_project.get_mut(&instance.project) {
+                instances_of(measures, &instance);
+            }
+        }
+
+        let path = |project: ProjectId| {
+            by_project
+                .get(&project)
+                .map_or_else(|| project.to_string(), |measures| measures.project.clone())
+        };
+        let oldest: BTreeMap<String, UnixMillis> =
+            records::rows(&tx, OLDEST_CALLS, [], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .into_iter()
+                .collect();
+        let mut called = Vec::new();
+        for function in functions::in_scope(&tx, scope)? {
+            let id = function.id.to_string();
+            let counts = functions::counts(&tx, function.id)?;
+            let mut sandboxes = BTreeMap::new();
+            for runner in functions::runners(&tx, function.id)? {
+                if runner.live() {
+                    *sandboxes.entry(runner.state.as_str()).or_default() += 1;
+                }
+            }
+
+            let counted = counted(function.project, id.clone());
+            called.push(FunctionMeasures {
+                project: path(function.project),
+                name: function.name.to_string(),
+                queued: counts.queued,
+                running: counts.running,
+                oldest_queued: oldest.get(&id).copied(),
+                sandboxes,
+                calls: labelled(counted, Counter::Calls)
+                    .map(|(label, value)| (label.to_owned(), value))
+                    .collect(),
+                call_times: times(counted, Counter::CallTimes)?,
+                setup_times: times(counted, Counter::SetupTimes)?,
+            });
+        }
+
+        let mut routes = Vec::new();
+        for route in edge::routes_in(&tx, scope)? {
+            let counted = counted(route.project, route.id.to_string());
+            routes.push(RouteMeasures {
+                project: path(route.project),
+                name: route.name.to_string(),
+                answers: labelled(counted, Counter::Answers)
+                    .map(|(label, value)| (label.to_owned(), value))
+                    .collect(),
+                times: times(counted, Counter::AnswerTimes)?,
+            });
+        }
+        Ok(Measures {
+            functions: called,
+            routes,
+            projects: by_project.into_values().collect(),
+        })
+    }
+}

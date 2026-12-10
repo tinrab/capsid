@@ -21,11 +21,6 @@ use tar::{EntryType, Header};
 
 use crate::conversion::to_usize;
 
-// The overlay's upper directory: what the application changed on top of its
-// image. `guest/init` mounts the overlay without redirects or metacopy, so
-// every changed file's data is here.
-pub(crate) const UPPER: &str = "/run/data/upper";
-
 const BLOCK: usize = 512;
 
 const NAME_BYTES: usize = 100;
@@ -36,22 +31,37 @@ const OCTAL_ID_MAX: u64 = 0o7_777_777;
 
 const MAX_DEPTH: usize = 256;
 
+// Linux's largest attribute value and list of names. Attributes are read into
+// a buffer of this size at once: gVisor's sentry (20261026) panics with
+// directfs when asked for the size of one first.
+const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
 const WHITEOUT: &[u8] = b".wh.";
 
 const OPAQUE: &[u8] = b".wh..wh..opq";
 
-const OPAQUE_ATTRIBUTE: &str = "trusted.overlay.opaque";
+// Where the overlay marks an opaque directory: in a VM, and on gVisor, whose
+// overlay keeps its marks in `user` attributes.
+const OPAQUE_ATTRIBUTES: [&str; 2] = ["trusted.overlay.opaque", "user.overlay.opaque"];
+
+const OVERLAY_ATTRIBUTES: &[u8] = b"user.overlay.";
 
 // Paths the agent writes for each boot, which belong to no image: the
-// resolver it configures, the machine ID of a clone, and the mount point of
-// its tmpfs.
-const SKIPPED: [&[u8]; 3] = [b"etc/resolv.conf", b"etc/machine-id", b"run/capsid"];
+// resolver it configures, the machine ID of a clone, and the mount points of
+// its tmpfs and, on gVisor, of its own files.
+const SKIPPED: [&[u8]; 4] = [
+    b"etc/resolv.conf",
+    b"etc/machine-id",
+    b"run/capsid",
+    b".capsid",
+];
 
 // The attributes the layer keeps: what the application set for itself, and
-// file capabilities. The overlay's own `trusted.overlay.*` attributes become
-// whiteouts or are dropped.
+// file capabilities. The overlay's own attributes become whiteouts or are
+// dropped.
 fn kept(name: &[u8]) -> bool {
-    name.starts_with(b"user.") || name == b"security.capability"
+    (name.starts_with(b"user.") && !name.starts_with(OVERLAY_ATTRIBUTES))
+        || name == b"security.capability"
 }
 
 // Writes `upper` as an OCI layer tar: the overlay's whiteouts (character
@@ -72,6 +82,15 @@ pub(crate) fn write(upper: &Path, out: impl Write, limit: u64) -> Result<usize> 
     layer.emit(&[0; 2 * BLOCK])?;
     layer.out.flush()?;
     Ok(layer.entries)
+}
+
+fn opaque(directory: &Path) -> Result<bool> {
+    for name in OPAQUE_ATTRIBUTES {
+        if attribute(directory, name)?.as_deref() == Some(b"y") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 struct Layer<W> {
@@ -139,7 +158,7 @@ impl<W: Write> Layer<W> {
             let mut entry = Entry::new(EntryType::Directory, &directory, Some(&metadata));
             entry.attributes = attributes(path)?;
             self.entry(entry, None)?;
-            if attribute(path, OPAQUE_ATTRIBUTE)?.as_deref() == Some(b"y") {
+            if opaque(path)? {
                 let mut marker = directory.clone();
                 marker.extend_from_slice(OPAQUE);
                 self.entry(Entry::new(EntryType::Regular, &marker, None), None)?;
@@ -353,13 +372,12 @@ fn pax_record(key: &[u8], value: &[u8]) -> Vec<u8> {
 }
 
 fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-    let size = match llistxattr(path, &mut [0_u8; 0][..]) {
+    let mut names = vec![0; MAX_ATTRIBUTE_BYTES];
+    let size = match llistxattr(path, &mut names[..]) {
         Ok(size) => size,
         Err(Errno::NOTSUP) => return Ok(Vec::new()),
         Err(error) => return Err(io::Error::from(error).into()),
     };
-    let mut names = vec![0; size];
-    let size = llistxattr(path, &mut names[..]).map_err(io::Error::from)?;
     names.truncate(size);
     let mut kept_attributes = Vec::new();
     for name in names.split(|byte| *byte == 0).filter(|name| kept(name)) {
@@ -374,13 +392,12 @@ fn attributes(path: &Path) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
 }
 
 fn attribute(path: &Path, name: impl Arg + Copy) -> Result<Option<Vec<u8>>> {
-    let size = match lgetxattr(path, name, &mut [0_u8; 0][..]) {
+    let mut value = vec![0; MAX_ATTRIBUTE_BYTES];
+    let size = match lgetxattr(path, name, &mut value[..]) {
         Ok(size) => size,
         Err(Errno::NODATA | Errno::NOTSUP) => return Ok(None),
         Err(error) => return Err(io::Error::from(error).into()),
     };
-    let mut value = vec![0; size];
-    let size = lgetxattr(path, name, &mut value[..]).map_err(io::Error::from)?;
     value.truncate(size);
     Ok(Some(value))
 }

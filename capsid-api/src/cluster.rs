@@ -13,11 +13,13 @@ use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
-    ClusterId, IdempotentRequest, NodeId,
+    ClusterId, IdempotentRequest, NodeId, Validate,
     api::{Revocation, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
+    edge::AllowEdge,
     failure::LostWorker,
+    gpu::Withdrawal,
 };
 use capsid_placement::node::NodeAddress;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
@@ -120,6 +122,32 @@ async fn nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
             .any(|policy| policy.node == node.id && matches!(policy.mode, Mode::Draining { .. }));
     }
     Ok(Json(nodes))
+}
+
+async fn allow_edge(state: ApiState, Json(request): Json<AllowEdge>) -> Result<Json<AllowEdge>> {
+    state.reply(control::AllowEdge { request }).await
+}
+
+async fn withdraw_gpu(
+    state: ApiState,
+    Json(withdrawal): Json<Withdrawal>,
+) -> Result<Json<Withdrawal>> {
+    withdrawal.validate()?;
+    let nodes = state.cluster.nodes().await?;
+    let node = nodes
+        .iter()
+        .find(|node| {
+            node.report.as_ref().is_some_and(|report| {
+                report
+                    .capacity
+                    .gpus
+                    .iter()
+                    .any(|gpu| gpu.uuid == withdrawal.uuid)
+            })
+        })
+        .ok_or_else(|| Error::not_found("no worker reports this GPU"))?
+        .id;
+    state.reply(control::WithdrawGpu { node, withdrawal }).await
 }
 
 async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
@@ -273,6 +301,8 @@ pub(crate) fn routes() -> Routes {
             CLUSTER_WIDE,
             post(replace_peer),
         )
+        .route(route::CLUSTER_GPUS, CLUSTER_WIDE, post(withdraw_gpu))
+        .route(route::CLUSTER_EDGES, CLUSTER_WIDE, post(allow_edge))
         .route(
             route::CLUSTER_NODE_DRAIN,
             CLUSTER_WIDE,

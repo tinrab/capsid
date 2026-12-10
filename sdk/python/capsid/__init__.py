@@ -3,6 +3,8 @@
 from capsid.app import App
 from capsid.bundle import BundleError
 from capsid.call import Call
+from capsid.cls import Class, enter, exit, method, parameter
+from capsid.dataset import Dataset
 from capsid.function import Function
 from capsid.guest import (
     CapsidError,
@@ -22,6 +24,7 @@ from capsid.guest import (
     token,
 )
 from capsid.host import Cli, CliError
+from capsid.image import Image
 from capsid.remote import RemoteError
 from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 
@@ -34,9 +37,12 @@ __all__ = [
     "Child",
     "Cli",
     "CliError",
+    "Class",
     "Client",
+    "Dataset",
     "ExecError",
     "Function",
+    "Image",
     "Ledger",
     "Process",
     "RemoteError",
@@ -47,8 +53,12 @@ __all__ = [
     "brokers",
     "certificate",
     "children",
+    "enter",
     "events",
+    "exit",
     "identity",
+    "method",
+    "parameter",
     "result",
     "service",
     "spawn",

@@ -4,7 +4,7 @@ use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, NAME, NodeId, ProjectId, RequestId, TokenId, Validate,
+    ApiKeyId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, TokenId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -42,7 +42,11 @@ named_enum! {
         Artifact = "artifact",
         Bundle = "bundle",
         Network = "network",
+        Route = "route",
+        // Keys for a project's routes, which open nothing in the API.
+        ApiKey = "api_key",
         Ledger = "ledger",
+        Dataset = "dataset",
         Workspace = "workspace",
         Secret = "secret",
         Egress = "egress",
@@ -79,6 +83,7 @@ impl ObjectKind {
                 | Self::Checkpoint
                 | Self::Network
                 | Self::Ledger
+                | Self::Dataset
                 | Self::Workspace
                 | Self::Secret
         )
@@ -231,7 +236,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 18] = [
+const PROJECT_KINDS: [ObjectKind; 20] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -246,11 +251,16 @@ const PROJECT_KINDS: [ObjectKind; 18] = [
     ObjectKind::Artifact,
     ObjectKind::Bundle,
     ObjectKind::Network,
+    ObjectKind::Route,
     ObjectKind::Ledger,
+    ObjectKind::Dataset,
     ObjectKind::Workspace,
     ObjectKind::Secret,
     ObjectKind::Egress,
 ];
+
+// Calls functions and reads the results of its own calls.
+pub const CALLER: &str = "caller";
 
 pub const VIEWER: &str = "viewer";
 
@@ -310,6 +320,7 @@ impl Role {
             .copied()
             .chain([
                 ActionPattern::of(ObjectKind::Token),
+                ActionPattern::of(ObjectKind::ApiKey),
                 ActionPattern::of(ObjectKind::Access),
                 ActionPattern::of(ObjectKind::Restriction),
                 ActionPattern::of(ObjectKind::Hook),
@@ -333,7 +344,9 @@ impl Role {
             ActionPattern::of(ObjectKind::Hook),
         ];
         let everything = vec![ActionPattern::ANY];
+        let caller = vec![ActionPattern::exact(ObjectKind::Function, Verb::Act)];
         [
+            (CALLER, caller),
             (VIEWER, viewer),
             (MEMBER, member),
             (ADMIN, admin),
@@ -769,6 +782,12 @@ pub enum Principal {
     Token { id: TokenId, name: String },
 
     Guest { instance: InstanceId },
+
+    // Through a route.
+    ApiKey { id: ApiKeyId, name: String },
+
+    // Anyone, through a public route.
+    Route { id: RouteId },
 }
 
 impl fmt::Display for Principal {
@@ -777,6 +796,8 @@ impl fmt::Display for Principal {
             Self::Root => formatter.write_str("root"),
             Self::Token { id, name } => write!(formatter, "token {name} ({id})"),
             Self::Guest { instance } => write!(formatter, "instance {instance}"),
+            Self::ApiKey { id, name } => write!(formatter, "API key {name} ({id})"),
+            Self::Route { id } => write!(formatter, "public route {id}"),
         }
     }
 }

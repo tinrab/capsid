@@ -28,34 +28,19 @@ def main():
     )
     parser.add_argument("--enrolled", action="store_true")
     parser.add_argument(
-        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+        "--runtime", choices=["firecracker", "gvisor", "docker"], default="firecracker"
     )
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
-    parser.add_argument(
-        "--isolation", choices=["standard", "gvisor"], default="standard"
-    )
-    parser.add_argument("--gvisor-runtime", default="runsc")
     args = parser.parse_args()
     docker_args = (
-        [
-            "--docker-socket",
-            args.docker_socket,
-            *(
-                ["--gvisor-runtime", args.gvisor_runtime]
-                if args.isolation == "gvisor"
-                else []
-            ),
-        ]
-        if args.runtime == "docker"
-        else []
+        ["--docker-socket", args.docker_socket] if args.runtime == "docker" else []
     )
-    header = f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
+    header = f'runtime = "{args.runtime}"\n'
     with suite(
         args,
         "capsid-gp-",
         execution="enrolled_tcp" if args.enrolled else "local",
         runtime=args.runtime,
-        isolation=args.isolation,
     ) as report:
         root = report.root
         shutil.copyfile(__file__, report.directory / "driver.py")
@@ -122,7 +107,7 @@ def main():
                 args.report_dir,
                 worker_args=(
                     [*docker_args, "--guest-assets", args.assets]
-                    if args.runtime == "docker"
+                    if args.runtime != "firecracker"
                     else []
                 ),
                 diagnostic_unjailed=args.diagnostic_unjailed,

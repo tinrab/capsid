@@ -136,6 +136,9 @@ pub enum GuestAction {
     },
 
     AckExit,
+
+    // Lets an application go on that stopped itself after its setup.
+    Continue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +150,12 @@ pub enum ExitOutcome {
 
     // The agent stopped the application after its liveness check failed.
     Unhealthy,
+}
+
+impl ExitOutcome {
+    pub fn succeeded(self) -> bool {
+        self == Self::Code(0)
+    }
 }
 
 impl fmt::Display for ExitOutcome {
@@ -181,6 +190,10 @@ pub enum GuestState {
 
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sidecars: Vec<SidecarStatus>,
+
+        // The application is set up and waits for `GuestAction::Continue`.
+        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        set_up: bool,
     },
 
     LaunchFailed {
@@ -287,6 +300,14 @@ pub enum GuestResult {
     },
 
     NoResult,
+
+    // A part of a call's stream, as a worker has it.
+    Stream {
+        offset: u64,
+
+        #[serde(with = "encoding")]
+        bytes: Vec<u8>,
+    },
 
     Accepted,
 

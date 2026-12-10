@@ -43,6 +43,13 @@ impl TcpPorts {
         Ok(Self::from_listeners(listener::bind_all(ports)?))
     }
 
+    // The ports of a service, on the leader's host or at a proxy.
+    pub fn serve(ports: &[PublishedPort], limits: &Tcp, routing: Routing) -> Result<Self> {
+        let mut ports = Self::bind(ports)?.limited(limits)?;
+        ports.start_routed(routing)?;
+        Ok(ports)
+    }
+
     fn from_listeners(listeners: Vec<(StdTcpListener, PublishedPort)>) -> Self {
         Self {
             bindings: listeners.iter().map(|(_, port)| port.clone()).collect(),
@@ -54,7 +61,7 @@ impl TcpPorts {
     }
 
     // Ports of a service share its limit between its replicas.
-    pub fn limited(mut self, limits: &Tcp) -> Result<Self> {
+    pub(crate) fn limited(mut self, limits: &Tcp) -> Result<Self> {
         limits.validate()?;
         self.limits = limits.clone();
         Ok(self)
@@ -74,7 +81,7 @@ impl TcpPorts {
         self.start_routed(Routing::new(Backends::create(vec![endpoint], None)?))
     }
 
-    pub fn start_routed(&mut self, routing: Routing) -> Result<()> {
+    pub(crate) fn start_routed(&mut self, routing: Routing) -> Result<()> {
         if self.listeners.is_empty() {
             return Ok(());
         }

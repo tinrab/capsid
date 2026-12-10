@@ -1,7 +1,8 @@
 mod copy;
-mod create;
+pub(crate) mod create;
 pub(crate) mod exec;
 mod forward;
+mod group_logs;
 mod local;
 mod logs;
 mod terminal;
@@ -12,8 +13,8 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Attempt, AttemptId, Instance, Isolation, NodeId, ObservedState, Operation, OperationKind,
-    OperationState, RequestId, Selector, StartupStage,
+    Attempt, AttemptId, Instance, NodeId, ObservedState, Operation, OperationKind, OperationState,
+    RequestId, Selector, StartupStage,
     api::{InstanceRequest, route},
     issuer::Credential,
     relocation::{MoveRequest, Relocation, State, VolumeMove},
@@ -403,7 +404,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 instance.spec.name,
                 state_name(&instance.observed),
-                runtime_name(instance),
+                instance.spec.runtime,
                 ports(instance),
                 instance.id,
                 instance.attempt
@@ -608,13 +609,6 @@ fn outcome(observed: &ObservedState) -> String {
         ObservedState::Failed { stage, reason, .. } => startup_failure(*stage, reason),
         ObservedState::Unknown { reason } => format!("execution outcome unknown: {reason}"),
         _ => String::new(),
-    }
-}
-
-fn runtime_name(instance: &Instance) -> String {
-    match instance.spec.isolation {
-        Isolation::Standard => instance.spec.runtime.to_string(),
-        isolation @ Isolation::Gvisor => format!("{}+{isolation}", instance.spec.runtime),
     }
 }
 

@@ -1053,3 +1053,18 @@ fn test_pages_hold_each_workload_of_a_project_once() -> Result {
     assert_eq!(first.records.len() + second.records.len(), COUNT);
     Ok(())
 }
+
+#[test]
+fn test_a_replicas_identity_names_its_workload() -> Result {
+    let mut store = testing::store()?;
+    let root = testing::keyring(&mut store)?.root()?;
+    let now = UnixMillis::now();
+    store.maintain_identity(&root, now)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, now)?;
+    let revision = store.find_workload_revision(workload.replicas[0].revision)?;
+    let replica = bind(&mut store, &revision)?;
+    let certificate =
+        store.issue_identity_certificate(&root, &replica, &Default::default(), now)?;
+    assert!(certificate.spiffe_id.ends_with("/workload/web"));
+    Ok(())
+}

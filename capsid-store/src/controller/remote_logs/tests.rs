@@ -1,18 +1,20 @@
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::MIB};
 use capsid_host::StateRoot;
 use capsid_model::{
-    NodeId, ObservedState, OperationKind, RequestId,
+    Instance, NodeId, ObservedState, OperationKind, ProjectId, RequestId,
     execution::Observation,
-    logs::{COMPLETION_RETENTION, LogStream},
+    logs::{LOG_CAPACITY, LogStream},
+    project::Limit,
     worker::{CleanupState, WorkerRecord},
 };
 
 use crate::{
     controller::remote_logs::*,
-    testing::{self, new_instance, small_spec},
+    scope::Scope,
+    testing::{self, limited_project, new_instance, small_spec},
 };
 
 fn completion(text: &str) -> Result<Completion> {
@@ -57,6 +59,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,
         }),
+        held: None,
         completion: Some(completion("old-output")?),
     };
     store.worker_observation(node, &observed)?;
@@ -162,19 +165,11 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
             .get_remote_completion_log(other.id, first.attempt, LogStream::Application)?
             .is_none()
     );
-    for _ in 0..COMPLETION_RETENTION {
-        store.retain_remote_completion(other.id, AttemptId::new(), &output)?;
-    }
     assert!(
         store
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
-            .is_none()
+            .is_some()
     );
-    let count: usize =
-        store
-            .connection
-            .query_row("SELECT COUNT(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
-    assert_eq!(count, COMPLETION_RETENTION);
     let invalid = Completion {
         application: RetainedLog {
             start: 1,
@@ -188,5 +183,40 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
             .retain_remote_completion(first.id, first.attempt, &invalid)
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_project_loses_only_its_own_oldest_logs() -> Result {
+    let mut store = testing::store()?;
+    let small = limited_project(&mut store, "small", vec![(Limit::LogMib, Some(1))])?.id;
+    let start = |store: &mut ControllerStore, project, name: &str| -> Result<Instance> {
+        store.set_scope(Scope::Project(project));
+        let new = new_instance(RequestId::new(), small_spec(name)).on(NodeId::new());
+        Ok(store.create_instance(new)?.instance)
+    };
+    let other = start(&mut store, ProjectId::DEFAULT, "other")?;
+    let busy = start(&mut store, small, "busy")?;
+    let mut output = completion("x")?;
+    store.retain_remote_completion(other.id, other.attempt, &output)?;
+    store.retain_remote_completion(busy.id, busy.attempt, &output)?;
+
+    let text = vec![b'x'; LOG_CAPACITY];
+    output.application = RetainedLog::default();
+    output.application.append(0, &text)?;
+    let attempts: Vec<_> = (0..20).map(|_| AttemptId::new()).collect();
+    for attempt in &attempts {
+        store.retain_remote_completion(busy.id, *attempt, &output)?;
+    }
+    let kept = |instance, attempt| -> Result<bool> {
+        Ok(store
+            .get_remote_completion_log(instance, attempt, LogStream::Application)?
+            .is_some())
+    };
+    assert!(kept(other.id, other.attempt)?);
+    assert!(!kept(busy.id, busy.attempt)?);
+    assert!(!kept(busy.id, attempts[0])? && kept(busy.id, attempts[19])?);
+    let held = kept_logs::held_bytes(&store.connection, Scope::Subtree(small))?;
+    assert!(held <= MIB && held > MIB / 2, "{held}");
     Ok(())
 }

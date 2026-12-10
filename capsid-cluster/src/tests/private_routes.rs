@@ -13,7 +13,7 @@ use capsid_store::{testing, testing::new_instance};
 
 use crate::private_services::RouteTable;
 
-fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
+pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
     Node {
         returning: false,
         loss: None,
@@ -29,6 +29,7 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
         report: Some(Report {
             restore: None,
             peer_network: None,
+            edge: None,
             capabilities: capabilities.iter().copied().collect(),
             ingress: Some(Ingress::Direct {
                 version: versions::CLUSTER_PROTOCOL,
@@ -42,7 +43,7 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             operating_system: "linux".into(),
             runtimes: Default::default(),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
+            settled_at: Default::default(),
             capacity: Capacity {
                 logical_cpus: 2,
                 vcpus: 2,
@@ -52,7 +53,7 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
                 storage_available_bytes: 2048,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         }),
     }

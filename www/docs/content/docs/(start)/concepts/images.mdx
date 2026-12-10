@@ -60,7 +60,8 @@ capsid run --rm my-numpy -- python3 -c 'import numpy; print(numpy.__version__)'
 ```
 
 The new image has the files you changed.
-It needs a Firecracker sandbox.
+It works for sandboxes of the `firecracker` and `gvisor` runtimes.
+The image is prepared for the same runtime, unless you name another with `--runtime`.
 
 Secrets that Capsid put in `/run/capsid` stay out of the image.
 If your program copied one to another file, it's in there.

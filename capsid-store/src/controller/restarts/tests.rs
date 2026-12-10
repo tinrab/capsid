@@ -152,6 +152,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
         report: Report {
             restore: None,
             peer_network: None,
+            edge: None,
             ingress: None,
             capabilities: [Capability::Execution].into(),
             id: node,
@@ -161,13 +162,14 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),
                 taints: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
+                gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
                 logical_cpus: 4,
@@ -178,7 +180,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
                 storage_available_bytes: 8 << 30,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         },
     }
@@ -245,6 +247,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
                 observed: failed,
                 cleanup: CleanupState::TerminationConfirmed,
             }),
+            held: None,
             completion: None,
         },
     )?;

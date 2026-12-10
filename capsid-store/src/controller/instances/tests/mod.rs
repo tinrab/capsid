@@ -6,7 +6,8 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, Launch, NamedCreation, ObservedState, OperationKind,
     OperationState, RequestId, RunSpec, StartupStage,
-    logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
+    logs::{LOG_CAPACITY, LogStream, RetainedLog},
+    project::Limit,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_worker_journal::WorkerJournal;

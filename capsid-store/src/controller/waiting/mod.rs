@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::{Duration, Instant},
 };
 
@@ -9,6 +9,7 @@ use capsid_database::{Result, records};
 use capsid_model::{
     Instance, Name, NodeId, ProjectId, RequestId, WorkloadId,
     cluster::Labels,
+    gpu,
     placement::{Blocked, Class, Kind, Pending, Refusal, Rejection, Rules},
     time::UnixMillis,
     workload::{State, Workload},
@@ -55,9 +56,11 @@ pub(crate) struct Purpose {
 
 // A request that found no room.
 #[derive(Debug, Clone)]
-pub(crate) struct Entry {
+pub(crate) struct Waiting {
     pub(crate) request: RequestId,
     pub(crate) project: ProjectId,
+    // The projects from the top down to its own.
+    pub(crate) path: Vec<ProjectId>,
     pub(crate) purpose: Purpose,
     pub(crate) demand: Demand,
     pub(crate) rules: Rules,
@@ -73,9 +76,9 @@ pub(crate) struct Entry {
 
 // Lower goes first: the class, the priority with its age, the share of the
 // cluster that the project has, and the time it came.
-type Rank = (Class, Reverse<u64>, u64, UnixMillis, RequestId);
+type Rank = (Class, Reverse<u64>, Vec<u64>, UnixMillis, RequestId);
 
-impl Entry {
+impl Waiting {
     // `waited` is how long it has been passed over.
     fn rank(&self, shares: &Shares, waited: u64) -> Rank {
         let priority = u64::from(self.demand.priority.get());
@@ -87,7 +90,7 @@ impl Entry {
         (
             class,
             Reverse(priority),
-            shares.of(self.project),
+            shares.of(&self.path),
             self.since,
             self.request,
         )
@@ -116,9 +119,8 @@ impl Entry {
             && own.resources.vcpus >= others.resources.vcpus
             && own.resources.memory_mib >= others.resources.memory_mib
             && own.resources.writable_mib >= others.resources.writable_mib
-            && own.resources.gpus >= others.resources.gpus
+            && own.resources.gpu == others.resources.gpu
             && own.runtime == others.runtime
-            && own.isolation == others.isolation
             && self.rules == other.rules
             && self.storage_node == other.storage_node
     }
@@ -134,54 +136,116 @@ impl Entry {
     }
 }
 
-// The part of the cluster that each project uses, in thousandths: of its CPUs
-// or of its memory, whichever is larger.
+// What a project and those below it use.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Shares(BTreeMap<ProjectId, u64>);
+struct Used {
+    vcpus: u64,
+    memory_mib: u64,
+    gpus: BTreeMap<gpu::Kind, u64>,
+}
 
-impl Shares {
-    pub(crate) fn of_inputs(inputs: &Inputs<'_>) -> Self {
-        const WHOLE: u64 = 1000;
-        let (mut vcpus, mut memory_mib) = (0_u64, 0_u64);
-        for node in &inputs.nodes {
-            let capacity = &node.candidate.report.capacity;
-            vcpus += capacity.vcpus;
-            memory_mib += capacity.memory_total_mib;
+impl Used {
+    fn add(&mut self, demand: &Demand) {
+        let resources = &demand.resources;
+        self.vcpus += u64::from(resources.vcpus);
+        self.memory_mib += u64::from(resources.memory_mib);
+        if let Some(kind) = &demand.gpu_kind {
+            *self.gpus.entry(kind.clone()).or_default() += u64::from(resources.gpu_count());
         }
-
-        let mut used: BTreeMap<ProjectId, (u64, u64)> = BTreeMap::new();
-        for resident in &inputs.residents {
-            if matches!(resident.standing, Standing::Fixed | Standing::Displaceable) {
-                let resources = &resident.demand.resources;
-                let used = used.entry(resident.project).or_default();
-                used.0 += u64::from(resources.vcpus);
-                used.1 += u64::from(resources.memory_mib);
-            }
-        }
-        Self(
-            used.into_iter()
-                .map(|(project, (cpus, memory))| {
-                    let share =
-                        (cpus * WHOLE / vcpus.max(1)).max(memory * WHOLE / memory_mib.max(1));
-                    (project, share)
-                })
-                .collect(),
-        )
     }
 
-    fn of(&self, project: ProjectId) -> u64 {
-        self.0.get(&project).copied().unwrap_or_default()
+    // In thousandths: of the CPUs, the memory, or one kind of GPU, whichever is
+    // largest.
+    fn share(&self, cluster: &Self) -> u64 {
+        const WHOLE: u64 = 1000;
+        let part = |used: u64, all: u64| used * WHOLE / all.max(1);
+        self.gpus
+            .iter()
+            .map(|(kind, used)| part(*used, cluster.gpus.get(kind).copied().unwrap_or_default()))
+            .chain([
+                part(self.vcpus, cluster.vcpus),
+                part(self.memory_mib, cluster.memory_mib),
+            ])
+            .max()
+            .unwrap_or_default()
+    }
+}
+
+// The part of the cluster that each project uses: with all projects below it,
+// and alone.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Shares {
+    subtrees: BTreeMap<ProjectId, u64>,
+    own: BTreeMap<ProjectId, u64>,
+}
+
+impl Shares {
+    pub(crate) fn of_inputs(connection: &Connection, inputs: &Inputs<'_>) -> Result<Self> {
+        let mut cluster = Used::default();
+        for node in &inputs.nodes {
+            let capacity = &node.candidate.report.capacity;
+            cluster.vcpus += capacity.vcpus;
+            cluster.memory_mib += capacity.memory_total_mib;
+            for gpu in &capacity.gpus {
+                *cluster.gpus.entry(gpu.kind.clone()).or_default() += 1;
+            }
+        }
+
+        let mut own: BTreeMap<ProjectId, Used> = BTreeMap::new();
+        let mut subtrees: BTreeMap<ProjectId, Used> = BTreeMap::new();
+        let mut paths: BTreeMap<ProjectId, Vec<ProjectId>> = BTreeMap::new();
+        for resident in &inputs.residents {
+            if !matches!(resident.standing, Standing::Fixed | Standing::Displaceable) {
+                continue;
+            }
+
+            let path = match paths.entry(resident.project) {
+                Entry::Occupied(path) => path.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(projects::path_ids(connection, resident.project)?)
+                }
+            };
+            for project in path {
+                subtrees.entry(*project).or_default().add(&resident.demand);
+            }
+
+            own.entry(resident.project)
+                .or_default()
+                .add(&resident.demand);
+        }
+
+        let shares = |used: BTreeMap<ProjectId, Used>| {
+            used.into_iter()
+                .map(|(project, used)| (project, used.share(&cluster)))
+                .collect()
+        };
+        Ok(Self {
+            subtrees: shares(subtrees),
+            own: shares(own),
+        })
+    }
+
+    // Compared from the top of the tree down: what a project's whole subtree has
+    // counts before what the project has in it, so that splitting work into
+    // several projects gains nothing.
+    fn of(&self, path: &[ProjectId]) -> Vec<u64> {
+        let share = |shares: &BTreeMap<_, u64>, project| shares.get(project).copied();
+        path.iter()
+            .map(|project| share(&self.subtrees, project))
+            .chain(path.last().map(|project| share(&self.own, project)))
+            .map(Option::unwrap_or_default)
+            .collect()
     }
 }
 
 struct Seen {
-    entry: Entry,
+    entry: Waiting,
     at: Instant,
 }
 
 // An entry that got its place.
 struct Served {
-    entry: Entry,
+    entry: Waiting,
     at: UnixMillis,
 }
 
@@ -199,7 +263,7 @@ impl Queue {
         self.entries.get(&request).map(|seen| seen.entry.since)
     }
 
-    pub(crate) fn refused(&mut self, entry: Entry, shares: Shares) {
+    pub(crate) fn refused(&mut self, entry: Waiting, shares: Shares) {
         self.entries.retain(|_, seen| seen.at.elapsed() < FRESH);
         self.shares = shares;
         self.entries.insert(
@@ -228,7 +292,7 @@ impl Queue {
     // How long nothing like `entry` got a place. A project whose long queue
     // moves has waited for none of it, or its oldest requests would go before
     // everything that others send.
-    pub(crate) fn waited_ms(&self, entry: &Entry, now: UnixMillis) -> u64 {
+    pub(crate) fn waited_ms(&self, entry: &Waiting, now: UnixMillis) -> u64 {
         let since = self
             .served
             .iter()
@@ -238,19 +302,19 @@ impl Queue {
         now.as_ms().saturating_sub(since.as_ms())
     }
 
-    fn fresh(&self) -> impl Iterator<Item = &Entry> {
+    fn fresh(&self) -> impl Iterator<Item = &Waiting> {
         self.entries
             .values()
             .filter(|seen| seen.at.elapsed() < FRESH)
             .map(|seen| &seen.entry)
     }
 
-    fn ranked(&self, shares: &Shares, now: UnixMillis) -> Vec<(Rank, &Entry)> {
+    fn ranked(&self, shares: &Shares, now: UnixMillis) -> Vec<(Rank, &Waiting)> {
         let mut ranked: Vec<_> = self
             .fresh()
             .map(|entry| (entry.rank(shares, self.waited_ms(entry, now)), entry))
             .collect();
-        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.sort_by(|(one, _), (other, _)| one.cmp(other));
         ranked
     }
 
@@ -258,7 +322,7 @@ impl Queue {
     // `entry` gets only what they leave or can't use.
     pub(crate) fn reserve_ahead(
         &self,
-        entry: &Entry,
+        entry: &Waiting,
         shares: &Shares,
         inputs: &mut Inputs<'_>,
         now: UnixMillis,
@@ -266,7 +330,7 @@ impl Queue {
         let own = entry.rank(shares, self.waited_ms(entry, now));
         let storage = inputs.storage_node.take();
         let siblings = inputs.siblings.take();
-        let mut refused: Vec<&Entry> = Vec::new();
+        let mut refused: Vec<&Waiting> = Vec::new();
         for (_, ahead) in self
             .ranked(shares, now)
             .into_iter()
@@ -280,13 +344,16 @@ impl Queue {
 
             inputs.storage_node = ahead.storage_node;
             match placement::score(inputs, &ahead.request()) {
-                Ok(worker) => inputs.residents.push(Resident {
+                Ok(choice) => inputs.residents.push(Resident {
                     id: None,
-                    worker,
+                    worker: choice.node,
                     project: ahead.project,
                     workload: ahead.workload,
                     budget: None,
-                    demand: ahead.demand.clone(),
+                    demand: Demand {
+                        gpu_kind: choice.gpu,
+                        ..ahead.demand.clone()
+                    },
                     standing: Standing::Held,
                 }),
                 Err(_) => refused.push(ahead),
@@ -300,12 +367,12 @@ impl Queue {
     // How many requests need the room of a sandbox that could take another
     // call: those of projects with less of the cluster, and those that waited
     // long.
-    fn wanting(&self, instance: &Instance, now: UnixMillis) -> usize {
-        let share = self.shares.of(instance.project);
+    fn wanting(&self, instance: &Instance, path: &[ProjectId], now: UnixMillis) -> usize {
+        let share = self.shares.of(path);
         self.fresh()
             .filter(|entry| {
                 let fairer = entry.project != instance.project
-                    && self.shares.of(entry.project) < share
+                    && self.shares.of(&entry.path) < share
                     && entry.demand.priority >= instance.spec.priority;
                 entry.purpose.class != Class::Spare
                     && (fairer || self.waited_ms(entry, now) >= LONG_WAIT_MS)
@@ -364,11 +431,11 @@ pub(crate) fn purpose(
         }));
     }
 
-    if let Some((name, queued)) = functions::starting(connection, request, now)? {
+    if let Some((name, class)) = functions::starting(connection, request, now)? {
         return Ok(Some(Purpose {
             kind: Kind::Function,
             name,
-            class: if queued { Class::Batch } else { Class::Spare },
+            class,
         }));
     }
 
@@ -401,6 +468,21 @@ fn short(connection: &Connection, workload: &Workload) -> Result<bool> {
 
 impl ControllerStore {
     // What waits for room, in the order in which it gets some.
+    // How many wait for each kind of GPU that they ask for, and since when the
+    // first of them does.
+    pub fn gpu_waits(&self, now: UnixMillis) -> BTreeMap<String, (u64, UnixMillis)> {
+        let mut waits = BTreeMap::new();
+        for (_, entry) in self.waiting.ranked(&self.waiting.shares, now) {
+            let Some(gpu) = &entry.demand.resources.gpu else {
+                continue;
+            };
+            let (count, since) = waits.entry(gpu.wanted()).or_insert((0, entry.since));
+            *count += 1;
+            *since = (*since).min(entry.since);
+        }
+        waits
+    }
+
     pub fn pending(&self, now: UnixMillis) -> Result<Vec<Pending>> {
         let mut pending = Vec::new();
         for (index, (_, entry)) in self
@@ -433,8 +515,14 @@ impl ControllerStore {
 
     // Whether a sandbox that could take another call should stop instead,
     // because more requests need its room than `stopping` sandboxes leave.
-    pub(crate) fn gives_way(&self, instance: &Instance, stopping: usize, now: UnixMillis) -> bool {
-        self.waiting.wanting(instance, now) > stopping
+    pub(crate) fn gives_way(
+        &self,
+        instance: &Instance,
+        stopping: usize,
+        now: UnixMillis,
+    ) -> Result<bool> {
+        let path = projects::path_ids(&self.connection, instance.project)?;
+        Ok(self.waiting.wanting(instance, &path, now) > stopping)
     }
 }
 

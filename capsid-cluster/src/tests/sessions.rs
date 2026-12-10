@@ -94,6 +94,7 @@ impl Fixture {
             report: Report {
                 restore: None,
                 peer_network: None,
+                edge: None,
                 ingress: None,
                 scheduling: None,
                 capabilities: [Capability::Execution].into(),
@@ -104,7 +105,7 @@ impl Fixture {
                 operating_system: "linux".into(),
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
-                minimum_isolation: Default::default(),
+                settled_at: Default::default(),
                 capacity: node::Capacity {
                     logical_cpus: 2,
                     vcpus: 2,
@@ -114,7 +115,7 @@ impl Fixture {
                     storage_available_bytes: 2048,
                     checkpoint_total_bytes: 1 << 40,
                     checkpoint_free_bytes: 1 << 40,
-                    gpus: Default::default(),
+                    gpus: Vec::new(),
                 },
             },
         })

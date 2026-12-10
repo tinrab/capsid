@@ -17,11 +17,12 @@ pub(crate) struct DoctorArgs {
     #[arg(long)]
     docker_socket: Option<PathBuf>,
 
-    #[arg(long, requires = "docker_socket")]
-    gvisor_runtime: Option<String>,
-
-    #[arg(long, requires = "docker_socket")]
-    gvisor_gpu_runtime: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "The gVisor `runsc` to check; found on PATH by default"
+    )]
+    runsc: Option<PathBuf>,
 
     #[arg(
         long,
@@ -35,8 +36,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
         storage_path: args.storage_path,
         minimum_free_bytes: MINIMUM_FREE_BYTES,
         docker_socket: args.docker_socket,
-        gvisor_runtime: args.gvisor_runtime,
-        gvisor_gpu_runtime: args.gvisor_gpu_runtime,
+        runsc: args.runsc,
         host_runtime: args.host_runtime,
     });
     output.show(&report, |out| {

@@ -2,7 +2,7 @@ use std::result;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    ChildBudget, Instance, InstanceSpec, Isolation, Name, NamedCreation, RequestId, Runtime,
+    ChildBudget, Instance, InstanceSpec, Name, NamedCreation, RequestId, Runtime,
     ledger::{Access, Binding},
     workload::{AcquisitionState, Spec, Workload},
 };
@@ -17,18 +17,17 @@ pub fn parent(
     store: &mut ControllerStore,
     children: Option<ChildBudget>,
 ) -> capsid_database::Result<Instance> {
-    parent_on(store, children, Runtime::Firecracker, Isolation::Standard)
+    parent_on(store, children, Runtime::Firecracker)
 }
 
 pub fn parent_on(
     store: &mut ControllerStore,
     children: Option<ChildBudget>,
     runtime: Runtime,
-    isolation: Isolation,
 ) -> capsid_database::Result<Instance> {
     let spec = InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
-        isolation,
         runtime,
         workspaces: Vec::new(),
         private_network: None,
@@ -59,6 +58,8 @@ pub fn parent_on(
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        datasets: Vec::new(),
+        tags: Default::default(),
     };
     Ok(store
         .create_instance(new_instance(RequestId::new(), spec))?

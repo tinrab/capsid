@@ -47,7 +47,10 @@ impl Entry {
     pub fn token(&self) -> Option<TokenId> {
         match &self.principal {
             Principal::Token { id, .. } => Some(*id),
-            Principal::Root | Principal::Guest { .. } => None,
+            Principal::Root
+            | Principal::Guest { .. }
+            | Principal::ApiKey { .. }
+            | Principal::Route { .. } => None,
         }
     }
 }

@@ -7,8 +7,8 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DiskStagingId, InstanceId, PreparationId, VolumeId,
-    WorkloadId, image::ConversionKey, logs::LogStream,
+    AttemptId, BackupId, CheckpointId, DiskStagingId, InstanceId, PreparationId, ProjectId,
+    VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -78,10 +78,21 @@ directory! {
         artifacts = "artifacts";
         imports = "imports";
         bundles = "bundles";
+        // Versioned datasets, one directory for each project.
+        datasets = "datasets";
+        // New versions that sandboxes here wrote, until a controller has them.
+        dataset_outputs = "dataset-outputs";
+        dataset_options = "datasets.json";
         payloads = "payloads";
         images = "images";
         docker_images = "docker-images";
-        docker_gpus_lock = "docker-gpus.lock";
+        // The NVIDIA driver's libraries, one directory for each version.
+        gpu_drivers = "gpu-drivers";
+        withdrawn_gpus = "withdrawn-gpus.json";
+        // Images unpacked for gVisor, one directory for each prepared image.
+        gvisor_images = "gvisor-images";
+        // A mark for each instance whose files were made, kept apart from them.
+        stored_instances = "stored-instances";
         conversions = "conversions";
         preparations = "preparations";
         publishers = "publishers";
@@ -96,10 +107,10 @@ directory! {
         disk_leases = "disk-leases";
         management = "management";
         management_garbage = "management-gc";
-        gvisor_probes = "gvisor-probe";
         private_networks = "private-networks.json";
         // The private routes a worker's controller compiled for it.
         private_routes = "private-routes.json";
+        edge_share = "edge.json";
         network_protection = "network-protected.json";
         network_protection_lock = "network-protected.lock";
         faults = "faults";
@@ -128,6 +139,8 @@ directory! {
         config = "config.json";
         lock = "budget.lock";
         leases = "leases";
+        // Objects whose copy was interrupted, named by their digest.
+        partial = "partial";
         prunes_db = "prunes.db";
     }
 
@@ -164,6 +177,8 @@ directory! {
         startup = "startup.json";
         // The VM root of an unjailed attempt; a jailed one lives in its jail.
         vm = "vm";
+        // The mount points and configuration of a gVisor attempt.
+        gvisor = "gvisor";
     }
 
     InstanceDir {
@@ -176,6 +191,9 @@ directory! {
         host_root_staging = "root.tmp";
         // The guest agent's own state on the host runtime, outside the root.
         host_data = "data";
+        // What an unjailed gVisor instance wrote, kept across attempts; a
+        // jailed one has a private disk.
+        writable = "writable";
     }
 
     ImageDir {
@@ -202,6 +220,15 @@ directory! {
         route = "route.json";
         admission = "admission.json";
         ingress = "ingress";
+    }
+
+    DatasetsDir {
+        // The content of files, named by its digest.
+        objects = "objects";
+        // The versions whose files are all here.
+        manifests = "manifests";
+        // Versions laid out as directories, which sandboxes mount.
+        trees = "trees";
     }
 
     VolumeDir {
@@ -242,6 +269,12 @@ impl StateRoot {
         InstanceDir(self.instances().join(id.to_string()))
     }
 
+    // Exists once the instance's own files do, so that an attempt that finds
+    // them missing can tell lost files from files that were never made.
+    pub fn stored_instance(&self, id: InstanceId) -> PathBuf {
+        self.stored_instances().join(id.to_string())
+    }
+
     // The jailer places each chroot under `<chroot base>/<binary name>/<id>`.
     pub fn firecracker_jails(&self) -> PathBuf {
         self.jails().join("firecracker")
@@ -265,6 +298,15 @@ impl StateRoot {
 
     pub fn bundle(&self, digest: &ContentDigest) -> PathBuf {
         self.bundles().join(digest.hex())
+    }
+
+    pub fn datasets_of(&self, project: ProjectId) -> DatasetsDir {
+        DatasetsDir(self.datasets().join(project.to_string()))
+    }
+
+    // A version of a dataset as a directory, which sandboxes mount.
+    pub fn dataset_tree(&self, project: ProjectId, manifest: &ContentDigest) -> PathBuf {
+        self.datasets_of(project).trees().join(manifest.hex())
     }
 
     pub fn image(&self, id: &ContentDigest) -> ImageDir {
@@ -338,6 +380,10 @@ impl AttemptDir {
 
     pub fn log(&self, stream: LogStream) -> PathBuf {
         self.0.join(stream.file_name())
+    }
+
+    pub fn log_export(&self) -> PathBuf {
+        self.0.join("log-export.json")
     }
 }
 

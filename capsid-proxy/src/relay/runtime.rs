@@ -15,7 +15,7 @@ use std::{
 use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    DATA_PROTOCOL, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, RelayConnectivity,
+    DATA_PROTOCOL, RelayConnectivity,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
 use capsid_core::{IgnoreNotFound, len_u64, sync};
@@ -55,8 +55,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ROUTE_LEASE: Duration = Duration::from_secs(3);
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-
-const WORKER_PROTOCOLS: [&[u8]; 3] = [direct::ALPN, PRIVATE_SERVICE_ALPN, INGRESS_ALPN];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RelayStatus {
@@ -199,7 +197,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     {
         let client = hello.client_hello();
         let protocols = client.alpn().map_or_default(Iterator::collect::<Vec<_>>);
-        if !matches!(protocols.as_slice(), [only] if WORKER_PROTOCOLS.contains(only)) {
+        if !matches!(protocols.as_slice(), [only] if direct::WORKER_PROTOCOLS.contains(only)) {
             return Err(Error::denied(
                 "relay requires an authorized worker protocol",
             ));

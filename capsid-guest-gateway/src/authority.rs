@@ -1,5 +1,6 @@
 use std::{future::Future, sync::Arc};
 
+use capsid_artifact::payload;
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
 use capsid_database::target::Target;
@@ -17,13 +18,23 @@ use capsid_protocol::{
     identity::{CertificateRequest, TokenRequest},
     network::PROXY_ADDRESS,
 };
-use capsid_store::{ControllerStore, EventFilter, Scope};
-use capsid_workload::functions;
+use capsid_store::{ControllerStore, EventFilter, Readable, Scope};
+use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
     Broker, FunctionOperation, GuestCall, GuestOperation, GuestReply, ScriptOperation, children,
 };
+
+// A sandbox that was asked to stop may still say how its calls ended.
+fn ends_call(operation: &GuestOperation) -> bool {
+    matches!(
+        operation,
+        GuestOperation::Function(
+            FunctionOperation::Report(_) | FunctionOperation::KeepPart { function: None, .. }
+        )
+    )
+}
 
 pub fn execute(
     root: &StateRoot,
@@ -36,7 +47,7 @@ pub fn execute(
     let instance = store.find_instance(call.instance)?;
     if instance.worker != node
         || instance.attempt != call.attempt
-        || instance.desired != DesiredState::Running
+        || instance.desired != DesiredState::Running && !ends_call(&call.operation)
     {
         return Err(Error::conflict(
             "guest call does not belong to the current running attempt",
@@ -99,9 +110,10 @@ where
             GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
             // An issued credential wakes the secrets' waiters too.
             GuestOperation::Secrets(_) | GuestOperation::Credentials(_) => commits.secrets(),
-            GuestOperation::Function(FunctionOperation::Answers { function, .. }) => {
-                commits.calls(function)
-            }
+            GuestOperation::Function(
+                FunctionOperation::Answers { function, .. }
+                | FunctionOperation::Stream { function, .. },
+            ) => commits.calls(function),
             GuestOperation::Function(FunctionOperation::Next { .. }) => match asked {
                 Some(function) => commits.calls(function),
                 None => commits.changes(),
@@ -126,6 +138,7 @@ where
         let unchanged = match &reply {
             GuestReply::Next { next, .. } => matches!(next, Next::Wait),
             GuestReply::Answers(answers) => answers.is_empty(),
+            GuestReply::Stream(page) => page.ended.is_none(),
             GuestReply::Ledger(LedgerReply::Page(page)) => {
                 page.entries.is_empty() && page.snapshot.is_none()
             }
@@ -184,6 +197,10 @@ fn function(
             functions::report(root, store, instance, report.clone(), now)?;
             GuestReply::Done
         }
+        FunctionOperation::SetUpFailed { error } => {
+            functions::set_up_failed(store, instance, error, now)?;
+            GuestReply::Done
+        }
         FunctionOperation::Submit { function, request } => {
             let function = callable(store, instance, function.as_str())?;
             GuestReply::Submitted(functions::submit(
@@ -196,12 +213,52 @@ fn function(
         }
         FunctionOperation::Answers { function, request } => {
             let function = callable(store, instance, *function)?;
-            GuestReply::Answers(functions::answers(root, store, function, request, now)?)
+            GuestReply::Answers(functions::answers(
+                root,
+                store,
+                function,
+                request,
+                &Readable::From(instance.project),
+                now,
+            )?)
+        }
+        FunctionOperation::Stream { function, request } => {
+            let function = callable(store, instance, *function)?;
+            let readable = Readable::From(instance.project);
+            match functions::follow(root, store, function, request, &readable, now)? {
+                Step::Page(page) => GuestReply::Stream(page),
+                Step::Worker(place) => children::call_stream(root, store, place, request, now)?,
+            }
+        }
+        FunctionOperation::KeepPart { function, part } => {
+            match function {
+                Some(function) => {
+                    callable(store, instance, function.as_str())?;
+                }
+                None => {
+                    store.function_of(instance.id)?;
+                }
+            }
+            GuestReply::KeptPart(payload::keep_part(root, part)?)
+        }
+        FunctionOperation::ResultPart { function, request } => {
+            let function = callable(store, instance, *function)?;
+            let readable = Readable::From(instance.project);
+            let part = functions::result_part(root, store, function, request, &readable)?;
+            GuestReply::Part(part)
+        }
+        FunctionOperation::InputPart(request) => {
+            GuestReply::Part(functions::input_part(root, store, instance, request)?)
         }
         FunctionOperation::Cancel { function, request } => {
             let function = callable(store, instance, *function)?;
             request.validate()?;
-            store.cancel_calls(function, &request.calls, now)?;
+            store.cancel_calls(
+                function,
+                &request.calls,
+                &Readable::From(instance.project),
+                now,
+            )?;
             GuestReply::Done
         }
     })
@@ -225,7 +282,7 @@ fn callable(
         return Err(refused());
     }
 
-    let function = store.find_function(target)?;
+    let function = store.find_callable_function(target)?;
     if !instance.spec.functions.contains(&function.name) {
         return Err(refused());
     }

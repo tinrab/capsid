@@ -1,17 +1,24 @@
-use std::{fs, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    sync::Arc,
+    time::Duration,
+};
 
 use capsid_artifact::payload;
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{Category, ErrorReport, diagnostic, throttle::Every};
+use capsid_dataset::{self as dataset, Key};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Identity;
 use capsid_model::{
     BackupId, CheckpointId,
     checkpoint::{self, Export},
+    image::ObjectSpec,
     volume::backup,
 };
 use capsid_protocol::ContentDigest;
@@ -22,11 +29,14 @@ use serde::{Deserialize, Serialize};
 use tokio::{task, time};
 
 use crate::{
-    artifacts::{self, read_object_chunk},
+    artifacts::{self, read_chunk, read_object_chunk},
     controllers::{ControllerConnections, controller_address},
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);
+
+// A sweep reads the manifest of every version.
+const DATASET_SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -37,8 +47,22 @@ pub enum Fetch {
         object: Option<ContentDigest>,
         offset: u64,
     },
+    // The archive that an image was prepared from.
+    Archive {
+        archive: ContentDigest,
+        offset: u64,
+    },
+    ArchiveSize {
+        archive: ContentDigest,
+    },
     Bundle {
         bundle: ContentDigest,
+        offset: u64,
+    },
+    Dataset {
+        version: Key,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<ContentDigest>,
         offset: u64,
     },
     // The input or result of a function call.
@@ -66,9 +90,21 @@ pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
             object,
             offset,
         } => (image, object, offset),
+        Fetch::Archive { archive, offset } => {
+            return Ok(read_chunk(File::open(root.artifact(&archive))?, offset)?);
+        }
+        Fetch::ArchiveSize { archive } => {
+            let bytes = fs::metadata(root.artifact(&archive))?.len();
+            return Ok(serde_json::to_vec(&bytes)?);
+        }
         Fetch::Bundle { bundle, offset } => {
             return bundle::read_chunk(root, &bundle, offset, CHUNK_BYTES);
         }
+        Fetch::Dataset {
+            version,
+            file,
+            offset,
+        } => return dataset::read(root, &version, file.as_ref(), offset, CHUNK_BYTES),
         Fetch::Payload { payload } => return Ok(fs::read(root.payload(&payload))?),
         Fetch::Checkpoint {
             checkpoint,
@@ -89,8 +125,9 @@ pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
 
 pub async fn run(root: StateRoot, authority: Authority, connections: Arc<ControllerConnections>) {
     let mut last = None;
+    let mut datasets_swept = Every::new(DATASET_SWEEP_INTERVAL);
     loop {
-        let error = replicate(&root, &authority, &connections)
+        let error = replicate(&root, &authority, &connections, datasets_swept.due())
             .await
             .err()
             .map(|error| error.report().to_string());
@@ -110,8 +147,9 @@ async fn replicate(
     root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
+    sweep_datasets: bool,
 ) -> Result<()> {
-    let (missing, bundles, payloads, exported, backups, peers) = {
+    let (missing, archives, bundles, datasets, payloads, exported, backups, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
@@ -120,6 +158,18 @@ async fn replicate(
                 .into_iter()
                 .filter(|id| !root.image(id).manifest().exists())
                 .collect();
+            // The leader may have pruned an archive on purpose. A follower keeps
+            // a copy, so that `commit` and `push` work once it leads.
+            let archives: BTreeSet<_> = if store.is_leader() {
+                BTreeSet::new()
+            } else {
+                store
+                    .named_images()?
+                    .into_iter()
+                    .map(|named| named.preparation.request.archive)
+                    .filter(|archive| !root.artifact(archive).exists())
+                    .collect()
+            };
             let references = store.referenced_bundles()?;
             // The leader's pruning sweeps its own bundles; this sweeps the
             // copies a follower kept of removed ones.
@@ -127,6 +177,22 @@ async fn replicate(
             let bundles: Vec<_> = references
                 .into_iter()
                 .filter(|id| !root.bundle(id).is_file())
+                .collect();
+            let versions = store
+                .dataset_versions()?
+                .into_iter()
+                .map(|version| Key {
+                    project: version.project,
+                    manifest: version.manifest,
+                })
+                .collect();
+            if sweep_datasets {
+                dataset::sweep(&root, &versions)?;
+            }
+
+            let datasets: Vec<_> = versions
+                .into_iter()
+                .filter(|key| !dataset::holds(&root, key))
                 .collect();
             let files = store.call_files()?;
             payload::sweep(&root, &files)?;
@@ -164,7 +230,9 @@ async fn replicate(
                 .collect();
             Ok((
                 missing,
+                archives,
                 bundles,
+                datasets,
                 payloads,
                 exported,
                 backups,
@@ -174,7 +242,9 @@ async fn replicate(
         .await??
     };
     if (missing.is_empty()
+        && archives.is_empty()
         && bundles.is_empty()
+        && datasets.is_empty()
         && payloads.is_empty()
         && exported.is_empty()
         && backups.is_empty())
@@ -200,6 +270,34 @@ async fn replicate(
 
     // A bundle that no peer holds does not hold back the others.
     let mut unavailable = Vec::new();
+    for archive in &archives {
+        let fetched = first_peer(&peers, |peer| async move {
+            let size = Fetch::ArchiveSize {
+                archive: archive.clone(),
+            };
+            let size = request(connections, identity, peer, &size).await?;
+            let object = ObjectSpec {
+                digest: archive.clone(),
+                bytes: serde_json::from_slice(&size)?,
+            };
+            artifacts::fetch_archive(root, &object, move |offset| {
+                let fetch = Fetch::Archive {
+                    archive: archive.clone(),
+                    offset,
+                };
+                async move { request(connections, identity, peer, &fetch).await }
+            })
+            .await
+        })
+        .await;
+        // Every controller may have pruned it, as `commit` then says.
+        if let Err(Unavailable { reports, error }) = fetched
+            && error.category() != Category::NotFound
+        {
+            unavailable.push(format!("archive {archive} ({reports})"));
+        }
+    }
+
     for id in &bundles {
         let fetched = first_peer(&peers, |peer| {
             artifacts::fetch_bundle(root, id, move |offset| {
@@ -213,6 +311,23 @@ async fn replicate(
         .await;
         if let Err(Unavailable { reports, .. }) = fetched {
             unavailable.push(format!("bundle {id} ({reports})"));
+        }
+    }
+
+    for key in &datasets {
+        let fetched = first_peer(&peers, |peer| {
+            dataset::fetch(root, key, move |file, offset| {
+                let fetch = Fetch::Dataset {
+                    version: key.clone(),
+                    file,
+                    offset,
+                };
+                async move { request(connections, identity, peer, &fetch).await }
+            })
+        })
+        .await;
+        if let Err(Unavailable { reports, .. }) = fetched {
+            unavailable.push(format!("dataset version {} ({reports})", key.manifest));
         }
     }
 
