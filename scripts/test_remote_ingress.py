@@ -465,13 +465,17 @@ def main():
         try:
             # The TLS handshake ends before the guest decides, so a stream
             # counts as admitted only if the guest has not closed it.
-            for _ in range(limit):
-                stream = direct(config, config["ports"]["8080"])
-                held.append(stream)
-                streams.append(stream)
-            time.sleep(1)
-            admitted = sum(map(is_open, held))
-            assert admitted == limit, f"{admitted} of {limit} streams were admitted"
+            def filled():
+                held[:] = filter(is_open, held)
+                for _ in range(limit - len(held)):
+                    stream = direct(config, config["ports"]["8080"])
+                    held.append(stream)
+                    streams.append(stream)
+                time.sleep(1)
+                return all(map(is_open, held))
+
+            # An earlier request may hold its place for a moment longer.
+            session.wait(filled, 10)
             report["data_connections_held"] = len(held)
             reject(config, config["ports"]["8080"])
             started = time.monotonic()

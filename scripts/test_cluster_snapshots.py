@@ -214,10 +214,11 @@ def main():
         assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
         report.check("a_controller_joins_the_restored_one")
 
-        # Stop the worker while both controllers hold quorum, so the leader
-        # commits the worker's departure before it loses its peer.
-        cluster.stop(0)
+        # The leader can't record the worker's departure without its peer.
         second.stop_daemon()
+        cluster.stop(0)
+        session.stop_daemon()
+        report.check("a_controller_without_a_quorum_stops")
         report.succeed()
 
 

@@ -15,7 +15,7 @@ use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, TransferId,
+    OperationKind, RequestId, Runtime, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     placement::Pending,
@@ -555,11 +555,12 @@ fn stopped_copy_target(
         });
     }
 
-    let prepared = staging::prepare(
-        context.root,
-        &instance.spec.image,
-        context.images.management_runtime(),
-    )?;
+    // Only a VM boots with a kernel and a guest runtime of its own.
+    let runtime = match instance.spec.runtime {
+        Runtime::Firecracker => context.images.management_runtime(),
+        Runtime::Docker | Runtime::Host => None,
+    };
+    let prepared = staging::prepare(context.root, &instance.spec.image, runtime)?;
     let lease = context.store.begin_management(
         &remote::Request {
             instance: instance.id,

@@ -151,6 +151,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let failed = worker
         .as_ref()
         .map_or_else(CancellationToken::new, ServiceTask::finished);
+    let stopping = authority.clone();
     let result = api::serve(
         listener,
         api::Config {
@@ -170,6 +171,7 @@ pub async fn serve(config: Config) -> Result<()> {
                 () = shutdown.requested() => {}
                 () = failed.cancelled() => {}
             }
+            stopping.stop();
         },
     )
     .await;

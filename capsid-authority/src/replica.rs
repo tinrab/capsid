@@ -76,6 +76,11 @@ impl Authority {
         Leadership(Arc::clone(&self.0))
     }
 
+    // Tells a controller that stops not to wait for a quorum that may be gone.
+    pub fn stop(&self) {
+        self.0.group.stop();
+    }
+
     pub async fn serve_raft(&self, request: Request) -> Response {
         capsid_raft::serve(&self.0.group.raft, request).await
     }

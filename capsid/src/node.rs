@@ -133,7 +133,7 @@ pub(crate) async fn run(
                     report(client.get(route::CLUSTER_NODES).await?, node)
                 })
                 .await?
-                .ok_or_else(|| Error::busy("the worker has not reported yet"))?;
+                .ok_or_else(|| Error::busy("no worker has reported yet"))?;
                 output.describe(&found)?;
                 Ok(ExitCode::SUCCESS)
             })
@@ -144,14 +144,17 @@ pub(crate) async fn run(
 }
 
 // `None` while the worker, such as one whose daemon has just started, has yet to
-// report.
+// join or report.
 fn report(nodes: Vec<Node>, wanted: Option<NodeId>) -> Result<Option<Report>> {
     let mut workers = nodes
         .into_iter()
         .filter(|node| node.role == Role::Worker && wanted.is_none_or(|wanted| node.id == wanted));
-    let worker = workers
-        .next()
-        .ok_or_else(|| Error::not_found("no such worker"))?;
+    let Some(worker) = workers.next() else {
+        return match wanted {
+            Some(_) => Err(Error::not_found("no such worker")),
+            None => Ok(None),
+        };
+    };
     if workers.next().is_some() {
         return Err(Error::invalid(
             "the cluster has several workers; name one that capsid cluster nodes lists",

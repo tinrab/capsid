@@ -104,6 +104,11 @@ pub fn unit_environment() -> Vec<OsString> {
 
 const CPU_WEIGHT_PER_VCPU: u64 = 100;
 
+// How much of its memory a unit only gets slowly.
+const SLOWED_PART: u64 = 16;
+
+const MAX_SLOWED_MIB: u64 = 32;
+
 // The largest weight that cgroup v2 takes.
 const MAX_CPU_WEIGHT: u64 = 10_000;
 
@@ -126,6 +131,12 @@ pub fn run_command(attempt: AttemptId, memory_mib: u64, vcpus: u64, executable: 
         ])
         .arg(format!("--unit={}", unit_name(attempt)))
         .arg(format!("--property=MemoryMax={memory_mib}M"))
+        // File data waiting for a slow disk counts too, and can't be dropped.
+        // Close to the limit the unit slows down, rather than being killed.
+        .arg(format!(
+            "--property=MemoryHigh={}M",
+            memory_mib - (memory_mib / SLOWED_PART).min(MAX_SLOWED_MIB)
+        ))
         .arg(format!(
             "--property=CPUQuota={}%",
             vcpus.saturating_mul(100)

@@ -15,7 +15,11 @@ use std::{
 use capsid_database::{Result, StoreError};
 use capsid_host::FileLock;
 use capsid_raft::{BasicNode, Command, MemberId, Outcome, Raft, ServerState, Timing, Transport};
-use tokio::{runtime, sync::watch, time};
+use tokio::{
+    runtime,
+    sync::watch,
+    time::{self, Instant},
+};
 
 use crate::log::lock_path;
 
@@ -24,6 +28,12 @@ const STARTUP: Duration = Duration::from_secs(30);
 const CONFIRM: Duration = Duration::from_secs(10);
 
 const PROPOSE: Duration = Duration::from_secs(30);
+
+// What a stopping controller has left for its writes together, and then for
+// each. Without a quorum none of them can finish.
+const STOPPING: Duration = Duration::from_secs(3);
+
+const STOPPING_EACH: Duration = Duration::from_millis(500);
 
 #[cfg(not(any(test, feature = "testing")))]
 const SNAPSHOT_ENTRIES: u64 = 1024;
@@ -62,6 +72,9 @@ pub(crate) struct Group {
     confirmed: Arc<AtomicU64>,
 
     leading: watch::Receiver<bool>,
+
+    // When a controller that stops no longer waits for others.
+    stopping: watch::Sender<Option<Instant>>,
     // One member per log: a second owner would be a second writer.
     _lock: FileLock,
 }
@@ -183,12 +196,17 @@ impl Group {
             read_index,
             confirmed,
             leading,
+            stopping: watch::Sender::new(None),
             _lock: lock,
         })
     }
 
     pub(crate) fn leading(&self) -> watch::Receiver<bool> {
         self.leading.clone()
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stopping.send_replace(Some(Instant::now() + STOPPING));
     }
 
     pub(crate) fn run<T: Send + 'static>(
@@ -208,16 +226,20 @@ impl Group {
             database: database.to_owned(),
             changeset,
         };
-        let proposal =
-            self.run(
-                async move { time::timeout(PROPOSE, capsid_raft::propose(&raft, command)).await },
-            )?;
+        let limit = expiry(self.stopping.subscribe(), PROPOSE);
+        let proposal = self.run(async move {
+            tokio::select! {
+                biased;
+                outcome = capsid_raft::propose(&raft, command) => Some(outcome),
+                () = limit => None,
+            }
+        })?;
         match proposal {
-            Ok(Ok(Outcome::Applied)) => Ok(Proposal::Applied),
-            Ok(Ok(Outcome::Rejected)) => Ok(Proposal::Rejected),
-            Ok(Err(capsid_raft::Error::NotLeader { .. })) => Ok(Proposal::NotLeader),
-            Ok(Err(error)) => Err(error.into()),
-            Err(_) => Err(StoreError::authority(
+            Some(Ok(Outcome::Applied)) => Ok(Proposal::Applied),
+            Some(Ok(Outcome::Rejected)) => Ok(Proposal::Rejected),
+            Some(Err(capsid_raft::Error::NotLeader { .. })) => Ok(Proposal::NotLeader),
+            Some(Err(error)) => Err(error.into()),
+            None => Err(StoreError::authority(
                 "controller change was not applied in time",
             )),
         }
@@ -255,13 +277,38 @@ impl Group {
         }
 
         let raft = self.raft.clone();
+        let limit = expiry(self.stopping.subscribe(), CONFIRM);
         let confirmed = self
-            .run(async move { time::timeout(CONFIRM, raft.ensure_linearizable()).await })
-            .is_ok_and(|result| result.is_ok_and(|result| result.is_ok()));
+            .run(async move {
+                tokio::select! {
+                    biased;
+                    result = raft.ensure_linearizable() => result.is_ok(),
+                    () = limit => false,
+                }
+            })
+            .unwrap_or(false);
         if confirmed {
             self.confirmed.store(term, Ordering::Release);
         }
         confirmed
+    }
+}
+
+// Ends after `limit`, or sooner once the controller stops.
+async fn expiry(mut stopping: watch::Receiver<Option<Instant>>, limit: Duration) {
+    let stopped = async {
+        // Without a sender the group is gone, and with it what waits.
+        let until = stopping
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|until| *until);
+        let each = Instant::now() + STOPPING_EACH;
+        time::sleep_until(until.map_or(each, |until| until.max(each))).await;
+    };
+    tokio::select! {
+        () = time::sleep(limit) => {}
+        () = stopped => {}
     }
 }
 
