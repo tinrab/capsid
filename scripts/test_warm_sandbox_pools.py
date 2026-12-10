@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
-from acceptance_process import kill, terminal, terminate_owned, wait_until
+from acceptance_process import kill, terminal, terminate_owned
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from committed_image import (
@@ -102,11 +102,11 @@ def main():
         (output / "driver.py").write_bytes(Path(__file__).read_bytes())
         capacity = root / "faults/run_capacity"
         cleanup = root / "faults/pool_cleanup"
-        reservation = root / "faults/pool_claim_reserved"
+        unreported = root / "faults/lease_unreported"
 
         @report.defer
         def close():
-            for flag in (capacity, cleanup, reservation):
+            for flag in (capacity, cleanup, unreported):
                 flag.unlink(missing_ok=True)
             executor.shutdown(wait=True, cancel_futures=True)
             if session.daemon is not None and session.daemon.poll() is not None:
@@ -190,7 +190,7 @@ def main():
         def claim_http(request):
             # A claim long-polls for a pool member, longer than the default timeout.
             return session.request(
-                "POST", "/v1/pools/agents/claim", request, timeout=30
+                "POST", "/v1/pools/agents/claim", request, timeout=90
             )
 
         def task(claim, label):
@@ -304,7 +304,7 @@ path = "/tmp/pool-ready"
             capacity.touch()
         started = time.monotonic()
         initial = session.json(
-            "pool", "create", definition, "--request-id", create_request
+            "pool", "deploy", definition, "--request-id", create_request
         )
         report["accepted"] = initial
         pool_id = initial["pool"]["id"]
@@ -372,7 +372,8 @@ path = "/tmp/pool-ready"
         report.check(
             "exhaustion is explicit and bounded waiting expires without selecting a member",
             timeout_claim["state"]
-            == {"kind": "ended", "selection": None, "reason": "timed_out"},
+            == {"kind": "ended", "selection": None, "reason": "timed_out"}
+            and "maximum of 2 members" in timeout_claim["detail"],
         )
         cancellation = claim_input(wait_ms=20000)
         abandoned = session.send("/v1/pools/agents/claim", cancellation)
@@ -386,7 +387,7 @@ path = "/tmp/pool-ready"
             and inspect()["counts"]["leased"] == 2,
         )
 
-        pending_request = claim_input(wait_ms=20000)
+        pending_request = claim_input(wait_ms=60000)
         pending = executor.submit(claim_http, pending_request)
         session.wait(lambda: inspect()["counts"]["waiters"] == 1)
         if args.faults:
@@ -419,20 +420,14 @@ path = "/tmp/pool-ready"
                 for m in retiring["members"]
                 if m["member"]["state"]["kind"] == "retiring"
             )
-            assert (
-                lab.request("GET", f"/v1/pool-claims/{pending_request['request_id']}")[
-                    "state"
-                ]["reason"]
-                == "cancelled"
-            )
-            pending_request = claim_input(wait_ms=20000)
+            # The caller asks again and gets the claim that still waits.
+            assert recovered["counts"]["waiters"] == 1
             pending = executor.submit(claim_http, pending_request)
-            session.wait(lambda: inspect()["counts"]["waiters"] == 1)
             cleanup.unlink()
             report.check(
                 "interrupted cleanup retains capacity and the same removal ownership across restart"
             )
-        third = pending.result(timeout=25)
+        third = pending.result(timeout=60)
         third_result = task(third, "fresh-third-caller")
         report.check(
             "a waiting claim receives a fresh clone only after released resources are collected",
@@ -474,18 +469,24 @@ path = "/tmp/pool-ready"
             ),
             timeout=10,
         )
-        assert expiring["state"]["selection"]["expires_at"] > time.time() * 1000 + 500
-        assert not terminal(root)
+        renewed = session.json("pool", "renew", expiring["id"], "--lease", "4s")
+        report.check(
+            "a renewal starts the lease anew with another length",
+            renewed["state"]["expires_at"] < expiring["state"]["expires_at"]
+            and renewed["state"]["selection"] == expiring["state"]["selection"],
+        )
         session.crash_daemon()
-        wait_until(lambda: terminal(root), 20, description="offline process state")
+        time.sleep(5)
+        assert not terminal(root)
         session.start()
         settled(0, total=0)
         expired = lab.request("GET", f"/v1/pool-claims/{expiring['id']}")
-        report["local_expiry"] = {"before": expiring, "after": expired}
+        report["local_expiry"] = {"before": renewed, "after": expired}
         report.check(
-            "the supervisor enforces the original lease deadline during controller outage",
+            "a lease that ended while its worker was down ends when the worker is back",
             expired["state"]["reason"] == "expired"
-            and expired["state"]["selection"] == expiring["state"]["selection"],
+            and expired["state"]["selection"] == expiring["state"]["selection"]
+            and terminal(root),
         )
 
         session.command("pool", "resume", "agents")
@@ -526,41 +527,31 @@ path = "/tmp/pool-ready"
         )
         settled(1, total=1)
         if args.faults:
-            reservation.touch()
+            unreported.touch()
             reserved_input = claim_input()
             lost = session.send("/v1/pools/agents/claim", reserved_input)
-            reserved = session.wait(
-                lambda: (
-                    v
-                    if (
-                        v := lab.request(
-                            "GET",
-                            f"/v1/pool-claims/{reserved_input['request_id']}",
-                            expected=(200, 404),
-                        )
-                    )
-                    .get("state", {})
-                    .get("kind")
-                    == "reserved"
-                    else None
-                )
+            session.wait(unreported.with_suffix(".reached").exists, timeout=20)
+            reserved = lab.request(
+                "GET", f"/v1/pool-claims/{reserved_input['request_id']}"
             )
+            assert reserved["state"]["kind"] == "reserved", reserved
             selected = reserved["state"]["selection"]
-            assert not (
-                root / "attempts" / selected["attempt"] / "pool-lease.json"
-            ).exists()
             session.execute("exec", selected["instance"], "--", "/bin/true", expected=1)
             session.crash_daemon()
             lost.close()
-            reservation.unlink()
+            unreported.unlink()
             session.start()
-            cancelled = lab.request("GET", f"/v1/pool-claims/{reserved['id']}")
-            report["reserved_recovery"] = {"before": reserved, "after": cancelled}
-            assert cancelled["state"]["reason"] == "cancelled"
-            settled(1, total=1)
+            retried = claim_http(reserved_input)
+            report["reserved_recovery"] = {"before": reserved, "after": retried}
             report.check(
-                "a crash before deadline handoff cancels the unusable reservation and collects its member"
+                "a retry after a lost answer from the worker gets the same sandbox",
+                retried["id"] == reserved["id"]
+                and retried["state"]["kind"] == "active"
+                and retried["state"]["selection"] == selected,
             )
+            task(retried, "after-a-lost-answer")
+            release(retried)
+            settled(1, total=1)
 
         lost_input = claim_input()
         if args.faults:
@@ -599,16 +590,6 @@ path = "/tmp/pool-ready"
         assert lost.getresponse().status == 200
         lost.close()
         committed = lab.request("GET", f"/v1/pool-claims/{lost_input['request_id']}")
-        deadline = (
-            root
-            / "attempts"
-            / committed["state"]["selection"]["attempt"]
-            / "pool-lease.json"
-        )
-        assert (
-            json.loads(deadline.read_text())["selection"]
-            == committed["state"]["selection"]
-        )
         session.command("pool", "pause", "agents")
         session.crash_daemon()
         session.start()
@@ -646,7 +627,7 @@ path = "/tmp/pool-ready"
         )
 
         write_pool("python", definition)
-        replacement = session.json("pool", "create", definition)
+        replacement = session.json("pool", "deploy", definition)
         replacement_id = replacement["pool"]["id"]
         old_create = lab.request(
             "POST",

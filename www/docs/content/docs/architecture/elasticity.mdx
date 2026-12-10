@@ -1,0 +1,84 @@
+---
+title: Elasticity
+description: How Capsid keeps sandboxes waiting in a pool, hands each one to a single caller, and gives their room back to other work.
+---
+
+Starting a sandbox takes time, and a caller may not want to wait.
+A pool starts sandboxes before anyone asks.
+That raises two questions: how does a waiting sandbox get exactly one owner, and who pays for the room it takes?
+
+## Handing one out
+
+The leader knows which sandboxes are ready, but the sandbox runs somewhere else.
+Both sides have to agree on who owns it.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant L as Leader
+    participant W as Worker
+    participant G as Guest agent
+    C->>L: claim
+    L->>L: reserve a member
+    L->>W: hold it for this claim
+    W->>W: write the claim to the journal
+    W->>G: variables, files, secrets
+    G-->>W: in place
+    W->>W: start the lease
+    W-->>L: held until 14:05
+    L-->>C: the sandbox
+```
+
+The reservation is a commit, so a new leader finds it and sends the same request to the worker.
+The request travels with the instance's other commands, which are numbered and can be repeated without harm.
+The worker writes the claim to its journal before it answers.
+It gives a repeat the same answer, and it never holds one sandbox for two claims.
+
+If the worker doesn't answer within 30 seconds, the leader picks another sandbox for the claim.
+It deletes the first one, because the worker may have handed it over by then.
+A sandbox that may have had an owner never goes back to the pool.
+
+The caller's request ID names the claim.
+A caller that lost its connection asks again with the same ID, and gets the same sandbox.
+
+## Ending a lease
+
+The worker counts the lease, on a clock that nobody can set.
+When it's over, the worker stops the sandbox, even if it can't reach any controller.
+The leader hears of it later.
+
+If the worker's own process is down at that moment, the sandbox keeps running until the process is back, which then stops it first.
+
+A renewal is another numbered request.
+The caller gets its answer after the worker has started the lease again.
+A renewal that arrives after the end changes nothing.
+
+## Settings of a claim
+
+Waiting sandboxes must not know any caller's secrets, so a claim's settings go to the guest agent only once the sandbox is reserved.
+The command names the secrets, but doesn't contain them.
+The agent asks for the values over the guest API, as it does when a sandbox starts, and the leader hands them out only to the sandbox that the claim holds.
+
+`--no-egress` comes first.
+The supervisor takes the link to the host down, and nothing of the claim enters the sandbox before that has happened.
+
+## How many wait
+
+On each pass, the leader compares the sandboxes that wait with the number that should.
+That number is `ready`, or a share of the claimed ones with `buffer_percent`, plus one for each caller who's waiting.
+It starts at most 4 at a time, so that a large pool doesn't use up a worker's disk and CPU at once.
+
+The same write that finds a sandbox to be one too many also marks it for removal, so nobody can claim it in between.
+
+## Giving way
+
+A waiting sandbox holds memory and CPU that it doesn't use yet.
+So any other work may have its place, whatever the priority.
+When an instance doesn't fit, the [scheduler](/docs/architecture/scheduling) looks for waiting sandboxes to remove before it considers anything that's in use.
+It then holds the worker for that instance, so the pool can't fill the gap first.
+
+The pool's next sandbox waits for room like any other run.
+It keeps its place in the queue, and the pool doesn't add more behind it.
+
+Sandboxes of a pool are spread over the workers, so losing one worker doesn't empty the pool.
+A claim does the opposite and takes from the worker that has the most.

@@ -391,6 +391,14 @@ impl NetworkLease {
         self.before_runtime = false;
     }
 
+    // Takes the instance off its uplink for good.
+    pub fn isolate(&self) -> Result<()> {
+        if self.record.uplink.exists() {
+            uplink::detach()?;
+        }
+        Ok(())
+    }
+
     pub fn check(&mut self) -> Result<()> {
         self.daemons.iter_mut().rev().try_for_each(Daemon::check)
     }

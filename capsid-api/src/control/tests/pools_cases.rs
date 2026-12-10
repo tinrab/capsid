@@ -5,10 +5,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::POOLS],
         dispatch(
-            pools::Create {
-                request: pool::CreateRequest {
+            pools::Deploy {
+                request: pool::DeployRequest {
                     request_id: RequestId::new(),
                     spec: world.pool_spec.clone(),
+                    recreate: false,
                 },
             },
             &mut world.core,
@@ -67,6 +68,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::CLAIM_CANCEL],
         dispatch(pools::ClaimCancel { target: claimed() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::CLAIM_RENEW],
+        dispatch(
+            pools::Renew {
+                target: claimed(),
+                request: pool::RenewRequest { lease_ms: None },
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::CLAIM_RELEASE],

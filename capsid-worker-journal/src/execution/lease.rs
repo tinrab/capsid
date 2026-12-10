@@ -1,0 +1,177 @@
+use capsid_database::{Result, records, sql::Transactions};
+use capsid_host::BootTime;
+use capsid_model::{
+    DesiredState, Instance, InstanceId, LeaseId,
+    pool::{Arm, Lease, LeaseState},
+    time::UnixMillis,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    WorkerJournal,
+    execution::{Intent, OBSERVATION, get_intent, save},
+    next,
+};
+
+const OPEN_LEASES: &str = "
+    SELECT record FROM execution_intents
+    WHERE json_extract(record, '$.lease.state.kind') IN ('held', 'arming')";
+
+// A claim's lease with the end that this worker counts to; the wall clock's
+// time in a held `state` is only for the caller.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HeldLease {
+    arm: Arm,
+    state: LeaseState,
+    deadline: BootTime,
+}
+
+impl HeldLease {
+    pub(crate) fn report(&self) -> Lease {
+        Lease {
+            lease: self.arm.lease,
+            attempt: self.arm.attempt,
+            renewal: self.arm.renewal,
+            state: self.state.clone(),
+        }
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.state == LeaseState::Expired
+    }
+
+    fn start(arm: &Arm, state: LeaseState, now: &BootTime) -> Self {
+        Self {
+            arm: arm.clone(),
+            state,
+            deadline: now.after(arm.lease_ms),
+        }
+    }
+
+    fn hold(arm: &Arm, now: &BootTime) -> Self {
+        let expires_at = UnixMillis::now().after(arm.lease_ms);
+        Self::start(arm, LeaseState::Held { expires_at }, now)
+    }
+
+    fn renewed_by(&self, arm: &Arm, now: &BootTime) -> bool {
+        matches!(self.state, LeaseState::Held { .. })
+            && self.arm.lease == arm.lease
+            && self.arm.renewal < arm.renewal
+            && !self.deadline.expired_by(now)
+    }
+}
+
+// The lease after a command. The first claim that asks for an attempt keeps it:
+// the answer to another one still names the first.
+pub(crate) fn arm(
+    held: Option<HeldLease>,
+    arm: Option<&Arm>,
+    instance: &Instance,
+    now: &BootTime,
+) -> Option<HeldLease> {
+    let Some(arm) = arm.filter(|arm| arm.attempt == instance.attempt) else {
+        return held;
+    };
+    match held {
+        None if !instance.serves_traffic() => Some(HeldLease::start(arm, LeaseState::Refused, now)),
+        None if arm.prepares() => {
+            let state = LeaseState::Arming { waiting: None };
+            Some(HeldLease::start(arm, state, now))
+        }
+        None => Some(HeldLease::hold(arm, now)),
+        Some(held) if held.renewed_by(arm, now) => Some(HeldLease::hold(arm, now)),
+        held => held,
+    }
+}
+
+impl WorkerJournal {
+    // Ends the leases whose time is over and asks for their sandboxes to stop,
+    // whether or not a controller can be reached.
+    pub fn expire_leases(&mut self, now: &BootTime) -> Result<()> {
+        let open: Vec<Intent> = records::list(&self.connection, OPEN_LEASES, [])?;
+        if !open.iter().any(|intent| over(intent, now)) {
+            return Ok(());
+        }
+
+        let tx = self.connection.write()?;
+        for mut intent in records::list::<Intent>(&tx, OPEN_LEASES, [])? {
+            if !over(&intent, now) {
+                continue;
+            }
+
+            if let Some(held) = &mut intent.lease {
+                held.state = LeaseState::Expired;
+            }
+
+            if intent.instance.desired == DesiredState::Running {
+                intent.instance.desired = DesiredState::Stopped;
+            }
+
+            intent.observation = next(intent.observation.get(), OBSERVATION)?;
+            save(&tx, &intent)?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    // The claims whose settings the sandbox doesn't have yet.
+    pub fn list_arming(&self) -> Result<Vec<(Instance, Arm)>> {
+        let open: Vec<Intent> = records::list(&self.connection, OPEN_LEASES, [])?;
+        Ok(open
+            .into_iter()
+            .filter(|intent| intent.instance.desired == DesiredState::Running)
+            .filter_map(|intent| {
+                let held = intent.lease?;
+                matches!(held.state, LeaseState::Arming { .. })
+                    .then_some((intent.instance, held.arm))
+            })
+            .collect())
+    }
+
+    // Starts the lease once the sandbox has the claim's settings, or records what
+    // it waits for.
+    pub fn observe_arming(
+        &mut self,
+        id: InstanceId,
+        lease: LeaseId,
+        waiting: Option<String>,
+        now: &BootTime,
+    ) -> Result<()> {
+        let tx = self.connection.write()?;
+        let Some(mut intent) = get_intent(&tx, id)? else {
+            return Ok(());
+        };
+        let Some(held) = &mut intent.lease else {
+            return Ok(());
+        };
+        let LeaseState::Arming { waiting: known } = &held.state else {
+            return Ok(());
+        };
+        if held.arm.lease != lease || waiting.is_some() && *known == waiting {
+            return Ok(());
+        }
+
+        if waiting.is_some() {
+            held.state = LeaseState::Arming { waiting };
+        } else {
+            *held = HeldLease::hold(&held.arm, now);
+        }
+
+        intent.observation = next(intent.observation.get(), OBSERVATION)?;
+        save(&tx, &intent)?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn lease_expired(&self, id: InstanceId) -> Result<bool> {
+        Ok(get_intent(&self.connection, id)?
+            .and_then(|intent| intent.lease)
+            .is_some_and(|held| held.expired()))
+    }
+}
+
+fn over(intent: &Intent, now: &BootTime) -> bool {
+    intent
+        .lease
+        .as_ref()
+        .is_some_and(|held| held.deadline.expired_by(now))
+}

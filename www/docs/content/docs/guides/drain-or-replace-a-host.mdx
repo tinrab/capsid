@@ -54,6 +54,7 @@ Common reasons:
 - A sandbox was too big for a checkpoint, or its move failed. `capsid moves` shows why.
 - A stopped instance is still there. Stopped instances don't move.
 - A volume that nothing uses couldn't be copied.
+- Someone has claimed a sandbox of a pool. It stays until its lease ends.
 - There's no room on other workers.
 
 Remove what you don't need, or move it with `capsid move`.

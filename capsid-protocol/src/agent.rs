@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, check, checkpoint,
+    claim,
     identity::Delivery,
     lifecycle::{Phase, SidecarStatus},
     secrets, session, volume, workspace,
@@ -95,6 +96,11 @@ pub enum GuestAction {
 
         #[serde(default, skip_serializing_if = "secrets::Delivery::is_empty")]
         secrets: secrets::Delivery,
+    },
+
+    // Gives a running pool member to a claim, which the request ID names.
+    Arm {
+        settings: Box<claim::Settings>,
     },
 
     Exec {

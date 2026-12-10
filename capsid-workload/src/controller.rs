@@ -430,12 +430,12 @@ fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replic
             retire(context, workload, replica, &retirement, phase)
         }
         State::Deleting { .. } => {
-            if fault::run_blocked(context.root, "workload_deleting", replica.run_request)? {
+            if fault::blocked(context.root, "workload_deleting", replica.run_request)? {
                 return Ok(());
             }
 
             if remove_launches(context, replica)?
-                && !fault::run_blocked(context.root, "workload_removed", replica.run_request)?
+                && !fault::blocked(context.root, "workload_removed", replica.run_request)?
             {
                 context.store.observe_replica(
                     workload.id,
@@ -537,14 +537,14 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
         return Ok(());
     }
 
-    if fault::run_blocked(context.root, "workload_accepted", replica.run_request)? {
+    if fault::blocked(context.root, "workload_accepted", replica.run_request)? {
         return Ok(());
     }
 
     let launched = sources::launch(context, workload, &revision, replica, replica.run_request);
     let state = match launched {
         Ok(Launched::Created(creation)) => {
-            if fault::run_blocked(context.root, "workload_created", replica.run_request)? {
+            if fault::blocked(context.root, "workload_created", replica.run_request)? {
                 return Ok(());
             }
             State::Bound {
@@ -592,7 +592,7 @@ fn retire(
     retirement: &Retirement,
     phase: &RetirementPhase,
 ) -> Result<()> {
-    if fault::run_blocked(context.root, "scale_withdrawing", replica.run_request)? {
+    if fault::blocked(context.root, "scale_withdrawing", replica.run_request)? {
         return Ok(());
     }
 
@@ -641,7 +641,7 @@ fn retire(
         )?;
         return Ok(());
     };
-    if fault::run_blocked(context.root, "scale_draining", replica.run_request)? {
+    if fault::blocked(context.root, "scale_draining", replica.run_request)? {
         return Ok(());
     }
 
@@ -658,7 +658,7 @@ fn retire(
     }
 
     if remove_launches(context, replica)?
-        && !fault::run_blocked(context.root, "scale_removed", replica.run_request)?
+        && !fault::blocked(context.root, "scale_removed", replica.run_request)?
     {
         context.store.observe_replica(
             workload.id,

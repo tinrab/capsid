@@ -1,16 +1,21 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{is_default, named_enum, one, units::DAY_MS};
-use capsid_protocol::{ContentDigest, Probe};
+use capsid_core::{
+    is_default, named_enum, one,
+    units::{DAY_MS, MINUTE_MS},
+};
+use capsid_protocol::{ContentDigest, Probe, claim::Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId,
-    ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId,
+    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
     access::Principal,
+    cluster::Labels,
     error::{Error, Result},
     placement::Rules,
     run::RunIntent,
+    secrets::validate_secrets,
     time::UnixMillis,
 };
 
@@ -25,7 +30,15 @@ pub const MAX_REQUESTS: u32 = 8192;
 
 pub const MAX_WAITERS: u32 = 64;
 
-pub const MAX_WAIT_MS: u64 = 20_000;
+pub const MAX_WAIT_MS: u64 = 5 * MINUTE_MS;
+
+// How long a claim waits for a member unless it says.
+pub const DEFAULT_WAIT_MS: u64 = MINUTE_MS;
+
+// The members of one pool that start at the same time.
+pub const MAX_STARTING: usize = 4;
+
+pub const MAX_BUFFER_PERCENT: u16 = 1000;
 
 pub const MAX_LEASE_MS: u64 = DAY_MS;
 
@@ -48,6 +61,19 @@ fn default_ready_timeout_ms() -> u64 {
     60_000
 }
 
+named_enum! {
+    // What a claim does when no member is ready.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OnEmpty {
+        // Starts a member for the claim, which waits for it.
+        #[default]
+        Start = "start",
+        // Waits for a member that the pool starts anyway.
+        Wait = "wait",
+        Fail = "fail",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
@@ -59,8 +85,20 @@ pub struct Spec {
     #[serde(default = "one")]
     pub ready: u16,
 
+    // The most members that wait when `buffer_percent` asks for more than
+    // `ready`; only `max_total` bounds them without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_max: Option<u16>,
+
+    // The members to keep waiting, as a share of the claimed ones.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub buffer_percent: u16,
+
     #[serde(default = "default_max_total")]
     pub max_total: u16,
+
+    #[serde(default)]
+    pub on_empty: OnEmpty,
 
     #[serde(default = "default_lease_ms")]
     pub lease_ms: u64,
@@ -95,13 +133,17 @@ impl Validate for Spec {
         if self.max_total == 0
             || self.max_total > MAX_MEMBERS
             || self.ready > self.max_total
+            || self
+                .ready_max
+                .is_some_and(|max| !(self.ready..=self.max_total).contains(&max))
+            || self.buffer_percent > MAX_BUFFER_PERCENT
             || self.lease_ms == 0
             || self.lease_ms > self.max_lease_ms
             || self.max_lease_ms > MAX_LEASE_MS
             || !(100..=300_000).contains(&self.ready_timeout_ms)
         {
             return Err(Error::invalid(format!(
-                "pool requires ready <= max_total, max_total 1..{MAX_MEMBERS}, and 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}"
+                "pool requires ready <= ready_max <= max_total, max_total 1..{MAX_MEMBERS}, buffer_percent 0..{MAX_BUFFER_PERCENT}, 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}, and ready_timeout_ms 100..300000"
             )));
         }
         self.run().validate()
@@ -109,6 +151,21 @@ impl Validate for Spec {
 }
 
 impl Spec {
+    // How many members should wait while `claimed` are in use.
+    pub fn target(&self, claimed: usize) -> usize {
+        let share = (claimed * usize::from(self.buffer_percent)).div_ceil(100);
+        share
+            .max(usize::from(self.ready))
+            .min(usize::from(self.ready_max.unwrap_or(self.max_total)))
+    }
+
+    pub fn wait_ms(&self, request: &ClaimRequest) -> u64 {
+        match self.on_empty {
+            OnEmpty::Fail => 0,
+            OnEmpty::Start | OnEmpty::Wait => request.wait_ms.unwrap_or(DEFAULT_WAIT_MS),
+        }
+    }
+
     pub fn run(&self) -> RunSpec {
         RunSpec {
             name: self.name.clone(),
@@ -129,10 +186,15 @@ impl Spec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateRequest {
+pub struct DeployRequest {
     pub request_id: RequestId,
 
     pub spec: Spec,
+
+    // Replaces every waiting member of an older revision at once, rather than
+    // one at a time.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub recreate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +226,9 @@ pub struct Pool {
     pub manifest: ContentDigest,
 
     pub sandbox: InstanceSpec,
+
+    // Counts the deploys that changed what a member runs.
+    pub revision: u32,
 
     pub state: State,
 
@@ -214,6 +279,8 @@ pub enum MemberState {
 pub struct Member {
     pub pool: PoolId,
 
+    pub revision: u32,
+
     pub run_request: RequestId,
 
     pub stop_request: RequestId,
@@ -232,8 +299,6 @@ pub struct Selection {
     pub instance: InstanceId,
 
     pub attempt: AttemptId,
-
-    pub expires_at: UnixMillis,
 }
 
 named_enum! {
@@ -253,16 +318,23 @@ named_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClaimState {
-    Waiting {
-        deadline: UnixMillis,
-    },
+    Waiting,
 
+    // The member's worker was asked to hold it for this claim, and may have
+    // done so, so the member never goes back to the pool.
     Reserved {
         selection: Selection,
+
+        answer_by: UnixMillis,
     },
 
     Active {
         selection: Selection,
+
+        expires_at: UnixMillis,
+
+        // The renewal that the worker confirmed last.
+        renewal: u32,
     },
 
     Retiring {
@@ -286,8 +358,48 @@ pub struct ClaimRequest {
     #[serde(default)]
     pub lease_ms: Option<u64>,
 
+    // `DEFAULT_WAIT_MS` without one.
     #[serde(default)]
-    pub wait_ms: u64,
+    pub wait_ms: Option<u64>,
+
+    // Who or what the claim is for, as `capsid pool inspect` shows it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub labels: Labels,
+
+    // Takes the sandbox off the network that the pool's members have.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub no_egress: bool,
+
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
+}
+
+impl ClaimRequest {
+    pub fn new(request_id: RequestId) -> Self {
+        Self {
+            request_id,
+            lease_ms: None,
+            wait_ms: None,
+            labels: Labels::default(),
+            no_egress: false,
+            settings: Settings::default(),
+        }
+    }
+}
+
+impl Validate for ClaimRequest {
+    fn validate(&self) -> Result<()> {
+        self.settings.validate()?;
+        validate_secrets(&self.settings.secrets, &self.settings.environment)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewRequest {
+    // The lease's new length from now on; its old length without one.
+    #[serde(default)]
+    pub lease_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -300,17 +412,93 @@ pub struct Claim {
 
     pub lease_ms: u64,
 
+    // Counts the renewals that were asked for.
+    pub renewal: u32,
+
+    // Until when it waits for a member.
+    pub deadline: UnixMillis,
+
     pub state: ClaimState,
+
+    // Why it got no member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl Claim {
+    // Whether the caller can be answered.
+    pub fn settled(&self) -> bool {
+        match self.state {
+            ClaimState::Waiting | ClaimState::Reserved { .. } => false,
+            ClaimState::Active { renewal, .. } => renewal == self.renewal,
+            ClaimState::Retiring { .. } | ClaimState::Ended { .. } => true,
+        }
+    }
+
+    pub fn selection(&self) -> Option<&Selection> {
+        match &self.state {
+            ClaimState::Waiting => None,
+            ClaimState::Reserved { selection, .. }
+            | ClaimState::Active { selection, .. }
+            | ClaimState::Retiring { selection, .. } => Some(selection),
+            ClaimState::Ended { selection, .. } => selection.as_ref(),
+        }
+    }
+}
+
+// Asks a worker to hold a member for a claim and to stop it once the lease
+// ends. The lease starts when the worker records it, and again for each renewal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arm {
+    pub lease: LeaseId,
+
+    pub attempt: AttemptId,
+
+    pub lease_ms: u64,
+
+    pub renewal: u32,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub no_egress: bool,
+
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
+}
+
+impl Arm {
+    // Whether the sandbox changes before the claim may have it.
+    pub fn prepares(&self) -> bool {
+        self.no_egress || !self.settings.is_empty()
+    }
+}
+
+// What a worker recorded for the first claim that it was asked to hold an
+// attempt for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lease {
+    pub lease: LeaseId,
+
+    pub attempt: AttemptId,
+
+    pub renewal: u32,
+
+    pub state: LeaseState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Deadline {
-    pub version: u32,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LeaseState {
+    // The sandbox takes on the claim's settings, and waits for this.
+    Arming { waiting: Option<String> },
 
-    pub lease: LeaseId,
+    Held { expires_at: UnixMillis },
 
-    pub selection: Selection,
+    // The member was no longer ready.
+    Refused,
+
+    Expired,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -332,6 +520,17 @@ pub struct Counts {
     pub waiters: u32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkerMembers {
+    pub starting: u32,
+
+    pub ready: u32,
+
+    pub leased: u32,
+
+    pub retiring: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberInspection {
     pub member: Member,
@@ -351,6 +550,14 @@ pub struct Inspection {
 
     pub counts: Counts,
 
+    // How many members should wait now.
+    pub target: u32,
+
+    // Why fewer than that are ready.
+    pub obstacle: Option<String>,
+
+    pub workers: BTreeMap<NodeId, WorkerMembers>,
+
     pub over_limit: bool,
 }
 
@@ -366,6 +573,9 @@ mod tests {
             image: "base".into(),
             placement: Rules::default(),
             ready: 1,
+            ready_max: None,
+            buffer_percent: 0,
+            on_empty: OnEmpty::default(),
             max_total: default_max_total(),
             lease_ms: default_lease_ms(),
             max_lease_ms: default_max_lease_ms(),
@@ -386,10 +596,13 @@ mod tests {
 
     #[test]
     fn test_member_and_lease_bounds_are_enforced() -> Result {
-        let cases: [fn(&mut Spec); 6] = [
+        let cases: [fn(&mut Spec); 9] = [
             |spec| spec.max_total = 0,
             |spec| spec.max_total = MAX_MEMBERS + 1,
             |spec| spec.ready = spec.max_total + 1,
+            |spec| spec.ready_max = Some(0),
+            |spec| spec.ready_max = Some(spec.max_total + 1),
+            |spec| spec.buffer_percent = MAX_BUFFER_PERCENT + 1,
             |spec| spec.lease_ms = 0,
             |spec| spec.lease_ms = spec.max_lease_ms + 1,
             |spec| spec.ready_timeout_ms = 99,
@@ -399,6 +612,21 @@ mod tests {
             change(&mut spec);
             assert!(spec.validate().is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_the_buffer_follows_the_claims_within_its_bounds() -> Result {
+        let mut spec = Spec {
+            ready: 2,
+            max_total: 100,
+            ..spec()?
+        };
+        assert_eq!(spec.target(50), 2);
+        spec.buffer_percent = 25;
+        assert_eq!([0, 9, 50].map(|claimed| spec.target(claimed)), [2, 3, 13]);
+        spec.ready_max = Some(5);
+        assert_eq!(spec.target(50), 5);
         Ok(())
     }
 

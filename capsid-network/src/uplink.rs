@@ -83,6 +83,12 @@ pub(crate) fn attach(
     Ok(protected)
 }
 
+// Cuts the namespace off from the node, and with it from everything but the
+// private network, whose gateway has its own socket.
+pub(crate) fn detach() -> Result<()> {
+    command::ip(Namespace::Current, &["link", "set", GUEST_LINK, "down"])
+}
+
 fn route_device(node: Namespace<'_>, destination: Ipv4Addr) -> Result<String> {
     let routes: Vec<Route> = command::ip_json(node, &["route", "get", &destination.to_string()])?;
     let device = routes

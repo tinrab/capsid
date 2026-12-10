@@ -172,7 +172,7 @@ pub fn launch(
     let Some((manifest, mut spec)) = resolved(context, revision)? else {
         return Ok(Launched::Waiting(None));
     };
-    if fault::run_blocked(context.root, "run_prepared", request)? {
+    if fault::blocked(context.root, "run_prepared", request)? {
         return Ok(Launched::Waiting(None));
     }
 

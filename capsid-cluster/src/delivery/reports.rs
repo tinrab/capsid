@@ -1,10 +1,11 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
 use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_membership::MemberLink;
-use capsid_model::{cluster::WorkerSession, execution::Observation, volume::remote};
+use capsid_model::{cluster::WorkerSession, execution::Observation};
 use capsid_protocol::{ContentDigest, reason};
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
@@ -48,10 +49,14 @@ impl Reports {
     // Sends what the leader doesn't know yet, and answers whether there was any.
     async fn send(&mut self, session: WorkerSession) -> Result<bool> {
         let mut journal = WorkerJournal::open(&self.root.worker_db())?;
-        let observations = batch(journal.list_execution_observations()?)?;
+        let observations = batch(reportable(
+            &self.root,
+            journal.list_execution_observations()?,
+        )?)?;
+        // A worker that never accepted a volume snapshot has no facts to report.
         let facts = journal.volume_report()?;
         let digest = ContentDigest::of(&serde_json::to_vec(&facts)?);
-        let volumes = reportable(&facts) && self.volumes.as_ref() != Some(&digest);
+        let volumes = facts.digest.is_some() && self.volumes.as_ref() != Some(&digest);
         if observations.is_empty() && !volumes {
             return Ok(false);
         }
@@ -85,9 +90,17 @@ impl Reports {
     }
 }
 
-// A worker that never accepted a volume snapshot has no facts to report.
-fn reportable(facts: &remote::Report) -> bool {
-    facts.digest.is_some()
+fn reportable(root: &StateRoot, mut outbox: Vec<Observation>) -> Result<Vec<Observation>> {
+    let mut withheld = BTreeSet::new();
+    for observation in &outbox {
+        let attempt = observation.instance.attempt;
+        if observation.lease.is_some() && fault::blocked(root, "lease_unreported", attempt)? {
+            withheld.insert(attempt);
+        }
+    }
+
+    outbox.retain(|observation| !withheld.contains(&observation.instance.attempt));
+    Ok(outbox)
 }
 
 fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {

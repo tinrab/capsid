@@ -164,6 +164,11 @@ test-http-activation *args:
 test-warm-sandbox-pools *args:
     {{ python }} scripts/test_warm_sandbox_pools.py "$@"
 
+# Claim warm sandboxes on two workers, with settings, deploys, drains, and lost answers.
+[positional-arguments]
+test-pool-cluster *args:
+    {{ python }} scripts/test_pool_cluster.py "$@"
+
 # Exercise ordinary finite jobs, including the focused controller-recovery case.
 [positional-arguments]
 test-jobs *args:

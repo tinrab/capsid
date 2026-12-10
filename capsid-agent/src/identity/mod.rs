@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Write as _, os::unix::fs::fchown, path::Path};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_guest::{Error, Result};
@@ -128,6 +128,44 @@ impl ApplicationRoot {
             "resolv.conf",
             0o644,
             |file| file.write_all(RESOLV_CONF.as_bytes()),
+        )?)
+    }
+
+    // Writes a file that `owner` may change, with the directories it needs.
+    pub(crate) fn write_file(&self, path: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
+        let (parent, name) = path
+            .rsplit_once('/')
+            .ok_or_else(|| Error::invalid("a file needs an absolute path"))?;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut directory = self.open_in_root("/", flags)?;
+        let mut reached = String::new();
+        for component in parent.split('/').filter(|component| !component.is_empty()) {
+            reached.push('/');
+            reached.push_str(component);
+            // Each step resolves inside the root, whatever links the image has.
+            directory = match self.open_in_root(&reached, flags) {
+                Ok(next) => next,
+                Err(error) if error.is_not_found() => {
+                    files::ensure_directory_at(&directory, component, 0o755)?;
+                    let made = self.open_in_root(&reached, flags)?;
+                    fchown(&made, Some(owner.uid.as_raw()), Some(owner.gid.as_raw()))?;
+                    made
+                }
+                Err(error) => return Err(error),
+            };
+        }
+
+        files::atomic_write_at(&directory, name, 0o644, |file| file.write_all(bytes))?;
+        let file = fs::openat(
+            &directory,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        Ok(fchown(
+            &file,
+            Some(owner.uid.as_raw()),
+            Some(owner.gid.as_raw()),
         )?)
     }
 

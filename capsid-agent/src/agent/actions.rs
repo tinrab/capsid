@@ -6,9 +6,10 @@ use std::{
 use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
+    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
+    identity::Delivery,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
-    path, reason,
+    path, reason, secrets,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -17,12 +18,12 @@ use nix::sys::signal::Signal;
 
 use crate::{
     agent::{
-        AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, PRE_STOP,
-        RetainedExec, RetainedSession, derive,
+        AcceptedLaunch, Agent, BootMode, Claim, Exit, Launch, MainProcess, ManagementOwner,
+        PRE_STOP, RetainedExec, RetainedSession, derive,
     },
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
-    identity,
+    identity::{self, Identity},
     lifecycle::Init,
     process::{LaunchContext, Sink, spawn, validate_command},
     sessions, volumes,
@@ -217,14 +218,12 @@ impl Agent {
 
         // The application starts with its credentials and secrets already in
         // place.
-        self.start_deliveries(&launch)?;
-        if let Some(message) = self
-            .credentials
-            .as_ref()
-            .and_then(Renewal::pending)
-            .or_else(|| self.secrets.as_ref().and_then(Secrets::pending))
-            .or_else(|| self.issued.as_ref().and_then(Issued::pending))
-        {
+        if !(launch.identity.is_empty() && launch.secrets.is_empty()) {
+            let owner = self.root.resolve(&launch.settings.user)?;
+            self.start_deliveries(&launch.identity, &launch.secrets, &owner)?;
+        }
+
+        if let Some(message) = self.pending_deliveries() {
             return Ok(GuestResult::CredentialsPending { message });
         }
 
@@ -273,38 +272,113 @@ impl Agent {
         Ok(None)
     }
 
-    // Starts the credential renewal, secret delivery, and credential issuing
-    // that the launch asks for and that are not running yet.
-    fn start_deliveries(&mut self, launch: &Launch) -> Result<()> {
-        let renews = !launch.identity.is_empty() && self.credentials.is_none();
-        let delivers = launch.secrets.bindings().next().is_some() && self.secrets.is_none();
-        let issues = !launch.secrets.credentials.is_empty() && self.issued.is_none();
-        if !(renews || delivers || issues) {
-            return Ok(());
+    // Gives a pool's member to the claim that `request_id` names: its files and
+    // credentials go in place, and commands that start from now on see its
+    // environment.
+    pub(crate) fn arm(
+        &mut self,
+        request_id: String,
+        settings: claim::Settings,
+    ) -> Result<GuestResult> {
+        let MainProcess::Started { process, context } = &self.main else {
+            return Err(Error::conflict("a claim requires a running application"));
+        };
+        if self.stop_deadline.is_some() || !process.is_running() {
+            return Err(Error::conflict("a claim requires a running application"));
         }
 
-        let owner = self.root.resolve(&launch.settings.user)?;
+        let (main, owner) = (process.pid, context.identity.clone());
+        match &self.claim {
+            Some(claim) if claim.request_id != request_id || claim.settings != settings => {
+                return Err(Error::conflict("the sandbox belongs to another claim"));
+            }
+            Some(claim) if claim.armed => return Ok(GuestResult::Accepted),
+            Some(_) => {}
+            None => {
+                settings.validate()?;
+                if self.credentials.is_some() || self.secrets.is_some() || self.issued.is_some() {
+                    return Err(Error::conflict(
+                        "the sandbox has credentials of its own already",
+                    ));
+                }
+
+                self.claim = Some(Claim {
+                    request_id,
+                    settings: settings.clone(),
+                    armed: false,
+                });
+            }
+        }
+
+        self.start_deliveries(&settings.identity, &settings.secrets, &owner)?;
+        if let Some(message) = self.pending_deliveries() {
+            return Ok(GuestResult::CredentialsPending { message });
+        }
+
+        for (path, content) in &settings.files {
+            self.root.write_file(path, content.as_bytes(), &owner)?;
+        }
+
+        let mut env = settings.environment;
+        if let Some(secrets) = &self.secrets {
+            env.extend(secrets.environment());
+            secrets.started(main);
+        }
+
+        if let Some(issued) = &self.issued {
+            env.extend(issued.environment());
+        }
+
+        if let MainProcess::Started { context, .. } = &mut self.main {
+            context.env.extend(env);
+        }
+
+        if let Some(claim) = &mut self.claim {
+            claim.armed = true;
+        }
+        Ok(GuestResult::Accepted)
+    }
+
+    fn pending_deliveries(&self) -> Option<String> {
+        self.credentials
+            .as_ref()
+            .and_then(Renewal::pending)
+            .or_else(|| self.secrets.as_ref().and_then(Secrets::pending))
+            .or_else(|| self.issued.as_ref().and_then(Issued::pending))
+    }
+
+    // Starts the credential renewal, secret delivery, and credential issuing
+    // that a launch or a claim asks for and that are not running yet.
+    fn start_deliveries(
+        &mut self,
+        identity: &Delivery,
+        secrets: &secrets::Delivery,
+        owner: &Identity,
+    ) -> Result<()> {
+        let renews = !identity.is_empty() && self.credentials.is_none();
+        let delivers = secrets.bindings().next().is_some() && self.secrets.is_none();
+        let issues = !secrets.credentials.is_empty() && self.issued.is_none();
         if renews {
             self.credentials = Some(Renewal::start(
                 self.transport.clone(),
-                launch.identity.clone(),
-                &owner,
+                identity.clone(),
+                owner,
             )?);
         }
 
         if delivers {
             self.secrets = Some(Secrets::start(
                 self.transport.clone(),
-                launch.secrets.clone(),
-                &owner,
+                secrets.clone(),
+                owner,
             )?);
         }
 
         if issues {
             self.issued = Some(Issued::start(
                 self.transport.clone(),
-                launch.secrets.credentials.clone(),
-                &owner,
+                secrets.credentials.clone(),
+                owner,
             )?);
         }
         Ok(())

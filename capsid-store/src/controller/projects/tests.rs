@@ -497,9 +497,12 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
         "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let sandbox = testing::spec("agents");
-    let pool = store.create_pool(
-        RequestId::new(),
-        Valid::create(spec)?,
+    let pool = store.deploy_pool(
+        &pool::DeployRequest {
+            request_id: RequestId::new(),
+            spec,
+            recreate: false,
+        },
         format!("sha256:{}", "c".repeat(64)).parse()?,
         sandbox,
     )?;

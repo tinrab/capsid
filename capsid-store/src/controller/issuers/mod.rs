@@ -24,7 +24,7 @@ use crate::{
     controller::{
         ControllerStore, events, instances,
         keyring::{current_project_key, project_key},
-        projects,
+        pools, projects,
         secrets::{self, open_secret},
     },
     scope::in_scope,
@@ -343,7 +343,7 @@ impl ControllerStore {
         instance: &Instance,
         wall: UnixMillis,
     ) -> Result<CredentialValues> {
-        let bindings = &instance.spec.secrets.credentials;
+        let bindings = pools::delivered_secrets(&self.connection, instance)?.credentials;
         if bindings.is_empty() {
             return Ok(CredentialValues::default());
         }
@@ -353,7 +353,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut issued = Vec::new();
         let mut pending = None;
-        for (name, binding) in bindings {
+        for (name, binding) in &bindings {
             let credential = match records::get::<Credential>(
                 &tx,
                 ATTEMPT_CREDENTIAL,

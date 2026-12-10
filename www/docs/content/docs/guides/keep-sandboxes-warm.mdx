@@ -6,8 +6,6 @@ description: Keep a few Capsid sandboxes started and waiting, so that the next u
 A new sandbox has to boot first.
 If someone is waiting for it, start a few ahead of time, in a **pool**, and hand them out when they're needed.
 
-Pools need a cluster with a single controller, or just one host.
-
 ## Create a pool
 
 The image has to be there already, because a pool doesn't pull:
@@ -31,16 +29,16 @@ writable_mib = 512
 ```
 
 ```sh
-capsid pool create pool.toml
+capsid pool deploy pool.toml
 ```
 
-Capsid now keeps 2 sandboxes waiting.
+Capsid now keeps 2 sandboxes waiting, on different workers if it can.
 There are never more than 4, including the ones in use.
 
 ## Take one
 
 ```sh
-capsid pool claim python --wait 20s
+capsid pool claim python
 ```
 
 ```txt
@@ -59,7 +57,40 @@ It's yours for 10 minutes, which is what `lease_ms` says.
 For another time, add `--lease 30m`.
 Meanwhile, the pool starts a new one to have 2 waiting again.
 
-With `--wait`, the command waits up to 20 seconds if none is ready.
+If none is ready, the pool starts one for you, and the command waits for it, up to a minute.
+`--wait 10s` sets another limit, and `--wait 0s` fails at once.
+When a claim fails, it says why, for example that the pool has its maximum of 4 members.
+
+## Bring your own settings
+
+The waiting sandboxes are all the same.
+What's special about your task comes with the claim:
+
+```sh
+capsid pool claim python \
+  --env TASK=42 \
+  --secret-env API_KEY=openai \
+  --file /work/task.json=task.json \
+  --label user=ada
+```
+
+The commands that you run there see the variables and the secret.
+The program that was already waiting doesn't, since a running program keeps its environment.
+
+`--file` is for small text files, 32 KiB together with the variables.
+Copy larger ones with `capsid cp`.
+`--label` shows up in `capsid pool inspect`, so you can tell who has which sandbox.
+
+If your task shouldn't reach the network that the pool allows, add `--no-egress`.
+
+## Keep it longer
+
+```sh
+capsid pool renew ec8f230c-0cad-4e2d-9224-f3026484aeb5
+```
+
+The time starts again from now.
+A program that may run for hours can take a short lease and renew it, so that a crash doesn't keep the sandbox for long.
 
 ## Give it back
 
@@ -70,7 +101,31 @@ capsid pool release ec8f230c-0cad-4e2d-9224-f3026484aeb5
 The sandbox is deleted, not used again, so the next user never sees your files.
 The same happens when the time is up, even if your program has crashed.
 
-## Change or remove the pool
+## Retry safely
+
+If the connection breaks while you claim, you don't know whether you got a sandbox.
+Choose the request ID yourself, and you can ask again:
+
+```sh
+id=$(uuidgen)
+capsid pool claim python --request-id "$id"
+capsid pool claim python --request-id "$id"
+```
+
+Both commands print the same sandbox.
+That also works when another controller has taken over in between.
+
+## Change the pool
+
+Edit the file and deploy it again:
+
+```sh
+capsid pool deploy pool.toml
+```
+
+If the sandboxes would run something else now, such as another image, the waiting ones are replaced one at a time.
+With `--recreate`, they're all replaced at once, which also helps when the image's files are the same but the sandboxes went stale.
+Sandboxes that are in use stay as they are.
 
 ```sh
 capsid pool resize python --ready 4 --max-total 8
@@ -80,22 +135,22 @@ capsid pool rm python
 ```
 
 A paused pool starts no new sandboxes.
-If 5 in a row fail to start, the pool stops trying.
-Find out why with `capsid pool inspect python`, then resume it.
+`capsid pool rm` waits for the sandboxes that are in use, unless you add `--force`.
 
-`capsid pool rm` waits for the sandboxes that are in use.
+## When too few are ready
 
-## Settings
+```sh
+capsid pool inspect python
+```
 
-| Field              | Default   | Meaning                                             |
-| ------------------ | --------- | --------------------------------------------------- |
-| `ready`            | 1         | Sandboxes to keep waiting                           |
-| `max_total`        | 2         | The most at one time, up to 256                     |
-| `lease_ms`         | 900,000   | How long a claim lasts                              |
-| `max_lease_ms`     | 3,600,000 | The longest that a claim can ask for, up to a day   |
-| `ready_timeout_ms` | 60,000    | How long a sandbox may take to start, up to 300,000 |
+`target` is how many should be waiting, and `obstacle` says what's in the way.
+If 5 sandboxes in a row fail to start, the pool stops trying.
+Fix the cause and deploy the file again, or run `capsid pool resume`.
 
-A pool also takes `argv`, `environment`, `egress`, `[resources]`, and `[readiness]`, as in a [manifest](/docs/reference/manifest).
+Other work goes first.
+When a worker is full, waiting sandboxes give up their place to anything else that has to start, and the pool fills up again once there's room.
+
+For a pool that grows with its use, set [`buffer_percent`](/docs/reference/pool#size).
 
 With Python functions, you don't need a pool of your own.
 Use [`warm=`](/docs/reference/python-sdk#appfunction) there.

@@ -1,13 +1,13 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, NodeId, ObservedState, RequestId, StartupStage,
+    DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, StartupStage,
     failure::{self, Loss, LostWorker, Phase, WORKER_LOST},
     time::UnixMillis,
     volume::{self, Volume, backup},
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, volumes::update_volume};
+use crate::controller::{ControllerStore, instances, volumes::update_volume};
 
 const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
@@ -98,6 +98,12 @@ pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<()> {
 impl ControllerStore {
     pub fn worker_lost(&self, node: NodeId) -> Result<bool> {
         lost(&self.connection, node)
+    }
+
+    // Whether the worker of an instance is lost or has been away for too long.
+    pub fn worker_gone(&self, id: InstanceId) -> Result<bool> {
+        let instance = instances::find(&self.connection, id)?;
+        Ok(unavailable(&self.connection, instance.worker)?.is_some())
     }
 
     pub fn list_lost_workers(&self) -> Result<Vec<LostWorker>> {

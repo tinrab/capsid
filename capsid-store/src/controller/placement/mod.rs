@@ -25,7 +25,7 @@ use crate::controller::{
     dispatch::terminated,
     drain, events, failure,
     instances::{self, request_in_transaction, update_instance},
-    job_groups, management,
+    job_groups, management, pools,
     projects::{policy, within},
     volumes::{self},
     workloads::{self, budget, scaling},
@@ -137,6 +137,7 @@ impl Subject<'_> {
             rules: self.rules,
             tolerate,
             avoid,
+            yields: false,
         }
     }
 }
@@ -162,6 +163,12 @@ pub(crate) fn admit_node(connection: &Connection, node: NodeId) -> Result<()> {
     failure::admit(connection, node)
 }
 
+// Whether a node gives up what it runs: it drains, or went away.
+pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
+    Ok(drain::draining(connection, node)?.is_some()
+        || failure::unavailable(connection, node)?.is_some())
+}
+
 // The worker for a new instance. A refusal for lack of room names the
 // instances of a lower priority whose stop would make it, unless the
 // request already holds a worker for an earlier preemption.
@@ -185,7 +192,12 @@ pub(crate) fn select<'a>(
         tolerate,
         avoid,
     } = subject.prepare(connection, &spec.mounts, candidates)?;
-    let placing = subject.request(&demand, &tolerate, &avoid);
+    let mut placing = subject.request(&demand, &tolerate, &avoid);
+    if let Some(pool) = pools::member_pool(connection, request)? {
+        inputs.siblings = Some(pools::by_worker(connection, pool)?);
+        placing.yields = true;
+    }
+
     let refusal = match placement::score(&inputs, &placing) {
         Ok(worker) => return Ok(Placed::Worker(worker)),
         Err(refusal) => refusal,
@@ -267,7 +279,10 @@ pub(crate) fn preempt(
     );
     for &victim in &preemption.victims {
         let mut instance = instances::find(tx, victim)?;
-        if let Some(mut workload) = workloads::owner(tx, victim)? {
+        if let Some(member) = pools::waiting(tx, victim)? {
+            // The pool removes it, and its next member finds this worker held.
+            pools::retire(tx, &member)?;
+        } else if let Some(mut workload) = workloads::owner(tx, victim)? {
             let Some(index) = workload
                 .replicas
                 .iter()
@@ -613,6 +628,12 @@ fn standing(
         && (job_groups::dormant(connection, instance)? || ended(connection, instance)?)
     {
         return Ok(Standing::Dormant);
+    }
+
+    if instance.desired == DesiredState::Running
+        && pools::waiting(connection, instance.id)?.is_some()
+    {
+        return Ok(Standing::Yielding);
     }
 
     if instance.desired != DesiredState::Running

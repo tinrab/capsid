@@ -17,6 +17,8 @@ import json
 import shutil
 import socket
 import subprocess
+import threading
+import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
@@ -608,6 +610,14 @@ def main():
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
         current.json("durable", "class", "create", rooms)
+        # Image names stay with the controller that committed them.
+        warm = root / "warm.toml"
+        warm.write_text(
+            'name = "warm"\nimage = "prepared"\nmax_total = 3\negress = "none"\n'
+            'argv = ["/bin/sh", "-c", "sleep 600"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+        )
+        current.command("pool", "deploy", warm)
         first = current.json("durable", "activate", "rooms/r1", timeout=300)
         old = current
         old.crash_daemon()
@@ -627,6 +637,46 @@ def main():
         current.json("durable", "class", "rm", "rooms")
         rejoin(old, current)
         report.check("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
+
+        current.wait(
+            lambda: current.json("pool", "inspect", "warm")["counts"]["ready"] == 1, 180
+        )
+        unreported = execution / "faults" / "lease_unreported"
+        unreported.parent.mkdir(exist_ok=True)
+        unreported.touch()
+        request = str(uuid.uuid4())
+        claim = ("pool", "claim", "warm", "--request-id", request, "--lease", "10m")
+        asked = threading.Thread(
+            target=current.execute,
+            args=claim,
+            kwargs={"expected": None},
+            daemon=True,
+        )
+        asked.start()
+        current.wait(unreported.with_suffix(".reached").exists, 60)
+        reserved = current.json("pool", "lease", request)
+        assert reserved["state"]["kind"] == "reserved", reserved
+        old, current = fail_over()
+        unreported.unlink()
+        claimed = current.json(*claim, timeout=120)
+        assert claimed["id"] == reserved["id"], (reserved, claimed)
+        assert claimed["state"]["selection"] == reserved["state"]["selection"]
+        rejoin(old, current)
+        report.check(
+            "a_claim_the_old_leader_reserved_gets_its_sandbox_from_the_new_one"
+        )
+        sandbox = claimed["state"]["selection"]["instance"]
+        current.command("exec", sandbox, "--", "/bin/sh", "-c", "echo mine > /tmp/mark")
+        old, current = fail_over()
+        assert current.json(*claim, timeout=120)["state"] == claimed["state"]
+        mark = current.command("exec", sandbox, "--", "/bin/sh", "-c", "cat /tmp/mark")
+        assert mark.strip() == "mine", mark
+        current.json("pool", "renew", request)
+        current.json("pool", "release", request)
+        current.command("pool", "rm", "warm")
+        rejoin(old, current)
+        current.wait(lambda: current.json("pool", "ls") == [], 120)
+        report.check("a_claimed_sandbox_stays_with_its_caller_under_a_new_leader")
 
         # A checkpoint exported to the controllers forks from the next leader.
         current.command(

@@ -338,6 +338,8 @@ class App:
                 f"image = {json.dumps(self._image(options))}",
                 f"ready = {options.warm}",
                 f"max_total = {min(most, 2 * options.warm)}",
+                # A call that finds no member runs in a sandbox of its own.
+                'on_empty = "wait"',
                 f"lease_ms = {LEASE_SECONDS * 1000}",
                 f"max_lease_ms = {LEASE_SECONDS * 1000}",
                 f"egress = {json.dumps(options.egress)}",
@@ -362,5 +364,5 @@ class App:
         ) as file:
             file.write(definition)
             file.flush()
-            self.cli.output("pool", "create", file.name)
+            self.cli.output("pool", "deploy", file.name)
         return name

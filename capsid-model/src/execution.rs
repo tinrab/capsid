@@ -10,6 +10,7 @@ use crate::{
     error::Result,
     logs::RetainedLog,
     management::{self, Intent},
+    pool::{Arm, Lease},
     worker::WorkerRecord,
 };
 
@@ -40,6 +41,10 @@ pub struct Command {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreSource>,
+
+    // The claim that holds this pool member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<Arm>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collect: Vec<AttemptId>,
@@ -94,6 +99,9 @@ pub struct Observation {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checkpoints: Vec<Checkpoint>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<Lease>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collected: Vec<WorkerRecord>,

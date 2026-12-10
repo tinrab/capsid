@@ -13,6 +13,7 @@ use capsid_model::{
     execution::{COLLECTION_BATCH, Command, MAX_COMMAND_BYTES, Observation, Receipt},
     logs::LogStream,
     management::Intent,
+    pool::Arm,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -25,7 +26,7 @@ use crate::{
     controller::{
         ControllerStore, checkpoints, failure,
         instances::{self, Capture, update_instance},
-        management, retention,
+        management, pools, retention,
     },
     conversion::to_i64,
 };
@@ -148,6 +149,7 @@ struct Extras<'a> {
     management: &'a [Intent],
     checkpoints: &'a [Checkpoint],
     restore: Option<&'a RestoreSource>,
+    arm: Option<&'a Arm>,
 }
 
 fn fingerprint(
@@ -172,7 +174,11 @@ fn fingerprint(
     ))?)
     .hex()
     .to_owned();
-    if extras.management.is_empty() && extras.checkpoints.is_empty() && extras.restore.is_none() {
+    if extras.management.is_empty()
+        && extras.checkpoints.is_empty()
+        && extras.restore.is_none()
+        && extras.arm.is_none()
+    {
         Ok(base)
     } else {
         Ok(ContentDigest::of(&serde_json::to_vec(&(
@@ -180,6 +186,7 @@ fn fingerprint(
             extras.management,
             extras.checkpoints,
             extras.restore,
+            extras.arm,
         ))?)
         .hex()
         .to_owned())
@@ -463,6 +470,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         management::apply_observations(&tx, &management)?;
         checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
+        pools::observe_lease(&tx, id, observation.lease.as_ref())?;
         records::execute(
             &tx,
             UPDATE_EXECUTION_ASSIGNMENT,
@@ -582,6 +590,7 @@ impl ControllerStore {
                 observation: Observation {
                     management: Vec::new(),
                     checkpoints: Vec::new(),
+                    lease: None,
                     collected: Vec::new(),
                     sequence,
                     command_sequence: sequence,
@@ -785,6 +794,7 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
     let management = management::intents(tx, instance.id)?;
     let checkpoints = checkpoints::worker_work(tx, instance.id)?;
     let restore = checkpoints::restore_source(tx, instance.id, instance.attempt)?;
+    let arm = pools::arm(tx, instance.id)?;
     let hash = fingerprint(
         &instance,
         &attempts,
@@ -793,6 +803,7 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
             management: &management,
             checkpoints: &checkpoints,
             restore: restore.as_ref(),
+            arm: arm.as_ref(),
         },
     )?;
     if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
@@ -824,6 +835,7 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
         management,
         checkpoints,
         restore,
+        arm,
         collect,
         protocol: versions::CLUSTER_PROTOCOL,
         sequence,

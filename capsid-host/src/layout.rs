@@ -156,10 +156,10 @@ directory! {
         proxy_log = "proxy-log.json";
         launch_intent = "launch.intent";
         network = "network.json";
+        // Asks the supervisor to take the attempt off its uplink, and its answer.
+        isolate = "isolate.json";
+        isolated = "isolated.json";
         result = "result";
-        // The pool controller writes a pool lease's deadline here, and the
-        // attempt's supervisor reads it.
-        pool_deadline = "pool-lease.json";
         startup = "startup.json";
         // The VM root of an unjailed attempt; a jailed one lives in its jail.
         vm = "vm";

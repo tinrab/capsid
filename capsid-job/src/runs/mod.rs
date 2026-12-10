@@ -49,7 +49,7 @@ fn try_create(
     input: NamedCreation,
     spec: InstanceSpec,
 ) -> Result<Attempt> {
-    if fault::run_blocked(context.root, "run_capacity", request)? {
+    if fault::blocked(context.root, "run_capacity", request)? {
         return Ok(Attempt::Waiting(Blocked::new(
             "run capacity is busy (injected)",
             None,
@@ -196,7 +196,7 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
 }
 
 fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State>> {
-    if fault::run_blocked(context.root, "run_accepted", intent.request_id)? {
+    if fault::blocked(context.root, "run_accepted", intent.request_id)? {
         return Ok(Some(pending(RunStage::Queued)));
     }
 
@@ -224,7 +224,7 @@ fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State
         Progress::Ready(image) => image,
         Progress::Waiting(stage) => return Ok(Some(pending(stage))),
     };
-    if fault::run_blocked(context.root, "run_prepared", intent.request_id)? {
+    if fault::blocked(context.root, "run_prepared", intent.request_id)? {
         return Ok(Some(pending(RunStage::Preparing)));
     }
 

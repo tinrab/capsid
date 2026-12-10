@@ -143,7 +143,7 @@ fn watch(
 }
 
 fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Result<()> {
-    if fault::run_blocked(context.root, "restart_scheduled", plan.start_request)? {
+    if fault::blocked(context.root, "restart_scheduled", plan.start_request)? {
         return Ok(());
     }
 
@@ -170,7 +170,7 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
             return wait(context.store, instance, plan, Waiting::Capacity { reason });
         }
     };
-    if fault::run_blocked(context.root, "restart_ready", plan.start_request)? {
+    if fault::blocked(context.root, "restart_ready", plan.start_request)? {
         return Ok(());
     }
 

@@ -340,11 +340,11 @@ def main():
             'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
         )
-        pool = record_id(alpha.json("pool", "create", pool_file))
+        pool = record_id(alpha.json("pool", "deploy", pool_file))
         beta.refused("pool", "inspect", "warm", contains="not found")
         beta.refused("pool", "inspect", pool, contains="not found")
         # beta cannot build a pool on alpha's image either.
-        beta.refused("pool", "create", pool_file, contains="not cached")
+        beta.refused("pool", "deploy", pool_file, contains="not cached")
         durable_file = root / "durable.toml"
         durable_file.write_text(
             'name = "rooms"\nimage = "base"\nport = 8080\negress = "none"\n'

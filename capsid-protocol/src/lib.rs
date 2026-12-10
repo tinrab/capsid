@@ -3,6 +3,7 @@ pub mod boot;
 pub mod builder;
 pub mod check;
 pub mod checkpoint;
+pub mod claim;
 pub mod console;
 mod conversion;
 pub mod copy;
@@ -47,7 +48,7 @@ pub use process::{
     ProcessSettings, Signal, TcpProbe, Timing, validate_process_input,
 };
 
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 // Every guest request and response of every version starts with its version.
 // A peer reads it alone first, so it can name a mismatch instead of failing to

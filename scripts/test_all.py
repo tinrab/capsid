@@ -61,6 +61,7 @@ HOST = [
     ("queue-scale-zero", "images", "test_queue_scale_zero.py", [UNJAILED]),
     ("http-activation", "images", "test_http_activation.py", [UNJAILED]),
     ("warm-sandbox-pools", "images", "test_warm_sandbox_pools.py", [UNJAILED]),
+    ("pool-cluster", "cluster", "test_pool_cluster.py", []),
     ("ha", "cluster", "test_ha.py", [UNJAILED]),
     ("scale", "cluster", "test_scale.py", [UNJAILED]),
     ("p2p-network", "cluster", "test_p2p.py", []),

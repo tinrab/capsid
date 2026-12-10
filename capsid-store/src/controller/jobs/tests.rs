@@ -54,6 +54,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             node,
             &execution::Observation {
                 checkpoints: Vec::new(),
+                lease: None,
                 management: Vec::new(),
                 collected: Vec::new(),
                 sequence: num::NonZeroU64::MIN,

@@ -427,7 +427,7 @@ fn retry(
     }
 
     if !plan.not_before.reached_by(context.wall)
-        || fault::run_blocked(context.root, "job_retry_scheduled", plan.start)?
+        || fault::blocked(context.root, "job_retry_scheduled", plan.start)?
     {
         return Ok(());
     }
@@ -448,7 +448,7 @@ fn retry(
         return step.block(context.store, plan, Blocked::new(&reason, None));
     }
 
-    if fault::run_blocked(context.root, "job_retry_ready", plan.start)? {
+    if fault::blocked(context.root, "job_retry_ready", plan.start)? {
         return Ok(());
     }
 
@@ -498,7 +498,7 @@ fn retry_blocker(
         return Ok(Some(reason::of(&error)));
     }
 
-    if fault::run_blocked(context.root, "job_capacity", plan.start)? {
+    if fault::blocked(context.root, "job_capacity", plan.start)? {
         return Ok(Some("replacement capacity is busy (injected)".into()));
     }
 

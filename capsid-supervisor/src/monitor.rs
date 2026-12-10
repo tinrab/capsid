@@ -15,7 +15,6 @@ use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     ObservedState, StartupStage,
     logs::{LogStream, RetainedLog},
-    pool::Deadline,
     time::UnixMillis,
     versions,
 };
@@ -65,9 +64,8 @@ struct Deadlines {
 
 impl Deadlines {
     // The earliest of them that applies, which bounds a guest request.
-    fn min(&self, lease: Option<Instant>, launched: bool) -> Option<Instant> {
+    fn min(&self, launched: bool) -> Option<Instant> {
         [
-            lease,
             self.lifetime,
             self.stop,
             self.terminal,
@@ -90,7 +88,6 @@ pub(crate) struct Monitor<'a, 'b> {
     persisted_snapshot: Snapshot,
     persisted_log_end: Option<u64>,
     logs: RetainedLog,
-    pool_deadline: Option<Deadline>,
     deadlines: Deadlines,
     stop_sent: bool,
     application_attempted: bool,
@@ -126,7 +123,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
             persisted_snapshot,
             persisted_log_end: None,
             logs: RetainedLog::default(),
-            pool_deadline: None,
             deadlines: Deadlines {
                 startup: Instant::now() + STARTUP_TIMEOUT,
                 lifetime: config
@@ -185,7 +181,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn poll(&mut self) -> Result<ControlFlow<()>> {
-        let lease_limit = self.lease_limit()?;
         if self.launched
             && self.deadlines.stop.is_none()
             && self.attempt.directory.checkpoint_intent().try_exists()?
@@ -197,6 +192,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
         if let Some(network) = &mut self.network {
             network.check()?;
         }
+
+        self.isolate()?;
 
         self.publications.check()?;
         if !matches!(
@@ -237,7 +234,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         let started = self.launched || self.accepted;
-        let limit = self.deadlines.min(lease_limit, started);
+        let limit = self.deadlines.min(started);
         if let Some(deadline) = self.deadlines.stop
             && !self.stop_sent
         {
@@ -295,40 +292,17 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(ControlFlow::Break(()))
     }
 
-    fn lease_limit(&mut self) -> Result<Option<Instant>> {
-        if self.pool_deadline.is_none() {
-            self.pool_deadline = self.read_pool_deadline()?;
+    // Takes the instance off its network once a claim asks for that.
+    fn isolate(&self) -> Result<()> {
+        let directory = self.attempt.directory;
+        if !directory.isolate().try_exists()? || directory.isolated().try_exists()? {
+            return Ok(());
         }
 
-        let Some(accepted) = &self.pool_deadline else {
-            return Ok(None);
-        };
-        let remaining = accepted
-            .selection
-            .expires_at
-            .duration_since(UnixMillis::now());
-        if remaining.is_zero() {
-            self.publications.disable();
-            self.deadlines.stop.get_or_insert_with(Instant::now);
+        if let Some(network) = &self.network {
+            network.isolate()?;
         }
-        Ok(Some(Instant::now() + remaining))
-    }
-
-    fn read_pool_deadline(&self) -> Result<Option<Deadline>> {
-        let path = self.attempt.directory.pool_deadline();
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-
-        let accepted: Deadline = capsid_host::read_json(&path)?;
-        let config = self.attempt.config;
-        if accepted.version != versions::STATE_RECORD
-            || accepted.selection.attempt != config.attempt
-            || accepted.selection.instance != config.instance
-        {
-            return Err(Error::internal("invalid pool lease deadline owner"));
-        }
-        Ok(Some(accepted))
+        Ok(capsid_host::atomic_json(&directory.isolated(), &true)?)
     }
 
     fn checkpoint(&mut self) -> Result<ControlFlow<()>> {

@@ -22,7 +22,7 @@ const VOLUME_WORKER: &str = "SELECT worker FROM volumes WHERE id = ?1";
 
 // The tables whose rows belong to an instance and decide the next command its
 // worker gets, with the instance and worker of one row.
-const OWNED: [(&str, &str); 4] = [
+const OWNED: [(&str, &str); 5] = [
     ("instances", INSTANCE_WORKER),
     (
         "attempt_history",
@@ -38,6 +38,14 @@ const OWNED: [(&str, &str); 4] = [
         "checkpoints",
         "SELECT id, worker FROM instances
          WHERE id = (SELECT instance FROM checkpoints WHERE id = ?1)",
+    ),
+    (
+        "pool_claims",
+        "SELECT id, worker FROM instances
+         WHERE id = (
+            SELECT json_extract(record, '$.state.selection.instance') FROM pool_claims
+            WHERE request = ?1
+         )",
     ),
 ];
 

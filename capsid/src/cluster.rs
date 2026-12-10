@@ -447,6 +447,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
             Blocker::Moving { instance } => {
                 format!("sandbox {instance} is moving to another worker")
             }
+            Blocker::Lease { instance } => {
+                format!("pool member {instance} is claimed until its lease ends")
+            }
             Blocker::Job {
                 instance,
                 active: true,

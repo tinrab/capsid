@@ -64,6 +64,8 @@ When the cluster is full, an important replica can take the place of a less impo
 Only work with a lower priority can be stopped, and only if it's a service replica in the same project or one below it, or marked `preemptible`.
 Jobs and instances with volumes are never stopped this way.
 
+Sandboxes that [wait in a pool](/docs/architecture/elasticity#giving-way) go before all of these, whatever the priority of the new one.
+
 Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free for up to five minutes while the new one moves in.
 
 ## Drains

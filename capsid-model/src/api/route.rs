@@ -184,6 +184,7 @@ routes! {
         POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);
         CLAIM, claim = "/v1/pool-claims/{target}" (target);
         CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
+        CLAIM_RENEW, claim_renew = "/v1/pool-claims/{target}/renew" (target);
         CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
 
         DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);

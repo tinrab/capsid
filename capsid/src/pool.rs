@@ -1,28 +1,41 @@
-use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
+use std::{collections::BTreeMap, fs, io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, RequestId, Selector,
+    AttemptId, RequestId, Selector, Validate as _,
     api::{ClaimRelease, route},
     pool::{
-        Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
-        Spec,
+        Change, ChangeRequest, Claim, ClaimRequest, ClaimState, DeployRequest, Inspection, Pool,
+        RenewRequest, Spec,
     },
 };
-use clap::Subcommand;
+use capsid_protocol::{
+    claim::Settings,
+    identity::{Delivery, TokenFile},
+    secrets,
+};
+use clap::{Args, Subcommand};
 
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     definition::read_definition,
     output::Output,
+    secret,
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    Create {
+    #[command(about = "Create a pool, or change the one with the file's name")]
+    Deploy {
         file: PathBuf,
+
+        #[arg(
+            long,
+            help = "Replace all waiting members at once, rather than one at a time"
+        )]
+        recreate: bool,
 
         #[command(flatten)]
         placement: PlacementArgs,
@@ -87,11 +100,26 @@ pub(crate) enum Command {
 
         #[arg(
             long,
-            default_value = "0s",
             value_parser = parse::duration,
-            help = "How long the claim waits for a ready member, such as 30s"
+            help = "How long the claim waits for a ready member, such as 30s; a minute without one"
         )]
-        wait: Duration,
+        wait: Option<Duration>,
+
+        #[command(flatten)]
+        settings: Box<SettingsArgs>,
+    },
+
+    #[command(about = "Start a claim's lease anew")]
+    Renew {
+        lease: RequestId,
+
+        #[arg(
+            long = "lease",
+            value_name = "DURATION",
+            value_parser = parse::duration,
+            help = "How long the lease lasts from now on, such as 10m; as long as before without one"
+        )]
+        length: Option<Duration>,
     },
 
     Lease {
@@ -110,13 +138,105 @@ pub(crate) enum Command {
     },
 }
 
+// What a claim brings to its sandbox.
+#[derive(Args)]
+pub(crate) struct SettingsArgs {
+    #[arg(
+        short = 'e',
+        long = "env",
+        value_name = "NAME=VALUE",
+        help = "A variable for the commands that start in the sandbox"
+    )]
+    environment: Vec<String>,
+
+    #[arg(long = "secret-env", help = "ENV=SECRET or ENV=SECRET@REVISION")]
+    secret_environment: Vec<String>,
+
+    #[arg(
+        long = "secret-file",
+        help = "FILE=SECRET[@REVISION] under /run/capsid/secrets"
+    )]
+    secret_files: Vec<String>,
+
+    #[arg(
+        long = "credential",
+        help = "NAME=ISSUER: a database user the issuer creates for the claim, in /run/capsid/credentials/NAME"
+    )]
+    credentials: Vec<String>,
+
+    #[arg(
+        long = "identity-token",
+        value_name = "NAME=AUDIENCE",
+        help = "A token for AUDIENCE in /run/capsid/identity/NAME.jwt, which the guest agent renews"
+    )]
+    identity_tokens: Vec<TokenFile>,
+
+    #[arg(
+        long,
+        help = "An X.509 certificate naming the sandbox's SPIFFE ID, under /run/capsid/identity"
+    )]
+    identity_certificate: bool,
+
+    #[arg(
+        long = "file",
+        value_name = "GUEST_PATH=FILE",
+        help = "A small text file to write in the sandbox; copy larger ones with `capsid cp`"
+    )]
+    files: Vec<String>,
+
+    #[arg(
+        long = "label",
+        value_name = "KEY=VALUE",
+        value_parser = parse::label,
+        help = "Says what the claim is for, in `capsid pool inspect`"
+    )]
+    labels: Vec<(String, String)>,
+
+    #[arg(long, help = "Take the sandbox off the network that the pool allows")]
+    no_egress: bool,
+}
+
+impl SettingsArgs {
+    fn fill(self, request: &mut ClaimRequest) -> Result<()> {
+        let mut files = BTreeMap::new();
+        for file in self.files {
+            let (guest, host) = parse::pair(&file, "--file", "GUEST_PATH=FILE")?;
+            files.insert(guest.to_owned(), fs::read_to_string(host)?);
+        }
+
+        request.labels = self
+            .labels
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+            .try_into()?;
+        request.no_egress = self.no_egress;
+        request.settings = Settings {
+            environment: parse::pairs("--env", "NAME=VALUE", self.environment, |value| {
+                Ok(value.to_owned())
+            })?,
+            secrets: secrets::Delivery {
+                environment: secret::parse_bindings("--secret-env", self.secret_environment)?,
+                files: secret::parse_bindings("--secret-file", self.secret_files)?,
+                credentials: secret::parse_credentials(self.credentials)?,
+            },
+            identity: Delivery {
+                tokens: self.identity_tokens,
+                certificate: self.identity_certificate,
+            },
+            files,
+        };
+        Ok(request.validate()?)
+    }
+}
+
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Create {
+        Command::Deploy {
             file,
+            recreate,
             placement,
             request,
-        } => create(client, file, placement, request, output).await?,
+        } => deploy(client, file, recreate, placement, request, output).await?,
         Command::Ls => {
             let result: Vec<Pool> = client.get(route::POOLS).await?;
             output.describe(&result)?;
@@ -150,10 +270,26 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
             lease,
             wait,
-        } => claim(client, &target, request, lease, wait, output).await?,
+            settings,
+        } => {
+            let mut request = ClaimRequest {
+                lease_ms: lease.map(millis),
+                wait_ms: wait.map(millis),
+                ..ClaimRequest::new(request.announce("claim", output))
+            };
+            settings.fill(&mut request)?;
+            claim(client, &target, &request, output).await?;
+        }
         Command::Lease { lease } => {
             let result: Claim = client.get(&route::claim(lease)).await?;
             output.describe(&result)?;
+        }
+        Command::Renew { lease, length } => {
+            let request = RenewRequest {
+                lease_ms: length.map(millis),
+            };
+            let claim: Claim = client.post(&route::claim_renew(lease), &request).await?;
+            finish(&claim, output)?;
         }
         Command::Release {
             lease,
@@ -175,14 +311,8 @@ async fn release(
 ) -> Result<()> {
     let path = route::claim(lease);
     let claim: Claim = client.get(&path).await?;
-    let selection = match &claim.state {
-        ClaimState::Active { selection }
-        | ClaimState::Reserved { selection }
-        | ClaimState::Retiring { selection, .. } => Some(selection),
-        ClaimState::Ended { selection, .. } => selection.as_ref(),
-        ClaimState::Waiting { .. } => None,
-    };
-    let captured = selection
+    let captured = claim
+        .selection()
         .ok_or_else(|| Error::invalid("claim has no selected member; cancel it instead"))?;
     let release = ClaimRelease {
         expected_attempt: expected_attempt.unwrap_or(captured.attempt),
@@ -192,17 +322,19 @@ async fn release(
     Ok(())
 }
 
-async fn create(
+async fn deploy(
     client: &Client,
     file: PathBuf,
+    recreate: bool,
     placement: PlacementArgs,
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
     let mut spec: Spec = read_definition(&file)?;
     spec.placement = placement.over(spec.placement)?;
-    let request = CreateRequest {
+    let request = DeployRequest {
         spec,
+        recreate,
         request_id: request.announce("pool", output),
     };
     let result: Inspection = client.post(route::POOLS, &request).await?;
@@ -230,27 +362,26 @@ async fn change(
 async fn claim(
     client: &Client,
     target: &Selector,
-    request: RequestArgs,
-    lease: Option<Duration>,
-    wait: Duration,
+    request: &ClaimRequest,
     output: Output,
 ) -> Result<()> {
-    let request = ClaimRequest {
-        request_id: request.announce("claim", output),
-        lease_ms: lease.map(millis),
-        wait_ms: millis(wait),
-    };
-    let claim: Claim = client.post(&route::pool_claim(target), &request).await?;
+    let claim: Claim = client.post(&route::pool_claim(target), request).await?;
     output.progress(format_args!("lease {}", claim.id));
-    output.show(&claim, |out| match &claim.state {
-        ClaimState::Active { selection } => writeln!(out, "{}", selection.instance),
+    finish(&claim, output)
+}
+
+fn finish(claim: &Claim, output: Output) -> Result<()> {
+    output.show(claim, |out| match &claim.state {
+        ClaimState::Active { selection, .. } => writeln!(out, "{}", selection.instance),
         _ => Ok(()),
     })?;
     match claim.state {
         ClaimState::Active { .. } => Ok(()),
-        ClaimState::Ended { reason, .. } => Err(Error::conflict(format!("claim ended: {reason}"))),
-        ClaimState::Retiring { reason, .. } => {
-            Err(Error::conflict(format!("claim is retiring: {reason}")))
+        ClaimState::Retiring { reason, .. } | ClaimState::Ended { reason, .. } => {
+            Err(Error::conflict(match &claim.detail {
+                Some(detail) => format!("claim ended: {reason}: {detail}"),
+                None => format!("claim ended: {reason}"),
+            }))
         }
         _ => Err(Error::busy("claim remains pending; inspect its request ID")),
     }

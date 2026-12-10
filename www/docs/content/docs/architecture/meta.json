@@ -21,6 +21,7 @@
     "replication",
     "cluster-network",
     "scheduling",
+    "elasticity",
     "private-services",
     "---Across Capsid---",
     "failures",

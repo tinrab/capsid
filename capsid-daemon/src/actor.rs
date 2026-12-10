@@ -137,6 +137,7 @@ impl Actor {
             .poll(&mut self.core.store, &self.core.keyring, leader);
         if !leader {
             self.leading = false;
+            self.core.pool_claims.clear();
             report("service publications", self.publishers.withdraw());
             // Builds and pulls it started as a leader may still run beside
             // this host's worker.
@@ -145,16 +146,6 @@ impl Actor {
         }
 
         if !self.leading {
-            // Waiters accepted under an earlier leader resume here.
-            if report(
-                "pool waiter recovery",
-                self.core.store.recover_pool_waiters(),
-            )
-            .is_none()
-            {
-                return;
-            }
-
             // The cluster listener opens the new epoch on its own time; until
             // then workers look offline here too.
             self.core.store.commits().lead();

@@ -34,7 +34,7 @@ In TOML, put plain fields like `replicas` before the first `[table]`.
 | ---------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`     | required  | Up to 63 characters. Deploying the same name again updates the workload                                                                              |
 | `kind`     | required  | `service`, `job`, or `system`                                                                                                                        |
-| `replicas` | 1         | How many copies to run, 0 to 256. Jobs and system workloads leave it out                                                                              |
+| `replicas` | 1         | How many copies to run, 0 to 256. Jobs and system workloads leave it out                                                                             |
 | `failover` | `retain`  | When a worker can't be reached: `retain` waits for it, `replace_unreachable` starts a replacement. The second needs a service with cluster placement |
 | `ordering` | `ordered` | For services with `[volumes]`: `ordered` starts replicas one after another, `parallel` all at once                                                   |
 

@@ -8,6 +8,7 @@
     "---Files---",
     "manifest",
     "durable-class",
+    "pool",
     "script",
     "egress-policy",
     "---Projects---",

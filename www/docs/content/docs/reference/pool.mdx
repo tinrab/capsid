@@ -1,0 +1,104 @@
+---
+title: Pool
+description: Every field of a pool file, how large the pool gets, and what happens to its sandboxes when they're claimed, replaced, or lose their host.
+---
+
+A pool keeps [sandboxes waiting](/docs/guides/keep-sandboxes-warm).
+`capsid pool deploy FILE` creates it, or changes the one with the same name.
+
+```toml title="pool.toml"
+name = "python"
+image = "docker.io/library/python:3.13-slim"
+argv = ["sleep", "infinity"]
+ready = 2
+ready_max = 10
+buffer_percent = 25
+max_total = 50
+```
+
+| Field              | Default          | Meaning                                                                                  |
+| ------------------ | ---------------- | ---------------------------------------------------------------------------------------- |
+| `name`             | required         | The pool's name in its project                                                           |
+| `image`            | required         | An image that's already here. A pool never pulls                                         |
+| `ready`            | 1                | Sandboxes to keep waiting                                                                |
+| `buffer_percent`   | 0                | Keeps this share of the claimed sandboxes waiting, if it's more than `ready`. Up to 1000 |
+| `ready_max`        | `max_total`      | The most to keep waiting because of `buffer_percent`                                     |
+| `max_total`        | 2                | The most at one time, up to 256, with those that are claimed or stopping                 |
+| `on_empty`         | `start`          | What a claim does when none is ready: `start`, `wait`, or `fail`                         |
+| `lease_ms`         | 900,000          | How long a claim lasts                                                                   |
+| `max_lease_ms`     | 3,600,000        | The longest that a claim or a renewal can ask for, up to a day                           |
+| `ready_timeout_ms` | 60,000           | How long a sandbox may take to start, 100 to 300,000                                     |
+| `argv`             | the image's      | The command                                                                              |
+| `environment`      | empty            | A table of variables                                                                     |
+| `egress`           | `none`           | As in a [manifest](/docs/reference/manifest#network)                                     |
+| `[resources]`      | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                |
+| `[readiness]`      | none             | A [check](/docs/reference/manifest#checks)                                               |
+| `[placement]`      | any worker       | As in a [manifest](/docs/reference/manifest#placement)                                   |
+
+A cluster can have 32 pools, and 4,096 sandboxes in all of them together.
+
+## Size
+
+With the file above and nothing claimed, 2 sandboxes wait.
+With 20 claimed, a quarter of them is 5, so 5 wait.
+With 45 claimed it would be 12, but `ready_max` stops at 10, and `max_total` leaves room for only 5.
+
+At most 4 sandboxes of a pool start at the same time.
+
+## Claims
+
+`on_empty` decides what happens when no sandbox is ready:
+
+- `start` starts one for each claim that waits, on top of those the pool keeps waiting.
+- `wait` waits for one that the pool starts anyway.
+- `fail` fails at once.
+
+A claim waits for a minute, or for what `--wait` says, up to 5 minutes.
+It takes the newest revision first, and then the oldest sandbox on the worker that has the most of them.
+
+A claim can bring:
+
+| Option                                       | What the sandbox gets                                                             |
+| -------------------------------------------- | --------------------------------------------------------------------------------- |
+| `--env`                                      | Variables for the commands that start there                                       |
+| `--secret-env`, `--secret-file`              | [Secrets](/docs/guides/pass-secrets), as variables or under `/run/capsid/secrets` |
+| `--identity-token`, `--identity-certificate` | A workload identity under `/run/capsid/identity`                                  |
+| `--credential`                               | A database user made for the claim, under `/run/capsid/credentials`               |
+| `--file`                                     | Up to 32 text files                                                               |
+| `--no-egress`                                | No network, whatever `egress` says. A private network isn't affected              |
+| `--label`                                    | Nothing. Labels are for `capsid pool inspect`                                     |
+
+Variables and files take at most 32 KiB together.
+
+## Updates
+
+A change to what the sandboxes run makes a new revision: the image, `argv`, `environment`, `egress`, `[resources]`, `[readiness]`, or `[placement]`.
+Waiting sandboxes of the old revision are replaced one at a time, and the new one has to be ready before an old one goes.
+If the pool already has `max_total` sandboxes, the old one goes first.
+When the new revision doesn't start, the rest of the old ones stay.
+
+Any other change applies at once.
+
+## When a worker fills up, drains, or is lost
+
+Waiting sandboxes give up their place to any other work, whatever its priority or project.
+They never take the place of another pool's.
+
+A drain deletes waiting sandboxes at once, and the pool starts others elsewhere.
+A claimed one may finish its lease.
+
+When a worker has been away for longer than its grace period, its sandboxes are replaced.
+Claims on it end as `uncertain`, because nobody can tell what the program did.
+
+## How a claim ends
+
+| Reason        | Meaning                                                        |
+| ------------- | -------------------------------------------------------------- |
+| `released`    | You gave the sandbox back                                      |
+| `expired`     | The lease was over                                             |
+| `exited`      | The sandbox's program ended                                    |
+| `uncertain`   | The sandbox or its worker was lost                             |
+| `removed`     | The pool was removed with `--force`                            |
+| `cancelled`   | The caller went away while it waited                           |
+| `timed_out`   | No sandbox was ready in time. `detail` says why                |
+| `unavailable` | The pool was paused, or the sandbox couldn't take the settings |

@@ -416,6 +416,7 @@ fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerp
     );
     let observation = execution::Observation {
         checkpoints: Vec::new(),
+        lease: None,
         management: Vec::new(),
         collected: Vec::new(),
         sequence: NonZeroU64::MIN,

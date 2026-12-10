@@ -1,20 +1,22 @@
 use capsid_controller::{Context, Reply, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, RequestId, Valid,
+    AttemptId, RequestId, Validate as _,
     pool::{
-        ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, CreateRequest, End,
-        Inspection, Pool, State,
+        ChangeRequest, Claim as PoolClaim, ClaimRequest, DeployRequest, End, Inspection, Pool,
+        RenewRequest, State,
     },
 };
 use capsid_worker as worker;
-use capsid_workload::pool::commit_claim;
+use capsid_workload::pool::online;
 
-pub(crate) struct Create {
-    pub request: CreateRequest,
+use crate::control::secrets::require_no_restart;
+
+pub(crate) struct Deploy {
+    pub request: DeployRequest,
 }
 
-impl Request for Create {
+impl Request for Deploy {
     type Reply = Inspection;
 
     fn request_id(&self) -> Option<RequestId> {
@@ -23,17 +25,14 @@ impl Request for Create {
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let request = self.request;
-        if let Some(record) = context.store.replay_create_pool(&request)? {
+        if let Some(record) = context.store.replay_deploy_pool(&request)? {
             return Ok(context.store.inspect_pool(record.id)?);
         }
 
-        let spec = Valid::create(request.spec)?;
-        let run = spec.run();
-        let (manifest, sandbox) = context.resolve_prepared(&run)?;
+        request.spec.validate()?;
+        let (manifest, sandbox) = context.resolve_prepared(&request.spec.run())?;
         worker::validate_image(context.root, &sandbox)?;
-        let record = context
-            .store
-            .create_pool(request.request_id, spec, manifest, sandbox)?;
+        let record = context.store.deploy_pool(&request, manifest, sandbox)?;
         Ok(context.store.inspect_pool(record.id)?)
     }
 }
@@ -100,7 +99,7 @@ impl Request for Claim {
         self.commit(&mut context)
     }
 
-    // A waiting or reserved claim answers once the pool controller settles it.
+    // The answer waits until a worker holds a member for the claim.
     fn respond(self, mut context: Context<'_>, reply: Reply<PoolClaim>) {
         if reply.is_closed() {
             // No claim was accepted before this connection disappeared.
@@ -114,14 +113,7 @@ impl Request for Claim {
 
         let request = self.request.request_id;
         match self.commit(&mut context) {
-            Ok(claim)
-                if matches!(
-                    claim.state,
-                    ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
-                ) =>
-            {
-                context.pool_claims.hold(request, reply);
-            }
+            Ok(claim) if !claim.settled() => context.pool_claims.hold(request, reply),
             // Accepted mutations and committed claims remain replayable.
             result => {
                 let _ = reply.send(result);
@@ -132,10 +124,13 @@ impl Request for Claim {
 
 impl Claim {
     fn commit(self, context: &mut Context<'_>) -> Result<PoolClaim> {
-        let claim = context
+        let secrets = &self.request.settings.secrets;
+        require_no_restart(secrets)?;
+        context.store.check_bindings(secrets)?;
+        let online = online(context)?;
+        Ok(context
             .store
-            .claim_pool(&self.target, self.request, context.wall)?;
-        commit_claim(context, claim)
+            .claim_pool(&self.target, self.request, &online, context.wall)?)
     }
 }
 
@@ -148,6 +143,43 @@ impl Request for ClaimStatus {
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {
         Ok(context.store.find_pool_claim(&self.target)?)
+    }
+}
+
+pub(crate) struct Renew {
+    pub target: String,
+
+    pub request: RenewRequest,
+}
+
+impl Renew {
+    fn commit(&self, context: &mut Context<'_>) -> Result<PoolClaim> {
+        Ok(context
+            .store
+            .renew_pool_claim(&self.target, &self.request, context.wall)?)
+    }
+}
+
+impl Request for Renew {
+    type Reply = PoolClaim;
+
+    fn run(self, mut context: Context<'_>) -> Result<PoolClaim> {
+        self.commit(&mut context)
+    }
+
+    // The answer waits until the worker started the lease anew.
+    fn respond(self, mut context: Context<'_>, reply: Reply<PoolClaim>) {
+        if context.pool_claims.full() {
+            let _ = reply.send(Err(Error::busy("pool reply queue is full")));
+            return;
+        }
+
+        match self.commit(&mut context) {
+            Ok(claim) => context.pool_claims.hold(claim.request.request_id, reply),
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
     }
 }
 

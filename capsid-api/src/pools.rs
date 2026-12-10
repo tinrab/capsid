@@ -7,7 +7,7 @@ use capsid_error::Result;
 use capsid_model::{
     access::ObjectKind,
     api::{ClaimRelease, route},
-    pool::{ChangeRequest, Claim, ClaimRequest, CreateRequest, Inspection, Pool},
+    pool::{ChangeRequest, Claim, ClaimRequest, DeployRequest, Inspection, Pool, RenewRequest},
 };
 
 use crate::{
@@ -16,8 +16,8 @@ use crate::{
     control::pools as control,
 };
 
-async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Inspection>> {
-    state.reply(control::Create { request }).await
+async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<Json<Inspection>> {
+    state.reply(control::Deploy { request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Pool>>> {
@@ -52,6 +52,14 @@ async fn cancel_claim(state: ApiState, Path(target): Path<String>) -> Result<Jso
     state.reply(control::ClaimCancel { target }).await
 }
 
+async fn renew(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<RenewRequest>,
+) -> Result<Json<Claim>> {
+    state.reply(control::Renew { target, request }).await
+}
+
 async fn release(
     state: ApiState,
     Path(target): Path<String>,
@@ -70,12 +78,13 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::POOLS,
             collection(ObjectKind::Pool),
-            get(list).post(create),
+            get(list).post(deploy),
         )
         .route(route::POOL, record(ObjectKind::Pool), get(inspect))
         .route(route::POOL_MUTATE, record(ObjectKind::Pool), post(mutate))
         .route(route::POOL_CLAIM, record(ObjectKind::Pool), post(claim))
         .route(route::CLAIM, pool_claim(), get(inspect_claim))
         .route(route::CLAIM_CANCEL, pool_claim(), post(cancel_claim))
+        .route(route::CLAIM_RENEW, pool_claim(), post(renew))
         .route(route::CLAIM_RELEASE, pool_claim(), post(release))
 }

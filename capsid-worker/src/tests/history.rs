@@ -187,6 +187,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let mut command = Command {
         checkpoints: Vec::new(),
         restore: None,
+        arm: None,
         management: Vec::new(),
         collect: Vec::new(),
         protocol: versions::CLUSTER_PROTOCOL,
@@ -220,6 +221,7 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
         let command = Command {
             checkpoints: Vec::new(),
             restore: None,
+            arm: None,
             management: Vec::new(),
             collect: vec![candidate],
             protocol: versions::CLUSTER_PROTOCOL,

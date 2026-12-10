@@ -16,6 +16,7 @@ use capsid_protocol::{
     boot::{BootConfig, Purpose},
     check,
     checkpoint::Status,
+    claim,
     identity::Delivery,
     lifecycle::Phase,
     reason, secrets,
@@ -86,6 +87,13 @@ pub(crate) struct Launch {
     settings: ProcessSettings,
     identity: Delivery,
     secrets: secrets::Delivery,
+}
+
+// The claim that a pool's member was given to.
+pub(crate) struct Claim {
+    request_id: String,
+    settings: claim::Settings,
+    armed: bool,
 }
 
 struct RetainedExec {
@@ -165,6 +173,7 @@ pub(crate) struct Agent {
     credentials: Option<Renewal>,
     secrets: Option<Secrets>,
     issued: Option<Issued>,
+    claim: Option<Claim>,
     attempt: AttemptId,
     main: MainProcess,
     sidecars: Sidecars,
@@ -206,6 +215,7 @@ impl Agent {
             credentials: None,
             secrets: None,
             issued: None,
+            claim: None,
             attempt: boot.attempt,
             main: MainProcess::Ready,
             sidecars: Sidecars::default(),
@@ -451,6 +461,7 @@ impl Agent {
                 options,
                 initial_size,
             } => self.exec_session(id, argv, overrides, options, initial_size),
+            GuestAction::Arm { settings } => self.arm(id, *settings),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
             GuestAction::ExecStatus { exec_id } => Ok(self.exec_status(&exec_id)),
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),

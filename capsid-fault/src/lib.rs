@@ -150,11 +150,11 @@ pub fn point<S: Subject>(root: &StateRoot, name: &str, subject: S) -> Result<()>
     Ok(())
 }
 
-pub fn run_blocked(root: &StateRoot, name: &str, request: RequestId) -> Result<bool> {
-    let Some(fault) = Fault::selected(root, name, &request)? else {
+pub fn blocked<S: Subject>(root: &StateRoot, name: &str, subject: S) -> Result<bool> {
+    let Some(fault) = Fault::selected(root, name, &subject)? else {
         return Ok(false);
     };
-    fault.reach_once(request.record())?;
+    fault.reach_once(subject.record())?;
     Ok(true)
 }
 

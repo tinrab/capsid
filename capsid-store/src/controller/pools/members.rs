@@ -1,19 +1,31 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    Name, PoolId, ProjectId, RequestId, RunSpec,
-    pool::{self, Member, MemberState, State},
-    run::RunSource,
+    InstanceId, Name, NodeId, PoolId, ProjectId, RequestId, RunSpec,
+    pool::{self, Member, MemberState, Pool, State},
+    run::{self, RunSource},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, pools::find};
+use crate::controller::{
+    ControllerStore, failure,
+    instances::get_intent,
+    placement,
+    pools::{
+        claims::{awaited, owning_member},
+        find,
+    },
+};
 
 const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
 
 const MEMBER: &str = "SELECT record FROM pool_members WHERE request = ?1";
 
 const MEMBER_POOL: &str = "SELECT pool FROM pool_members WHERE request = ?1";
+
+const MEMBER_WORKER: &str = "SELECT worker FROM instances WHERE creation_request = ?1";
 
 const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request = ?1";
 
@@ -61,6 +73,142 @@ pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Memb
     records::find(connection, MEMBER, [request], Resource::Pool, request)
 }
 
+fn waits(member: &Member) -> bool {
+    matches!(member.state, MemberState::Starting | MemberState::Ready)
+}
+
+pub(crate) fn retire(connection: &Connection, member: &Member) -> Result<()> {
+    update_member(
+        connection,
+        &Member {
+            state: MemberState::Retiring,
+            ..member.clone()
+        },
+    )
+}
+
+fn outdated<'a>(record: &Pool, live: &'a [Member]) -> impl Iterator<Item = &'a Member> {
+    let revision = record.revision;
+    live.iter()
+        .filter(move |member| waits(member) && member.revision != revision)
+}
+
+pub(crate) fn worker(connection: &Connection, member: &Member) -> Result<Option<NodeId>> {
+    records::value(connection, MEMBER_WORKER, [member.run_request])
+}
+
+// The pool that a run starts a member of.
+pub(crate) fn pool(connection: &Connection, request: RequestId) -> Result<Option<PoolId>> {
+    records::value(connection, MEMBER_POOL, [request])
+}
+
+// The waiting member that an instance is, which gives way to other work.
+pub(crate) fn waiting(connection: &Connection, instance: InstanceId) -> Result<Option<Member>> {
+    Ok(owning_member(connection, instance)?.filter(waits))
+}
+
+// How many of a pool's members each worker has.
+pub(crate) fn by_worker(connection: &Connection, pool: PoolId) -> Result<BTreeMap<NodeId, usize>> {
+    let mut counts = BTreeMap::new();
+    for member in members(connection, pool)? {
+        if member.state != MemberState::Removed
+            && let Some(worker) = worker(connection, &member)?
+        {
+            *counts.entry(worker).or_default() += 1;
+        }
+    }
+    Ok(counts)
+}
+
+// A pool's members by what they do.
+#[derive(Debug, Default)]
+pub(crate) struct Supply {
+    pub(crate) starting: usize,
+    pub(crate) ready: usize,
+    pub(crate) claimed: usize,
+    pub(crate) retiring: usize,
+    // Those that count against the pool's maximum: all but the ones that a
+    // worker which is gone for now has yet to stop.
+    pub(crate) total: usize,
+}
+
+impl Supply {
+    pub(crate) fn of(connection: &Connection, live: &[Member]) -> Result<Self> {
+        let mut supply = Self::default();
+        for member in live {
+            match member.state {
+                MemberState::Starting => supply.starting += 1,
+                MemberState::Ready => supply.ready += 1,
+                MemberState::Assigned { .. } => supply.claimed += 1,
+                MemberState::Retiring => {
+                    if let Some(worker) = worker(connection, member)?
+                        && failure::unavailable(connection, worker)?.is_some()
+                    {
+                        continue;
+                    }
+
+                    supply.retiring += 1;
+                }
+                MemberState::Removed => continue,
+            }
+
+            supply.total += 1;
+        }
+        Ok(supply)
+    }
+
+    pub(crate) fn available(&self) -> usize {
+        self.starting + self.ready
+    }
+
+    // How many members should wait, those for waiting claims included.
+    pub(crate) fn needed(&self, connection: &Connection, record: &Pool) -> Result<usize> {
+        Ok(record.spec.target(self.claimed) + awaited(connection, record)?)
+    }
+}
+
+// Why the pool has no member ready for a claim.
+pub(crate) fn obstacle(connection: &Connection, record: &Pool) -> Result<String> {
+    if record.state != State::Active {
+        return Ok("the pool is paused or being removed".to_owned());
+    }
+
+    let live = members(connection, record.id)?;
+    let supply = Supply::of(connection, &live)?;
+    if supply.available() == 0 && supply.total >= usize::from(record.spec.max_total) {
+        return Ok(format!(
+            "the pool has its maximum of {} members",
+            record.spec.max_total
+        ));
+    }
+
+    if let Some(blocked) = &record.blocked {
+        return Ok(blocked.clone());
+    }
+
+    for member in live
+        .iter()
+        .filter(|member| member.state == MemberState::Starting)
+    {
+        if let Some(intent) = get_intent(connection, member.run_request)?
+            && let run::State::Pending {
+                blocked: Some(blocked),
+                ..
+            } = intent.state
+        {
+            return Ok(blocked.reason);
+        }
+    }
+
+    Ok(if supply.starting > 0 {
+        "its members are still starting".to_owned()
+    } else if supply.ready > 0 {
+        "the workers of its ready members are offline or draining".to_owned()
+    } else {
+        "the pool has not started a member yet".to_owned()
+    })
+}
+
 pub(crate) struct MemberLaunch {
     pub project: ProjectId,
 
@@ -73,7 +221,7 @@ pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<MemberLaunch>> {
-    let Some(owner) = records::value::<PoolId>(connection, MEMBER_POOL, [request])? else {
+    let Some(owner) = pool(connection, request)? else {
         return Ok(None);
     };
     let record = find(connection, owner)?;
@@ -96,6 +244,7 @@ impl ControllerStore {
         members(&self.connection, pool)
     }
 
+    // Starts the next member that the pool lacks.
     pub fn allocate_pool_member(
         &mut self,
         pool: PoolId,
@@ -114,16 +263,13 @@ impl ControllerStore {
         }
 
         let live = members(&tx, pool)?;
-        let total = live
-            .iter()
-            .filter(|member| member.state != MemberState::Removed)
-            .count();
-        let available = live
-            .iter()
-            .filter(|member| matches!(member.state, MemberState::Starting | MemberState::Ready))
-            .count();
-        if total >= usize::from(record.spec.max_total)
-            || available >= usize::from(record.spec.ready)
+        let supply = Supply::of(&tx, &live)?;
+        let needed = supply.needed(&tx, &record)?;
+        // A member of the new revision starts before an old one goes.
+        let replacing = supply.starting == 0 && outdated(&record, &live).next().is_some();
+        if supply.total >= usize::from(record.spec.max_total)
+            || supply.starting >= pool::MAX_STARTING
+            || supply.available() >= needed + usize::from(replacing)
         {
             return Ok(None);
         }
@@ -134,6 +280,7 @@ impl ControllerStore {
 
         let member = Member {
             pool,
+            revision: record.revision,
             run_request: RequestId::internal(),
             stop_request: RequestId::internal(),
             remove_request: RequestId::internal(),
@@ -147,6 +294,66 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(Some(member))
+    }
+
+    // Retires the waiting members that the pool has too many of, that run an
+    // older revision, or whose workers drain or went away. A claim can't take one
+    // at the same time, since this write reads what it retires.
+    pub fn trim_pool(&mut self, pool: PoolId) -> Result<()> {
+        let tx = self.connection.write()?;
+        let record = find(&tx, pool)?;
+        let live = members(&tx, pool)?;
+        let mut retired = Vec::new();
+        let mut kept = Vec::new();
+        for member in live.iter().filter(|member| waits(member)) {
+            let leaving = match worker(&tx, member)? {
+                Some(worker) => placement::leaving(&tx, worker)?,
+                None => false,
+            };
+            if leaving
+                || record.state == State::Removing
+                || record.state == State::Paused && member.state == MemberState::Starting
+            {
+                retired.push(member);
+            } else {
+                kept.push(member);
+            }
+        }
+
+        let supply = Supply::of(&tx, &live)?;
+        let max_total = usize::from(record.spec.max_total);
+        let room = max_total.saturating_sub(supply.claimed);
+        let needed = supply.needed(&tx, &record)?.min(room);
+        let old = outdated(&record, &live).count();
+        let surge = usize::from(old > 0 && supply.starting > 0);
+        let mut excess = kept.len().saturating_sub((needed + surge).min(room));
+        // Without room for one more, an old member goes before its replacement
+        // starts.
+        if excess == 0
+            && old > 0
+            && supply.total >= max_total
+            && supply.starting + supply.retiring == 0
+            && kept.len() >= needed
+        {
+            excess = 1;
+        }
+
+        // The ones that can serve a claim last go last.
+        kept.sort_by_key(|member| {
+            (
+                member.revision == record.revision,
+                member.state == MemberState::Ready,
+            )
+        });
+        retired.extend(kept.into_iter().take(excess));
+        if retired.is_empty() {
+            return Ok(());
+        }
+
+        for member in retired {
+            retire(&tx, member)?;
+        }
+        tx.commit()
     }
 
     pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {

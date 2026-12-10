@@ -49,6 +49,11 @@ pub enum Blocker {
         instance: InstanceId,
     },
 
+    // A pool member that someone claimed, which may finish its lease.
+    Lease {
+        instance: InstanceId,
+    },
+
     Job {
         instance: InstanceId,
 

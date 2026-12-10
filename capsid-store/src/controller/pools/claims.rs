@@ -1,19 +1,25 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use capsid_core::units::SECOND_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
+    AttemptId, DesiredState, Instance, InstanceId, LeaseId, NodeId, ObservedState, PoolId,
+    RequestId, Validate as _,
     pool::{
-        self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
+        self, Arm, Claim, ClaimRequest, ClaimState, End, Lease, LeaseState, Member, MemberState,
+        OnEmpty, Pool, RenewRequest, Selection, State,
     },
     time::UnixMillis,
 };
+use capsid_protocol::secrets;
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, instances,
+        ControllerStore, instances, placement,
         pools::{
             Receipt, budget, find,
-            members::{member, members, update_member},
+            members::{Supply, member, members, obstacle, update_member},
         },
         projects::{self, quota},
     },
@@ -21,6 +27,9 @@ use crate::{
     receipts::{self, RequestKind},
     scope::{Scope, in_projects, in_scope},
 };
+
+// How long a worker may take to answer that it holds a member.
+const ANSWER_MS: u64 = 30 * SECOND_MS;
 
 const OWNING_MEMBER: &str = "
     SELECT m.record FROM pool_members m
@@ -102,6 +111,13 @@ fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn owning_member(
+    connection: &Connection,
+    instance: InstanceId,
+) -> Result<Option<Member>> {
+    records::get(connection, OWNING_MEMBER, [instance])
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum PoolAccess {
     Lifecycle,
@@ -114,7 +130,7 @@ pub(crate) fn access(
     instance: InstanceId,
     access: PoolAccess,
 ) -> Result<()> {
-    let Some(owned) = records::get::<Member>(connection, OWNING_MEMBER, [instance])? else {
+    let Some(owned) = owning_member(connection, instance)? else {
         return Ok(());
     };
     let PoolAccess::Lease(now) = access else {
@@ -129,14 +145,19 @@ pub(crate) fn access(
         ));
     };
     let selected = find_claim(connection, Scope::All, request.into())?;
-    if let ClaimState::Active { selection } = selected.state {
+    if let ClaimState::Active {
+        selection,
+        expires_at,
+        ..
+    } = selected.state
+    {
         let current = instances::find(connection, instance)?;
         if selection.instance == instance
             && selection.attempt == current.attempt
             && current.desired == DesiredState::Running
             && matches!(current.observed, ObservedState::Running { .. })
         {
-            if selection.expires_at.reached_by(now) {
+            if expires_at.reached_by(now) {
                 return Err(StoreError::conflict("pool lease has expired"));
             }
             return Ok(());
@@ -147,23 +168,157 @@ pub(crate) fn access(
     ))
 }
 
-fn assign(connection: &Connection, value: &mut Claim, wall: UnixMillis) -> Result<bool> {
+// The claim that an instance's worker should hold it for.
+pub(crate) fn arm(connection: &Connection, instance: InstanceId) -> Result<Option<Arm>> {
+    let Some(Member {
+        state: MemberState::Assigned { claim },
+        ..
+    }) = owning_member(connection, instance)?
+    else {
+        return Ok(None);
+    };
+    let claim = find_claim(connection, Scope::All, claim.into())?;
+    Ok(match claim.state {
+        ClaimState::Reserved { selection, .. } | ClaimState::Active { selection, .. } => {
+            Some(Arm {
+                lease: claim.id,
+                attempt: selection.attempt,
+                lease_ms: claim.lease_ms,
+                renewal: claim.renewal,
+                no_egress: claim.request.no_egress,
+                settings: claim.request.settings,
+            })
+        }
+        _ => None,
+    })
+}
+
+// The secrets and credentials that an instance may read: its own, or those of the
+// claim that a pool's member was given to.
+pub(crate) fn delivered_secrets(
+    connection: &Connection,
+    instance: &Instance,
+) -> Result<secrets::Delivery> {
+    Ok(match arm(connection, instance.id)? {
+        Some(arm) => arm.settings.secrets,
+        None => instance.spec.secrets.clone(),
+    })
+}
+
+// Takes a worker's answer to `arm`, or its word that the lease ended.
+pub(crate) fn observe_lease(
+    tx: &Connection,
+    instance: InstanceId,
+    lease: Option<&Lease>,
+) -> Result<()> {
+    let Some(lease) = lease else {
+        return Ok(());
+    };
+    let Some(Member {
+        state: MemberState::Assigned { claim },
+        ..
+    }) = owning_member(tx, instance)?
+    else {
+        return Ok(());
+    };
+    let mut claim = find_claim(tx, Scope::All, claim.into())?;
+    let (ClaimState::Reserved { selection, .. } | ClaimState::Active { selection, .. }) =
+        &claim.state
+    else {
+        return Ok(());
+    };
+    if selection.attempt != lease.attempt {
+        return Ok(());
+    }
+
+    let selection = selection.clone();
+    match &lease.state {
+        LeaseState::Arming { waiting } if lease.lease == claim.id => {
+            if claim.detail == *waiting {
+                return Ok(());
+            }
+
+            claim.detail.clone_from(waiting);
+        }
+        LeaseState::Held { expires_at } if lease.lease == claim.id => {
+            let next = ClaimState::Active {
+                selection,
+                expires_at: *expires_at,
+                renewal: lease.renewal,
+            };
+            if claim.state == next {
+                return Ok(());
+            }
+
+            claim.state = next;
+            claim.detail = None;
+        }
+        LeaseState::Expired if lease.lease == claim.id => {
+            retire_claim(tx, &mut claim, End::Expired)?;
+        }
+        _ => give_up(tx, &mut claim, "the member stopped before it was claimed")?,
+    }
+    update_claim(tx, &claim)
+}
+
+// Retires the member that a claim holds.
+fn retire_claim(tx: &Connection, claim: &mut Claim, reason: End) -> Result<()> {
+    let (ClaimState::Reserved { selection, .. } | ClaimState::Active { selection, .. }) =
+        claim.state.clone()
+    else {
+        return Ok(());
+    };
+    retire_assigned(tx, claim, &selection)?;
+    claim.state = ClaimState::Retiring { selection, reason };
+    Ok(())
+}
+
+fn retire_assigned(tx: &Connection, claim: &Claim, selection: &Selection) -> Result<()> {
+    let mut owned = member(tx, selection.member)?;
+    if owned.state
+        != (MemberState::Assigned {
+            claim: claim.request.request_id,
+        })
+    {
+        return Err(StoreError::conflict("lease no longer owns selected member"));
+    }
+
+    owned.state = MemberState::Retiring;
+    update_member(tx, &owned)
+}
+
+// The claim looks for another member. The one it reserved goes, since its
+// worker may hold it for this claim.
+fn give_up(tx: &Connection, claim: &mut Claim, detail: &str) -> Result<()> {
+    if let Some(selection) = claim.selection().cloned() {
+        retire_assigned(tx, claim, &selection)?;
+    }
+
+    claim.state = ClaimState::Waiting;
+    claim.detail = Some(detail.to_owned());
+    Ok(())
+}
+
+// Takes the oldest member on the worker with the most of them, of the newest
+// revision that has any ready.
+fn assign(
+    connection: &Connection,
+    value: &mut Claim,
+    online: &BTreeSet<NodeId>,
+    wall: UnixMillis,
+) -> Result<bool> {
     let record = find(connection, value.pool)?;
     if record.state != State::Active {
         return Ok(false);
     }
 
     let live = members(connection, record.id)?;
-    if live
-        .iter()
-        .filter(|member| member.state != MemberState::Removed)
-        .count()
-        > usize::from(record.spec.max_total)
-    {
+    if Supply::of(connection, &live)?.total > usize::from(record.spec.max_total) {
         return Ok(false);
     }
 
-    for mut owned in live
+    let mut ready = Vec::new();
+    for owned in live
         .into_iter()
         .filter(|member| member.state == MemberState::Ready)
     {
@@ -172,41 +327,59 @@ fn assign(connection: &Connection, value: &mut Claim, wall: UnixMillis) -> Resul
         else {
             continue;
         };
-        if !instance.serves_traffic() {
-            continue;
+        if instance.serves_traffic()
+            && online.contains(&instance.worker)
+            && !placement::leaving(connection, instance.worker)?
+        {
+            ready.push((owned, instance));
         }
+    }
 
-        let selection = Selection {
+    let mut counts: BTreeMap<(u32, NodeId), usize> = BTreeMap::new();
+    for (owned, instance) in &ready {
+        *counts.entry((owned.revision, instance.worker)).or_default() += 1;
+    }
+
+    let Some((&(revision, worker), _)) = counts
+        .iter()
+        .max_by_key(|((revision, _), count)| (*revision, **count))
+    else {
+        return Ok(false);
+    };
+    let Some((mut owned, instance)) = ready
+        .into_iter()
+        .find(|(owned, instance)| owned.revision == revision && instance.worker == worker)
+    else {
+        return Ok(false);
+    };
+
+    owned.state = MemberState::Assigned {
+        claim: value.request.request_id,
+    };
+    value.state = ClaimState::Reserved {
+        selection: Selection {
             member: owned.run_request,
             instance: instance.id,
             attempt: instance.attempt,
-            expires_at: wall.after(value.lease_ms),
-        };
-        owned.state = MemberState::Assigned {
-            claim: value.request.request_id,
-        };
-        value.state = ClaimState::Reserved { selection };
-        update_member(connection, &owned)?;
-        return Ok(true);
+        },
+        answer_by: wall.after(ANSWER_MS),
+    };
+    value.detail = None;
+    update_member(connection, &owned)?;
+    Ok(true)
+}
+
+fn check_lease(record: &Pool, lease_ms: u64) -> Result<u64> {
+    if lease_ms == 0 || lease_ms > record.spec.max_lease_ms {
+        return Err(StoreError::invalid(format!(
+            "the pool's leases last at most {} ms",
+            record.spec.max_lease_ms
+        )));
     }
-    Ok(false)
+    Ok(lease_ms)
 }
 
 impl ControllerStore {
-    pub fn recover_pool_waiters(&mut self) -> Result<()> {
-        for record in self.list_pools()? {
-            for claim in self.list_pool_claims(record.id)? {
-                if matches!(
-                    claim.state,
-                    ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
-                ) {
-                    self.end_pool_claim(claim.request.request_id, End::Cancelled, None)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub fn find_pool_claim(&self, target: impl Into<Target<RequestId>>) -> Result<Claim> {
         find_claim(&self.connection, self.scope, target.into())
     }
@@ -219,6 +392,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<PoolId>>,
         request: ClaimRequest,
+        online: &BTreeSet<NodeId>,
         wall: UnixMillis,
     ) -> Result<Claim> {
         let target = target.into();
@@ -245,16 +419,16 @@ impl ControllerStore {
             ));
         }
 
+        request.validate()?;
         let record: Pool = named::find_named(&tx, self.scope, &target)?;
         budget(&tx, record.project)?;
-        let lease_ms = request.lease_ms.unwrap_or(record.spec.lease_ms);
-        if request.wait_ms > pool::MAX_WAIT_MS
-            || lease_ms == 0
-            || lease_ms > record.spec.max_lease_ms
-        {
-            return Err(StoreError::invalid(
-                "claim wait or lease duration exceeds pool limits",
-            ));
+        let lease_ms = check_lease(&record, request.lease_ms.unwrap_or(record.spec.lease_ms))?;
+        let wait_ms = record.spec.wait_ms(&request);
+        if wait_ms > pool::MAX_WAIT_MS {
+            return Err(StoreError::invalid(format!(
+                "a claim waits at most {} ms",
+                pool::MAX_WAIT_MS
+            )));
         }
 
         if record.state != State::Active {
@@ -265,14 +439,16 @@ impl ControllerStore {
             id: LeaseId::new(),
             pool: record.id,
             lease_ms,
-            state: ClaimState::Waiting {
-                deadline: wall.after(request.wait_ms),
-            },
+            renewal: 0,
+            deadline: wall.after(wait_ms),
+            state: ClaimState::Waiting,
+            detail: None,
             request,
         };
-        if !assign(&tx, &mut value, wall)? {
-            if value.request.wait_ms == 0 {
-                return Err(StoreError::busy("pool has no ready member"));
+        if !assign(&tx, &mut value, online, wall)? {
+            if wait_ms == 0 {
+                let why = obstacle(&tx, &record)?;
+                return Err(StoreError::busy(format!("no member is ready: {why}")));
             }
 
             quota::admit_queued(
@@ -298,50 +474,81 @@ impl ControllerStore {
         Ok(value)
     }
 
-    pub fn assign_pool_claim(&mut self, request: RequestId, wall: UnixMillis) -> Result<Claim> {
+    // Gives a waiting claim a member, or ends it once it waited long enough.
+    pub fn assign_pool_claim(
+        &mut self,
+        request: RequestId,
+        online: &BTreeSet<NodeId>,
+        wall: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
-        if let ClaimState::Waiting { ref deadline } = value.state {
-            if deadline.reached_by(wall) {
-                value.state = ClaimState::Ended {
-                    selection: None,
-                    reason: End::TimedOut,
-                };
-            } else {
-                assign(&tx, &mut value, wall)?;
-            }
-
-            update_claim(&tx, &value)?;
+        if value.state != ClaimState::Waiting {
+            return Ok(());
         }
 
-        tx.commit()?;
-        Ok(value)
+        if !assign(&tx, &mut value, online, wall)? {
+            if !value.deadline.reached_by(wall) {
+                return Ok(());
+            }
+
+            value.detail = Some(obstacle(&tx, &find(&tx, value.pool)?)?);
+            value.state = ClaimState::Ended {
+                selection: None,
+                reason: End::TimedOut,
+            };
+        }
+
+        update_claim(&tx, &value)?;
+        tx.commit()
     }
 
-    pub fn activate_pool_claim(&mut self, request: RequestId) -> Result<Claim> {
+    // Looks for another member when the worker of the reserved one is silent.
+    pub fn abandon_pool_reservation(&mut self, request: RequestId, wall: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
-        if let ClaimState::Reserved { selection } = value.state.clone() {
-            let owned = member(&tx, selection.member)?;
-            if owned.state != (MemberState::Assigned { claim: request })
-                || find(&tx, value.pool)?.state != State::Active
-            {
-                return Err(StoreError::conflict(
-                    "claim reservation is no longer active",
-                ));
-            }
-
-            let current = instances::find(&tx, selection.instance)?;
-            if current.attempt != selection.attempt || current.desired != DesiredState::Running {
-                return Err(StoreError::conflict(
-                    "claim attempt changed during deadline handoff",
-                ));
-            }
-
-            value.state = ClaimState::Active { selection };
-            update_claim(&tx, &value)?;
+        let ClaimState::Reserved { answer_by, .. } = &value.state else {
+            return Ok(());
+        };
+        if !answer_by.reached_by(wall) {
+            return Ok(());
         }
 
+        // Settings that this member couldn't take on would stop the next one too.
+        if value.detail.is_some() {
+            retire_claim(&tx, &mut value, End::Unavailable)?;
+        } else {
+            give_up(&tx, &mut value, "the member's worker did not answer")?;
+        }
+
+        update_claim(&tx, &value)?;
+        tx.commit()
+    }
+
+    // Starts the lease anew. The worker does so when it hears of it, which
+    // settles the claim again.
+    pub fn renew_pool_claim(
+        &mut self,
+        target: impl Into<Target<RequestId>>,
+        request: &RenewRequest,
+        wall: UnixMillis,
+    ) -> Result<Claim> {
+        let tx = self.connection.write()?;
+        let mut value = find_claim(&tx, self.scope, target.into())?;
+        let ClaimState::Active { expires_at, .. } = &value.state else {
+            return Err(StoreError::conflict("the claim holds no sandbox to renew"));
+        };
+        if expires_at.reached_by(wall) {
+            return Err(StoreError::conflict("pool lease has expired"));
+        }
+
+        let record = find(&tx, value.pool)?;
+        value.lease_ms = check_lease(&record, request.lease_ms.unwrap_or(value.lease_ms))?;
+        value.renewal = value
+            .renewal
+            .checked_add(1)
+            .ok_or_else(|| StoreError::conflict("the claim was renewed too often"))?;
+        update_claim(&tx, &value)?;
         tx.commit()?;
         Ok(value)
     }
@@ -355,15 +562,10 @@ impl ControllerStore {
         let target = target.into();
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, target)?;
-        let captured = match &value.state {
-            ClaimState::Reserved { selection }
-            | ClaimState::Active { selection }
-            | ClaimState::Retiring { selection, .. } => Some(selection),
-            ClaimState::Ended { selection, .. } => selection.as_ref(),
-            ClaimState::Waiting { .. } => None,
-        };
         if let Some(expected) = expected
-            && captured.is_none_or(|selection| selection.attempt != expected)
+            && value
+                .selection()
+                .is_none_or(|selection| selection.attempt != expected)
         {
             return Err(StoreError::conflict(
                 "lease release does not match its captured attempt",
@@ -374,28 +576,17 @@ impl ControllerStore {
             return Ok(value);
         }
 
-        match value.state.clone() {
-            ClaimState::Waiting { .. } => {
+        match value.state {
+            ClaimState::Waiting => {
                 value.state = ClaimState::Ended {
                     selection: None,
                     reason,
                 }
             }
-            ClaimState::Reserved { selection } | ClaimState::Active { selection } => {
-                let mut owned = member(&tx, selection.member)?;
-                if owned.state
-                    != (MemberState::Assigned {
-                        claim: value.request.request_id,
-                    })
-                {
-                    return Err(StoreError::conflict("lease no longer owns selected member"));
-                }
-
-                owned.state = MemberState::Retiring;
-                update_member(&tx, &owned)?;
-                value.state = ClaimState::Retiring { selection, reason };
+            ClaimState::Reserved { .. } | ClaimState::Active { .. } => {
+                retire_claim(&tx, &mut value, reason)?;
             }
-            _ => {}
+            ClaimState::Retiring { .. } | ClaimState::Ended { .. } => return Ok(value),
         }
 
         update_claim(&tx, &value)?;
@@ -425,4 +616,16 @@ impl ControllerStore {
     pub fn pool_access(&self, instance: InstanceId, access: PoolAccess) -> Result<()> {
         self::access(&self.connection, instance, access)
     }
+}
+
+// The claims that the pool starts members for, besides those it keeps waiting.
+pub(crate) fn awaited(connection: &Connection, record: &Pool) -> Result<usize> {
+    if record.spec.on_empty != OnEmpty::Start {
+        return Ok(0);
+    }
+
+    Ok(list(connection, record.id)?
+        .iter()
+        .filter(|claim| claim.state == ClaimState::Waiting)
+        .count())
 }

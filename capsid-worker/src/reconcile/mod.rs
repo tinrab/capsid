@@ -1,3 +1,4 @@
+mod claims;
 mod removal;
 mod stop;
 
@@ -36,6 +37,8 @@ impl Worker {
                 true
             }
         });
+        self.journal.expire_leases(&capsid_host::boot_time()?)?;
+        self.arm_claims()?;
         let instances = self.journal.list_execution_instances()?;
         let node = self.journal.node_id()?;
         if let Some(gateway) = &self.workspace_gateway {

@@ -164,6 +164,7 @@ fn observation(
     });
     Ok(Observation {
         checkpoints: Vec::new(),
+        lease: None,
         management: Vec::new(),
         collected: Vec::new(),
         sequence: NonZeroU64::new(sequence).ok_or("zero sequence")?,

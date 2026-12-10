@@ -104,6 +104,8 @@ pub struct Request<'a> {
     pub tolerate: &'a Labels,
     // The workloads its rules avoid, by ID.
     pub avoid: &'a [WorkloadId],
+    // Whether this is a pool's member, which displaces no other pool's.
+    pub yields: bool,
 }
 
 pub struct Node<'a> {
@@ -120,6 +122,9 @@ pub enum Standing {
 
     // An instance preemption may stop for one of a higher priority.
     Displaceable,
+
+    // A pool's member that nobody claimed, which any other work may displace.
+    Yielding,
 
     // Holds no resources now, such as a job group's member waiting its turn.
     Dormant,
@@ -193,12 +198,12 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refus
         .ok_or_else(|| Refusal::new(rejected))
 }
 
-// A worker where stopping displaceable instances of a lower priority would
-// make room, when lack of room alone refuses the request: the one that needs
-// the fewest victims, then the one whose highest victim priority is lowest.
+// A worker where stopping waiting pool members, or displaceable instances of a
+// lower priority, would make room, when lack of room alone refuses the request:
+// the one with the fewest victims in use, then the fewest of all, then the one whose highest victim priority is lowest.
 // The caller marks as displaceable only the residents the request may stop.
 pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption> {
-    let mut found: Option<((usize, Priority, NodeId), Preemption)> = None;
+    let mut found: Option<((usize, usize, Priority, NodeId), Preemption)> = None;
     for node in &inputs.nodes {
         if !matches!(
             evaluate(inputs, node, request, &[]),
@@ -212,9 +217,14 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
             .iter()
             .filter(|resident| {
                 resident.worker == node.candidate.node
-                    && resident.standing == Standing::Displaceable
                     && resident.id.is_some()
-                    && resident.demand.priority < request.demand.priority
+                    && match resident.standing {
+                        Standing::Yielding => !request.yields,
+                        Standing::Displaceable => {
+                            resident.demand.priority < request.demand.priority
+                        }
+                        _ => false,
+                    }
             })
             .collect();
         // The lowest priorities go first, and the largest of each first, so
@@ -222,6 +232,7 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
         eligible.sort_by_key(|resident| {
             let resources = &resident.demand.resources;
             (
+                resident.standing != Standing::Yielding,
                 resident.demand.priority,
                 Reverse(resources.memory_mib),
                 Reverse(resources.vcpus),
@@ -245,14 +256,17 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
                 continue;
             }
 
-            let highest = inputs
+            let in_use: Vec<_> = inputs
                 .residents
                 .iter()
-                .filter(|resident| resident.id.is_some_and(|id| victims.contains(&id)))
+                .filter(|resident| {
+                    resident.standing != Standing::Yielding
+                        && resident.id.is_some_and(|id| victims.contains(&id))
+                })
                 .map(|resident| resident.demand.priority)
-                .max()
-                .unwrap_or_default();
-            let key = (victims.len(), highest, node.candidate.node);
+                .collect();
+            let highest = in_use.iter().max().copied().unwrap_or_default();
+            let key = (in_use.len(), victims.len(), highest, node.candidate.node);
             if found.as_ref().is_none_or(|(best, _)| key < *best) {
                 found = Some((
                     key,

@@ -94,11 +94,17 @@ impl Worker {
 
     pub(crate) fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
         if !directory.stop().exists() {
+            // Whoever held the lease knew when it would end.
+            let grace_ms = if self.journal.lease_expired(instance.id)? {
+                0
+            } else {
+                instance.spec.process.stop_grace_ms
+            };
             capsid_host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
                     requested_at: UnixMillis::now(),
-                    grace_ms: instance.spec.process.stop_grace_ms,
+                    grace_ms,
                 },
             )?;
         }

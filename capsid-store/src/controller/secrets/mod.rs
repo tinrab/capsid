@@ -21,6 +21,7 @@ use crate::{
     controller::{
         ControllerStore,
         keyring::{current_project_key, project_key},
+        pools,
         workloads::restart_for_secret,
     },
     receipts::{self, RequestKind},
@@ -318,7 +319,7 @@ impl ControllerStore {
         instance: &Instance,
         request: &SecretsRequest,
     ) -> Result<SecretValues> {
-        let secrets = &instance.spec.secrets;
+        let secrets = pools::delivered_secrets(&self.connection, instance)?;
         let mut values = BTreeMap::new();
         // Opening a value needs the keyring, which an unchanged revision does not.
         let mut opener = None;

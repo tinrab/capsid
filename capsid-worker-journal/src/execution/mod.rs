@@ -1,7 +1,10 @@
+mod lease;
+
 use std::{collections::HashSet, num::NonZeroU64};
 
 use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
+use capsid_host::BootTime;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
     checkpoint::{Checkpoint, Export, RestoreSource, State},
@@ -15,6 +18,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
+use self::lease::HeldLease;
 use crate::{
     WorkerJournal, agent, forget_removed, get_attempt, management, next, retire_attempt, volumes,
 };
@@ -95,6 +99,8 @@ pub(crate) struct Intent {
     checkpoints: Vec<Checkpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restore: Option<RestoreSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lease: Option<HeldLease>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collected: Vec<WorkerRecord>,
     instance: Instance,
@@ -145,6 +151,7 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
     let observation = Observation {
         management: management::worker_observations(connection, value.instance.id)?,
         checkpoints: value.checkpoints.clone(),
+        lease: value.lease.as_ref().map(HeldLease::report),
         collected: value.collected.clone(),
         sequence: value.observation,
         command_sequence: value.command,
@@ -220,6 +227,7 @@ impl WorkerJournal {
             return Err(StoreError::conflict("execution command sequence has a gap"));
         }
 
+        let now = capsid_host::boot_time()?;
         let ownership = check_command(&tx, delivery)?;
         let incoming = &command.instance;
         let previous = get_intent(&tx, incoming.id)?;
@@ -230,7 +238,10 @@ impl WorkerJournal {
 
         management::accept(&tx, command)?;
         bind_attempts(&tx, delivery)?;
-        save(&tx, &next_intent(delivery, previous, &ownership.granted)?)?;
+        save(
+            &tx,
+            &next_intent(delivery, previous, &ownership.granted, &now)?,
+        )?;
         records::execute(&tx, SET_HEAD, params![receipt.sequence, receipt.digest])?;
         tx.commit()?;
         Ok(receipt)
@@ -705,6 +716,7 @@ fn next_intent(
     delivery: &Delivery,
     previous: Option<Intent>,
     granted: &HashSet<AttemptId>,
+    now: &BootTime,
 ) -> Result<Intent> {
     let command = &delivery.command;
     let mut instance = command.instance.clone();
@@ -732,6 +744,7 @@ fn next_intent(
     let mut collected = Vec::new();
     let mut ownership = None;
     let mut completion = None;
+    let mut lease = None;
     if let Some(previous) = previous {
         collected = previous
             .collected
@@ -742,12 +755,20 @@ fn next_intent(
             instance.observed = previous.instance.observed;
             ownership = previous.ownership;
             completion = previous.completion;
+            lease = previous.lease;
         }
+    }
+
+    let lease = lease::arm(lease, command.arm.as_ref(), &instance, now);
+    // No later command brings back a member whose lease ended here.
+    if instance.desired == DesiredState::Running && lease.as_ref().is_some_and(HeldLease::expired) {
+        instance.desired = DesiredState::Stopped;
     }
     Ok(Intent {
         collect: command.collect.clone(),
         checkpoints,
         restore: command.restore.clone(),
+        lease,
         collected,
         instance,
         command: command.sequence,

@@ -44,6 +44,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     };
     let mut observed = Observation {
         checkpoints: Vec::new(),
+        lease: None,
         management: Vec::new(),
         collected: Vec::new(),
         sequence: NonZeroU64::new(1).ok_or("zero")?,

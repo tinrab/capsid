@@ -4,6 +4,7 @@ use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
     drain::{self, Blocker, Mode, Phase, Policy},
     job::State,
+    pool::MemberState,
     time::UnixMillis,
     volume::Volume,
     workload::{Lifecycle, Migration, UpdatePhase, Workload},
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, failure, relocations,
+        ControllerStore, failure, pools, relocations,
         workloads::{self, budget},
     },
     receipts::{self, RequestKind},
@@ -255,6 +256,17 @@ impl ControllerStore {
         if instance.desired == DesiredState::Absent {
             return Ok(Blocker::RemovingInstance {
                 instance: instance.id,
+            });
+        }
+
+        if let Some(member) = pools::owning_member(&self.connection, instance.id)? {
+            return Ok(match member.state {
+                MemberState::Assigned { .. } => Blocker::Lease {
+                    instance: instance.id,
+                },
+                _ => Blocker::RemovingInstance {
+                    instance: instance.id,
+                },
             });
         }
 

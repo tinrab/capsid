@@ -558,7 +558,7 @@ impl Controller {
         // recovery can safely retry only the unclaimed bootstrap.
         self.root.attempt(id).write_launch_intent()?;
 
-        if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
+        if fault::blocked(&self.root, "management_bootstrap", job.request)? {
             return Ok(ControlFlow::Break(()));
         }
 
@@ -615,7 +615,7 @@ impl Controller {
             capsid_host::sync_directory(self.root.management_garbage())?;
         }
 
-        if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
+        if fault::blocked(&self.root, "management_gc_renamed", job.request)? {
             return Ok(false);
         }
 

@@ -368,20 +368,25 @@ impl World {
         let pool_spec: pool::Spec = serde_json::from_value(json!({
             "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
-        core.store.create_pool(
-            RequestId::new(),
-            Valid::create(pool_spec.clone())?,
+        core.store.deploy_pool(
+            &pool::DeployRequest {
+                request_id: RequestId::new(),
+                spec: pool_spec.clone(),
+                recreate: false,
+            },
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("agents"),
         )?;
         let claim_request = ClaimRequest {
-            request_id: RequestId::new(),
-            lease_ms: None,
-            wait_ms: 5000,
+            wait_ms: Some(5000),
+            ..ClaimRequest::new(RequestId::new())
         };
-        let claim = core
-            .store
-            .claim_pool("agents", claim_request.clone(), UnixMillis::now())?;
+        let claim = core.store.claim_pool(
+            "agents",
+            claim_request.clone(),
+            &BTreeSet::new(),
+            UnixMillis::now(),
+        )?;
         let class_spec: ClassSpec = serde_json::from_value(json!({
             "name":"chat","image":"python","port":8080,
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}

@@ -261,7 +261,7 @@ def execute(state, directory, values, workdir, command):
 
 def pool(state, argv):
     action, rest = argv[0], argv[1:]
-    if action == "create":
+    if action == "deploy":
         definition = tomllib.loads(Path(rest[0]).read_text())
         (state / "pools").mkdir(exist_ok=True)
         (state / "pools" / definition["name"]).write_text(json.dumps(definition))
@@ -450,7 +450,7 @@ class Sdk(unittest.TestCase):
         )
         released = [call for call in calls if call[:2] == ["pool", "release"]]
         self.assertEqual(len(released), 2)
-        self.assertIn(["pool", "create"], [call[:2] for call in calls])
+        self.assertIn(["pool", "deploy"], [call[:2] for call in calls])
         self.assertIn(["pool", "rm"], [call[:2] for call in calls])
         # Without packages a pool runs the function's image, which the app
         # pulls since pools never do; nothing is committed.
