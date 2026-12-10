@@ -6,6 +6,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 pub struct InstanceFeed {
     sender: watch::Sender<Vec<Instance>>,
+
     // Includes instances that still run and were told to stop.
     stopping: bool,
 }

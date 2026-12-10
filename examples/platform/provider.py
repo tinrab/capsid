@@ -27,7 +27,7 @@ METERED_SECONDS = 90
 
 
 def work(credentials, kind, seconds):
-    """Deploys the customer's program and calls it, as the customer would."""
+    """Deploy the customer's program and call it, as the customer would."""
     return subprocess.run(
         [sys.executable, str(CUSTOMER), str(seconds)],
         env={

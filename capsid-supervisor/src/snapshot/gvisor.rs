@@ -10,7 +10,7 @@ use std::{
 
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint as checkpoint;
-use capsid_core::{IgnoreNotFound as _, files, poll_until};
+use capsid_core::{IgnoreNotFound as _, Scratch, files, poll_until};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{RuntimeMode, versions};
@@ -26,7 +26,6 @@ use capsid_runtime::{
     gvisor::{Sandbox, Saved},
     host::remove_root,
 };
-
 use rustix::fs::sync;
 
 use crate::{
@@ -40,7 +39,11 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 const MAX_SOCKETS: usize = 64;
 
-const POLL: Duration = Duration::from_millis(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+// What `runsc` and the launcher wrote. The guest chose the modes of the files in it,
+// so only the directory itself is moved.
+const SAVED: &str = "saved";
 
 // The programs that a state was saved with, which can't restore that of others.
 pub(crate) fn programs(settings: &Gvisor) -> Result<ContentDigest> {
@@ -58,10 +61,6 @@ pub(crate) fn programs(settings: &Gvisor) -> Result<ContentDigest> {
     Ok(ContentDigest::of(&serde_json::to_vec(&found)?))
 }
 
-// What `runsc` and the launcher wrote. The guest chose the modes of the files in it,
-// so only the directory itself is moved.
-const SAVED: &str = "saved";
-
 // Links a saved state to where the launcher restores it from. The launcher copies
 // the files of a sandbox that has no disk of its own.
 pub(crate) fn claim(
@@ -74,14 +73,14 @@ pub(crate) fn claim(
     let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
     files::private_directory(&sandbox.directory)?;
     if config.mode == RuntimeMode::Jailed {
-        let staging = disk.with_extension("snapshot.tmp");
-        fs::remove_file(&staging).ignore_not_found()?;
+        let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
+        fs::remove_file(staging.path()).ignore_not_found()?;
         capsid_host::clone_private(
             &source.join(PRIVATE_DISK),
-            &staging,
+            staging.path(),
             Some(manifest.disk_bytes),
         )?;
-        capsid_host::rename_durable(&staging, disk)?;
+        capsid_host::rename_durable(staging.path(), disk)?;
     }
     Ok(symlink(source.join(SAVED), sandbox.restored())?)
 }
@@ -173,7 +172,7 @@ pub(crate) fn freeze(
         })
     })();
     let released = relisten(state, config).and_then(|()| {
-        poll_until(RELEASE_TIMEOUT, POLL, || {
+        poll_until(RELEASE_TIMEOUT, POLL_INTERVAL, || {
             Ok::<_, Error>(
                 checkpoint::guest(config, &channel, Action::Cancel { checkpoint })
                     .ok()
@@ -200,13 +199,13 @@ fn save(
     staging: &Path,
 ) -> Result<u64> {
     let socket = guest_socket(&sandbox.channel, ports::GUEST);
-    poll_until(RELEASE_TIMEOUT, POLL, || {
+    poll_until(RELEASE_TIMEOUT, POLL_INTERVAL, || {
         Ok::<_, Error>((!socket.try_exists()?).then_some(()))
     })?
     .ok_or_else(|| Error::timed_out("the agent kept its socket"))?;
 
     process.save()?;
-    let saved: Saved = poll_until(SAVE_TIMEOUT, POLL, || {
+    let saved: Saved = poll_until(SAVE_TIMEOUT, POLL_INTERVAL, || {
         if process.try_wait()?.is_some() {
             return Err(Error::internal("the sandbox ended while it was saved"));
         }

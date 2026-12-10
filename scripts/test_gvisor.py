@@ -80,7 +80,9 @@ def main():
             ("processes", "process_count_is_bounded"),
             ("memory", "memory_is_bounded"),
         ]
-        for mode, name in limits if jailed or not gvisor else []:
+        if gvisor and not jailed:
+            limits = []
+        for mode, name in limits:
             outcome = run(IMAGE, "--", "python", "-c", program, mode)
             results.append(
                 {

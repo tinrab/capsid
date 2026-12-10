@@ -8,7 +8,6 @@
 import http.client
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -18,16 +17,16 @@ from acceptance_http import unused_port
 from acceptance_suite import REPO, Blocked, suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
+from host_prerequisites import runsc
+from pretended_gpus import A100, H100, listing, pretend
 
 sys.path.insert(0, str(REPO / "sdk/python"))
+
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 EXAMPLES = REPO / "examples"
 FIXTURES = REPO / "fixtures"
 SERVER = "ghcr.io/ggml-org/llama.cpp:server-cuda"
-# Nobody has these; the worker reads them in place of what `nvidia-smi` prints.
-PRETENDED = [("NVIDIA H100 80GB HBM3", 81559), ("NVIDIA A100 80GB PCIe", 81920)]
-DRIVER = "580.196.11"
 
 
 def main():
@@ -37,11 +36,7 @@ def main():
         "--accept-gpu-driver", help="a version that this runsc does not know"
     )
     args = parser.parse_args()
-
-    def missing(_unjailed):
-        return None if shutil.which("runsc") else "this host has no runsc"
-
-    with suite(args, "cex", requires=missing, example=args.example) as report:
+    with suite(args, "cex", requires=runsc, example=args.example) as report:
         os.environ["CAPSID_CONFIG_DIR"] = str(report.root / "client")
         state = report.root / "s"
         state.mkdir(mode=0o700)
@@ -49,7 +44,7 @@ def main():
         report.succeed()
 
 
-def start(report, state, args, *daemon_args):
+def create_session(report, state, args, *daemon_args):
     session = CliSession(
         args.capsid.resolve(),
         state,
@@ -96,7 +91,7 @@ def python(report, session, program, *arguments, timeout=600, **environment):
 def chat(report, state, args):
     edge = unused_port()
     accepted = args.accept_gpu_driver
-    session = start(
+    session = create_session(
         report,
         state,
         args,
@@ -195,7 +190,7 @@ def chat(report, state, args):
 
 
 def batch(report, state, args):
-    session = start(report, state, args)
+    session = create_session(report, state, args)
     session.start()
     session.command("dataset", "create", "potion")
     session.command("dataset", "put", "potion", FIXTURES / "models/potion", timeout=300)
@@ -223,16 +218,9 @@ def batch(report, state, args):
 
 
 def platform(report, state, args):
-    flag = state / "faults" / "gpus"
-    flag.parent.mkdir(mode=0o700)
-    flag.write_text(
-        "".join(
-            f"{index}, GPU-pretended-{index}, 00000000:0{index + 1}:00.0, {name}, "
-            f"{memory}, {DRIVER}, Disabled, 50, 2048, 300.5, 60, None\n"
-            for index, (name, memory) in enumerate(PRETENDED)
-        )
-    )
-    session = start(report, state, args)
+    # Nobody has these GPUs.
+    pretend(state, listing("pretended", [H100, A100]))
+    session = create_session(report, state, args)
     session.start()
     session.command(
         *("cluster", "init", "--endpoint", free_endpoint()),

@@ -39,8 +39,6 @@ class Endpoint:
     def _deploy(self):
         import tempfile
 
-        from capsid.host import CliError
-
         with tempfile.NamedTemporaryFile(
             "w", prefix="capsid-endpoint-", suffix=".toml"
         ) as file:
@@ -52,7 +50,7 @@ class Endpoint:
         self.url = route.get("url")
         if self.url is None:
             self._remove()
-            raise CliError(
+            raise RuntimeError(
                 "no edge serves the endpoint; start the daemon or a worker with "
                 "`--edge ADDRESS`, such as `--edge 127.0.0.1:8080`"
             )

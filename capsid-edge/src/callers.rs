@@ -26,10 +26,9 @@ pub(crate) struct Caller {
 pub(crate) struct Callers(Buckets<ApiKeyId>);
 
 impl Callers {
-    // A credential that let the
-    // request in is removed from it, so that a service never sees the keys of
-    // those who call it. One that Capsid doesn't know stays on a public route,
-    // where it's the service's own.
+    // A credential that let the request in is removed from it, so that a
+    // service never sees the keys of those who call it. One that Capsid doesn't
+    // know stays on a public route, where it's the service's own.
     pub(crate) fn admit(
         &self,
         table: &Table,

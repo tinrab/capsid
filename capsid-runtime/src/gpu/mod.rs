@@ -5,11 +5,13 @@ mod libraries;
 use capsid_model::{Runtime, gpu::Gpu};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::libraries::{GUEST_LIBRARIES, install};
 pub use self::{
     driver::{DriverList, Version, clears_memory, gvisor_abi},
     inventory::{Device, parse, query},
-    libraries::{GUEST_LIBRARIES, install},
 };
+
+pub const DEFAULT_HEADROOM_PERCENT: u8 = 25;
 
 // Docker tells the dynamic linker of a container where the libraries are.
 pub fn library_path(runtime: Runtime) -> Option<&'static str> {
@@ -27,8 +29,6 @@ pub struct Options {
     // The part of the host's CPUs and memory that is left to work with a GPU.
     pub headroom_percent: u8,
 }
-
-pub const DEFAULT_HEADROOM_PERCENT: u8 = 25;
 
 impl Default for Options {
     fn default() -> Self {

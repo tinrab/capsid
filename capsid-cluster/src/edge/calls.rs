@@ -105,8 +105,6 @@ fn take(
             match functions::follow(root, store, function, request, &readable, now)? {
                 functions::Step::Page(page) => Reply::Stream(page),
                 functions::Step::Worker(place) => {
-                    // The function may belong to a project above the route's.
-                    store.set_scope(Scope::All);
                     let target = children::stream_target(root, store, place, now)?;
                     return Ok(Decision::Worker(Box::new(target), request.clone()));
                 }

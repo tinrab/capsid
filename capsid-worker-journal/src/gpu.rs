@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_database::{Result, records, sql::Transactions as _};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, Runtime,
-    gpu::{Gpu, Kind},
+    gpu::{Gpu, Kind, Request},
     time::UnixMillis,
     worker::CleanupState,
 };
@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{WorkerJournal, execution, get_attempt};
 
-const HOLDINGS: &str = "SELECT record FROM gpu_holdings ORDER BY uuid";
+const LIST_HOLDINGS: &str = "SELECT record FROM gpu_holdings ORDER BY uuid";
 
-const PUT: &str = "
+const PUT_HOLDING: &str = "
     INSERT INTO gpu_holdings (uuid, instance, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(uuid) DO UPDATE SET record = excluded.record
     WHERE instance = excluded.instance";
 
-const RELEASE: &str = "DELETE FROM gpu_holdings WHERE uuid = ?1";
+const DELETE_HOLDING: &str = "DELETE FROM gpu_holdings WHERE uuid = ?1";
 
 // Who has a GPU. Nothing else on the worker says so.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,44 @@ pub enum Assigning {
 }
 
 fn holdings(connection: &Connection) -> Result<Vec<Holding>> {
-    records::list(connection, HOLDINGS, [])
+    records::list(connection, LIST_HOLDINGS, [])
+}
+
+// Free GPUs for the instance, of the kind that it prefers most of those that
+// have enough of them.
+fn choose<'a>(
+    instance: &Instance,
+    request: &Request,
+    gpus: &'a [Gpu],
+    held: &[Holding],
+) -> Option<Vec<&'a Gpu>> {
+    let mut kinds: BTreeMap<&Kind, (usize, Vec<&Gpu>)> = BTreeMap::new();
+    for gpu in gpus {
+        if !gpu.offered(instance.spec.runtime)
+            || held.iter().any(|holding| holding.uuid == gpu.uuid)
+            || instance
+                .gpu_kind
+                .as_ref()
+                .is_some_and(|kind| *kind != gpu.kind)
+        {
+            continue;
+        }
+
+        if let Some(preference) = request.preference(&gpu.kind, gpu.memory_mib) {
+            kinds
+                .entry(&gpu.kind)
+                .or_insert((preference, Vec::new()))
+                .1
+                .push(gpu);
+        }
+    }
+
+    let count = usize::from(request.count);
+    let (_, chosen) = kinds
+        .into_values()
+        .filter(|(_, free)| free.len() >= count)
+        .min_by_key(|(preference, _)| *preference)?;
+    Some(chosen.into_iter().take(count).collect())
 }
 
 impl WorkerJournal {
@@ -77,36 +114,10 @@ impl WorkerJournal {
             .cloned()
             .collect();
         if own.is_empty() {
-            let mut kinds: BTreeMap<&Kind, (usize, Vec<&Gpu>)> = BTreeMap::new();
-            for gpu in gpus {
-                if !gpu.offered(runtime)
-                    || held.iter().any(|holding| holding.uuid == gpu.uuid)
-                    || instance
-                        .gpu_kind
-                        .as_ref()
-                        .is_some_and(|kind| *kind != gpu.kind)
-                {
-                    continue;
-                }
-
-                if let Some(preference) = request.preference(&gpu.kind, gpu.memory_mib) {
-                    kinds
-                        .entry(&gpu.kind)
-                        .or_insert((preference, Vec::new()))
-                        .1
-                        .push(gpu);
-                }
-            }
-
-            let count = usize::from(request.count);
-            let Some((_, chosen)) = kinds
-                .into_values()
-                .filter(|(_, free)| free.len() >= count)
-                .min_by_key(|(preference, _)| *preference)
-            else {
+            let Some(chosen) = choose(instance, request, gpus, &held) else {
                 return Ok(Assigning::Taken);
             };
-            own.extend(chosen.into_iter().take(count).map(|gpu| Holding {
+            own.extend(chosen.into_iter().map(|gpu| Holding {
                 uuid: gpu.uuid.clone(),
                 kind: gpu.kind.clone(),
                 instance: instance.id,
@@ -128,7 +139,7 @@ impl WorkerJournal {
             holding.attempt = instance.attempt;
             records::execute(
                 &tx,
-                PUT,
+                PUT_HOLDING,
                 params![holding.uuid, holding.instance, records::encode(holding)?],
             )?;
         }
@@ -152,13 +163,13 @@ impl WorkerJournal {
                         && (instance.spec.runtime == Runtime::Docker
                             // A start that a crash cut short before the attempt
                             // was recorded goes on with them.
-                            || record.is_none()
+                            || (record.is_none()
                                 && instance.attempt == holding.attempt
-                                && instance.desired == DesiredState::Running)
+                                && instance.desired == DesiredState::Running))
                 }),
             };
             if !keeps {
-                records::execute(&tx, RELEASE, [&holding.uuid])?;
+                records::execute(&tx, DELETE_HOLDING, [&holding.uuid])?;
             }
         }
 

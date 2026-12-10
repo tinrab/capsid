@@ -38,7 +38,7 @@ pub(crate) enum Target {
 }
 
 impl FromStr for Target {
-    type Err = capsid_model::Error;
+    type Err = Error;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if let Some(name) = text.strip_prefix(FUNCTION) {

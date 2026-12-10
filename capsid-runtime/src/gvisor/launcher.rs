@@ -29,14 +29,14 @@ use crate::{
     host::{enter_user_namespace, remove_root},
 };
 
-const EXIT_POLL: Timespec = Timespec {
+const EXIT_POLL_INTERVAL: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 50_000_000,
 };
 
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
-const RELEASE_POLL: Duration = Duration::from_millis(20);
+const RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 const BLOCK_DEVICES: &str = "/sys/block";
 
@@ -90,7 +90,7 @@ pub fn launch(
                 CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWIPC | CloneFlags::CLONE_NEWUTS,
             )?;
             let child = init.stdin(Stdio::null()).spawn()?;
-            wait(child, &lifeline, || keep(sandbox, saver()))
+            wait(child, &lifeline, || save_and_report(sandbox, saver()))
         });
     if result.is_ok() {
         ended();
@@ -111,7 +111,7 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
 
         match poll(
             &mut [PollFd::new(lifeline, PollFlags::IN)],
-            Some(&EXIT_POLL),
+            Some(&EXIT_POLL_INTERVAL),
         ) {
             Ok(0) | Err(Errno::INTR) => {}
             Ok(_) => {
@@ -141,20 +141,9 @@ pub struct Saved {
     pub bytes: u64,
 }
 
-// Saves the sandbox, which goes on afterwards. Its processes are stopped, so its
-// files stay as they are until the agent lets them go on.
-fn keep(sandbox: &Sandbox, mut saver: Command) -> Result<()> {
-    let result = (|| {
-        let saved = sandbox.saved();
-        remove_root(&saved)?;
-        files::private_directory(&saved)?;
-        run(saver.stdin(Stdio::null()), "saving the sandbox")?;
-        if let Writable::Directory(directory) = &sandbox.writable {
-            copy_files(directory, &saved)?;
-        }
-        Ok::<_, Error>(size(&saved)?)
-    })();
-    let saved = match result {
+// Saves the sandbox, which goes on afterwards, and writes how that went.
+fn save_and_report(sandbox: &Sandbox, saver: Command) -> Result<()> {
+    let saved = match save_sandbox(sandbox, saver) {
         Ok(bytes) => Saved { error: None, bytes },
         Err(error) => Saved {
             error: Some(error.report().to_string()),
@@ -162,6 +151,19 @@ fn keep(sandbox: &Sandbox, mut saver: Command) -> Result<()> {
         },
     };
     Ok(capsid_host::atomic_json(&sandbox.save_result(), &saved)?)
+}
+
+// The sandbox's processes are stopped, so its files stay as they are until the
+// agent lets them go on.
+fn save_sandbox(sandbox: &Sandbox, mut saver: Command) -> Result<u64> {
+    let saved = sandbox.saved();
+    remove_root(&saved)?;
+    files::private_directory(&saved)?;
+    run(saver.stdin(Stdio::null()), "saving the sandbox")?;
+    if let Writable::Directory(directory) = &sandbox.writable {
+        copy_files(directory, &saved)?;
+    }
+    Ok(size(&saved)?)
 }
 
 fn size(directory: &Path) -> io::Result<u64> {
@@ -348,20 +350,14 @@ impl Mounted {
     // reuses the device when the file still has one.
     fn disk(&mut self, backing: &Path, target: &Path, read_only: bool) -> Result<()> {
         let access = if read_only { "ro" } else { "rw" };
-        let output = Command::new("mount")
+        let mut command = Command::new("mount");
+        command
             .args(["-t", "ext4", "-o"])
             .arg(format!("loop,nosuid,nodev,errors=remount-ro,{access}"))
             .arg(backing)
             .arg(target)
-            .stdin(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(Error::internal(format!(
-                "mounting a sandbox disk failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-
+            .stdin(Stdio::null());
+        run(&mut command, "mounting a sandbox disk")?;
         self.targets.push(target.to_owned());
         self.disks.push(backing.to_owned());
         Ok(())
@@ -374,7 +370,7 @@ impl Mounted {
 
         // The sandbox's processes had their own copies of these mounts, which
         // the kernel drops a moment after the last of them exits.
-        poll_until(RELEASE_TIMEOUT, RELEASE_POLL, || {
+        poll_until(RELEASE_TIMEOUT, RELEASE_POLL_INTERVAL, || {
             Ok::<_, Error>((!attached(&self.disks)?).then_some(()))
         })?
         .ok_or_else(|| Error::timed_out("a sandbox disk is still mounted"))

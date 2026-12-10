@@ -28,7 +28,7 @@ use crate::{
 
 const MAX_CONNECTIONS: usize = 16 * 1024;
 
-const HEADER_LIST_BYTES: u32 = 32 * 1024;
+const MAX_HEADER_LIST_BYTES: u32 = 32 * 1024;
 
 const MAX_HEADERS: usize = 128;
 
@@ -208,7 +208,7 @@ async fn serve(stream: impl Stream + 'static, client: Client, context: Arc<Conte
     builder
         .http2()
         .timer(TokioTimer::new())
-        .max_header_list_size(HEADER_LIST_BYTES)
+        .max_header_list_size(MAX_HEADER_LIST_BYTES)
         .max_concurrent_streams(MAX_STREAMS)
         .keep_alive_interval(KEEP_ALIVE_INTERVAL);
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);

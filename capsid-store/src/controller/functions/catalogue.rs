@@ -122,7 +122,7 @@ pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Func
 
 impl ControllerStore {
     pub fn list_functions(&self) -> Result<Vec<Function>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        in_scope(&self.connection, self.scope)
     }
 
     pub fn summarize_functions(&self) -> Result<Vec<Summary>> {
@@ -285,7 +285,7 @@ impl ControllerStore {
     }
 
     // Deploys an earlier revision again, as a new one.
-    pub fn roll_back_function(
+    pub fn rollback_function(
         &mut self,
         target: impl Into<Target<FunctionId>>,
         number: Option<u32>,

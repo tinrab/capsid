@@ -49,6 +49,11 @@ def prerequisites(unjailed):
     return None
 
 
+def runsc(_unjailed):
+    """What a suite that runs only gVisor sandboxes is missing."""
+    return None if shutil.which("runsc") else "this host has no runsc"
+
+
 def stop_unit(unit):
     # This exact randomly named unit belongs to this test. Never stop other VMs.
     subprocess.run(

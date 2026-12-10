@@ -52,6 +52,8 @@ const SIZES: [u64; 22] = [
 // How much of it the driver and error correction take at most.
 const MAX_HIDDEN_PERCENT: u64 = 7;
 
+const PERCENT: u64 = 100;
+
 string_newtype! {
     // A short name for GPUs that are alike, such as `h100-80gb`.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,7 +109,6 @@ impl Kind {
 
 // Drivers report a little less than the size that a product is sold with.
 fn sold_size(memory_mib: u64) -> u64 {
-    const PERCENT: u64 = 100;
     let reported = memory_mib.div_ceil(KIB);
     SIZES
         .into_iter()
@@ -324,13 +325,23 @@ pub enum State {
     Unknown { reason: String },
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Ready = "ready",
+        Unhealthy = "unhealthy",
+        Withdrawn = "withdrawn",
+        Unknown = "unknown",
+    }
+}
+
 impl State {
-    pub fn name(&self) -> &'static str {
+    pub fn kind(&self) -> StateKind {
         match self {
-            Self::Ready => "ready",
-            Self::Unhealthy { .. } => "unhealthy",
-            Self::Withdrawn { .. } => "withdrawn",
-            Self::Unknown { .. } => "unknown",
+            Self::Ready => StateKind::Ready,
+            Self::Unhealthy { .. } => StateKind::Unhealthy,
+            Self::Withdrawn { .. } => StateKind::Withdrawn,
+            Self::Unknown { .. } => StateKind::Unknown,
         }
     }
 

@@ -90,6 +90,9 @@ pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
 // What a sandbox that has parameters finds in its environment, as JSON.
 pub const PARAMETERS_VARIABLE: &str = "CAPSID_PARAMETERS";
 
+// The length of a mark, which is the ID of a call in brackets and a space.
+pub const MARK_BYTES: usize = 39;
+
 // How often a call moves on from sandboxes that were lost, preempted, or
 // drained; the function's own errors count against `retries`.
 pub const MAX_LOSSES: u16 = 10;
@@ -356,6 +359,23 @@ pub struct Payload {
     pub parts: Vec<ContentDigest>,
 }
 
+impl Validate for Payload {
+    fn validate(&self) -> Result<()> {
+        if self.data.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::invalid(
+                "the input or result of a call holds at most 1 MiB; send a larger one in parts",
+            ));
+        }
+
+        if (!self.parts.is_empty() && !self.data.is_empty()) || self.parts.len() > MAX_PARTS {
+            return Err(Error::invalid(format!(
+                "a value has data or at most {MAX_PARTS} parts"
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
@@ -385,23 +405,6 @@ pub struct PartRequest {
     pub call: CallId,
 
     pub index: usize,
-}
-
-impl Validate for Payload {
-    fn validate(&self) -> Result<()> {
-        if self.data.len() > MAX_PAYLOAD_BYTES {
-            return Err(Error::invalid(
-                "the input or result of a call holds at most 1 MiB; send a larger one in parts",
-            ));
-        }
-
-        if !self.parts.is_empty() && !self.data.is_empty() || self.parts.len() > MAX_PARTS {
-            return Err(Error::invalid(format!(
-                "a value has data or at most {MAX_PARTS} parts"
-            )));
-        }
-        Ok(())
-    }
 }
 
 // Where the store has a payload.
@@ -504,9 +507,6 @@ pub struct Function {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
 }
-
-// The length of a mark, which is the ID of a call in brackets and a space.
-pub const MARK_BYTES: usize = 39;
 
 // In a sandbox that runs several calls at the same time, the SDK's runner starts
 // each line of output with a mark. Returns the call, and the line without it.
@@ -719,13 +719,23 @@ pub enum CallState {
     },
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum CallStateKind {
+        Queued = "queued",
+        Running = "running",
+        Finished = "finished",
+        Expired = "expired",
+    }
+}
+
 impl CallState {
-    pub fn name(&self) -> &'static str {
+    pub fn kind(&self) -> CallStateKind {
         match self {
-            Self::Queued { .. } => "queued",
-            Self::Running { .. } => "running",
-            Self::Finished { .. } => "finished",
-            Self::Expired { .. } => "expired",
+            Self::Queued { .. } => CallStateKind::Queued,
+            Self::Running { .. } => CallStateKind::Running,
+            Self::Finished { .. } => CallStateKind::Finished,
+            Self::Expired { .. } => CallStateKind::Expired,
         }
     }
 

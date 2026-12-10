@@ -618,20 +618,14 @@ impl Services {
         } else {
             None
         };
-        let serving = private.is_some().then(|| ingress_server::Serving {
+        let local = ingress_server::Serving {
             calls: calls.clone(),
             shares: shares.clone(),
-        });
+        };
+        let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());
         let ingress = match reach {
-            Reach::Controller => Some(ingress_server::listen_local(
-                root.clone(),
-                direct(),
-                ingress_server::Serving {
-                    calls: calls.clone(),
-                    shares: shares.clone(),
-                },
-            )?),
+            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct(), local)?),
             Reach::Configured(Connectivity::Direct(endpoint)) => Some(
                 ingress_server::listen(root.clone(), endpoint, Some(direct()), serving.clone())
                     .await?,

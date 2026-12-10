@@ -2,11 +2,12 @@
 """Serve web endpoints declared with `@app.endpoint` in real Firecracker guests.
 
 The suite writes a small project that imports the SDK from `sdk/python` and
-drives it against a disposable daemon: `app.run()` deploys an endpoint as a
-service with two replicas, the endpoint calls a function of the app, it keeps
-answering after one replica stops, the service is gone when the block exits, `app.deploy()` leaves it
-running after the script ends, `App.lookup` finds its URL from another
-process, and a redeploy with changed code serves the new code at the same URL.
+drives it against a disposable daemon with an edge: `app.run()` deploys an
+endpoint as a service with two replicas behind a route, the endpoint calls a
+function of the app, it keeps answering after one replica stops, the service is
+gone when the block exits, `app.deploy()` leaves it running after the script
+ends, `App.lookup` finds its URL from another process, and a redeploy with
+changed code serves the new code at the same URL.
 `--packages` instead has the endpoint call a function with pip packages, which
 starts from the image the app commits with them; building it needs public
 egress, so run it in the test VM.

@@ -227,6 +227,7 @@ def main():
         result(send("snap-fragile"), expected=1)
         assert result(send("snap-fragile"))
         report.check("a_snapshot_whose_copy_failed_is_not_used_again")
+
         if args.gpu:
             source = result(send("snap-ongpu"))
             assert source["right"], source
@@ -243,6 +244,7 @@ def main():
             )
             assert copy["token"] == source["token"], (source, copy)
             report.check("a_copy_has_what_was_on_the_gpu")
+
         for function in session.json("function", "ls"):
             session.command("function", "rm", function["name"])
         session.wait(lambda: not session.json("ps"), 120)

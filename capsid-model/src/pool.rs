@@ -582,10 +582,10 @@ mod tests {
 
     fn spec() -> Result<Spec> {
         Ok(Spec {
-            datasets: Vec::new(),
             name: Name::create("builders")?,
             image: "base".into(),
             placement: Rules::default(),
+            datasets: Vec::new(),
             ready: 1,
             ready_max: None,
             buffer_percent: 0,

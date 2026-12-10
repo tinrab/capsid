@@ -3,6 +3,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -51,9 +52,7 @@ impl Body for Upload {
                 Error::invalid("the client's request broke off").with_source(error)
             )),
             Some(Ok(frame)) => {
-                let length = frame
-                    .data_ref()
-                    .map_or(0, |data| capsid_core::len_u64(data.len()));
+                let length = frame.data_ref().map_or(0, |data| len_u64(data.len()));
                 match self.left.checked_sub(length) {
                     Some(left) => {
                         self.left = left;

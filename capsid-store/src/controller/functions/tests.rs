@@ -7,9 +7,9 @@ use capsid_model::{
     access::Principal,
     event::Kind,
     function::{
-        Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, MAX_LOSSES, NewCall,
-        Next, Outcome, PARAMETERS_VARIABLE, Parameters, Report, Runner, RunnerState, ScaleRequest,
-        Spec, Stored, StreamRequest, SubmitRequest, Verdict, Work,
+        Call, CallState, CallStateKind, Content, DEFAULT_KEEP_MS, DeployRequest, Format,
+        MAX_LOSSES, NewCall, Next, Outcome, PARAMETERS_VARIABLE, Parameters, Report, Runner,
+        RunnerState, ScaleRequest, Spec, Stored, StreamRequest, SubmitRequest, Verdict, Work,
     },
     gpu,
     placement::Class,
@@ -157,7 +157,7 @@ impl Fixture {
     fn outcome(&self, id: CallId) -> Result<Outcome> {
         match self.call(id)?.state {
             CallState::Finished { outcome, .. } => Ok(outcome),
-            other => Err(format!("the call is {}", other.name()).into()),
+            other => Err(format!("the call is {}", other.kind()).into()),
         }
     }
 
@@ -420,7 +420,7 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
     assert!(fixture.store.find_call(ids[1]).is_err());
     fixture.now = fixture.now.after(DEFAULT_KEEP_MS);
     fixture.store.expire_calls(fixture.now)?;
-    assert_eq!(fixture.call(ids[0])?.state.name(), "expired");
+    assert_eq!(fixture.call(ids[0])?.state.kind(), CallStateKind::Expired);
     Ok(())
 }
 
@@ -933,7 +933,7 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
     assert!(
         fixture
             .store
-            .roll_back_function("square", None, fixture.now)
+            .rollback_function("square", None, fixture.now)
             .is_err()
     );
 
@@ -947,7 +947,7 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
     fixture.store.drop_old_revisions(&deployed)?;
     let back = fixture
         .store
-        .roll_back_function("square", None, fixture.now)?;
+        .rollback_function("square", None, fixture.now)?;
     assert_eq!(back.revision, 3);
     assert_eq!(
         fixture.store.function_revision(&back)?.sandbox.argv,

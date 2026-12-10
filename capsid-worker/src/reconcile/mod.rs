@@ -30,7 +30,7 @@ use capsid_runtime::host;
 
 use crate::Worker;
 
-const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
+const COLLECTION_INTERVAL: Duration = Duration::from_secs(60);
 
 // The extension of an unpacked image that is being deleted.
 const REMOVED: &str = "removed";
@@ -92,7 +92,7 @@ impl Worker {
         let engine = &docker.engine;
         if self
             .containers_collected
-            .is_some_and(|collected| collected.elapsed() < CONTAINER_COLLECTION)
+            .is_some_and(|collected| collected.elapsed() < COLLECTION_INTERVAL)
         {
             return Ok(());
         }
@@ -111,7 +111,7 @@ impl Worker {
         if self.drivers.gvisor.is_none()
             || self
                 .images_collected
-                .is_some_and(|collected| collected.elapsed() < CONTAINER_COLLECTION)
+                .is_some_and(|collected| collected.elapsed() < COLLECTION_INTERVAL)
         {
             return Ok(());
         }

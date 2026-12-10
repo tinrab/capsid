@@ -56,7 +56,7 @@ When no GPU is free, the reason lists every kind you asked for:
 placement blocked: compatible workers lack free GPUs (a100-80gb: none, h100-80gb: 0 of 6 free); waiting for capacity
 ```
 
-Workers look at their GPUs every 30 seconds.
+Workers look at their GPUs every 10 seconds.
 If the driver says that a GPU needs a reset or a reboot, or no longer lists it, nothing new starts there.
 Service replicas and function sandboxes on it are replaced, and their calls run again without using up a retry.
 `capsid events --kind gpu` shows when that happened, and why.

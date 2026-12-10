@@ -6,6 +6,7 @@ use axum::{
     extract::{Path, Query},
     routing::{get, post, put},
 };
+use capsid_core::units::MIB;
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -110,7 +111,12 @@ async fn receive(
     capsid_host::with_deadline(PIECE_TIMEOUT, "dataset upload", async move {
         let piece = body::to_bytes(body, to_usize(CHUNK_BYTES, "dataset piece limit")?)
             .await
-            .map_err(|_| Error::quota_exceeded("a piece of a file exceeds 8 MiB"))?;
+            .map_err(|_| {
+                Error::quota_exceeded(format!(
+                    "a piece of a file exceeds {} MiB",
+                    CHUNK_BYTES / MIB
+                ))
+            })?;
         let permit = state.session(&state.uploads, "dataset upload")?;
         let root = Arc::clone(&state.root);
         let held = task::spawn_blocking(move || {

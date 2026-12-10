@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    ApiKeyId, Name, Valid, Validate as _,
+    ApiKeyId, Name, RequestId, Valid, Validate as _,
     edge::{self, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec},
 };
 
@@ -72,6 +72,10 @@ pub(crate) struct CreateKey {
 
 impl Request for CreateKey {
     type Reply = CreatedKey;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request)
+    }
 
     fn run(self, context: Context<'_>) -> Result<CreatedKey> {
         let edge::CreateKey {

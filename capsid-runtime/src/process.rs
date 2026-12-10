@@ -8,7 +8,7 @@ use std::{
 use crate::{Error, Result, docker, gvisor::SAVE_REQUEST};
 
 // How long a launcher may take to end its sandbox and unmount its disks.
-const LAUNCHER_EXIT: Duration = Duration::from_secs(20);
+const LAUNCHER_EXIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug)]
 pub enum Process {
@@ -21,7 +21,7 @@ impl Process {
     pub fn id(&self) -> u32 {
         match self {
             Self::Child(child) => child.id(),
-            Self::Launcher(launcher) => launcher.child.id(),
+            Self::Launcher(launcher) => launcher.id(),
             Self::Container(container) => container.id(),
         }
     }
@@ -106,12 +106,12 @@ impl Launcher {
 
     fn wait(&mut self) -> Result<Exit> {
         self.lifeline = None;
-        if let Some(status) = capsid_host::wait_bounded(&mut self.child, LAUNCHER_EXIT)? {
-            return Ok(status.into());
-        }
-
-        self.child.kill()?;
-        Ok(self.child.wait()?.into())
+        let status = match capsid_host::wait_bounded(&mut self.child, LAUNCHER_EXIT_TIMEOUT)? {
+            Some(status) => status,
+            // `wait_bounded` killed and reaped it, and `wait` returns that status.
+            None => self.child.wait()?,
+        };
+        Ok(status.into())
     }
 }
 

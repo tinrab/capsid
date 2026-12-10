@@ -12,7 +12,7 @@ use capsid_model::{
         Summary,
     },
 };
-use capsid_store::{Readable, Scope};
+use capsid_store::Readable;
 use capsid_worker as worker;
 use capsid_workload::functions::{self, Step};
 
@@ -53,19 +53,19 @@ impl Request for Scale {
     }
 }
 
-pub(crate) struct RollBack {
+pub(crate) struct Rollback {
     pub target: String,
 
     pub revision: Option<u32>,
 }
 
-impl Request for RollBack {
+impl Request for Rollback {
     type Reply = Function;
 
     fn run(self, context: Context<'_>) -> Result<Function> {
         Ok(context
             .store
-            .roll_back_function(&self.target, self.revision, context.wall)?)
+            .rollback_function(&self.target, self.revision, context.wall)?)
     }
 }
 
@@ -221,14 +221,12 @@ impl Request for Follow {
         )?;
         Ok(match step {
             Step::Page(page) => Followed::Page(page),
-            Step::Worker(place) => {
-                // The function may belong to a project above the caller's.
-                let scope = context.store.scope();
-                context.store.set_scope(Scope::All);
-                let target = stream_target(context.root, context.store, place, context.wall);
-                context.store.set_scope(scope);
-                Followed::Worker(target?)
-            }
+            Step::Worker(place) => Followed::Worker(stream_target(
+                context.root,
+                context.store,
+                place,
+                context.wall,
+            )?),
         })
     }
 }

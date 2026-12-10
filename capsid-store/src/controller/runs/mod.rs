@@ -280,6 +280,7 @@ impl ControllerStore {
         )?;
 
         ledgers::check(&tx, project, &run.launch.ledgers)?;
+        // Only a check: the instance pins its datasets when it is created.
         datasets::pin(&tx, project, &mut run.launch.datasets.clone())?;
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, project, &run.launch.workspaces)?,

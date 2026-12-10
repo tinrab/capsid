@@ -26,10 +26,10 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Audience {
-    // The projects below.
+    #[value(help = "The projects below")]
     Subtree,
 
-    // Only its own project again.
+    #[value(help = "Only its own project again")]
     None,
 }
 

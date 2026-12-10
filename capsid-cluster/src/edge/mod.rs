@@ -75,57 +75,6 @@ pub(crate) struct Serving {
     pub ingress: BTreeMap<NodeId, Ingress>,
 }
 
-// A table that is too large would reach no edge, and neither would the removal
-// of a key. The projects that take the most leave it, until the rest fits.
-pub(crate) fn fit(
-    table: &mut Table,
-    most: usize,
-    owner: impl Fn(ProjectId) -> Result<ProjectId>,
-) -> Result<()> {
-    let mut sizes: BTreeMap<ProjectId, usize> = BTreeMap::new();
-    for route in &table.routes {
-        *sizes.entry(owner(route.project)?).or_default() += serde_json::to_vec(route)?.len();
-    }
-
-    for (digest, key) in &table.keys {
-        let bytes = digest.len() + serde_json::to_vec(key)?.len();
-        *sizes.entry(owner(key.project)?).or_default() += bytes;
-    }
-
-    let mut dropped = BTreeSet::new();
-    while sizes.values().sum::<usize>() > most {
-        let Some(largest) = sizes
-            .iter()
-            .max_by_key(|(_, bytes)| **bytes)
-            .map(|(owner, _)| *owner)
-        else {
-            break;
-        };
-        diagnostic::error!(
-            "the routes of project {largest} and those below it take too much room, so no edge serves them"
-        );
-        sizes.remove(&largest);
-        dropped.insert(largest);
-    }
-
-    if !dropped.is_empty() {
-        let mut kept = BTreeMap::new();
-        for project in table
-            .routes
-            .iter()
-            .map(|route| route.project)
-            .chain(table.keys.values().map(|key| key.project))
-        {
-            kept.insert(project, !dropped.contains(&owner(project)?));
-        }
-
-        let keeps = |project| kept.get(&project).copied().unwrap_or_default();
-        table.routes.retain(|route| keeps(route.project));
-        table.keys.retain(|_, key| keeps(key.project));
-    }
-    Ok(())
-}
-
 impl Share {
     // `controllers` are the nodes that hold everything anyway. Any other worker
     // gets the routes and keys of every project only if an operator allowed it.
@@ -221,6 +170,57 @@ impl Share {
             .iter()
             .find(|exposed| exposed.backend == call.backend && exposed.port == call.port)
     }
+}
+
+// A table that is too large would reach no edge, and neither would the removal
+// of a key. The projects that take the most leave it, until the rest fits.
+pub(crate) fn fit(
+    table: &mut Table,
+    most: usize,
+    owner: impl Fn(ProjectId) -> Result<ProjectId>,
+) -> Result<()> {
+    let mut sizes: BTreeMap<ProjectId, usize> = BTreeMap::new();
+    for route in &table.routes {
+        *sizes.entry(owner(route.project)?).or_default() += serde_json::to_vec(route)?.len();
+    }
+
+    for (digest, key) in &table.keys {
+        let bytes = digest.len() + serde_json::to_vec(key)?.len();
+        *sizes.entry(owner(key.project)?).or_default() += bytes;
+    }
+
+    let mut dropped = BTreeSet::new();
+    while sizes.values().sum::<usize>() > most {
+        let Some(largest) = sizes
+            .iter()
+            .max_by_key(|(_, bytes)| **bytes)
+            .map(|(owner, _)| *owner)
+        else {
+            break;
+        };
+        diagnostic::error!(
+            "the routes of project {largest} and those below it take too much room, so no edge serves them"
+        );
+        sizes.remove(&largest);
+        dropped.insert(largest);
+    }
+
+    if !dropped.is_empty() {
+        let mut kept = BTreeMap::new();
+        for project in table
+            .routes
+            .iter()
+            .map(|route| route.project)
+            .chain(table.keys.values().map(|key| key.project))
+        {
+            kept.insert(project, !dropped.contains(&owner(project)?));
+        }
+
+        let keeps = |project| kept.get(&project).copied().unwrap_or_default();
+        table.routes.retain(|route| keeps(route.project));
+        table.keys.retain(|_, key| keeps(key.project));
+    }
+    Ok(())
 }
 
 // The share of this worker, as it changes, and what its edge carried.

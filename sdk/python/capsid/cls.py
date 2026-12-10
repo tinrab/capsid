@@ -155,7 +155,7 @@ class Object:
 
     def __getattr__(self, name: str) -> Method:
         known = self._owner.methods
-        if name.startswith("_") or known is not None and name not in known:
+        if name.startswith("_") or (known is not None and name not in known):
             raise AttributeError(
                 f"{self._owner.__name__} has no method {name}; mark it with @capsid.method"
             )

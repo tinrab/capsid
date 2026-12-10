@@ -283,9 +283,9 @@ class App:
             max_age,
             stop_grace,
             shared,
-            max_parameter_sets,
-            None if batch is None else (batch, batch_wait),
-            snapshot,
+            max_parameter_sets=max_parameter_sets,
+            batch=None if batch is None else (batch, batch_wait),
+            snapshot=snapshot,
         )
 
         def declare(cls):

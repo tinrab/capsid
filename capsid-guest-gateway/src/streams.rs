@@ -22,8 +22,11 @@ const MAX_ATTEMPT_BYTES: usize = 4 * MAX_STREAM_BYTES;
 struct Buffer {
     // The place of the first byte that is still here.
     start: u64,
+
     bytes: Vec<u8>,
+
     ended: bool,
+
     // Goes when the attempt is served no longer.
     owner: Weak<dyn Any + Send + Sync>,
 }
@@ -47,6 +50,7 @@ type Buffers = BTreeMap<(AttemptId, CallId), Buffer>;
 #[derive(Clone)]
 pub struct Streams {
     buffers: Arc<Mutex<Buffers>>,
+
     changed: watch::Sender<()>,
 }
 

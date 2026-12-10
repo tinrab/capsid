@@ -19,6 +19,11 @@ use crate::{Key, files};
 // A file that no version names yet may belong to an upload that goes on.
 const UPLOAD_GRACE: Duration = Duration::from_millis(DAY_MS);
 
+const BLOCK_BYTES: u64 = 512;
+
+// Datasets take a quarter of the filesystem unless a limit was set.
+const DEFAULT_LIMIT_SHARE: u64 = 4;
+
 struct Stored {
     key: Key,
 
@@ -73,9 +78,10 @@ fn remove_version(root: &StateRoot, key: &Key) -> Result<()> {
 // Removes the files that no stored version names and that were last written
 // before `before`.
 fn remove_unnamed(root: &StateRoot, before: SystemTime) -> Result<()> {
+    let versions = versions(root)?;
     for project in projects(root)? {
         let mut named = BTreeSet::new();
-        for stored in versions(root)? {
+        for stored in &versions {
             if stored.key.project == project {
                 let manifest = Manifest::decode(&files::read_manifest(root, &stored.key)?)?;
                 named.extend(manifest.objects().into_keys().cloned());
@@ -118,8 +124,6 @@ pub fn sweep(root: &StateRoot, recorded: &BTreeSet<Key>) -> Result<()> {
     remove_unnamed(root, before)
 }
 
-const BLOCK_BYTES: u64 = 512;
-
 // The room that stored files take, each counted once.
 pub(crate) fn size(directory: &Path) -> Result<u64> {
     let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
@@ -141,8 +145,7 @@ struct Options {
     limit_bytes: u64,
 }
 
-// Sets what datasets may take on a worker; a quarter of the filesystem unless it
-// was set before.
+// Sets what datasets may take on a worker, or reads what was set before.
 pub fn limit(root: &StateRoot, bytes: Option<u64>) -> Result<u64> {
     let path = root.dataset_options();
     if let Some(limit_bytes) = bytes {
@@ -155,7 +158,7 @@ pub fn limit(root: &StateRoot, bytes: Option<u64>) -> Result<u64> {
     }
 
     let space = statvfs(&**root)?;
-    Ok(space.f_blocks.saturating_mul(space.f_frsize) / 4)
+    Ok(space.f_blocks.saturating_mul(space.f_frsize) / DEFAULT_LIMIT_SHARE)
 }
 
 // Makes room on a worker for `needed` more bytes. Versions that no sandbox here

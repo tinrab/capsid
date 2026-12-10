@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_core::units::{MIB, mib};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DatasetId, Instance, InstanceSpec, Launch, Name, ObservedState, ProjectId, RequestId,
+    DatasetId, Instance, Name, ObservedState, ProjectId, RequestId,
     dataset::{
         Content, Dataset, Inspection, MAX_FILE_BYTES, MAX_VERSIONS, Manifest, Missing, Mount,
         Pinned, Selected, Version,
@@ -58,6 +58,9 @@ const COUNT_VERSIONS: &str = "SELECT COUNT(*) FROM dataset_versions WHERE datase
 const INSERT_FILE: &str = "
     INSERT INTO dataset_files (dataset, number, project, digest, bytes)
     VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const FILES: &str = "
+    SELECT dataset, project, digest, bytes FROM dataset_files ORDER BY dataset, number";
 
 const DELETE_FILES: &str = "DELETE FROM dataset_files WHERE dataset = ?1 AND number = ?2";
 
@@ -197,8 +200,6 @@ pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
 // Every dataset's size, for the meter. A file that several datasets of a project
 // have counts for the first of them.
 pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Dataset, u64)>> {
-    const FILES: &str = "
-        SELECT dataset, project, digest, bytes FROM dataset_files ORDER BY dataset, number";
     let rows = records::rows(connection, FILES, [], |row| {
         Ok((
             row.get::<_, DatasetId>(0)?,
@@ -227,6 +228,33 @@ fn mounted(mounts: &[Mount]) -> impl Iterator<Item = (DatasetId, Option<u32>)> {
         let number = pinned.content.as_ref().map(|content| content.number);
         Some((pinned.dataset, number))
     })
+}
+
+fn admit(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    dataset: &Dataset,
+    manifest: &Manifest,
+) -> Result<()> {
+    if records::count(connection, COUNT_VERSIONS, [dataset.id])? >= MAX_VERSIONS {
+        return Err(StoreError::quota_exceeded(format!(
+            "a dataset has at most {MAX_VERSIONS} versions; remove old ones"
+        )));
+    }
+
+    terms_for(connection, dataset.project, home)?.check_dataset(manifest.bytes().div_ceil(MIB))?;
+    let mut new = 0;
+    for (file, bytes) in manifest.objects() {
+        if !records::exists(connection, PROJECT_HAS_FILE, params![dataset.project, file])? {
+            new += bytes;
+        }
+    }
+
+    let needed = Usage {
+        dataset_mib: new.div_ceil(MIB),
+        ..Usage::default()
+    };
+    quota::admit(connection, home, dataset.project, &needed)
 }
 
 impl ControllerStore {
@@ -326,7 +354,7 @@ impl ControllerStore {
             params![project, file.digest],
         )? {
             let needed = Usage {
-                dataset_mib: file.bytes / MIB,
+                dataset_mib: file.bytes.div_ceil(MIB),
                 ..Usage::default()
             };
             quota::admit(&self.connection, self.home, project, &needed)?;
@@ -532,41 +560,6 @@ impl ControllerStore {
         }
         named::find_id(&self.connection, &id)
     }
-
-    pub fn pin_datasets(&self, launch: &mut Launch) -> Result<()> {
-        pin(&self.connection, self.project(), &mut launch.datasets)
-    }
-
-    pub fn pin_spec_datasets(&self, spec: &mut InstanceSpec) -> Result<()> {
-        pin(&self.connection, self.project(), &mut spec.datasets)
-    }
-}
-
-fn admit(
-    connection: &Connection,
-    home: Option<ProjectId>,
-    dataset: &Dataset,
-    manifest: &Manifest,
-) -> Result<()> {
-    if records::count(connection, COUNT_VERSIONS, [dataset.id])? >= MAX_VERSIONS {
-        return Err(StoreError::quota_exceeded(format!(
-            "a dataset has at most {MAX_VERSIONS} versions; remove old ones"
-        )));
-    }
-
-    terms_for(connection, dataset.project, home)?.check_dataset(manifest.bytes().div_ceil(MIB))?;
-    let mut new = 0;
-    for (file, bytes) in manifest.objects() {
-        if !records::exists(connection, PROJECT_HAS_FILE, params![dataset.project, file])? {
-            new += bytes;
-        }
-    }
-
-    let needed = Usage {
-        dataset_mib: new.div_ceil(MIB),
-        ..Usage::default()
-    };
-    quota::admit(connection, home, dataset.project, &needed)
 }
 
 #[cfg(test)]

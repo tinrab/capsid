@@ -410,13 +410,13 @@ impl World {
             "square",
             &function::SubmitRequest {
                 calls: vec![function::NewCall {
-                    stream: false,
-                    parameters: Default::default(),
                     id: call,
                     input: function::Stored {
                         format: function::Format::Json,
                         content: function::Content::Inline(b"{}".to_vec()),
                     },
+                    parameters: Default::default(),
+                    stream: false,
                 }],
                 keep_ms: None,
                 batch: false,
@@ -696,7 +696,7 @@ impl World {
 }
 
 fn web_route(path: &str) -> Result<RouteSpec> {
-    Ok(serde_json::from_value(serde_json::json!({
+    Ok(serde_json::from_value(json!({
         "host": "web.example",
         "path": path,
         "target": {"kind": "service", "service": "web", "port": 80},

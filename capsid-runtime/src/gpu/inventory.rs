@@ -79,32 +79,11 @@ pub fn query() -> Result<Vec<Device>> {
     let Some(program) = find_executable(PROGRAM) else {
         return Ok(Vec::new());
     };
-    let ask = |fields: &str| -> Result<(bool, String)> {
-        let mut child = Command::new(&program)
-            .arg(format!("--query-gpu={fields}"))
-            .arg("--format=csv,noheader,nounits")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        // The answer is far smaller than a pipe holds.
-        let status = wait_bounded(&mut child, QUERY_TIMEOUT)?.ok_or_else(|| {
-            Error::busy(format!(
-                "{PROGRAM} did not answer within {} seconds",
-                QUERY_TIMEOUT.as_secs()
-            ))
-        })?;
-        let mut answer = String::new();
-        if let Some(mut output) = child.stdout.take() {
-            output.read_to_string(&mut answer)?;
-        }
-        Ok((status.success(), answer))
-    };
-    let (known, answer) = ask(&format!("{FIELDS},{RECOVERY_FIELD}"))?;
+    let (known, answer) = ask(&program, &format!("{FIELDS},{RECOVERY_FIELD}"))?;
     let answer = if known {
         answer
     } else {
-        let (answered, answer) = ask(FIELDS)?;
+        let (answered, answer) = ask(&program, FIELDS)?;
         if !answered {
             return Err(Error::busy(format!(
                 "{PROGRAM} failed: {}",
@@ -114,6 +93,29 @@ pub fn query() -> Result<Vec<Device>> {
         answer
     };
     parse(&answer)
+}
+
+// Whether the program succeeded, and what it printed.
+fn ask(program: &Path, fields: &str) -> Result<(bool, String)> {
+    let mut child = Command::new(program)
+        .arg(format!("--query-gpu={fields}"))
+        .arg("--format=csv,noheader,nounits")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // The answer is far smaller than a pipe holds.
+    let status = wait_bounded(&mut child, QUERY_TIMEOUT)?.ok_or_else(|| {
+        Error::busy(format!(
+            "{PROGRAM} did not answer within {} seconds",
+            QUERY_TIMEOUT.as_secs()
+        ))
+    })?;
+    let mut answer = String::new();
+    if let Some(mut output) = child.stdout.take() {
+        output.read_to_string(&mut answer)?;
+    }
+    Ok((status.success(), answer))
 }
 
 // Some GPUs don't measure everything, and a split one has no use of its own.

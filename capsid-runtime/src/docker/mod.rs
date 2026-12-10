@@ -61,15 +61,21 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 
 // The engine unpacks an image while it loads it, so a larger one gets longer.
 const LOAD_BYTES_PER_SECOND: u64 = 8 * MIB;
+
 const AGENT: &str = "/.capsid/agent";
+
 const RUN_DIRECTORY: &str = "/run/capsid";
 
 // Named outright: an engine whose default runtime is NVIDIA's would hand GPUs
 // to containers that asked for none.
 const RUNTIME: &str = "runc";
+
 const PIDS_LIMIT: i64 = 4096;
+
 const POLL: Duration = Duration::from_millis(50);
+
 pub const GPU_KIND: &str = "nvidia.com/gpu";
+
 const MINIMUM_API: (u32, u32) = (1, 44);
 
 // How long closing an engine waits for its runtime's threads.

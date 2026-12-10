@@ -467,6 +467,7 @@ async fn setup_failed(State(context): State<Arc<Context>>, body: Body) -> Reply<
 #[serde(deny_unknown_fields)]
 struct ReportBody {
     verdict: Verdict,
+
     #[serde(default)]
     payload: Payload,
 }

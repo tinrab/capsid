@@ -22,19 +22,6 @@ from service_programs import SERVER
 # What the docs promise for a removed key.
 REVOCATION_SECONDS = 5
 
-
-def certificate(directory, name):
-    """A self-signed certificate for `name` and one level of names below it."""
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"]
-        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}"]
-        + ["-addext", f"subjectAltName=DNS:{name},DNS:*.{name}"]
-        + ["-keyout", str(directory / "site.key"), "-out", str(directory / "site.crt")],
-        check=True,
-        capture_output=True,
-    )
-
-
 # Answers one upgrade on each connection, and then says what it hears.
 UPGRADE = r"""#!/bin/sh
 while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
@@ -46,6 +33,18 @@ PROGRAM = (
     "/bin/busybox chmod +x /tmp/upgrade; "
     "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
 )
+
+
+def certificate(directory, name):
+    """A self-signed certificate for `name` and one level of names below it."""
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"]
+        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}"]
+        + ["-addext", f"subjectAltName=DNS:{name},DNS:*.{name}"]
+        + ["-keyout", str(directory / "site.key"), "-out", str(directory / "site.crt")],
+        check=True,
+        capture_output=True,
+    )
 
 
 def main():
@@ -79,7 +78,6 @@ def main():
                     "127.0.0.1", port, timeout=timeout, context=context
                 )
                 # Names the host in the handshake, not the address.
-                client._context = context
                 client.connect = lambda: connect_tls(client, host, context)
             else:
                 client = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)

@@ -1,6 +1,11 @@
 mod chunks;
 
-use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+    sync::Arc,
+    time::Instant,
+};
 
 use capsid_attachment::{
     self as attachment, Access, Broker, Target, direct,
@@ -28,6 +33,7 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, reason};
 use capsid_proxy::routes::{self as proxy_routes, Close, Released, RoutePoll};
+use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
 use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
@@ -440,10 +446,7 @@ impl WorkerCall for RouteCallRequest {
         } = worker;
         let controllers = registry.controller_nodes()?;
         registry.with_execution(peer, self.session, epoch, now, |_| {
-            let node = self.session.node;
-            if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
-                return Err(Error::denied("the worker may not be an edge"));
-            }
+            check_edge(&controllers, store, self.session.node)?;
             calls::decide(root, store, &self.call, now.wall)
         })
     }
@@ -678,6 +681,14 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
     })
 }
 
+// The workers beside controllers may run an edge, and those an operator allowed.
+fn check_edge(controllers: &BTreeSet<NodeId>, store: &ControllerStore, node: NodeId) -> Result<()> {
+    if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
+        return Err(Error::denied("the worker may not be an edge"));
+    }
+    Ok(())
+}
+
 pub(crate) fn networks_digest(networks: &[Network]) -> Result<ContentDigest> {
     Ok(ContentDigest::of(&serde_json::to_vec(networks)?))
 }
@@ -723,10 +734,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         }
 
         if let Some(traffic) = &request.traffic {
-            if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
-                return Err(Error::denied("the worker may not be an edge"));
-            }
-
+            check_edge(&controllers, store, node)?;
             store.report_traffic(traffic, now.wall)?;
         }
 

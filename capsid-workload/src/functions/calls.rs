@@ -239,7 +239,7 @@ pub fn result_part(
         .find_map(|(_, call)| call)
         .map(|call| call.state);
     match &state {
-        Some(CallState::Finished { outcome, .. }) if outcome.payload().is_some() => {
+        Some(CallState::Finished { outcome, .. }) => {
             outcome.payload().map_or_else(missing, |stored| {
                 payload::load_part(root, stored, request.index)
             })

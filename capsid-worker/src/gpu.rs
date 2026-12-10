@@ -25,23 +25,25 @@ use capsid_worker_journal::Assigning;
 
 use crate::Worker;
 
-const INTERVAL: Duration = Duration::from_secs(10);
+const PROBE_INTERVAL: Duration = Duration::from_secs(10);
 
 // A suite changes what the driver says and waits for the worker to see it.
 const PRETENDED_INTERVAL: Duration = Duration::from_millis(250);
 
 // How long the last answer stands while the driver gives no other.
-const STALE: Duration = Duration::from_secs(90);
+const ANSWER_GRACE: Duration = Duration::from_secs(90);
 
-const OLD_LIST: Duration = Duration::from_hours(90 * 24);
+// A list of fixed drivers this old lacks the holes found since.
+const DRIVER_LIST_GRACE: Duration = Duration::from_hours(90 * 24);
 
-const FIRST_ANSWER: Duration = Duration::from_secs(25);
+const FIRST_ANSWER_TIMEOUT: Duration = Duration::from_secs(25);
 
 const SILENT: &str = "the driver does not answer";
 
 #[derive(Default)]
 struct Inventory {
     found: Vec<Found>,
+
     answered: Option<Instant>,
 }
 
@@ -51,13 +53,6 @@ pub(crate) struct Monitor {
     inventory: Arc<Mutex<Inventory>>,
 
     pub(crate) headroom_percent: u8,
-}
-
-struct Probe {
-    root: StateRoot,
-    runsc: Option<PathBuf>,
-    engine: Option<Engine>,
-    options: Options,
 }
 
 impl Monitor {
@@ -74,7 +69,7 @@ impl Monitor {
             let (answered, first) = mpsc::sync_channel(1);
             let watched = Arc::downgrade(&inventory);
             thread::spawn(move || probe.watch(&watched, &answered));
-            if first.recv_timeout(FIRST_ANSWER).is_err() {
+            if first.recv_timeout(FIRST_ANSWER_TIMEOUT).is_err() {
                 diagnostic::warning!("this host's GPUs are unknown: {SILENT}");
             }
         }
@@ -88,7 +83,7 @@ impl Monitor {
         let inventory = lock(&self.inventory);
         let stale = inventory
             .answered
-            .is_none_or(|answered| answered.elapsed() > STALE);
+            .is_none_or(|answered| answered.elapsed() > ANSWER_GRACE);
         let mut found = inventory.found.clone();
         if stale {
             for device in &mut found {
@@ -100,6 +95,16 @@ impl Monitor {
         }
         found
     }
+}
+
+struct Probe {
+    root: StateRoot,
+
+    runsc: Option<PathBuf>,
+
+    engine: Option<Engine>,
+
+    options: Options,
 }
 
 impl Probe {
@@ -114,7 +119,7 @@ impl Probe {
                 ),
                 None => (
                     gpu::query().map(|devices| self.describe(devices, false)),
-                    INTERVAL,
+                    PROBE_INTERVAL,
                 ),
             };
             let Some(inventory) = inventory.upgrade() else {
@@ -126,7 +131,7 @@ impl Probe {
                     let listed = self.options.drivers.updated_at;
                     if !warned
                         && !found.is_empty()
-                        && UnixMillis::now().duration_since(listed) > OLD_LIST
+                        && UnixMillis::now().duration_since(listed) > DRIVER_LIST_GRACE
                     {
                         warned = true;
                         diagnostic::warning!(

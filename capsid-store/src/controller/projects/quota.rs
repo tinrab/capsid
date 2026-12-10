@@ -23,7 +23,7 @@ use crate::{
 };
 
 // The percentage at which a budget is used up.
-pub(crate) const FULL: u128 = 100;
+const FULL: u128 = 100;
 
 const CHILD: &str = "
     SELECT EXISTS(SELECT 1 FROM workload_launches l

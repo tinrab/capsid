@@ -19,9 +19,9 @@ use crate::body::ResponseBody;
 
 // A client that connected sends a whole request in this time, or anyone could
 // hold all connections of an edge without a word.
-const FIRST_REQUEST: Duration = Duration::from_secs(15);
+const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-const BETWEEN_REQUESTS: Duration = Duration::from_secs(90);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Copy)]
 struct State {
@@ -38,7 +38,7 @@ impl Activity {
     pub(crate) fn start() -> Self {
         Self(watch::Sender::new(State {
             requests: 0,
-            until: Instant::now() + FIRST_REQUEST,
+            until: Instant::now() + FIRST_REQUEST_TIMEOUT,
         }))
     }
 
@@ -74,7 +74,7 @@ impl Drop for Busy {
     fn drop(&mut self) {
         self.0.0.send_modify(|state| {
             state.requests -= 1;
-            state.until = Instant::now() + BETWEEN_REQUESTS;
+            state.until = Instant::now() + IDLE_TIMEOUT;
         });
     }
 }
@@ -114,14 +114,14 @@ mod tests {
         let activity = Activity::start();
         let started = Instant::now();
         activity.ended().await;
-        assert_eq!(started.elapsed(), FIRST_REQUEST);
+        assert_eq!(started.elapsed(), FIRST_REQUEST_TIMEOUT);
 
         let busy = activity.request();
-        let long = time::timeout(BETWEEN_REQUESTS * 10, activity.ended());
+        let long = time::timeout(IDLE_TIMEOUT * 10, activity.ended());
         assert!(long.await.is_err());
         let finished = Instant::now();
         drop(busy);
         activity.ended().await;
-        assert_eq!(finished.elapsed(), BETWEEN_REQUESTS);
+        assert_eq!(finished.elapsed(), IDLE_TIMEOUT);
     }
 }

@@ -128,7 +128,6 @@ where
     F: FnMut(u64) -> R,
     R: Future<Output = Result<Vec<u8>>>,
 {
-    let mut renewal = Every::new(RENEW_INTERVAL);
     let existing = root.artifact(&object.digest);
     let cached = task::block_in_place(|| -> Result<bool> {
         Ok(existing.is_file()
@@ -153,6 +152,7 @@ where
 
         Ok((partial, file, held))
     })?;
+    let mut renewal = Every::new(RENEW_INTERVAL);
     while offset < object.bytes {
         let bytes = chunk(offset).await?;
         let expected = (object.bytes - offset).min(len_u64(CHUNK_BYTES));

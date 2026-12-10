@@ -297,7 +297,6 @@ impl Worker {
         )?;
         let gpus = Monitor::start(&root, &drivers, gpus);
         let worker = Self {
-            gpus,
             private_socket,
             egress,
             budget,
@@ -317,6 +316,7 @@ impl Worker {
             network,
             cpu_overcommit,
             compatibility: OnceLock::new(),
+            gpus,
         };
         worker.publish_reservations()?;
         Ok(worker)

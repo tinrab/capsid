@@ -17,14 +17,13 @@ pub(crate) const ADD_WORKER_ROLE: &str =
 
 const WORKER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'worker'";
 
+const CONTROLLER_NODES: &str = "SELECT node FROM controllers";
+
 impl Registry {
     // The nodes that run a controller, whose own workers it vouches for.
     pub fn controller_nodes(&self) -> Result<BTreeSet<NodeId>> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT node FROM controllers")?;
-        let nodes = statement.query_map([], |row| row.get(0))?;
-        Ok(nodes.collect::<Result<_, _>>()?)
+        let nodes: Vec<NodeId> = records::values(&self.connection, CONTROLLER_NODES, [])?;
+        Ok(nodes.into_iter().collect())
     }
 
     // Makes a controller's host a worker too. The certificate replaces the

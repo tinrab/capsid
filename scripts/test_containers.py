@@ -16,7 +16,7 @@ from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
-from terminal_session import interactive_exec
+from terminal_session import interactive
 
 IMAGE = "docker.io/library/alpine:3.22"
 
@@ -127,6 +127,43 @@ def fetch(endpoint):
         return response.read().decode()
 
 
+def check_volumes(session, runtime, report):
+    """Volumes outlive their containers, and one container at a time writes one."""
+
+    def run(*argv, **options):
+        return launch(session, *argv, runtime=runtime, **options)
+
+    session.command("volume", "create", "data", "--size", "64MiB", "--runtime", runtime)
+    mount = "volume=data,target=/data,mode=rw"
+    run(
+        "--rm",
+        "--mount",
+        mount,
+        IMAGE,
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo persisted > /data/value",
+    )
+    result = run("--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value")
+    assert result.stdout.strip() == "persisted", result
+    run("-d", "--name", "writer", "--mount", mount, IMAGE, "--", "sleep", "600")
+    second = run(
+        "--name", "second-writer", "--mount", mount, IMAGE, "--", "true", expected=None
+    )
+    assert second.returncode != 0, second
+    session.command("stop", "writer", timeout=120)
+    # The refused attempt left no files, so starting again makes them.
+    session.command("start", "second-writer", timeout=120)
+    session.wait(lambda: observed(session, "second-writer") == "stopped", timeout=60)
+    for name in ("writer", "second-writer"):
+        session.command("rm", name, timeout=120)
+    report.check("one_container_writes_a_volume_at_a_time")
+    session.command("volume", "rm", "data", timeout=120)
+    session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
+    report.check("volumes_outlive_their_containers")
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
@@ -211,63 +248,7 @@ def main():
         report.check("secret_environment_reaches_the_container")
 
         if jailed or not gvisor:
-            session.command(
-                "volume", "create", "data", "--size", "64MiB", "--runtime", args.runtime
-            )
-            mount = "volume=data,target=/data,mode=rw"
-            run(
-                session,
-                "--rm",
-                "--mount",
-                mount,
-                IMAGE,
-                "--",
-                "/bin/sh",
-                "-c",
-                "echo persisted > /data/value",
-            )
-            result = run(
-                session, "--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value"
-            )
-            assert result.stdout.strip() == "persisted", result
-            run(
-                session,
-                "-d",
-                "--name",
-                "writer",
-                "--mount",
-                mount,
-                IMAGE,
-                "--",
-                "sleep",
-                "600",
-            )
-            second = run(
-                session,
-                "--name",
-                "second-writer",
-                "--mount",
-                mount,
-                IMAGE,
-                "--",
-                "true",
-                expected=None,
-            )
-            assert second.returncode != 0, second
-            session.command("stop", "writer", timeout=120)
-            # The refused attempt left no files, so starting again makes them.
-            session.command("start", "second-writer", timeout=120)
-            session.wait(
-                lambda: observed(session, "second-writer") == "stopped", timeout=60
-            )
-            for name in ("writer", "second-writer"):
-                session.command("rm", name, timeout=120)
-            report.check("one_container_writes_a_volume_at_a_time")
-            session.command("volume", "rm", "data", timeout=120)
-            session.wait(
-                lambda: "data" not in session.command("volume", "ls"), timeout=60
-            )
-            report.check("volumes_outlive_their_containers")
+            check_volumes(session, args.runtime, report)
 
         endpoint = free_endpoint()
         server = (
@@ -310,7 +291,16 @@ def main():
         )
         report.check("logs_and_exec_reach_the_container")
 
-        code, screen = interactive_exec(session, "web", "tty; echo interactive done")
+        code, screen = interactive(
+            session,
+            "exec",
+            "-it",
+            "web",
+            "--",
+            "/bin/sh",
+            "-c",
+            "tty; echo interactive done",
+        )
         assert code == 0 and "/dev/pts/" in screen and "interactive done" in screen, (
             code,
             screen,
@@ -418,7 +408,11 @@ def main():
             session.wait(lambda: not (containers() - before), timeout=60)
             session.wait(lambda: not (owned & volumes()), timeout=60)
         session.wait(
-            lambda: not any((root / "instances" / id).exists() for id in instances),
+            lambda: (
+                not any(
+                    (root / "instances" / instance).exists() for instance in instances
+                )
+            ),
             timeout=60,
         )
         report.check("removal_deletes_the_instance_and_its_files")

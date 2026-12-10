@@ -36,6 +36,7 @@ pub struct VerifiedImage {
 
     // The size of every layer's tar stream.
     pub expanded_bytes: u64,
+
     descriptor: Descriptor,
 }
 

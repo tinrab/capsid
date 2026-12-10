@@ -39,7 +39,7 @@ use crate::{
 const COPY_WAIT_MS: u64 = 2 * SECOND_MS;
 
 // The main process of a sandbox that only a shell uses.
-const IDLE: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done";
+const IDLE_SCRIPT: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done";
 
 // Ends the sandbox of a shell whose client went away.
 const MAX_SHELL_MS: u64 = 8 * HOUR_MS;
@@ -228,10 +228,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let id = CallId::new();
             let request = SubmitRequest {
                 calls: vec![NewCall {
-                    stream,
                     id,
                     input,
                     parameters: Parameters(parameters.into_iter().collect()),
+                    stream,
                 }],
                 keep_ms: keep.map(millis),
                 batch: detach,
@@ -240,7 +240,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(&route::function_calls(&target), &request)
                 .await?;
             if stream {
-                return follow(client, submitted.function, id, output).await;
+                return print_stream(client, submitted.function, id, output).await;
             }
 
             if detach {
@@ -286,7 +286,7 @@ async fn shell(
     run.name = Name::create(format!("shell-{request}"))?;
     run.auto_remove = true;
     run.launch.entrypoint = Some("/bin/sh".to_owned());
-    run.launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
+    run.launch.argv = vec!["-c".to_owned(), IDLE_SCRIPT.to_owned()];
     run.launch.lifetime_ms = Some(MAX_SHELL_MS);
     // A shell looks around; what it writes is no version of a dataset.
     run.launch.datasets.retain(|mount| !mount.writes());
@@ -445,7 +445,7 @@ fn show(outcome: Option<Outcome<Payload>>, output: Output) -> Result<ExitCode> {
 }
 
 // Prints what the function yields: text as it is, and anything else as JSON.
-async fn follow(
+async fn print_stream(
     client: &Client,
     function: FunctionId,
     call: CallId,

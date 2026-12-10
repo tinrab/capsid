@@ -255,10 +255,12 @@ routes! {
         SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
 
         ISSUER, issuer = "/v1/issuers/{name}" (name);
+        ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
+
         EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
         EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);
+
         API_KEY_REMOVE, api_key_remove = "/v1/api-keys/{name}/remove" (name);
-        ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
 
         HOOK, hook = "/v1/hooks/{name}" (name);
         HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
@@ -269,6 +271,7 @@ routes! {
         DATASET_MISSING, dataset_missing = "/v1/datasets/{target}/missing" (target);
         DATASET_FILES, dataset_files = "/v1/datasets/{target}/files" (target);
         DATASET_VERSIONS, dataset_versions = "/v1/datasets/{target}/versions" (target);
+
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
         LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);

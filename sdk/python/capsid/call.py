@@ -30,7 +30,6 @@ RETRY_INTERVAL = 0.5
 # when it reaches none.
 PASSING = (421, 502, 503, 504)
 
-
 # After this long, a program that is watched says what its calls wait for.
 NOTICE_SECONDS = 3
 

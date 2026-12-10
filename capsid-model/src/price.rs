@@ -48,15 +48,18 @@ impl FromStr for Money {
             ))
         };
         let (whole, fraction) = value.split_once('.').unwrap_or((value, "0"));
-        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let digits =
+            |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
         if !digits(whole) || !digits(fraction) || fraction.len() > PLACES {
             return Err(invalid());
         }
 
-        let whole: u128 = whole.parse().map_err(|_| invalid())?;
+        let whole: u128 = whole
+            .parse()
+            .map_err(|error| invalid().with_source(error))?;
         let fraction: u128 = format!("{fraction:0<PLACES$}")
             .parse()
-            .map_err(|_| invalid())?;
+            .map_err(|error| invalid().with_source(error))?;
         whole
             .checked_mul(ONE)
             .and_then(|whole| whole.checked_add(fraction))
@@ -229,7 +232,7 @@ impl List {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::units::HOUR_MS;
+    use capsid_core::{testing::Result, units::HOUR_MS};
 
     use super::*;
     use crate::usage::Meter;
@@ -243,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn test_amounts_are_decimals_of_twelve_places() -> Result<()> {
+    fn test_amounts_are_decimals_of_twelve_places() -> Result {
         for text in ["0", "12", "0.0011", "3.000000000001"] {
             assert_eq!(text.parse::<Money>()?.to_string(), text);
         }
@@ -256,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn test_costs_round_once_at_the_end() -> Result<()> {
+    fn test_costs_round_once_at_the_end() -> Result {
         let mut cost = Cost::default();
         for _ in 0..1_000 {
             cost.add(1, "0.000000000001".parse()?);
@@ -267,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn test_the_nearest_level_and_the_kind_set_the_price() -> Result<()> {
+    fn test_the_nearest_level_and_the_kind_set_the_price() -> Result {
         let list = List::new(vec![
             Level {
                 project: None,

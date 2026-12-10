@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub use cache::{limit, make_room, sweep};
 pub use files::{
-    adopt, check_out, checked_out, complete, fetch, holds, missing, read, receive, store_manifest,
-    upload,
+    check_out, complete, fetch, holds, missing, read, receive, store_manifest, upload,
 };
 pub use outputs::{Output, collect, discard, expired, outputs, retain, settle};
 pub use scan::{Scanned, scan};
