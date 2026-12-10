@@ -57,6 +57,7 @@ named_enum! {
         GvisorUnpack = "gvisor-unpack",
         GvisorLaunch = "gvisor-launch",
         GvisorInit = "gvisor-init",
+        GvisorSave = "gvisor-save",
     }
 }
 
@@ -140,6 +141,11 @@ pub enum Task {
     GvisorInit {
         attempt: AttemptId,
     },
+
+    // Another process there, which becomes the `runsc` that saves the sandbox.
+    GvisorSave {
+        attempt: AttemptId,
+    },
 }
 
 impl Task {
@@ -160,6 +166,7 @@ impl Task {
             Self::GvisorUnpack { .. } => TaskKind::GvisorUnpack,
             Self::GvisorLaunch { .. } => TaskKind::GvisorLaunch,
             Self::GvisorInit { .. } => TaskKind::GvisorInit,
+            Self::GvisorSave { .. } => TaskKind::GvisorSave,
         }
     }
 
@@ -202,7 +209,8 @@ impl Task {
             | Self::HostInit { attempt }
             | Self::GvisorUnpack { attempt }
             | Self::GvisorLaunch { attempt }
-            | Self::GvisorInit { attempt } => vec![(ATTEMPT, attempt.to_string())],
+            | Self::GvisorInit { attempt }
+            | Self::GvisorSave { attempt } => vec![(ATTEMPT, attempt.to_string())],
         }
     }
 
@@ -258,6 +266,9 @@ impl Task {
                 attempt: flags.take(ATTEMPT)?,
             },
             TaskKind::GvisorInit => Self::GvisorInit {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            TaskKind::GvisorSave => Self::GvisorSave {
                 attempt: flags.take(ATTEMPT)?,
             },
         })
@@ -409,6 +420,7 @@ mod tests {
             Task::GvisorUnpack { attempt },
             Task::GvisorLaunch { attempt },
             Task::GvisorInit { attempt },
+            Task::GvisorSave { attempt },
         ] {
             let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
             let args = invocation.args();

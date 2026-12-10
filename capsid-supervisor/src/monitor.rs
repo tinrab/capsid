@@ -610,7 +610,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         plan.capture = false;
         let disk = state.instance(config.instance).private_disk();
-        let used = match snapshot::capture(state, config, plan, self.root, &disk) {
+        let used = match snapshot::capture(state, config, self.child, plan, self.root, &disk) {
             Ok(true) => Use::Captured {
                 key: plan.key().clone(),
             },

@@ -78,6 +78,44 @@ class Fragile:
         return {{"instance": self.instance}}
 
 
+GPU = {gpu}
+if GPU:
+
+    @app.cls(**{{**SMALL, "memory_mib": 2048}}, gpu=GPU)
+    class OnGpu:
+        @capsid.enter
+        def load(self):
+            import ctypes
+
+            self.token = uuid.uuid4().hex
+            self.cuda = ctypes.CDLL("libcuda.so.1")
+            self.context = ctypes.c_void_p()
+            self.memory = ctypes.c_uint64()
+            self.byte = random.randrange(256)
+            for status in (
+                self.cuda.cuInit(0),
+                self.cuda.cuCtxCreate_v2(ctypes.byref(self.context), 0, 0),
+                self.cuda.cuMemAlloc_v2(ctypes.byref(self.memory), ctypes.c_size_t(1 << 28)),
+                self.cuda.cuMemsetD8_v2(self.memory, self.byte, ctypes.c_size_t(1 << 28)),
+            ):
+                assert status == 0, status
+
+        @capsid.method
+        def look(self):
+            import ctypes
+
+            read = ctypes.create_string_buffer(16)
+            statuses = [
+                self.cuda.cuCtxSetCurrent(self.context),
+                self.cuda.cuMemcpyDtoH_v2(read, self.memory, ctypes.c_size_t(16)),
+            ]
+            return {{
+                "token": self.token,
+                "instance": capsid.identity()["instance"],
+                "right": statuses == [0, 0] and read.raw == bytes([self.byte]) * 16,
+            }}
+
+
 if __name__ == "__main__":
     app.deploy()
 """
@@ -87,6 +125,10 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--runtime", default="firecracker")
+    parser.add_argument("--gpu", help="also a class that has memory on a GPU")
+    parser.add_argument(
+        "--accept-gpu-driver", help="a version that this runsc does not know"
+    )
     args = parser.parse_args()
     with suite(args, "csn", image=args.image, runtime=args.runtime) as report:
         root, output = report.root, report.directory
@@ -96,6 +138,11 @@ def main():
             output,
             args.diagnostic_unjailed,
             args.assets.resolve(),
+            daemon_args=(
+                ["--gpu-headroom", "0", "--accept-gpu-driver", args.accept_gpu_driver]
+                if args.accept_gpu_driver
+                else []
+            ),
         )
         report.defer(session.stop_daemon)
         session.start()
@@ -105,7 +152,7 @@ def main():
 
         def deploy(version):
             (project / "app.py").write_text(
-                APP.format(version=version, runtime=args.runtime)
+                APP.format(version=version, runtime=args.runtime, gpu=repr(args.gpu))
             )
             result = subprocess.run(
                 [sys.executable, "app.py"],
@@ -180,6 +227,23 @@ def main():
         result(send("snap-fragile"), expected=1)
         assert result(send("snap-fragile"))
         report.check("a_snapshot_whose_copy_failed_is_not_used_again")
+        if args.gpu:
+            source = result(send("snap-ongpu"))
+            assert source["right"], source
+            session.wait(
+                lambda: not session.json("function", "inspect", "snap-ongpu")["runners"],
+                120,
+            )
+            copy = result(send("snap-ongpu"))
+            assert copy["right"] and copy["instance"] != source["instance"], copy
+            (output / "gpu.log").write_text(
+                session.command("logs", "function/snap-ongpu") + json.dumps(uses())
+            )
+            assert copy["token"] == source["token"], (source, copy)
+            report.check("a_copy_has_what_was_on_the_gpu")
+        for function in session.json("function", "ls"):
+            session.command("function", "rm", function["name"])
+        session.wait(lambda: not session.json("ps"), 120)
         report.succeed()
 
 

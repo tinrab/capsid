@@ -15,7 +15,7 @@ use capsid_protocol::{
     GuestState, Probe, ProcessSettings,
     boot::{BootConfig, Purpose},
     check,
-    checkpoint::Status,
+    checkpoint::{Phase as BarrierPhase, Status},
     claim,
     identity::Delivery,
     lifecycle::Phase,
@@ -262,6 +262,13 @@ impl Agent {
             self.continued = true;
         }
         Ok(self.state_result())
+    }
+
+    // Every process but the agent is stopped, and the host may save the guest.
+    pub(crate) fn is_quiesced(&self) -> bool {
+        self.checkpoint
+            .as_ref()
+            .is_some_and(|barrier| barrier.status().phase == BarrierPhase::Quiesced)
     }
 
     pub(crate) fn is_checkpointing(&self) -> bool {

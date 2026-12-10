@@ -16,7 +16,8 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use self::launcher::{init, launch};
+pub(crate) use self::launcher::SAVE_REQUEST;
+pub use self::launcher::{Saved, init, launch, save};
 use crate::{
     Error, Host, LaunchSpec, Result, boot_config,
     docker::reset_channel,
@@ -226,6 +227,20 @@ impl Sandbox {
     // Where the dataset at `index` of the instance's mounts is written.
     pub fn written_dataset(&self, index: usize) -> PathBuf {
         self.store().join(format!("dataset-{index}"))
+    }
+
+    // Where `runsc` writes the sandbox's state when it is saved.
+    pub fn saved(&self) -> PathBuf {
+        self.directory.join("saved")
+    }
+
+    pub fn save_result(&self) -> PathBuf {
+        self.directory.join("save-result.json")
+    }
+
+    // The state to restore instead of starting the agent, if there is one.
+    pub fn restored(&self) -> PathBuf {
+        self.directory.join("restored")
     }
 
     // The directory that holds the writable layer and the agent's state.

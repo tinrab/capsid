@@ -31,11 +31,17 @@ use capsid_runtime::{
     docker::Engine,
     firecracker::{self, VmmFiles},
     gpu,
+    gvisor::Writable,
 };
 use capsid_task::{Invocation, Task};
 use rustix::process::geteuid;
 
-use crate::{files as management, gvisor, host, monitor::Monitor, snapshot, startup};
+use crate::{
+    files as management, gvisor, host,
+    monitor::Monitor,
+    snapshot::{self, Programs},
+    startup,
+};
 
 // Why an attempt ended before its runtime started. An `Error` is the
 // supervisor's own failure; the others are the attempt's outcome.
@@ -438,13 +444,26 @@ impl Attempt<'_> {
                 Some(disk) => self.prepare_vm(disk),
                 None => Err(Error::internal("firecracker attempts claim their disks")),
             },
-            RuntimeConfig::Gvisor(_) => {
+            RuntimeConfig::Gvisor(settings) => {
+                let private = self.state.instance(self.config.instance);
+                files::private_directory(&private)?;
+                let root = capsid_runtime::directory(self.state, &self.config.launch());
+                let programs = snapshot::gvisor::programs(settings)?;
+                let programs = Programs::gvisor(self.config, &programs);
+                // What an instance keeps between its attempts.
+                let kept = match Writable::of(self.state, self.config.instance, self.config.mode) {
+                    Writable::Disk(path) | Writable::Directory(path) => path,
+                };
+                self.claim_snapshot(&programs, &root, &kept)?;
                 if let Some(disk) = disk {
-                    let private = self.state.instance(self.config.instance);
-                    files::private_directory(&private)?;
                     self.ensure_private_disk(disk, &private, &private.private_disk())?;
                 }
-                gvisor::prepare(self.state, self.config, &self.config.launch())
+
+                gvisor::prepare(self.state, self.config, &self.config.launch())?;
+                if let Some(clone) = &self.clone {
+                    snapshot::gvisor::stand_in(self.state, self.config, &clone.sockets)?;
+                }
+                Ok(())
             }
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
@@ -479,18 +498,26 @@ impl Attempt<'_> {
 
         let disk = private.private_disk();
         self.snapshot = snapshot::plan(config, &files)?;
+        self.claim_snapshot(&Programs::of(&files), &root, &disk)?;
+        self.ensure_private_disk(claims, &private, &disk)?;
+        Ok(firecracker::configure(&launch, &files, &root, &disk)?)
+    }
+
+    // Uses a snapshot for a new instance, if this worker has one.
+    fn claim_snapshot(&mut self, programs: &Programs<'_>, root: &Path, disk: &Path) -> Result<()> {
+        let (state, config) = (self.state, self.config);
         let environment = launch_environment(config)?;
         let environment = environment
             .as_ref()
             .map_or(&config.spec.environment, LaunchEnvironment::expose);
-        self.setup = snapshot::plan_setup(config, &files, environment)?;
+        self.setup = snapshot::plan_setup(config, programs, environment)?;
         // A guest after its setup saves more than one that has only booted.
         for plan in [&mut self.setup, &mut self.snapshot].into_iter().flatten() {
             if self.clone.is_some() || disk.try_exists()? {
                 break;
             }
 
-            match snapshot::claim(state, config, plan, &root, &disk) {
+            match snapshot::claim(state, config, plan, root, disk) {
                 Ok(clone) => self.clone = clone,
                 Err(error) => {
                     plan.capture = false;
@@ -504,9 +531,7 @@ impl Attempt<'_> {
                 }
             }
         }
-
-        self.ensure_private_disk(claims, &private, &disk)?;
-        Ok(firecracker::configure(&launch, &files, &root, &disk)?)
+        Ok(())
     }
 
     fn ensure_private_disk(
@@ -654,7 +679,7 @@ impl Attempt<'_> {
         }
 
         if let Some(clone) = &self.clone {
-            if let Err(error) = snapshot::resume(self.config, root, clone) {
+            if let Err(error) = snapshot::resume(self.state, self.config, root, clone) {
                 // A snapshot that does not restore is not offered to the next attempt.
                 let reason = reason::truncate(&format!("snapshot restore: {}", error.report()));
                 snapshot::fail(self.state, clone, &reason)?;

@@ -16,6 +16,10 @@ pub const CONTAINER_UPPER: &str = "/.capsid/upper";
 
 pub const BOOT_FILE: &str = "boot.json";
 
+// An agent that is being saved has no socket in the channel directory, and makes
+// one again once the host put this file there.
+pub const RELISTEN_FILE: &str = "relisten";
+
 const MAX_CONFIG_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

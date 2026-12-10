@@ -22,6 +22,7 @@ import os
 import pickle
 import random
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -341,10 +342,29 @@ def _end_output(call):
             stream.flush()
 
 
+def _cuda(direction):
+    """Move what this process has on its GPU into memory, or back."""
+    command = [sys.executable, "-m", "capsid.cuda", direction, str(os.getpid())]
+    done = subprocess.run(command, stderr=subprocess.PIPE, text=True, check=False)
+    return done.stderr.strip() if done.returncode else None
+
+
+def _uses_cuda():
+    """Whether the function's code has loaded the driver's library."""
+    with open("/proc/self/maps") as maps:
+        return any("libcuda.so" in line for line in maps)
+
+
 def _pause():
     """Let Capsid save the sandbox. A copy of it goes on from here too."""
     _end_output(None)
+    cuda = _uses_cuda()
+    if cuda and (error := _cuda("save")):
+        sys.stderr.write(f"capsid: no snapshot of this sandbox: {error}\n")
+        return
     os.kill(os.getpid(), signal.SIGSTOP)
+    if cuda and (error := _cuda("restore")):
+        raise RuntimeError(f"the GPU did not get back what was on it: {error}")
     _connect()
     # Copies must not draw the same numbers.
     random.seed()

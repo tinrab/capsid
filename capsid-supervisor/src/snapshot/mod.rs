@@ -1,3 +1,5 @@
+pub(crate) mod gvisor;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -6,7 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     result,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use capsid_attempt::SupervisorConfig;
@@ -23,7 +25,7 @@ use capsid_model::{
 };
 use capsid_protocol::{CheckpointId, ContentDigest, boot::Network};
 use capsid_runtime::{
-    BootFiles, DiskSource, Purpose, RuntimeConfig,
+    BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{
         PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
     },
@@ -59,8 +61,8 @@ struct Key<'a> {
     format: u32,
     state_record: u32,
     mode: RuntimeMode,
-    kernel: &'a ContentDigest,
-    runtime: &'a ContentDigest,
+    // A VM's kernel and agent, or the programs that run a gVisor sandbox.
+    programs: Vec<&'a ContentDigest>,
     application: &'a ContentDigest,
     vcpus: u8,
     memory_mib: u32,
@@ -81,7 +83,7 @@ struct Setup<'a> {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(crate) struct Manifest {
     schema_version: u32,
     key: ContentDigest,
     checkpoint: CheckpointId,
@@ -89,7 +91,11 @@ struct Manifest {
     after_setup: bool,
     // Snapshots are a cache that is never synced to disk; a host boot ends them.
     host_boot_id: BootId,
-    compatibility: Compatibility,
+    // Of a VM; the key names the programs of a gVisor sandbox.
+    compatibility: Option<Compatibility>,
+    // In the channel directory of a gVisor sandbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sockets: Vec<String>,
     memory_bytes: u64,
     machine_bytes: u64,
     disk_bytes: u64,
@@ -125,6 +131,7 @@ pub(crate) struct Restore {
     source_attempt: AttemptId,
     key: ContentDigest,
     pub(crate) after_setup: bool,
+    pub(crate) sockets: Vec<String>,
 }
 
 impl Restore {
@@ -159,16 +166,37 @@ fn directory(state: &StateRoot, key: &ContentDigest) -> PathBuf {
 }
 
 // Only a fresh application boot without attached devices or host-specific
-// guest state can be shared: volumes, workspaces, private networks, and GPUs
-// make the booted guest depend on the instance.
+// guest state can be shared: volumes, workspaces, private networks, and most
+// GPUs make the booted guest depend on the instance.
 pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Option<Plan>> {
-    planned(config, files, None)
+    planned(config, &Programs::of(files), None)
+}
+
+pub(crate) struct Programs<'a> {
+    run: Vec<&'a ContentDigest>,
+    application: &'a ContentDigest,
+}
+
+impl<'a> Programs<'a> {
+    pub(crate) fn of(files: &'a BootFiles) -> Self {
+        Self {
+            run: vec![&files.kernel.digest, &files.runtime.digest],
+            application: &files.application.digest,
+        }
+    }
+
+    pub(crate) fn gvisor(config: &'a SupervisorConfig, programs: &'a ContentDigest) -> Self {
+        Self {
+            run: vec![programs],
+            application: &config.spec.image,
+        }
+    }
 }
 
 // For an application that says when it is set up.
 pub(crate) fn plan_setup(
     config: &SupervisorConfig,
-    files: &BootFiles,
+    programs: &Programs<'_>,
     environment: &BTreeMap<String, String>,
 ) -> Result<Option<Plan>> {
     if !config.spec.process.snapshot || !config.spec.datasets.is_empty() {
@@ -183,26 +211,25 @@ pub(crate) fn plan_setup(
         spec: &spec,
         environment,
     };
-    planned(config, files, Some(setup))
+    planned(config, programs, Some(setup))
 }
 
 fn planned(
     config: &SupervisorConfig,
-    files: &BootFiles,
+    programs: &Programs<'_>,
     setup: Option<Setup<'_>>,
 ) -> Result<Option<Plan>> {
     let after_setup = setup.is_some();
     let launch = config.launch();
     let spec = &config.spec;
     if launch.disk != DiskSource::Empty
-        || !matches!(config.runtime, RuntimeConfig::Firecracker(_))
         || !matches!(config.purpose, Purpose::Application)
         || !spec.mounts.is_empty()
         || !spec.workspaces.is_empty()
         || !config.startup_workspaces.is_empty()
         || spec.private_network.is_some()
         || config.private_context.is_some()
-        || spec.resources.gpu.is_some()
+        || spec.resources.gpu.is_some() && !gpu_state_is_moved(config, after_setup)
     {
         return Ok(None);
     }
@@ -211,9 +238,8 @@ fn planned(
         format: FORMAT,
         state_record: versions::STATE_RECORD,
         mode: config.mode,
-        kernel: &files.kernel.digest,
-        runtime: &files.runtime.digest,
-        application: &files.application.digest,
+        programs: programs.run.clone(),
+        application: programs.application,
         vcpus: spec.resources.vcpus,
         memory_mib: spec.resources.memory_mib,
         writable_mib: spec.resources.writable_mib,
@@ -226,6 +252,17 @@ fn planned(
         key: ContentDigest::of(&serde_json::to_vec(&key)?),
         capture: false,
     }))
+}
+
+// An application that stops itself has moved what it had on its GPU into memory,
+// from where it goes back to the same one. The environment in the key names it.
+fn gpu_state_is_moved(config: &SupervisorConfig, after_setup: bool) -> bool {
+    after_setup
+        && matches!(config.runtime, RuntimeConfig::Gvisor(_))
+        && config
+            .gpus
+            .as_ref()
+            .is_some_and(|gpus| gpus.devices.len() == 1)
 }
 
 fn read_manifest(state: &StateRoot, key: &ContentDigest) -> Result<Option<Manifest>> {
@@ -248,10 +285,13 @@ pub(crate) fn claim(
         plan.capture = true;
         return Ok(None);
     };
-    let firecracker = &config.runtime.firecracker()?.firecracker;
+    let host = match &config.runtime {
+        RuntimeConfig::Firecracker(settings) => Some(compatibility(&settings.firecracker)?),
+        _ => None,
+    };
     if manifest.key != plan.key
         || manifest.host_boot_id != capsid_host::boot_id()?
-        || manifest.compatibility != compatibility(firecracker)?
+        || manifest.compatibility != host
     {
         discard(state, &plan.key)?;
         plan.capture = true;
@@ -260,6 +300,10 @@ pub(crate) fn claim(
 
     let source = directory(state, &plan.key);
     let result = (|| {
+        if host.is_none() {
+            return gvisor::claim(state, config, &source, &manifest, disk);
+        }
+
         for (name, target, size) in [
             (SNAPSHOT_MEMORY, RESTORE_MEMORY, manifest.memory_bytes),
             (SNAPSHOT_MACHINE, RESTORE_MACHINE, manifest.machine_bytes),
@@ -288,8 +332,12 @@ pub(crate) fn claim(
         Ok(())
     })();
     if let Err(error) = result {
-        for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
-            fs::remove_file(vm.join(name)).ignore_not_found()?;
+        if host.is_none() {
+            gvisor::unclaim(state, config)?;
+        } else {
+            for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
+                fs::remove_file(vm.join(name)).ignore_not_found()?;
+            }
         }
 
         // A sweep may have removed the snapshot after its manifest was read.
@@ -307,10 +355,27 @@ pub(crate) fn claim(
         source_attempt: manifest.source_attempt,
         key: plan.key.clone(),
         after_setup: plan.after_setup,
+        sockets: manifest.sockets,
     }))
 }
 
-pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) -> Result<()> {
+pub(crate) fn resume(
+    state: &StateRoot,
+    config: &SupervisorConfig,
+    vm: &Path,
+    restore: &Restore,
+) -> Result<()> {
+    if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
+        return restore::rebind(
+            config,
+            &Channel::of(state, &config.launch()),
+            restore.checkpoint,
+            restore.source_attempt,
+            restore.after_setup,
+            Instant::now() + restore::LOAD_TIMEOUT,
+        );
+    }
+
     restore::resume(
         config,
         vm,
@@ -327,6 +392,7 @@ pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) ->
 pub(crate) fn capture(
     state: &StateRoot,
     config: &SupervisorConfig,
+    process: &mut Process,
     plan: &Plan,
     vm: &Path,
     disk: &Path,
@@ -350,6 +416,13 @@ pub(crate) fn capture(
 
         let memory_bytes = mib(u64::from(config.spec.resources.memory_mib));
         make_room(state, memory_bytes)?;
+        if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
+            let mut manifest = gvisor::freeze(state, config, process, disk, staging.path())?;
+            manifest.key = plan.key.clone();
+            capsid_host::atomic_json(&staging.path().join(MANIFEST), &manifest)?;
+            return Ok(true);
+        }
+
         let firecracker = &config
             .runtime
             .firecracker()
@@ -441,7 +514,8 @@ fn freeze(
             source_attempt: config.attempt,
             after_setup: false,
             host_boot_id: capsid_host::boot_id()?,
-            compatibility,
+            compatibility: Some(compatibility),
+            sockets: Vec::new(),
             memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
             machine_bytes: open_file(&stage.join(SNAPSHOT_MACHINE))?.metadata()?.len(),
             disk_bytes: output.metadata()?.len(),
@@ -609,7 +683,7 @@ mod tests {
             source_attempt: AttemptId::new(),
             after_setup: false,
             host_boot_id: capsid_host::boot_id()?,
-            compatibility: Compatibility {
+            compatibility: Some(Compatibility {
                 uid: 0,
                 architecture: String::new(),
                 kernel: String::new(),
@@ -618,7 +692,8 @@ mod tests {
                     size_bytes: 0,
                     digest: ContentDigest::of(b"vmm"),
                 },
-            },
+            }),
+            sockets: Vec::new(),
             memory_bytes: bytes,
             machine_bytes: 0,
             disk_bytes: 0,

@@ -146,7 +146,8 @@ pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let sandbox = Sandbox::of(state, &config.launch(), settings(&config)?);
     let init = Invocation::new(state, Task::GvisorInit { attempt }).reexec();
-    let status = gvisor::launch(&sandbox, init, io::stdin(), || {
+    let saver = || Invocation::new(state, Task::GvisorSave { attempt }).reexec();
+    let status = gvisor::launch(&sandbox, init, saver, io::stdin(), || {
         keep_datasets(state, &config, &sandbox);
     })?;
     if !status.success() {
@@ -187,7 +188,12 @@ pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     match gvisor::init(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
 }
 
-fn settings(config: &SupervisorConfig) -> Result<&Gvisor> {
+pub fn run_save(state: &StateRoot, attempt: AttemptId) -> Result<()> {
+    let config = read_config(state, attempt)?;
+    match gvisor::save(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
+}
+
+pub(crate) fn settings(config: &SupervisorConfig) -> Result<&Gvisor> {
     match &config.runtime {
         RuntimeConfig::Gvisor(gvisor) => Ok(gvisor),
         RuntimeConfig::Firecracker(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Err(

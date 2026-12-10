@@ -17,9 +17,12 @@ use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
 };
-use capsid_runtime::firecracker::{
-    self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY,
-    RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState,
+use capsid_runtime::{
+    Channel,
+    firecracker::{
+        self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY,
+        RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState,
+    },
 };
 use capsid_transfer::{MANIFEST, open_file};
 
@@ -29,7 +32,7 @@ use crate::{
     manifest::{validate, verify_manifest},
 };
 
-const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -172,6 +175,25 @@ pub fn resume(
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     firecracker::set_state(&api, VmState::Resumed)?;
+    rebind(
+        config,
+        &Channel::in_directory(vm),
+        checkpoint,
+        source_attempt,
+        fork,
+        deadline,
+    )
+}
+
+// Binds a restored guest to this attempt, and releases its tasks.
+pub fn rebind(
+    config: &SupervisorConfig,
+    channel: &Channel,
+    checkpoint: CheckpointId,
+    source_attempt: AttemptId,
+    fork: bool,
+    deadline: Instant,
+) -> Result<()> {
     capsid_core::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
@@ -179,7 +201,7 @@ pub fn resume(
             Ok::<_, Error>(
                 capture::guest(
                     config,
-                    vm,
+                    channel,
                     Action::Bind {
                         checkpoint,
                         attempt: config.attempt,
@@ -198,7 +220,7 @@ pub fn resume(
     )?
     .ok_or_else(|| Error::invalid("restored guest did not bind to the accepted new attempt"))?;
 
-    let status = capture::guest(config, vm, Action::Resume { checkpoint })?;
+    let status = capture::guest(config, channel, Action::Resume { checkpoint })?;
     if status.phase != Phase::Running {
         return Err(Error::invalid(
             "restored guest did not release its application barrier",

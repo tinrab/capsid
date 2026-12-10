@@ -39,5 +39,6 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::GvisorUnpack { attempt } => gvisor::run_unpack(state, attempt),
         Task::GvisorLaunch { attempt } => gvisor::run_launch(state, attempt),
         Task::GvisorInit { attempt } => gvisor::run_init(state, attempt),
+        Task::GvisorSave { attempt } => gvisor::run_save(state, attempt),
     }
 }
