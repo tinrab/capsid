@@ -60,7 +60,6 @@ fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis:
     let directory = state.publisher(id);
     files::private_directory(&directory)?;
     let snapshot = Snapshot {
-        http: None,
         metrics: Some(ConnectionMetrics {
             schema_version: versions::STATE_RECORD,
             collected_at: time(millis),
@@ -87,9 +86,9 @@ fn test_a_waiting_request_wakes_a_service_at_once_and_only_once() -> Result {
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"api","kind":"service","image":"fixture","replicas":0,
-        "http":{},"published_ports":["8080:80"],"egress":"none",
+        "published_ports":["8080:80"],"egress":"none",
         "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":60000,
-            "source":{"kind":"http","concurrency_per_replica":1}}
+            "source":{"kind":"connections","connections_per_replica":1}}
     }))?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;

@@ -14,7 +14,7 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use capsid_publication::{
-    ServicePorts,
+    TcpPorts,
     routing::{Backends, Endpoint, Routing, Upstream},
 };
 use capsid_worker_journal::WorkerJournal;
@@ -211,7 +211,7 @@ struct ServiceProxy<'a> {
     pending: Option<RoutePoll>,
     observation: Observation,
     routing: Routing,
-    publications: Option<ServicePorts>,
+    publications: Option<TcpPorts>,
     accepted: Option<RouteAssignment>,
     previous: Option<RouteAssignment>,
     status: ProxyStatus,
@@ -304,9 +304,11 @@ impl<'a> ServiceProxy<'a> {
         let next = Instant::now() + POLL_INTERVAL;
         while Instant::now() < next {
             time::sleep(WAITING_INTERVAL).await;
-            if let Some(ports) = self.publications.as_mut()
-                && ports.counts()?.waiting > self.status.waiting
-            {
+            let Some(ports) = self.publications.as_mut() else {
+                continue;
+            };
+            ports.check()?;
+            if ports.load().0 > self.status.waiting {
                 return Ok(());
             }
         }
@@ -318,9 +320,8 @@ impl<'a> ServiceProxy<'a> {
         let Some(ports) = self.publications.as_mut() else {
             return Ok(());
         };
-        let counts = ports.counts()?;
-        self.status.waiting = counts.waiting;
-        self.status.connections = counts.active;
+        ports.check()?;
+        (self.status.waiting, self.status.connections) = ports.load();
         if let Observation::Serving {
             waiting,
             connections,
@@ -449,9 +450,8 @@ impl<'a> ServiceProxy<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         if self.publications.is_none() {
-            self.publications = Some(ServicePorts::bind(
+            self.publications = Some(TcpPorts::serve(
                 &self.definition.ports,
-                snapshot.http.as_ref(),
                 &snapshot.tcp,
                 self.routing.clone(),
             )?);
@@ -465,9 +465,8 @@ impl<'a> ServiceProxy<'a> {
             .as_mut()
             .ok_or_else(|| Error::internal("proxy listeners are missing"))?;
         ports.admit(&snapshot.admission);
-        let counts = ports.counts()?;
-        self.status.waiting = counts.waiting;
-        self.status.connections = counts.active;
+        ports.check()?;
+        (self.status.waiting, self.status.connections) = ports.load();
         self.status.generation = Some(snapshot.route.generation);
         self.status.bound = true;
         self.observation = Observation::Serving {

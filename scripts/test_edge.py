@@ -6,6 +6,8 @@ import concurrent.futures
 import http.client
 import json
 import os
+import shlex
+import socket
 import ssl
 import subprocess
 import time
@@ -31,6 +33,19 @@ def certificate(directory, name):
         check=True,
         capture_output=True,
     )
+
+
+# Answers one upgrade on each connection, and then says what it hears.
+UPGRADE = r"""#!/bin/sh
+while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
+printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
+exec /bin/busybox cat
+"""
+PROGRAM = (
+    f"printf %s {shlex.quote(UPGRADE)} > /tmp/upgrade; "
+    "/bin/busybox chmod +x /tmp/upgrade; "
+    "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
+)
 
 
 def main():
@@ -90,7 +105,7 @@ def main():
             )
             return time.monotonic() - started
 
-        def deploy(project, name, replicas, autoscale="", placement=""):
+        def deploy(project, name, replicas, autoscale="", placement="", value=None):
             path = root / f"{project}-{name}.toml"
             path.write_text(
                 f"""name = "{name}"
@@ -100,11 +115,11 @@ replicas = {replicas}
 user = "0:0"
 egress = "none"
 entrypoint = "/bin/sh"
-argv = ["-c", {json.dumps(SERVER)}]
+argv = ["-c", {json.dumps(PROGRAM)}]
 {placement}
-exposed_ports = [8080]
+exposed_ports = [8080, 8081]
 [environment]
-VALUE = "{project}-{name}"
+VALUE = "{value or f"{project}-{name}"}"
 [resources]
 vcpus = 1
 memory_mib = 128
@@ -228,6 +243,68 @@ port = 8080
             "a replica's limit holds across two edges",
             all(answer == (200, "slow\n") for answer in answers) and seconds > 8.5,
         )
+
+        route(
+            "acme",
+            "web",
+            *("--service", "web", "--port", "8080", "--concurrency", "1"),
+            *("--waiting", "1", "--wait-timeout", "1s"),
+        )
+        time.sleep(2)
+        slow = []
+        for _ in range(3):
+            slow.append(pool.submit(call, acme, "/cgi-bin/slow", key=ours))
+            time.sleep(0.3)
+        statuses = [request.result(timeout=90)[0] for request in slow]
+        report["full"] = statuses
+        report.check(
+            "a request that waits too long gets 504, and one too many gets 503",
+            statuses == [200, 504, 503],
+        )
+
+        route("acme", "web", "--service", "web", "--port", "8080")
+        route("acme", "echo", "--service", "web", "--port", "8081")
+        echo = "echo.acme.apps.example"
+        session.wait(lambda: call(echo)[0] == 401, timeout=30)
+        with socket.create_connection(("127.0.0.1", plain), timeout=10) as upgraded:
+            upgraded.sendall(
+                f"GET / HTTP/1.1\r\nHost: {echo}\r\nAuthorization: Bearer {ours}\r\n"
+                "Connection: upgrade\r\nUpgrade: echo\r\n\r\n".encode()
+            )
+            reply = upgraded.makefile("rb")
+            status = reply.readline()
+            while reply.readline().strip():
+                pass
+            upgraded.sendall(b"both ways\n")
+            heard = reply.readline()
+        report.check(
+            "an upgraded connection carries bytes both ways",
+            b" 101 " in status and heard == b"both ways\n",
+        )
+
+        spoken = subprocess.run(
+            ["curl", "--silent", "--show-error", "--http2", "--max-time", "30"]
+            + ["--cacert", str(certificates / "site.crt")]
+            + ["--resolve", f"{acme}:{secure}:127.0.0.1"]
+            + ["--header", f"Authorization: Bearer {ours}"]
+            + ["--write-out", "%{http_version}", f"https://{acme}:{secure}/data"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        report.check("clients can speak HTTP/2", spoken == "acme-web\n2")
+
+        leaving = pool.submit(call, acme, "/cgi-bin/slow", key=ours)
+        time.sleep(0.5)
+        deploy("acme", "web", 1, value="acme-new")
+        during = [call(acme, key=ours) for _ in range(5)]
+        report["during_update"] = during
+        report.check(
+            "an update drops no request",
+            leaving.result(timeout=90) == (200, "slow\n")
+            and all(status == 200 for status, _ in during),
+        )
+        settled(200, acme, key=ours)
 
         deploy(
             "acme",

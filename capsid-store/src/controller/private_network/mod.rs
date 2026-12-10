@@ -493,7 +493,7 @@ impl ControllerStore {
                 continue;
             }
 
-            let admission = self.admission(&workload, &revision)?;
+            let admission = self.admission(&workload)?;
             let launch = revision.spec.launch;
             if let Some(attachment) = launch.private_network
                 && admission.hold

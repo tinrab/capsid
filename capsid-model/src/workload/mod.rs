@@ -30,7 +30,7 @@ use crate::{
     failure::Retirement,
     job::{Settings, schedule},
     placement::Blocked,
-    publication::{Http, Tcp},
+    publication::Tcp,
     time::UnixMillis,
     volume::{Claim, Owner},
 };
@@ -118,9 +118,6 @@ pub struct Template {
     pub name: String,
 
     pub kind: Kind,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http: Option<Http>,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub tcp: Tcp,
@@ -216,12 +213,11 @@ impl Template {
             return Err(autoscale::replica_bounds());
         }
 
-        let http = matches!(policy.source, autoscale::Source::Http { .. });
-        if self.http.is_some() && !http
-            || http && self.http.is_none() && self.launch.exposed_ports.is_empty()
+        if matches!(policy.source, autoscale::Source::Http { .. })
+            && self.launch.exposed_ports.is_empty()
         {
             return Err(Error::invalid(
-                "HTTP autoscaling requires HTTP publications; HTTP publications cannot use TCP or application queue demand",
+                "autoscaling by HTTP requests counts those of routes, so the service needs exposed_ports",
             ));
         }
 
@@ -244,12 +240,6 @@ impl Template {
     // so it replaces one replica at a time and stops it first.
     pub fn effective_update(&self) -> UpdateSettings {
         let mut settings = self.update.clone();
-        if let Some(http) = &self.http {
-            settings.drain_timeout_ms = settings
-                .drain_timeout_ms
-                .max(http.upstream_timeout_ms + http.response_timeout_ms + 1000);
-        }
-
         if self.stateful() {
             settings.strategy = UpdateStrategy::StopBeforeStart;
             settings.max_parallel = 1;
@@ -276,13 +266,12 @@ impl Template {
             ));
         }
 
-        if self.http.is_some()
-            || self.stateful()
+        if self.stateful()
             || !self.launch.published_ports.is_empty()
             || self.launch.has_exclusive_storage()
         {
             return Err(Error::invalid(
-                "a system workload has no [http], volumes, published ports, or exclusive storage",
+                "a system workload has no volumes, published ports, or exclusive storage",
             ));
         }
         Ok(())
@@ -390,20 +379,8 @@ impl Validate for Template {
     fn validate(&self) -> Result<()> {
         let launch = &self.launch;
         self.tcp.validate()?;
-        if self.tcp != Tcp::default() && (self.http.is_some() || launch.published_ports.is_empty())
-        {
-            return Err(Error::invalid(
-                "[tcp] requires published ports, and [http] has its own max_connections",
-            ));
-        }
-
-        if let Some(http) = &self.http {
-            http.validate()?;
-            if self.kind != Kind::Service || launch.published_ports.is_empty() {
-                return Err(Error::invalid(
-                    "[http] requires a service with published ports",
-                ));
-            }
+        if self.tcp != Tcp::default() && launch.published_ports.is_empty() {
+            return Err(Error::invalid("[tcp] requires published ports"));
         }
 
         match self.kind {
@@ -742,7 +719,6 @@ mod tests {
         for refused in [
             serde_json::json!({"replicas": 2}),
             serde_json::json!({"placement": {"max_per_worker": 1}}),
-            serde_json::json!({"http": {}}),
             serde_json::json!({"actions": {"flush": {"argv": []}}}),
         ] {
             assert_eq!(
@@ -790,23 +766,16 @@ mod tests {
     }
 
     #[test]
-    fn test_http_zero_policy_requires_http_publications_and_valid_limits() -> Result {
+    fn test_scaling_by_requests_needs_a_port_for_routes() -> Result {
         let value = serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
-            "http":{},"published_ports":["8080:80"],"egress":"none",
+            "exposed_ports":[80],"egress":"none",
             "autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":1}}});
         let spec: Spec = serde_json::from_value(value.clone())?;
         spec.validate()?;
-        assert!(
-            spec.template.effective_update().drain_timeout_ms
-                >= Http::default().response_timeout_ms + Http::default().upstream_timeout_ms
-        );
-        assert!(Http::default().memory_mib() > 0);
         for patch in [
             serde_json::json!({"replicas":3}),
-            serde_json::json!({"http":null}),
-            serde_json::json!({"published_ports":[]}),
-            serde_json::json!({"http":{"max_waiting":0}}),
-            serde_json::json!({"http":{"body_bytes":4096,"buffer_bytes":2048}}),
+            serde_json::json!({"exposed_ports":[]}),
+            serde_json::json!({"exposed_ports":[],"published_ports":["8080:80"]}),
             serde_json::json!({"autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":0}}}),
         ] {
             let mut invalid = value.clone();

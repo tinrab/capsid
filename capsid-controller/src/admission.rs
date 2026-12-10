@@ -78,9 +78,9 @@ impl Admission {
         self.budget.admit(Share::Controller, held, needed)
     }
 
-    pub fn admit_publication(&self, additional_mib: u64) -> Result<()> {
+    pub fn admit_publication(&self) -> Result<()> {
         self.admit(Reservations {
-            memory_mib: PUBLISHER_MEMORY_MIB + additional_mib,
+            memory_mib: PUBLISHER_MEMORY_MIB,
             disk_bytes: 0,
         })
     }

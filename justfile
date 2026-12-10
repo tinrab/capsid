@@ -154,11 +154,6 @@ test-image-services *args:
 test-queue-scale-zero *args:
     {{ python }} scripts/test_queue_scale_zero.py "$@"
 
-# Wake and drain a local HTTP API from a committed image with bounded request admission.
-[positional-arguments]
-test-http-activation *args:
-    {{ python }} scripts/test_http_activation.py "$@"
-
 # Exercise local warm Python sandboxes, exclusive leases, expiry, and cleanup.
 [positional-arguments]
 test-warm-sandbox-pools *args:

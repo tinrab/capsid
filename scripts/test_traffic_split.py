@@ -3,9 +3,9 @@
 
 An update with `canary_traffic` gives its canaries that share of new requests
 and connections while it waits for promotion, `capsid workload traffic`
-changes the share, and promotion ends the split. The HTTP publisher and a TCP
-published port each count their own picks, so the shares are exact over a
-run of sequential requests.
+changes the share, and promotion ends the split. A published port counts its
+picks, so its shares are exact over a run of sequential requests. An edge draws
+each request, so its shares are only near.
 """
 
 import json
@@ -29,6 +29,9 @@ REQUESTS = 200
 # may still land on the old order.
 TOLERANCE = 6
 
+# Four standard deviations of the draws at an edge.
+DRAWN_TOLERANCE = 28
+
 
 def details(events, kind):
     return [
@@ -44,6 +47,7 @@ def main():
     args = parser.parse_args()
     with suite(args, "capsid-ts-") as report:
         root = report.root
+        edge = unused_port()
         registry = RegistryFixture(REPO / "fixtures/oci/hello")
         report.defer(registry.close)
         session = CliSession(
@@ -52,7 +56,10 @@ def main():
             report.directory,
             args.diagnostic_unjailed,
             args.assets,
-            daemon_args=("--registry-http-loopback", registry.authority),
+            daemon_args=(
+                *("--registry-http-loopback", registry.authority),
+                *("--edge", f"127.0.0.1:{edge}"),
+            ),
         )
         report.defer(session.stop_daemon)
 
@@ -63,7 +70,7 @@ def main():
                 for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"], timeout=300)
 
-        def manifest(name, value, port, *, http, traffic=None):
+        def manifest(name, value, port, *, traffic=None):
             update = "ready_timeout_ms = 15000\ncanary = 1\n"
             if traffic:
                 update += f"canary_traffic = {traffic}\n"
@@ -72,13 +79,12 @@ def main():
                 f'name = "{name}"\nkind = "service"\n'
                 f'image = "{registry.authority}/test/app:latest"\n'
                 f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
-                f'published_ports = ["{port}:8080"]\n'
+                f'published_ports = ["{port}:8080"]\nexposed_ports = [8080]\n'
                 f'user = "0:0"\negress = "none"\nreplicas = 4\n'
                 'readiness = { kind = "http", port = 8080, path = "/data", '
                 "interval_ms = 200, timeout_ms = 100 }\n"
                 f'[environment]\nVALUE = "{value}"\n'
                 "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-                f"{'[http]' if http else ''}\n"
                 f"[update]\n{update}"
             )
             return path
@@ -111,17 +117,23 @@ def main():
             answers = [fetch(port, "/data").decode().strip() for _ in range(REQUESTS)]
             return answers.count(value)
 
-        def near(count, percent):
+        def near(port, percent):
             expected = REQUESTS * percent // 100
+            count = share(port, "two")
             assert abs(count - expected) <= TOLERANCE, (count, expected)
+            drawn = share(edge, "two")
+            assert abs(drawn - expected) <= DRAWN_TOLERANCE, (drawn, expected)
 
-        def split(name, port, http):
-            session.json("deploy", manifest(name, "one", port, http=http), timeout=300)
+        def split(name, port):
+            session.json("deploy", manifest(name, "one", port), timeout=300)
+            route = ["--service", name, "--port", "8080", "--host", "127.0.0.1"]
+            session.command("route", "put", name, *route, "--public")
+            session.wait(lambda: fetch_ready(edge) == b"one\n", 60)
             session.wait(lambda: fetch_ready(port) == b"one\n", 60)
             before = generation(name)
             paused = session.execute(
                 "deploy",
-                manifest(name, "two", port, http=http, traffic=25),
+                manifest(name, "two", port, traffic=25),
                 timeout=300,
             )
             assert "capsid workload promote" in paused.stderr, paused.stderr
@@ -129,19 +141,19 @@ def main():
             assert status(name)["traffic"] == 25
             two = inspect(name)["workload"]["revision"]
             session.wait(lambda: routed(name, two, before), 60)
-            near(share(port, "two"), 25)
+            near(port, 25)
 
             before = generation(name)
             moved = session.command("workload", "traffic", name, "50")
             assert "traffic: 50" in moved, moved
             session.wait(lambda: generation(name) > before, 30)
-            near(share(port, "two"), 50)
+            near(port, 50)
             return two
 
         session.start()
         port = unused_port()
-        two = split("web", port, http=True)
-        report.check("an_http_canary_takes_its_share_and_traffic_changes_it")
+        two = split("web", port)
+        report.check("a canary takes its share of connections and of requests")
 
         percents = [
             detail.get("percent")
@@ -154,7 +166,7 @@ def main():
         session.wait(
             lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
         )
-        assert share(port, "two") == REQUESTS
+        assert share(port, "two") == share(edge, "two") == REQUESTS
         percents = [
             detail.get("percent")
             for detail in details(events("web"), "traffic")
@@ -163,12 +175,8 @@ def main():
         assert percents[-1] is None, percents
         refused = session.execute("workload", "traffic", "web", "30", expected=1)
         assert "no canary update waiting" in refused.stderr, refused.stderr
-        report.check("promotion_ends_the_split")
+        report.check("promotion ends the split")
         session.command("workload", "rm", "web", timeout=300)
-
-        split("tcp", unused_port(), http=False)
-        report.check("a_tcp_published_port_takes_the_same_share")
-        session.command("workload", "rm", "tcp", timeout=300)
 
         report.succeed(diagnostic=args.diagnostic_unjailed)
 

@@ -98,7 +98,6 @@ impl Fixture {
     fn publication(&self) -> Result<Publication> {
         let mut publication = Publication {
             sampled_at: None,
-            http: None,
             generation: Some(self.route.generation),
             targets: self.route.targets.clone(),
             bound: true,

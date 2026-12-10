@@ -90,13 +90,8 @@ impl Publishers {
         }
 
         state.clear_stop()?;
-        let http = revision.spec.http.as_ref();
-        state.configure(
-            &revision.spec.launch.published_ports,
-            http,
-            &revision.spec.tcp,
-        )?;
-        state.admit(&store.admission(workload, revision)?)?;
+        state.configure(&revision.spec.launch.published_ports, &revision.spec.tcp)?;
+        state.admit(&store.admission(workload)?)?;
 
         let ready = self.ready_targets(store, workload)?;
         self.ensure_publisher(workload.id)?;
@@ -306,7 +301,6 @@ mod tests {
         desired_route(&state, id, vec![target(), target()])?;
         let route = load_route(&state.publisher(id).route())?;
         let snapshot = Snapshot {
-            http: None,
             metrics: None,
             schema_version: versions::STATE_RECORD,
             workload: id,
@@ -362,7 +356,6 @@ mod tests {
         let route = load_route(&state.publisher(id).route())?;
         let path = state.publisher(id).status();
         let snapshot = Snapshot {
-            http: None,
             metrics: None,
             schema_version: versions::STATE_RECORD,
             workload: id,

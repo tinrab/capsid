@@ -451,7 +451,7 @@ impl ControllerStore {
                     return Ok(Destination::Missing);
                 }
 
-                let admission = self.admission(&workload, &revision)?;
+                let admission = self.admission(&workload)?;
                 let Serving { backends, canary } = self.serving(&workload)?;
                 Ok(Destination::Service {
                     workload: workload.id,

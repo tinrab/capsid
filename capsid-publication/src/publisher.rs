@@ -19,10 +19,10 @@ use capsid_protocol::reason;
 use capsid_store::OfflineDatabase;
 
 use crate::{
-    ports::ServicePorts,
     record::{ConnectionMetrics, Snapshot},
     routing::{Backends, Endpoint, Routing, Upstream, WorkerConnector},
     state::{Config, PublisherState, load_route},
+    tcp::TcpPorts,
 };
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
@@ -54,7 +54,6 @@ pub fn serve_publisher(
     capsid_host::detach_supervisor_session()?;
     fault::point(&root, "publisher_claimed", id)?;
     let snapshot = Snapshot {
-        http: None,
         metrics: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
@@ -101,7 +100,7 @@ struct Publisher<'a> {
     workers: &'a dyn WorkerConnector,
     snapshot: Snapshot,
     routing: Routing,
-    ports: Option<ServicePorts>,
+    ports: Option<TcpPorts>,
     last_bind: Option<Instant>,
     last_sample: Instant,
     last_resolution: Instant,
@@ -137,12 +136,7 @@ impl Publisher<'_> {
 
         self.last_bind = Some(Instant::now());
         let config = &self.config;
-        let bound = ServicePorts::bind(
-            &config.ports,
-            config.http.as_ref(),
-            &config.tcp,
-            self.routing.clone(),
-        );
+        let bound = TcpPorts::serve(&config.ports, &config.tcp, self.routing.clone());
         match bound {
             Ok(ports) => {
                 self.ports = Some(ports);
@@ -238,19 +232,18 @@ impl Publisher<'_> {
         };
         let admission = PublisherState::new(&self.root, self.config.workload).admission()?;
         ports.admit(&admission);
-        let counts = ports.counts()?;
-        if counts.http != self.snapshot.http
-            || counts.waiting != self.snapshot.waiting
-            || counts.active != self.snapshot.connections
+        ports.check()?;
+        let (waiting, connections) = ports.load();
+        if waiting != self.snapshot.waiting
+            || connections != self.snapshot.connections
             || admission.generation != self.snapshot.admission
             || self.snapshot.generation != previous.generation
             || self.snapshot.metrics.is_none()
             || self.last_sample.elapsed() >= PUBLISHER_REFRESH
         {
-            self.snapshot.http = counts.http;
             self.snapshot.admission = admission.generation;
-            self.snapshot.waiting = counts.waiting;
-            self.snapshot.connections = counts.active;
+            self.snapshot.waiting = waiting;
+            self.snapshot.connections = connections;
             self.snapshot.metrics = Some(ConnectionMetrics {
                 schema_version: versions::STATE_RECORD,
                 collected_at: UnixMillis::now(),
@@ -262,7 +255,6 @@ impl Publisher<'_> {
 
     fn stop(mut self) -> Result<()> {
         drop(self.ports.take());
-        self.snapshot.http = None;
         self.snapshot.bound = false;
         self.snapshot.targets.clear();
         self.snapshot.waiting = 0;

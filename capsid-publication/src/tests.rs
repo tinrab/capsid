@@ -43,7 +43,6 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
     let route = load_route(&state.publisher(id).route())?;
     let now = UnixMillis::from_ms(1_000);
     let snapshot = Snapshot {
-        http: None,
         metrics: Some(ConnectionMetrics {
             schema_version: versions::STATE_RECORD,
             collected_at: now,

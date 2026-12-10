@@ -60,7 +60,6 @@ HOST = [
     ("image-jobs", "images", "test_image_jobs.py", [UNJAILED]),
     ("image-services", "images", "test_image_services.py", [UNJAILED]),
     ("queue-scale-zero", "images", "test_queue_scale_zero.py", [UNJAILED]),
-    ("http-activation", "images", "test_http_activation.py", [UNJAILED]),
     ("warm-sandbox-pools", "images", "test_warm_sandbox_pools.py", [UNJAILED]),
     ("pool-cluster", "cluster", "test_pool_cluster.py", []),
     ("ha", "cluster", "test_ha.py", [UNJAILED]),

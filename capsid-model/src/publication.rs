@@ -5,18 +5,15 @@ use std::{
 };
 
 use capsid_core::{
-    named_enum, range,
+    range,
     units::{HOUR_MS, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    AttemptId, InstanceId, ProcessIdentity, RevisionId, Validate,
-    error::{Error, Result},
-    time::UnixMillis,
-    versions,
-    workload::MAX_REPLICAS,
+    AttemptId, InstanceId, ProcessIdentity, RevisionId, Validate, error::Result, time::UnixMillis,
+    versions, workload::MAX_REPLICAS,
 };
 
 pub const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
@@ -108,156 +105,6 @@ impl Validate for Tcp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Http {
-    pub max_connections: u32,
-
-    pub max_waiting: u32,
-
-    pub max_active: u32,
-
-    pub header_bytes: u32,
-
-    pub body_bytes: u32,
-
-    pub buffer_bytes: u32,
-
-    pub header_timeout_ms: u64,
-
-    pub body_timeout_ms: u64,
-
-    pub activation_timeout_ms: u64,
-
-    pub upstream_timeout_ms: u64,
-
-    pub response_timeout_ms: u64,
-}
-
-impl Default for Http {
-    fn default() -> Self {
-        Self {
-            max_connections: 256,
-            max_waiting: 32,
-            max_active: 256,
-            header_bytes: 16 * 1024,
-            body_bytes: 1024 * 1024,
-            buffer_bytes: 8 * 1024 * 1024,
-            header_timeout_ms: 10_000,
-            body_timeout_ms: 30_000,
-            activation_timeout_ms: 60_000,
-            upstream_timeout_ms: 30_000,
-            response_timeout_ms: 300_000,
-        }
-    }
-}
-
-impl Http {
-    pub fn header_timeout(&self) -> Duration {
-        Duration::from_millis(self.header_timeout_ms)
-    }
-
-    pub fn body_timeout(&self) -> Duration {
-        Duration::from_millis(self.body_timeout_ms)
-    }
-
-    pub fn activation_timeout(&self) -> Duration {
-        Duration::from_millis(self.activation_timeout_ms)
-    }
-
-    pub fn upstream_timeout(&self) -> Duration {
-        Duration::from_millis(self.upstream_timeout_ms)
-    }
-
-    pub fn response_timeout(&self) -> Duration {
-        Duration::from_millis(self.response_timeout_ms)
-    }
-
-    pub fn memory_mib(&self) -> u64 {
-        // Body collection may temporarily retain both the parser frame and its copy.
-        (2 * u64::from(self.buffer_bytes)
-            + u64::from(self.max_connections) * (u64::from(self.header_bytes) + 128 * 1024))
-            .div_ceil(1024 * 1024)
-    }
-}
-
-impl Validate for Http {
-    fn validate(&self) -> Result<()> {
-        let requests = 1..=MAX_SERVICE_CONNECTIONS;
-        if !requests.contains(&self.max_connections)
-            || !requests.contains(&self.max_waiting)
-            || !requests.contains(&self.max_active)
-            || !(8192..=65536).contains(&self.header_bytes)
-            || !(1..=8 * 1024 * 1024).contains(&self.body_bytes)
-            || !(self.body_bytes..=16 * 1024 * 1024).contains(&self.buffer_bytes)
-            || [
-                self.header_timeout_ms,
-                self.body_timeout_ms,
-                self.activation_timeout_ms,
-                self.upstream_timeout_ms,
-                self.response_timeout_ms,
-            ]
-            .iter()
-            .any(|value| !(1..=3_600_000).contains(value))
-        {
-            return Err(Error::invalid(
-                "invalid HTTP admission limits, body budget, or deadlines",
-            ));
-        }
-        Ok(())
-    }
-}
-
-named_enum! {
-    // Why an HTTP publisher refused or lost a request, as counted in its inspection.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-    pub enum Failure {
-        ConnectionLimit = "connection_limit",
-        ConnectionClosed = "connection_closed",
-        ConnectionDeadline = "connection_deadline",
-        HttpVersion = "http_version",
-        ConnectMethod = "connect_method",
-        NoRoom = "no_room",
-        OriginFormRequired = "origin_form_required",
-        BodyLimit = "body_limit",
-        Admission = "admission",
-        RequestBody = "request_body",
-        BodyTimeout = "body_timeout",
-        ServiceUnavailable = "service_unavailable",
-        ActivationTimeout = "activation_timeout",
-        RequestTrailers = "request_trailers",
-        UpstreamFailed = "upstream_failed",
-        UpstreamTimeout = "upstream_timeout",
-        GuestHandshake = "guest_handshake",
-        HttpHandshake = "http_handshake",
-        InvalidHeaders = "invalid_headers",
-        UpstreamDriver = "upstream_driver",
-        UpstreamCanceled = "upstream_canceled",
-        UpstreamIncomplete = "upstream_incomplete",
-        UpstreamParse = "upstream_parse",
-        UpstreamRequest = "upstream_request",
-        UpstreamClosed = "upstream_closed",
-        UpstreamHeaders = "upstream_headers",
-        UpstreamBody = "upstream_body",
-        ResponseTimeout = "response_timeout",
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HttpInspection {
-    pub limits: Http,
-
-    pub admission: Admission,
-
-    pub waiting: u32,
-
-    pub active: BTreeMap<AttemptId, u32>,
-
-    pub failures: BTreeMap<Failure, u64>,
-
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationTarget {
     pub revision: RevisionId,
 
@@ -270,8 +117,6 @@ pub struct PublicationTarget {
 #[serde(deny_unknown_fields)]
 pub struct Publication {
     pub sampled_at: Option<UnixMillis>,
-
-    pub http: Option<HttpInspection>,
 
     pub generation: Option<u64>,
 

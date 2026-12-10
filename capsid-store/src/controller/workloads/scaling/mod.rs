@@ -74,9 +74,9 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if current.http != next.http || current.tcp != next.tcp {
+    if current.tcp != next.tcp {
         return Err(StoreError::conflict(
-            "HTTP and TCP publication mode and limits are immutable; remove and redeploy to change them",
+            "the limits of published ports are immutable; remove and redeploy the service to change them",
         ));
     }
 
