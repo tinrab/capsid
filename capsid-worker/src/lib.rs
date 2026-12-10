@@ -21,12 +21,12 @@ use std::{
 };
 
 use capsid_attempt::network::NetworkOptions;
-use capsid_checkpoint as checkpoint;
+use capsid_checkpoint::{self as checkpoint, ledger};
 use capsid_core::{ErrorReport, diagnostic, files, len_u64, procfs, units::GIB};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, StorageOptions};
 use capsid_model::{
     AttemptId, InstanceId, Runtime, RuntimeMode, checkpoint::Compatibility, time::BootId,
 };
@@ -92,6 +92,8 @@ pub struct Host {
 
     // How many vCPUs to promise for each CPU of the host.
     pub cpu_overcommit: NonZeroU8,
+
+    pub storage: StorageOptions,
 }
 
 impl Host {
@@ -102,6 +104,7 @@ impl Host {
             drivers,
             network: NetworkOptions::default(),
             cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
+            storage: StorageOptions::default(),
         }
     }
 }
@@ -167,6 +170,8 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
     memory_available_mib: 1024 * 1024,
     storage_total_bytes: 16 * 1024 * GIB,
     storage_available_bytes: 16 * 1024 * GIB,
+    checkpoint_total_bytes: 4 * 1024 * GIB,
+    checkpoint_free_bytes: 4 * 1024 * GIB,
     gpus: 0,
 };
 
@@ -228,6 +233,7 @@ impl Worker {
 
         let memory = procfs::meminfo()?;
         let filesystem = statvfs(&*self.root)?;
+        let checkpoints = ledger::room(&self.root)?;
         Ok(Capacity {
             logical_cpus: thread::available_parallelism()?.get(),
             vcpus: self.vcpus()?,
@@ -235,6 +241,8 @@ impl Worker {
             memory_available_mib: memory.available_mib,
             storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
             storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
+            checkpoint_total_bytes: checkpoints.total,
+            checkpoint_free_bytes: checkpoints.free,
             gpus: self.drivers.gpus().len(),
         })
     }
@@ -273,6 +281,7 @@ impl Worker {
                     mut drivers,
                     network,
                     cpu_overcommit,
+                    storage,
                 },
             workspace_gateway,
             guest_gateway,
@@ -300,6 +309,7 @@ impl Worker {
             files::private_directory(&directory)?;
         }
 
+        capsid_host::atomic_json(&root.storage_options(), &storage)?;
         if let Some(docker) = &mut drivers.docker {
             probe_docker(&root.gvisor_probes(), docker);
         }

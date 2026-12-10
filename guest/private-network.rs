@@ -178,11 +178,12 @@ fn main() -> io::Result<()> {
                     .1
             );
         }
-        [mode, address] if mode == "saturate" => {
+        [mode, address, limit] if mode == "saturate" => {
+            let limit: usize = limit.parse().map_err(io::Error::other)?;
             let mut held = Vec::new();
-            for _ in 0..16 {
+            for _ in 0..limit {
                 held.push(connect(address)?);
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(20));
             }
             if query(address).is_ok() {
                 return Err(io::Error::other("connection limit was not enforced"));
@@ -196,15 +197,6 @@ fn main() -> io::Result<()> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             return Err(io::Error::other("connection capacity was not released"));
-        }
-        [mode, address] if mode == "hold" => {
-            let held = (0..16)
-                .map(|_| connect(address))
-                .collect::<io::Result<Vec<_>>>()?;
-            println!("capacity-held");
-            io::stdout().flush()?;
-            io::stdin().read_exact(&mut [0])?;
-            drop(held);
         }
         [mode, address] if mode == "serve" => {
             let listener = TcpListener::bind("0.0.0.0:8080")?;

@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use capsid_core::is_default;
 use capsid_model::{
     AgentTag, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
@@ -96,6 +97,11 @@ pub enum Availability {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
+    // Never ended its session, and is not heard from in this one yet or any
+    // more; `report` is the last it sent.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub returning: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loss: Option<Loss>,
 
@@ -124,8 +130,13 @@ pub struct Node {
 
 impl Node {
     pub fn serves(&self, required: &[Capability]) -> bool {
+        self.availability == Availability::Online && self.reported(required)
+    }
+
+    // Whether the last report of this worker, online or not, has these.
+    pub fn reported(&self, required: &[Capability]) -> bool {
         self.role == Role::Worker
-            && self.availability == Availability::Online
+            && self.availability != Availability::Revoked
             && self
                 .report
                 .as_ref()

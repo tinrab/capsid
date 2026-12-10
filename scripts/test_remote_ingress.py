@@ -6,7 +6,6 @@ import datetime
 import http.client
 import json
 import os
-import select
 import shutil
 import socket
 import ssl
@@ -168,6 +167,19 @@ def main():
                     raise EOFError("framed ingress stream ended")
                 chunks.extend(part)
             return bytes(chunks)
+
+        def is_open(stream):
+            # A session ticket makes the socket readable too, so only a read
+            # through TLS tells whether the peer closed it.
+            stream.settimeout(0)
+            try:
+                return stream.recv(1) != b""
+            except ssl.SSLWantReadError:
+                return True
+            except (ssl.SSLError, ConnectionError):
+                return False
+            finally:
+                stream.settimeout(3)
 
         def send_data(stream, data):
             assert len(data) <= 16384
@@ -458,8 +470,8 @@ def main():
                 held.append(stream)
                 streams.append(stream)
             time.sleep(1)
-            closed, _, _ = select.select(held, [], [], 0)
-            assert not closed, f"{len(closed)} of {limit} streams were refused"
+            admitted = sum(map(is_open, held))
+            assert admitted == limit, f"{admitted} of {limit} streams were admitted"
             report["data_connections_held"] = len(held)
             reject(config, config["ports"]["8080"])
             started = time.monotonic()

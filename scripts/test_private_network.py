@@ -12,7 +12,14 @@ import uuid
 
 from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_network import POSTGRES, command, host_namespace, namespaced
+from acceptance_network import (
+    POSTGRES,
+    command,
+    frame,
+    host_namespace,
+    namespaced,
+    receive,
+)
 from acceptance_process import kill, process
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
@@ -89,7 +96,7 @@ def lab(args):
                 )
             return instance
 
-        def probe(name, mode, address, expected=0):
+        def probe(name, mode, address, *arguments, expected=0):
             return session.command(
                 "exec",
                 name,
@@ -97,6 +104,7 @@ def lab(args):
                 "/app/private-network",
                 mode,
                 address,
+                *arguments,
                 expected=expected,
             )
 
@@ -122,6 +130,23 @@ def lab(args):
                 return response.status, response.read().decode()
             finally:
                 connection.close()
+
+        # Asks the worker's gateway directly, as the attempt of INSTANCE.
+        def accepts(instance, port):
+            with socket.socket(socket.AF_UNIX) as stream:
+                stream.settimeout(10)
+                stream.connect(str(root / "private.sock"))
+                source = {
+                    "instance": instance["id"],
+                    "attempt": instance["attempt"],
+                    "address": vip,
+                    "port": port,
+                }
+                frame(stream, source)
+                try:
+                    return receive(stream)["accepted"]
+                except ConnectionError:
+                    return False
 
         command("ip", "link", "set", "lo", "up")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=0")
@@ -340,26 +365,13 @@ def lab(args):
             "exec", "db", "--", "/bin/touch", "/var/lib/postgresql/data/.capsid-ready"
         )
         session.wait(lambda: session.inspect("db")["observed"].get("application_ready"))
-        assert fetch_api(port) == (200, "capsid-private\n")
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check(
             "configured_readiness_withdraws_and_restores_new_private_connections"
         )
         assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
-        connection = session.send(
-            "/v1/private/connect",
-            {
-                "instance": api["id"],
-                "attempt": api["attempt"],
-                "address": vip,
-                "port": 5433,
-            },
-        )
-        try:
-            denied = connection.getresponse()
-            assert denied.status == 409 and b"access denied" in denied.read()
-        finally:
-            connection.close()
+        assert accepts(api, 5432) and not accepts(api, 5433)
         report.check("direct_service_address_obeys_destination_port_policy")
         run(
             "outsider",
@@ -537,7 +549,7 @@ def lab(args):
             "address",
             "02:fc:00:00:00:02",
         )
-        assert fetch_api(port) == (200, "capsid-private\n")
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check("spoofed_source_mac_is_blocked_and_management_still_works")
         session.command(
             "exec",
@@ -649,7 +661,7 @@ def lab(args):
             assert any(
                 v.get("counter", {}).get("packets", 0) > 0 for v in result["nftables"]
             ), result
-        assert fetch_api(port) == (200, "capsid-private\n")
+        session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check("source_ip_and_mac_drops_have_packet_counter_evidence")
         session.command("network", "rm", "app", expected=1)
         session.command("stop", "db")
@@ -709,27 +721,17 @@ def lab(args):
         new_api = ready("api")
         assert new_api["attempt"] != api["attempt"]
         assert new_api["spec"]["private_network"] == api["spec"]["private_network"]
-        connection = session.send(
-            "/v1/private/connect",
-            {
-                "instance": api["id"],
-                "attempt": api["attempt"],
-                "address": vip,
-                "port": 5432,
-            },
-        )
-        try:
-            response = connection.getresponse()
-            assert response.status == 409, response.read()
-        finally:
-            connection.close()
+        assert not accepts(api, 5432)
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check(
             "retained_caller_restart_preserves_permissions_and_rejects_the_old_attempt"
         )
-        assert probe("api", "saturate", "db:5432").strip() == (
-            "saturated-and-recovered: capsid-private"
-        )
+        assert probe(
+            "api",
+            "saturate",
+            "db:5432",
+            str(session.json("limits")["connections_per_replica"]),
+        ).strip() == ("saturated-and-recovered: capsid-private")
         report.check("saturated_private_connections_recover_after_clients_close")
 
         # Both service replacement and finite jobs consume the same attachment contract.

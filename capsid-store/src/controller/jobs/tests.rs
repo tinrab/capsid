@@ -23,7 +23,7 @@ fn capacity(node: capsid_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<C
             "id":node,"boot_id":"test","architecture":"x86_64","operating_system":"linux",
             "runtimes":["firecracker"],"diagnostic_unjailed":true,"capabilities":["execution"],
             "scheduling":{"labels":{},"public_egress":false,"overhead_mib":128,"public_egress_mib":256},
-            "capacity":{"logical_cpus":cpu,"vcpus":cpu,"memory_total_mib":memory,"memory_available_mib":memory,"storage_total_bytes":8u64<<30,"storage_available_bytes":8u64<<30}
+            "capacity":{"logical_cpus":cpu,"vcpus":cpu,"memory_total_mib":memory,"memory_available_mib":memory,"storage_total_bytes":8u64<<30,"storage_available_bytes":8u64<<30,"checkpoint_total_bytes":0,"checkpoint_free_bytes":0}
         }))?,
     }])
 }

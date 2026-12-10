@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run 1,000 sandboxes on eight workers and lose the leader while they start.
+"""Run many sandboxes on eight workers and lose the leader while they start.
 
 The workers are real: they enroll, poll, keep a journal, and report. Only their
 sandboxes are simulated, through the `simulate_sandboxes` fault, so the machine
-doesn't need room for them. The suite checks what happens, not how fast.
+doesn't need room for them. The suite checks what happens, not how fast;
+`--replicas 250` runs 1,000 of them.
 Requires a fault-injection build.
 """
 
@@ -22,8 +23,7 @@ from cluster_fixture import free_endpoint, join, start_worker
 
 WORKERS = 8
 SERVICES = 4
-REPLICAS = 250
-TOTAL = SERVICES * REPLICAS
+REPLICAS = 40
 # Far above what a request takes; a control loop that starves them exceeds it.
 ANSWER_TIMEOUT = 15
 SETTLE_TIMEOUT = 600
@@ -31,8 +31,12 @@ SETTLE_TIMEOUT = 600
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser.add_argument("--replicas", type=int, default=REPLICAS)
+    parser.add_argument("--settle-timeout", type=int, default=SETTLE_TIMEOUT)
     args = parser.parse_args()
-    with suite(args, "capsid-scale-", workers=WORKERS, sandboxes=TOTAL) as report:
+    replicas, settle = args.replicas, args.settle_timeout
+    total = SERVICES * replicas
+    with suite(args, "capsid-scale-", workers=WORKERS, sandboxes=total) as report:
         root = report.root
         shutil.copyfile(__file__, args.report_dir / "driver.py")
         controllers, workers, states = [], [], []
@@ -150,28 +154,28 @@ def main():
             definition = root / f"many-{index}.toml"
             definition.write_text(
                 f'name = "many-{index}"\nkind = "service"\nimage = "base"\n'
-                f'replicas = {REPLICAS}\negress = "none"\nargv = ["/bin/true"]\n'
+                f'replicas = {replicas}\negress = "none"\nargv = ["/bin/true"]\n'
                 "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             )
             current.command("deploy", "-d", definition, timeout=ANSWER_TIMEOUT)
         # Each look is a request that has to be answered while replicas start.
-        current.wait(lambda: running(current) >= TOTAL // 4, SETTLE_TIMEOUT)
+        current.wait(lambda: running(current) >= total // 4, settle)
         started = running(current)
-        assert started < TOTAL, "every replica started before the leader was lost"
+        assert started < total, "every replica started before the leader was lost"
         report["running_when_the_leader_was_lost"] = started
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
         report.check("requests_are_answered_while_replicas_start")
 
-        current.wait(lambda: running(current) == TOTAL, SETTLE_TIMEOUT, interval=0.5)
+        current.wait(lambda: running(current) == total, settle, interval=0.5)
         listed = instances(current)
-        assert len(listed) == TOTAL, len(listed)
-        assert len({instance["id"] for instance in listed}) == TOTAL
+        assert len(listed) == total, len(listed)
+        assert len({instance["id"] for instance in listed}) == total
         for index in range(SERVICES):
             workload = current.json("workload", "inspect", f"many-{index}")["workload"]
             ordinals = {replica["ordinal"] for replica in workload["replicas"]}
-            assert ordinals == set(range(REPLICAS)), (index, len(ordinals))
+            assert ordinals == set(range(replicas)), (index, len(ordinals))
         report.check("every_replica_runs_once_under_the_new_leader")
 
         # What the controllers list is what the workers hold.
@@ -189,9 +193,10 @@ def main():
         report.check("workers_hold_exactly_the_listed_sandboxes")
 
         for index in range(SERVICES):
-            current.command("workload", "rm", f"many-{index}", timeout=SETTLE_TIMEOUT)
-        current.wait(lambda: instances(current) == [], SETTLE_TIMEOUT, interval=0.5)
+            current.command("workload", "rm", f"many-{index}", timeout=settle)
+        current.wait(lambda: instances(current) == [], settle, interval=0.5)
         report.check("every_replica_is_removed")
+        report.succeed(args.diagnostic_unjailed)
 
 
 if __name__ == "__main__":

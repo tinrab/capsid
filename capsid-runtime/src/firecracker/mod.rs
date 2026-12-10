@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-pub use api::{VmState, create_snapshot, load_snapshot, set_state, state};
+pub use api::{VmState, create_snapshot, listens, load_snapshot, set_state, state};
 use capsid_core::files;
 use capsid_host::{StateRoot, systemd};
 use capsid_model::{AttemptId, RuntimeMode};

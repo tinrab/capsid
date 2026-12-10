@@ -7,6 +7,7 @@ use std::{
 
 use capsid_client::DEFAULT_SOCKET;
 use capsid_cluster::agent::Settings;
+use capsid_core::units::MIB;
 use capsid_daemon::{
     BuilderConcurrency, daemon,
     host::{
@@ -15,11 +16,12 @@ use capsid_daemon::{
     },
 };
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
 use capsid_model::{
     Isolation,
     cluster::{Endpoint, Labels},
+    project::parse_mib,
 };
 use clap::Args;
 
@@ -64,6 +66,28 @@ pub(crate) struct RuntimeArgs {
         help = "How many vCPUs to promise for each CPU of this host; 1 gives every instance its full CPUs. Memory is never promised twice"
     )]
     cpu_overcommit: NonZeroU8,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
+        help = "What checkpoints may take on this host, such as 200GiB; a quarter of the filesystem by default"
+    )]
+    checkpoint_storage: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
+        help = "What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB"
+    )]
+    disk_headroom: Option<u64>,
+}
+
+fn size(value: &str) -> Result<u64> {
+    parse_mib(value)?
+        .checked_mul(MIB)
+        .ok_or_else(|| Error::invalid("the size is too large"))
 }
 
 fn overcommit(value: &str) -> Result<NonZeroU8> {
@@ -91,6 +115,10 @@ impl From<RuntimeArgs> for RuntimeOptions {
             dns_upstream: args.dns_upstream,
             egress_deny: args.egress_deny,
             cpu_overcommit: args.cpu_overcommit,
+            storage: StorageOptions {
+                checkpoint_bytes: args.checkpoint_storage,
+                headroom_bytes: args.disk_headroom,
+            },
         }
     }
 }

@@ -65,6 +65,11 @@ pub(crate) struct Stored {
     pub(crate) boot_id: BootId,
     pub(crate) controller_epoch: NonZeroU64,
     pub(crate) phase: Phase,
+
+    // What the worker last reported in the session before this one, until it
+    // reports in this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) previous: Option<Report>,
 }
 
 fn execution_pending(error: Error) -> Error {
@@ -235,6 +240,7 @@ impl Registry {
             protocol: versions::CLUSTER_PROTOCOL,
             session: Self::worker_session(&self.identity, member.node, request.agent, epoch),
         };
+        let mut previous = None;
         if let Some(stored) = load(&tx, member.node)? {
             if request.agent.generation < stored.agent.generation
                 || (request.agent.generation == stored.agent.generation
@@ -253,6 +259,10 @@ impl Registry {
                 }
                 return Ok(connected);
             }
+
+            if let Phase::Connected { last } = stored.phase {
+                previous = last.map(|last| last.report).or(stored.previous);
+            }
         }
 
         save(
@@ -263,6 +273,7 @@ impl Registry {
                 boot_id: request.boot_id.clone(),
                 controller_epoch: epoch,
                 phase: Phase::Connected { last: None },
+                previous,
             },
         )?;
         tx.commit()?;
@@ -316,6 +327,7 @@ impl Registry {
                 report: request.report.clone(),
             }),
         };
+        stored.previous = None;
         save(&tx, member.node, &stored)?;
         let controllers = controllers(&tx)?;
         tx.commit()?;
@@ -417,6 +429,7 @@ impl Registry {
         let mut result = Vec::new();
         for (id, role, revoked) in members {
             let mut node = Node {
+                returning: false,
                 loss: None,
                 draining: false,
                 lost: false,
@@ -452,6 +465,8 @@ fn observe(node: &mut Node, stored: Stored, epoch: NonZeroU64, current_ms: u64) 
         Phase::Disconnected { last, .. } => (false, last),
     };
     let Some(last) = last else {
+        node.returning = connected && stored.previous.is_some();
+        node.report = stored.previous;
         return;
     };
     let age = if stored.controller_epoch == epoch {
@@ -463,6 +478,7 @@ fn observe(node: &mut Node, stored: Stored, epoch: NonZeroU64, current_ms: u64) 
         node.availability = Availability::Online;
     }
 
+    node.returning = connected && node.availability != Availability::Online;
     node.observation_age_ms = age;
     node.last_sequence = Some(last.sequence);
     node.report = Some(last.report);

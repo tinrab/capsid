@@ -11,7 +11,8 @@ use capsid_model::{
 use capsid_store::Observation;
 
 // Looks at each group with a member that is due, and at all its members, since
-// one that ends makes room for another.
+// one that ends makes room for another. A group without members has none that
+// could be due, so it waits for a look at everything.
 pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> {
     if due.is_empty() {
         return Ok(());
@@ -23,7 +24,7 @@ pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> 
         .filter(|member| due.contains(&member.workload))
         .map(|member| member.group)
         .collect();
-    if groups.is_empty() {
+    if groups.is_empty() && !matches!(due, Changed::All) {
         return Ok(());
     }
 
@@ -93,4 +94,35 @@ fn terminated(
     }
 
     Ok(context.store.completion_ready(instance)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use capsid_controller::testing;
+    use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
+    use capsid_model::{RequestId, Valid, job::group::Spec};
+    use capsid_store::testing::valid_name;
+
+    use super::*;
+
+    #[test]
+    fn test_a_group_without_members_is_removed() -> Result {
+        let temporary = tempfile::tempdir()?;
+        let root = StateRoot::new(temporary.path().join("node"));
+        let mut core = testing::core(&root)?;
+        let spec = Spec {
+            name: valid_name("empty"),
+            concurrency: NonZeroU16::MIN,
+        };
+        let group = core
+            .store
+            .create_job_group(RequestId::new(), Valid::create(spec)?)?;
+        core.store.remove_job_group(group.id, RequestId::new())?;
+        poll(&mut core.context()?, &Changed::All)?;
+        assert_eq!(core.store.find_job_group(group.id)?.state, State::Removed);
+        Ok(())
+    }
 }

@@ -1,5 +1,6 @@
-use std::{collections::BTreeSet, future::Future};
+use std::{collections::BTreeSet, future::Future, path::Path};
 
+use capsid_core::Scratch;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -12,6 +13,8 @@ use capsid_transfer::{
     Part, Retention, StagingPurpose, Step, read_extent, read_manifest, staging_path, sweep_fetched,
 };
 use tokio::task;
+
+use crate::ledger::{self, Reservation};
 
 // The manifest carries the instance spec, whose environment and arguments
 // are bounded by the API's request limits.
@@ -63,6 +66,16 @@ fn accept(id: CheckpointId, bytes: &[u8], expected: Option<&Manifest>) -> Result
     Ok(Transferred(manifest))
 }
 
+fn reserve(root: &StateRoot, manifest: &Transferred, staging: &Path) -> Result<Reservation> {
+    let Transferred(manifest) = manifest;
+    ledger::reserve(
+        root,
+        manifest.project,
+        manifest.size_bytes(),
+        vec![staging.to_owned()],
+    )
+}
+
 // Copies a checkpoint from a holder into root. A worker's copy is swept once
 // no restore names it.
 pub async fn fetch<F, Fut>(
@@ -77,11 +90,18 @@ where
     Fut: Future<Output = Result<Vec<u8>>>,
 {
     let target = root.checkpoint(id);
+    // A fetch that fails or is stopped leaves nothing behind.
+    let staging = Scratch::new(staging_path(&target, StagingPurpose::Fetch));
+    let mut reserved = None;
     capsid_transfer::fetch(
-        staging_path(&target, StagingPurpose::Fetch),
+        staging.path().to_owned(),
         &target,
         retention,
-        |bytes| accept(id, bytes, expected),
+        |bytes| {
+            let manifest = accept(id, bytes, expected)?;
+            reserved = Some(reserve(root, &manifest, staging.path())?);
+            Ok(manifest)
+        },
         request,
     )
     .await?;
@@ -102,7 +122,17 @@ where
 // Applies one upload step on the controller and answers whether the
 // checkpoint is now published there.
 pub fn receive(root: &StateRoot, manifest: &Manifest, step: Step) -> Result<bool> {
-    capsid_transfer::receive(&root.checkpoint(manifest.id), step, |bytes| {
+    let target = root.checkpoint(manifest.id);
+    // Between the steps of an upload, its staging holds the space.
+    let _reserved = match &step {
+        Step::Begin { manifest: bytes } if !capsid_transfer::present(&target) => Some(reserve(
+            root,
+            &accept(manifest.id, bytes, Some(manifest))?,
+            &staging_path(&target, StagingPurpose::Receive),
+        )?),
+        _ => None,
+    };
+    capsid_transfer::receive(&target, step, |bytes| {
         accept(manifest.id, bytes, Some(manifest))
     })
 }

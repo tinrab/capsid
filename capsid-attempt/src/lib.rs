@@ -7,7 +7,7 @@ mod process;
 use capsid_egress::gateway;
 use capsid_error::Result;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
+    AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, ProjectId, PublishedPort,
     RuntimeMode, WorkloadId,
     checkpoint::RestoreSource,
     time::{BootId, UnixMillis},
@@ -54,6 +54,8 @@ pub struct SupervisorConfig {
 
     #[serde(default)]
     pub network: NetworkOptions,
+
+    pub project: ProjectId,
 
     pub instance: InstanceId,
 

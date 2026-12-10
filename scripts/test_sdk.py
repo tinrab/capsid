@@ -151,6 +151,9 @@ def fake(argv):
         return run(state, rest)
     if command == "exec":
         return exec_(state, rest)
+    if command == "limits":
+        print(json.dumps({"pool_members": 256}))
+        return 0
     if command == "pool":
         return pool(state, rest)
     if command == "logs":

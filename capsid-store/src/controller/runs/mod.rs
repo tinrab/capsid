@@ -3,13 +3,15 @@ use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation,
     NodeId, ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
     ProjectId, RequestId, RunSpec, StartupStage,
+    access::Principal,
     api::Creation,
     execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
+    placement::Refusal,
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
     time::UnixMillis,
 };
-use capsid_placement::Candidate;
+use capsid_placement::{Candidate, Preemption};
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -346,6 +348,83 @@ impl ControllerStore {
     }
 
     pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation> {
+        self.create_instances([new])?
+            .pop()
+            .ok_or_else(|| StoreError::conflict("the creation returned no instance"))
+    }
+
+    // Creates every instance, or none when one of them is refused.
+    pub fn create_instances<'a>(
+        &mut self,
+        instances: impl IntoIterator<Item = NewInstance<'a>>,
+    ) -> Result<Vec<Creation>> {
+        let creator = Creator {
+            scope: self.scope,
+            home: self.home,
+            actor: self.actor.clone(),
+        };
+        let tx = self.connection.write()?;
+        let mut creations = Vec::new();
+        let mut changed = false;
+        for new in instances {
+            match creator.create(&tx, new)? {
+                Outcome::Replayed(creation) => creations.push(creation),
+                Outcome::Created(creation) => {
+                    creations.push(creation);
+                    changed = true;
+                }
+                Outcome::Refused(refused) => {
+                    // The refusal rolls the creations back; the preemption
+                    // commits on its own, and a later try takes the held worker.
+                    drop(tx);
+                    if let Some(preemption) = refused.preemption {
+                        let tx = self.connection.write()?;
+                        placement::preempt(
+                            &tx,
+                            refused.project,
+                            refused.request,
+                            &refused.spec,
+                            &preemption,
+                        )?;
+                        tx.commit()?;
+                    }
+                    return Err(StoreError::unplaced(refused.refusal));
+                }
+            }
+        }
+
+        if changed {
+            tx.commit()?;
+        }
+        Ok(creations)
+    }
+}
+
+enum Outcome {
+    Replayed(Creation),
+
+    Created(Creation),
+
+    Refused(Box<Refused>),
+}
+
+struct Refused {
+    project: ProjectId,
+    request: RequestId,
+    spec: InstanceSpec,
+    refusal: Refusal,
+    preemption: Option<Preemption>,
+}
+
+// Who creates instances, and the projects they may name.
+struct Creator {
+    scope: Scope,
+    home: Option<ProjectId>,
+    actor: Option<Principal>,
+}
+
+impl Creator {
+    fn create(&self, tx: &Connection, new: NewInstance<'_>) -> Result<Outcome> {
         let NewInstance {
             request,
             mut spec,
@@ -356,15 +435,14 @@ impl ControllerStore {
             project,
         } = new;
         let scope = self.scope;
-        let tx = self.connection.write()?;
-        let project = launch_project(&tx, request, replaces, project, scope)?;
-        ledgers::pin(&tx, project, &mut spec.ledgers)?;
+        let project = launch_project(tx, request, replaces, project, scope)?;
+        ledgers::pin(tx, project, &mut spec.ledgers)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
             None => CreationLookup::Resolved(&spec),
         };
-        if let Some(creation) = get_creation(&tx, scope, request, lookup)? {
-            return replayed(creation, placement);
+        if let Some(creation) = get_creation(tx, scope, request, lookup)? {
+            return replayed(creation, placement).map(Outcome::Replayed);
         }
 
         let admission = Admission {
@@ -373,37 +451,35 @@ impl ControllerStore {
             request,
             replaces,
         };
-        admission.admit(&tx, &spec, input.as_ref())?;
-        let publisher = workloads::publisher(&tx, request)?;
+        admission.admit(tx, &spec, input.as_ref())?;
+        let publisher = workloads::publisher(tx, request)?;
         let id = InstanceId::new();
         if let Some(source) = replaces {
-            take_name(&tx, source, id, &spec)?;
+            take_name(tx, source, id, &spec)?;
         }
 
-        let worker = match place(&tx, project, request, &spec, placement)? {
+        let worker = match place(tx, project, request, &spec, placement)? {
             Placed::Worker(worker) => worker,
             Placed::Refused {
                 refusal,
                 preemption,
             } => {
-                // The refusal rolls this creation back; the preemption
-                // commits on its own, and a later try takes the held worker.
-                drop(tx);
-                if let Some(preemption) = preemption.filter(|_| replaces.is_none()) {
-                    let tx = self.connection.write()?;
-                    placement::preempt(&tx, project, request, &spec, &preemption)?;
-                    tx.commit()?;
-                }
-                return Err(StoreError::unplaced(refusal));
+                return Ok(Outcome::Refused(Box::new(Refused {
+                    project,
+                    request,
+                    spec,
+                    refusal,
+                    preemption: preemption.filter(|_| replaces.is_none()),
+                })));
             }
         };
-        placement::release(&tx, request)?;
-        let intent = admit_creation(&tx, project, request, &spec, worker)?;
+        placement::release(tx, request)?;
+        let intent = admit_creation(tx, project, request, &spec, worker)?;
         let mut instance = Instance {
             created_by: self.actor.clone(),
             project,
             startup_workspaces: Vec::new(),
-            job_group: job_groups::group_for_launch(&tx, request)?,
+            job_group: job_groups::group_for_launch(tx, request)?,
             worker,
             publisher,
             pruned_attempts: 0,
@@ -422,12 +498,11 @@ impl ControllerStore {
             },
             operation: OperationId::new(),
         };
-        let operation = record_creation(&tx, request, &mut instance, fork, intent)?;
-        tx.commit()?;
-        Ok(Creation {
+        let operation = record_creation(tx, request, &mut instance, fork, intent)?;
+        Ok(Outcome::Created(Creation {
             instance,
             operation,
-        })
+        }))
     }
 }
 

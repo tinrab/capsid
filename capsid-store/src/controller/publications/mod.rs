@@ -16,6 +16,10 @@ const PUBLICATION_ROUTE_BY_WORKLOAD: &str =
     "SELECT record FROM publication_routes WHERE workload = ?1";
 
 impl ControllerStore {
+    pub fn get_publication_route(&self, workload: WorkloadId) -> Result<Option<Route>> {
+        records::get(&self.connection, PUBLICATION_ROUTE_BY_WORKLOAD, [workload])
+    }
+
     pub fn publish_route(
         &mut self,
         workload: WorkloadId,

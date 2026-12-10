@@ -130,6 +130,7 @@ impl Report {
             || capacity.memory_available_mib > capacity.memory_total_mib
             || capacity.storage_total_bytes == 0
             || capacity.storage_available_bytes > capacity.storage_total_bytes
+            || capacity.checkpoint_free_bytes > capacity.checkpoint_total_bytes
         {
             return Err(Error::invalid(
                 "invalid or unsupported worker capacity report",
@@ -280,6 +281,11 @@ pub struct Capacity {
     pub storage_total_bytes: u64,
 
     pub storage_available_bytes: u64,
+
+    // What checkpoints may take on the host, and what of it is free.
+    pub checkpoint_total_bytes: u64,
+
+    pub checkpoint_free_bytes: u64,
 
     #[serde(default)]
     pub gpus: usize,

@@ -69,9 +69,14 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     validate(config, !restore.fork)?;
     let directory = root.checkpoint(restore.checkpoint);
     let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
-    // A fork runs the captured spec under its own name.
+    // A fork runs the captured spec under its own name, where its own rules put
+    // it.
     let mut spec = manifest.spec.clone();
     spec.name = config.spec.name.clone();
+    if restore.fork {
+        spec.placement = config.spec.placement.clone();
+    }
+
     if manifest.id != restore.checkpoint
         || (manifest.instance != config.instance) != restore.fork
         || manifest.source_attempt != restore.source_attempt
@@ -85,13 +90,20 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     }
 
     verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
-    for (source, name, expected) in [
-        (SNAPSHOT_MEMORY, RESTORE_MEMORY, &manifest.memory),
-        (SNAPSHOT_MACHINE, RESTORE_MACHINE, &manifest.machine_state),
-        (PRIVATE_DISK, RESTORE_PRIVATE, &manifest.private_disk),
+    // The VMM maps the memory privately, so every restore can share one file.
+    for (source, name) in [
+        (SNAPSHOT_MEMORY, RESTORE_MEMORY),
+        (SNAPSHOT_MACHINE, RESTORE_MACHINE),
     ] {
-        copy(&directory.join(source), &vm.join(name), expected)?;
+        fs::remove_file(vm.join(name)).ignore_not_found()?;
+        fs::hard_link(directory.join(source), vm.join(name))?;
     }
+
+    copy(
+        &directory.join(PRIVATE_DISK),
+        &vm.join(RESTORE_PRIVATE),
+        &manifest.private_disk,
+    )?;
 
     for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
         let file = open_file(&vm.join(name))?;
@@ -146,7 +158,7 @@ pub fn resume(
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join(API_SOCKET);
     capsid_core::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
-        Ok::<_, io::Error>(api.try_exists()?.then_some(()))
+        Ok::<_, io::Error>(firecracker::listens(&api)?.then_some(()))
     })?
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 

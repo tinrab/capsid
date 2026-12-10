@@ -41,5 +41,5 @@ pub use process::{
     wait_bounded,
 };
 pub use shutdown::Shutdown;
-pub use space::{DISK_HEADROOM, available_disk_bytes, keeps_disk_headroom};
+pub use space::{StorageLimits, StorageOptions, available_disk_bytes};
 pub use task::ServiceTask;

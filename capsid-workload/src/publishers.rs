@@ -6,10 +6,10 @@ use std::{
 };
 
 use capsid_authority::Changed;
-use capsid_cluster_registry::placement::placement_candidates;
+use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic};
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceId, WorkloadId,
@@ -121,7 +121,17 @@ impl Publishers {
         store: &ControllerStore,
         workload: &Workload,
     ) -> Result<Vec<PublicationTarget>> {
-        let nodes = placement_candidates(&self.root, store)?;
+        let (_, nodes) = worker_inventory(&self.root, store)?
+            .ok_or_else(|| Error::busy("the controller is starting; no worker can connect yet"))?;
+        // A service keeps its replicas on workers that are still on their way to
+        // a new leader.
+        let kept = if store.commits().workers_returning() {
+            store
+                .get_publication_route(workload.id)?
+                .map_or_else(Vec::new, |route| route.targets)
+        } else {
+            Vec::new()
+        };
         let mut ready = Vec::new();
         for replica in &workload.replicas {
             if !matches!(replica.state, State::Bound { .. }) {
@@ -135,8 +145,11 @@ impl Publishers {
             let node = instance.worker;
             let Some(ingress) = nodes
                 .iter()
-                .find(|candidate| candidate.node == node && candidate.report.serves_ingress())
-                .and_then(|candidate| candidate.report.ingress)
+                .find(|known| known.id == node)
+                .filter(|known| known.serves(&[]) || kept.contains(&target) && known.reported(&[]))
+                .and_then(|known| known.report.as_ref())
+                .filter(|report| report.serves_ingress())
+                .and_then(|report| report.ingress)
             else {
                 continue;
             };

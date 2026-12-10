@@ -38,6 +38,8 @@ pub struct Manifest {
 
     pub id: CheckpointId,
 
+    pub project: ProjectId,
+
     pub instance: InstanceId,
 
     pub source_attempt: AttemptId,
@@ -60,6 +62,13 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    // What a copy of the checkpoint takes.
+    pub fn size_bytes(&self) -> u64 {
+        [&self.memory, &self.machine_state, &self.private_disk]
+            .iter()
+            .fold(0, |total, file| total.saturating_add(file.size_bytes))
+    }
+
     pub fn stored_bytes(&self) -> u64 {
         self.memory
             .size_bytes
@@ -194,10 +203,11 @@ pub struct CreateRequest {
 pub struct ForkRequest {
     pub request_id: RequestId,
 
-    pub name: Name,
+    // One fork for each name; all of them are placed, or none.
+    pub names: Vec<Name>,
 
-    // Where the fork may start; without rules of its own it starts beside its
-    // source.
+    // Where the forks may start; without rules of their own they start beside
+    // their source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Rules>,
 }

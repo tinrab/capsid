@@ -1,4 +1,4 @@
-use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_cluster::{self as cluster, agent};
 use capsid_cluster_protocol::sessions::Node;
@@ -15,8 +15,11 @@ use crate::{
     cli::{Scope, StateDirArgs},
     membership,
     output::Output,
-    peer, session,
+    peer, session, wait,
 };
+
+// A worker reports within a few seconds of its daemon's start.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -126,8 +129,12 @@ pub(crate) async fn run(
     match command {
         Command::Inspect { node } => {
             session::run(target, async |client| {
-                let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
-                output.describe(&report(nodes, node)?)?;
+                let found = wait::poll(REPORT_TIMEOUT, async || {
+                    report(client.get(route::CLUSTER_NODES).await?, node)
+                })
+                .await?
+                .ok_or_else(|| Error::busy("the worker has not reported yet"))?;
+                output.describe(&found)?;
                 Ok(ExitCode::SUCCESS)
             })
             .await
@@ -136,7 +143,9 @@ pub(crate) async fn run(
     }
 }
 
-fn report(nodes: Vec<Node>, wanted: Option<NodeId>) -> Result<Report> {
+// `None` while the worker, such as one whose daemon has just started, has yet to
+// report.
+fn report(nodes: Vec<Node>, wanted: Option<NodeId>) -> Result<Option<Report>> {
     let mut workers = nodes
         .into_iter()
         .filter(|node| node.role == Role::Worker && wanted.is_none_or(|wanted| node.id == wanted));
@@ -148,9 +157,7 @@ fn report(nodes: Vec<Node>, wanted: Option<NodeId>) -> Result<Report> {
             "the cluster has several workers; name one that capsid cluster nodes lists",
         ));
     }
-    worker
-        .report
-        .ok_or_else(|| Error::busy("the worker has not reported yet"))
+    Ok(worker.report)
 }
 
 async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {

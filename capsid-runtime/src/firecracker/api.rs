@@ -72,6 +72,23 @@ struct SnapshotLoad<'a> {
     vsock_override: VsockOverride<'a>,
 }
 
+// Whether the API takes requests. Firecracker's socket exists a moment before
+// it listens.
+pub fn listens(socket: &Path) -> io::Result<bool> {
+    match UnixStream::connect(socket) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn state(socket: &Path) -> Result<Option<VmState>> {
     let info: InstanceInfo = serde_json::from_value(send(socket, "GET", "/", None)?)?;
     Ok(info.state)

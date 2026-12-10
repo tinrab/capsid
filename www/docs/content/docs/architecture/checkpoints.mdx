@@ -23,6 +23,7 @@ If something fails along the way, the VM is resumed instead.
 
 **Fork** starts a new instance from the checkpoint, with its own name and its own disk.
 You can fork one checkpoint many times, and the forks all begin at the same moment.
+One request can start several forks, and it places all of them or none.
 
 **Move** takes a checkpoint, restores it on another worker under the same name, and removes the original.
 If the restore fails, the original is brought back.
@@ -63,12 +64,24 @@ Instances with volumes, shared workspaces, a private network, or issued database
 Service replicas and instances started with `--rm` can't be either.
 Durable sandboxes are the exception for volumes: their idle checkpoint is only ever restored in the same place, with the same volume.
 
-A host has 4 GiB for all of this.
-Each checkpoint counts with its memory and its writable disk, and so does each sandbox restored from one, for as long as it runs.
-Before a checkpoint starts, there must be room for it twice: once for the checkpoint, and once for a copy to restore.
-A sandbox with 512 MiB of memory and a 1 GiB disk fits, and one with the default 2 GiB disk doesn't.
+## Storage
 
-The host's disk must also have 20 GiB left afterwards.
+Checkpoints may take a quarter of the filesystem that holds the state directory, or what `--checkpoint-storage` says.
+They also leave a tenth of it free, at most 20 GiB, unless `--disk-headroom` sets another amount.
+Both are options of `capsid daemon` and `capsid worker`.
+
+Every host keeps one ledger of this storage.
+A capture, or a copy from another host, first reserves the sandbox's whole memory and disk there.
+If that doesn't fit, it's refused while the sandbox still runs.
+When it's done, the checkpoint counts with the blocks it really takes, so the empty part of a disk is free.
+
+Restores and forks link the checkpoint's memory file instead of copying it, because Firecracker never writes to it.
+A fork only adds its own private disk, which counts as the disk of any other instance.
+
+A project other than `default` can use a quarter of a host's checkpoint storage, so that one project can't fill it.
+
+A failed capture and a copy that no restore needs are deleted right away.
+`capsid cluster nodes` shows how much of the storage each worker uses, and a fork or a move only goes to another worker that has room for the checkpoint.
 
 ## Boot snapshots
 

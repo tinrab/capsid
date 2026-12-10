@@ -41,7 +41,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 target: snapshot(),
                 request: ForkRequest {
                     request_id: RequestId::new(),
-                    name: valid_name("fork"),
+                    names: vec![valid_name("fork")],
                     placement: None,
                 },
             },

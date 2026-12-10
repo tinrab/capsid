@@ -121,6 +121,9 @@ impl Request for Restore {
     }
 }
 
+// As many as a pool has members.
+const MAX_FORKS: usize = 256;
+
 pub(crate) struct Fork {
     pub target: String,
 
@@ -128,7 +131,7 @@ pub(crate) struct Fork {
 }
 
 impl Request for Fork {
-    type Reply = Creation;
+    type Reply = Vec<Creation>;
 
     const ADMITS_RESOURCES: bool = true;
 
@@ -136,25 +139,49 @@ impl Request for Fork {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Creation> {
+    fn run(self, context: Context<'_>) -> Result<Vec<Creation>> {
+        let ForkRequest {
+            request_id,
+            names,
+            placement,
+        } = self.request;
+        if !(1..=MAX_FORKS).contains(&names.len()) {
+            return Err(Error::invalid(format!(
+                "one request starts 1..{MAX_FORKS} forks"
+            )));
+        }
+
         let record = context.store.find_checkpoint(&self.target)?;
         let manifest = record
             .manifest
             .as_ref()
             .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
-        let mut spec = manifest.spec.clone();
-        spec.name = self.request.name;
-        let placed = self.request.placement.is_some();
-        if let Some(rules) = self.request.placement {
+        let mut template = manifest.spec.clone();
+        let placed = placement.is_some();
+        if let Some(rules) = placement {
             rules.validate()?;
-            spec.placement = rules;
+            template.placement = rules;
         }
 
-        if let Some(creation) = context
-            .store
-            .replay_create_instance(self.request.request_id, &spec)?
-        {
-            return Ok(creation);
+        let mut forks = Vec::new();
+        let mut replayed = Vec::new();
+        for name in names {
+            let mut spec = template.clone();
+            let request = RequestId::derived(request_id, &format!("fork/{name}"));
+            spec.name = name;
+            replayed.extend(context.store.replay_create_instance(request, &spec)?);
+            forks.push((request, spec));
+        }
+
+        // The forks of a request are stored together.
+        if replayed.len() == forks.len() {
+            return Ok(replayed);
+        }
+
+        if !replayed.is_empty() {
+            return Err(Error::conflict(
+                "fork request was already accepted with other names",
+            ));
         }
 
         if !matches!(record.state, State::Ready) {
@@ -167,21 +194,24 @@ impl Request for Fork {
             ));
         }
 
-        worker::validate_image(context.root, &spec)?;
+        worker::validate_image(context.root, &template)?;
         let candidates = restore_candidates(context.root, context.store, manifest)?;
         if candidates.is_empty() {
             return Err(Error::busy("no online worker can restore this checkpoint"));
         }
 
-        let new = NewInstance::new(self.request.request_id, spec).fork(record.id);
-        let new = if placed {
-            new.scheduled(&candidates)
-        } else {
-            // The source's worker holds the checkpoint's files.
-            let source = context.store.find_instance(record.instance)?;
-            new.targeted(source.worker, &candidates)
-        };
-        Ok(context.store.create_instance(new)?)
+        // The source's worker holds the checkpoint's files.
+        let source = context.store.find_instance(record.instance)?.worker;
+        Ok(context
+            .store
+            .create_instances(forks.into_iter().map(|(request, spec)| {
+                let new = NewInstance::new(request, spec).fork(record.id);
+                if placed {
+                    new.scheduled(&candidates)
+                } else {
+                    new.targeted(source, &candidates)
+                }
+            }))?)
     }
 }
 

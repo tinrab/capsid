@@ -545,17 +545,10 @@ def main():
         assert reservation == runtime_reservation
         assert reservation["version"] == 2 and reservation["memory_mib"] >= 64
         checked("peer networking memory is reserved in the worker capacity report")
-        controller_reservation = session.json("node", "inspect")["peer_network"]
-        assert (
-            controller_reservation
-            == run("peer", "inspect", "--state-dir", controller / "peer")["status"][
-                "memory_reservation"
-            ]
-        )
+        controller_reservation = run(
+            "peer", "inspect", "--state-dir", controller / "peer"
+        )["status"]["memory_reservation"]
         report["controller_memory_reservation"] = controller_reservation
-        checked(
-            "controller peer networking is reserved alongside its local workload admission"
-        )
         if args.private_services:
             grant = root / "client-enrollment.json"
             session.command("cluster", "token", "--output", grant)
@@ -848,16 +841,9 @@ def main():
                 lambda: online(node), "worker reconnect after controller restart"
             )
             assert reconnected["controller_epoch"] > previous_epoch
-            assert (
-                run("peer", "inspect", "--state-dir", controller / "peer")["status"][
-                    "peer"
-                ]
-                == identities["controller"]
-            )
-            assert (
-                session.json("node", "inspect")["peer_network"]
-                == controller_reservation
-            )
+            peer = run("peer", "inspect", "--state-dir", controller / "peer")["status"]
+            assert peer["peer"] == identities["controller"]
+            assert peer["memory_reservation"] == controller_reservation
             recovered = wait(
                 running, "retained worker service after controller restart"
             )

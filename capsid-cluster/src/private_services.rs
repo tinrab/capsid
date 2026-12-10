@@ -56,9 +56,15 @@ impl RouteTable {
     // workers that serve private connections, and the ingress of only those
     // workers, so that another worker's move does not change this table.
     pub(crate) fn compile(store: &ControllerStore, nodes: &[Node], node: NodeId) -> Result<Self> {
+        // A new leader's first tables keep the backends on workers that are
+        // still on their way to it.
+        let returning = store.commits().workers_returning();
         let reachable: BTreeMap<_, _> = nodes
             .iter()
-            .filter(|node| node.serves(&[Capability::PrivateNetworks]))
+            .filter(|node| {
+                node.serves(&[Capability::PrivateNetworks])
+                    || returning && node.returning && node.reported(&[Capability::PrivateNetworks])
+            })
             .filter_map(|node| {
                 let report = node
                     .report

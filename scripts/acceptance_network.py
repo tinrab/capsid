@@ -181,3 +181,24 @@ def ready(process):
         or process.stdout.readline() != b"READY\n"
     ):
         raise RuntimeError("fixture service did not start")
+
+
+def frame(stream, value):
+    data = json.dumps(value).encode()
+    stream.sendall(struct.pack("!I", len(data)) + data)
+
+
+def exact(stream, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("private connection closed before acceptance")
+        data.extend(chunk)
+    return data
+
+
+def receive(stream):
+    size = struct.unpack("!I", exact(stream, 4))[0]
+    assert 0 < size <= 65536
+    return json.loads(exact(stream, size))

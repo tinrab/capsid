@@ -2,7 +2,8 @@ use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{files::private_directory, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, ObservedState, Runtime, RuntimeMode, time::UnixMillis,
+    AttemptId, InstanceId, InstanceSpec, ObservedState, ProjectId, Runtime, RuntimeMode,
+    time::UnixMillis,
 };
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
 use capsid_store::testing::{image_id, valid_name};
@@ -25,6 +26,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         require_existing_disk: false,
         purpose: Purpose::Application,
         network: Default::default(),
+        project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
         attempt,
         spec: InstanceSpec {

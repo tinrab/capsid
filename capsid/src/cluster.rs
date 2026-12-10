@@ -15,7 +15,7 @@ use capsid_cluster_protocol::{
     sessions::{Availability, Node},
 };
 use capsid_cluster_registry::relay;
-use capsid_core::millis;
+use capsid_core::{millis, units::GIB};
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
@@ -508,7 +508,10 @@ fn members(ids: &[u64]) -> String {
 }
 
 fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
-    writeln!(out, "NODE\tSTATE\tSCHEDULING\tARCH\tCPUS\tLABELS\tTAINTS")?;
+    writeln!(
+        out,
+        "NODE\tSTATE\tSCHEDULING\tARCH\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS"
+    )?;
     for node in nodes {
         let state = match node.availability {
             _ if node.lost => "lost",
@@ -517,12 +520,21 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
             Availability::Offline => "offline",
             Availability::Revoked => "revoked",
         };
-        let (arch, cpus) = node.report.as_ref().map_or_else(
-            || ("-".to_owned(), "-".to_owned()),
+        let (arch, cpus, checkpoints) = node.report.as_ref().map_or_else(
+            || ("-".to_owned(), "-".to_owned(), "-".to_owned()),
             |report| {
+                let capacity = &report.capacity;
+                let used = capacity
+                    .checkpoint_total_bytes
+                    .saturating_sub(capacity.checkpoint_free_bytes);
                 (
                     report.architecture.clone(),
-                    report.capacity.logical_cpus.to_string(),
+                    capacity.logical_cpus.to_string(),
+                    format!(
+                        "{}/{}GiB",
+                        used.div_ceil(GIB),
+                        capacity.checkpoint_total_bytes / GIB
+                    ),
                 )
             },
         );
@@ -536,7 +548,7 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
         };
         writeln!(
             out,
-            "{}\t{}\t{}\t{arch}\t{cpus}\t{}\t{}",
+            "{}\t{}\t{}\t{arch}\t{cpus}\t{checkpoints}\t{}\t{}",
             node.id,
             state,
             if node.draining { "disabled" } else { "enabled" },

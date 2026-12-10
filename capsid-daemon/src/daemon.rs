@@ -95,6 +95,8 @@ pub async fn serve(config: Config) -> Result<()> {
     let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
     let root = StateRoot::new(fs::canonicalize(&host.root)?);
+    // A controller without a worker keeps checkpoints too.
+    capsid_host::atomic_json(&root.storage_options(), &host.storage)?;
     let mode = host.mode;
     let seal_file = load_seal_file(seal_file.as_deref(), &root)?;
     recovery::check(&root)?;
@@ -245,6 +247,7 @@ impl Controllers {
             publishers: self.publishers,
             workspaces,
             autoscale: autoscale::Controller::new(),
+            turn: Default::default(),
             sealing: Default::default(),
             leading: false,
             swept: Every::new(SWEEP_INTERVAL),

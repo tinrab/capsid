@@ -11,6 +11,7 @@ back, and move off a draining worker.
 """
 
 import contextlib
+import json
 import subprocess
 import sys
 import time
@@ -50,8 +51,6 @@ def cluster(
     """Run a sandbox on a worker: commands, files, background processes, forks, and its lifetime."""
     box = capsid.Sandbox.create(
         image,
-        memory_mib=256,
-        writable_mib=256,
         workdir="/root",
         node=nodes[0],
         cli=cli,
@@ -127,7 +126,7 @@ def cluster(
         fork.remove()
 
     started = time.monotonic()
-    box.move()
+    box.move(node=nodes[1])
     report["cluster_move_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "a moved sandbox runs on the other worker under its name, with its files and a running process",
@@ -201,19 +200,19 @@ def cluster(
         memory_mib=256,
         writable_mib=256,
         workdir="/root",
-        node=nodes[1],
         cli=cli,
     )
     drained.write("kept.txt", "kept\n")
+    left = drained.inspect()["worker"]
     started = time.monotonic()
-    cli.output("cluster", "drain", nodes[1], "--timeout", "600s", timeout=660)
+    cli.output("cluster", "drain", left, "--timeout", "600s", timeout=660)
     report["cluster_drain_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "a drain moves a sandbox to the other worker",
-        drained.inspect()["worker"] == nodes[0]
+        drained.inspect()["worker"] in set(nodes) - {left}
         and drained.read("kept.txt") == b"kept\n",
     )
-    cli.output("cluster", "resume", nodes[1])
+    cli.output("cluster", "resume", left)
     drained.remove()
 
     short = capsid.Sandbox.create(
@@ -300,8 +299,6 @@ def main():
         def create(**options):
             return capsid.Sandbox.create(
                 args.image,
-                memory_mib=256,
-                writable_mib=256,
                 workdir="/root",
                 cli=cli,
                 **options,
@@ -429,7 +426,7 @@ def main():
         )
 
         started = time.monotonic()
-        forks = box.fork(2)
+        forks = box.fork(4)
         report["fork_seconds"] = round(time.monotonic() - started, 3)
         report.check(
             "a process started before the fork runs in every fork",
@@ -460,7 +457,7 @@ def main():
         report["fork_machines"] = sorted(machines)
         report.check(
             "each fork has its own machine identity and entropy",
-            len(machines) == 3 and "" not in machines and len(randoms) == 3,
+            len(machines) == 5 and "" not in machines and len(randoms) == 5,
         )
         report.check(
             "the source keeps running after the fork",
@@ -470,6 +467,41 @@ def main():
         report.check(
             "each fork is its own instance", names == {fork.name for fork in forks}
         )
+
+        try:
+            box.fork(2, names=["unused", "main"])
+            raise AssertionError("a fork took the name of another sandbox")
+        except capsid.CliError as error:
+            report["refused_fork"] = str(error)
+        listed = {instance["spec"]["name"] for instance in session.json("ps")}
+        report.check(
+            "a refused fork starts nothing and puts the source back",
+            "unused" not in listed
+            and ticking(box)
+            and session.json("checkpoint", "ls") == [],
+        )
+
+        # Supervisors read the limits for each capture.
+        limits = root / "storage.json"
+        configured = limits.read_text()
+        before = box.inspect()["attempt"]
+        limits.write_text(json.dumps({"checkpoint_bytes": 64 * 1024 * 1024}))
+        try:
+            box.checkpoint()
+            raise AssertionError("a checkpoint exceeded its storage")
+        except capsid.CliError as error:
+            report["refused_checkpoint"] = str(error)
+        finally:
+            limits.write_text(configured)
+        report.check(
+            "a checkpoint that does not fit says so and leaves the sandbox running",
+            "are free in this host's checkpoint storage" in report["refused_checkpoint"]
+            and box.inspect()["attempt"] == before
+            and ticking(box),
+        )
+        for failed in session.json("checkpoint", "ls"):
+            session.json("checkpoint", "rm", failed["id"])
+
         ticker.kill()
         box.remove()
         report.check(

@@ -89,6 +89,8 @@ directory! {
         volume_backups = "volume-backups";
         checkpoints = "checkpoints";
         checkpoint_lock = "checkpoints.lock";
+        checkpoint_promises = "checkpoint-promises";
+        storage_options = "storage.json";
         snapshots = "snapshots";
         disk_leases = "disk-leases";
         management = "management";

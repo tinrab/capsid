@@ -37,6 +37,7 @@ pub fn online_worker(root: &StateRoot, store: &ControllerStore, report: Report) 
         &tx,
         report.id,
         &Stored {
+            previous: None,
             agent: AgentTag {
                 id: AgentId::new(),
                 generation: NonZeroU64::MIN,

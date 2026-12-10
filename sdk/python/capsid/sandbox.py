@@ -33,7 +33,6 @@ EXPORT_TIMEOUT = 660
 # Matches the CLI's wait for a move, plus the time the command takes to start.
 MOVE_TIMEOUT = 660
 
-MAX_PARALLEL_FORKS = 8
 
 POLL_SECONDS = 0.2
 
@@ -133,8 +132,8 @@ class Checkpoint:
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this checkpoint and return them running.
 
-        The forks spread over every worker that can restore the checkpoint,
-        unless `spread=False` keeps them beside the source or `node` names one
+        Every fork starts, or none is left. They spread over every worker that
+        can restore the checkpoint, unless `spread=False` keeps them beside the source or `node` names one
         worker.
         """
         names = list(
@@ -147,24 +146,18 @@ class Checkpoint:
             placement = ["--node", node]
         elif spread:
             placement = ["--anywhere"]
-        from concurrent.futures import ThreadPoolExecutor
-
-        def start(name):
-            self.cli.json(
-                "checkpoint",
-                "fork",
-                self.id,
-                "--name",
-                name,
-                *placement,
-                timeout=START_TIMEOUT,
-            )
-            sandbox = Sandbox(self.cli, name, self.source.workdir)
-            sandbox._wait_running()
-            return sandbox
-
-        with ThreadPoolExecutor(min(len(names), MAX_PARALLEL_FORKS)) as pool:
-            return list(pool.map(start, names))
+        self.cli.json(
+            "checkpoint",
+            "fork",
+            self.id,
+            *(flag for name in names for flag in ("--name", name)),
+            *placement,
+            timeout=START_TIMEOUT,
+        )
+        forks = [Sandbox(self.cli, name, self.source.workdir) for name in names]
+        for fork in forks:
+            fork._wait_running()
+        return forks
 
     def export(self) -> None:
         """Copy the checkpoint to the controllers, so it outlives its worker."""
@@ -386,7 +379,7 @@ class Sandbox:
             forks = checkpoint.fork(n, names=names, node=node, spread=spread)
         finally:
             checkpoint.restore()
-        checkpoint.remove()
+            checkpoint.remove()
         return forks
 
     def move(self, node: str | None = None) -> None:

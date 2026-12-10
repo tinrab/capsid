@@ -1,11 +1,12 @@
 use std::{
     io::{self, Write},
+    num::NonZeroU16,
     process::ExitCode,
     time::Duration,
 };
 
 use capsid_client::Client;
-use capsid_core::Category;
+use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, Name, OperationState, RequestId, Selector,
@@ -16,7 +17,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs},
-    instance,
+    instance::{self, Change},
     output::{Output, Table},
     wait,
 };
@@ -75,8 +76,19 @@ pub(crate) struct CreateArgs {
 pub(crate) struct ForkArgs {
     target: Selector,
 
-    #[arg(long)]
-    name: Name,
+    #[arg(
+        long = "name",
+        required = true,
+        help = "The new sandbox's name; repeat it to start several, which are all placed or none"
+    )]
+    names: Vec<Name>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Start N forks, named after the one `--name` with -1 to -N added"
+    )]
+    count: Option<NonZeroU16>,
 
     #[command(flatten)]
     placement: PlacementArgs,
@@ -165,26 +177,70 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn fork_names(names: Vec<Name>, count: Option<NonZeroU16>) -> Result<Vec<Name>> {
+    let Some(count) = count else {
+        return Ok(names);
+    };
+    let [name] = names.as_slice() else {
+        return Err(Error::invalid("--count takes one --name"));
+    };
+    (1..=count.get())
+        .map(|number| Ok(format!("{name}-{number}").parse()?))
+        .collect()
+}
+
 async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCode> {
     let placement = (args.anywhere || !args.placement.is_empty())
         .then(|| args.placement.rules())
         .transpose()?;
     let request = ForkRequest {
         request_id: args.request.announce("fork", output),
-        name: args.name,
+        names: fork_names(args.names, args.count)?,
         placement,
     };
-    let creation: Creation = client
+    let creations: Vec<Creation> = client
         .post(&route::checkpoint_fork(&args.target), &request)
         .await?;
-    // A fork on another worker waits while the checkpoint travels there
-    // through the controllers.
-    instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT, output)
-        .await?;
-    output.show(&creation, |out| {
-        writeln!(out, "{}", creation.instance.spec.name)
+    if let Err(error) = wait_forks(client, &creations, output).await {
+        discard_forks(client, &creations, output).await;
+        return Err(error);
+    }
+
+    output.show(&creations, |out| {
+        for creation in &creations {
+            writeln!(out, "{}", creation.instance.spec.name)?;
+        }
+        Ok(())
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+// A fork on another worker waits while the checkpoint travels there through
+// the controllers.
+async fn wait_forks(client: &Client, creations: &[Creation], output: Output) -> Result<()> {
+    for creation in creations {
+        instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT, output)
+            .await?;
+    }
+    Ok(())
+}
+
+// Every fork runs or none is left, also when one of them fails to start.
+async fn discard_forks(client: &Client, creations: &[Creation], output: Output) {
+    for creation in creations {
+        let id = creation.instance.id;
+        // One that failed to start has nothing to stop.
+        let _ = instance::change(client, id, Change::Stop, RequestId::new(), None, output).await;
+        let removed =
+            instance::change(client, id, Change::Remove, RequestId::new(), None, output).await;
+        if let Err(error) = removed {
+            diagnostic::warning!(
+                "fork {} is left: {}",
+                creation.instance.spec.name,
+                error.report()
+            );
+        }
+    }
 }
 
 async fn export(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {

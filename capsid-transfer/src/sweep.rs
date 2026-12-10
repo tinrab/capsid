@@ -42,9 +42,9 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-// Removes the fetched copies in directory that referenced does not name once
-// STAGING_GRACE has passed since the fetch, and the staging a failed transfer
-// left.
+// Removes the fetched copies in directory that referenced does not name, and
+// the staging a failed transfer left. Whoever calls it also starts the fetches,
+// so a copy was named before it was fetched.
 pub fn sweep_fetched<Id>(directory: &Path, referenced: &BTreeSet<Id>) -> Result<usize>
 where
     Id: FromStr + Ord,
@@ -52,11 +52,7 @@ where
     sweep_staging(directory)?;
     let mut removed = 0;
     for (id, path) in capsid_host::named_entries::<Id>(directory, Entries::Skip)? {
-        let marker = path.join(FETCHED);
-        if referenced.contains(&id)
-            || !marker.is_file()
-            || !capsid_host::older_than(&marker, STAGING_GRACE)?
-        {
+        if referenced.contains(&id) || !path.join(FETCHED).is_file() {
             continue;
         }
 

@@ -166,6 +166,8 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
             memory_available_mib: 1024,
             storage_total_bytes: 1 << 30,
             storage_available_bytes: 1 << 30,
+            checkpoint_total_bytes: 1 << 40,
+            checkpoint_free_bytes: 1 << 40,
             gpus: Default::default(),
         },
     }
@@ -182,6 +184,8 @@ pub fn candidate(node: NodeId) -> Candidate {
         memory_available_mib: 16 * 1024,
         storage_total_bytes: 64 << 30,
         storage_available_bytes: 64 << 30,
+        checkpoint_total_bytes: 1 << 40,
+        checkpoint_free_bytes: 1 << 40,
         gpus: 0,
     };
     report.scheduling = Some(Scheduling {

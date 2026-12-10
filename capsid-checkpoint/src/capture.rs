@@ -16,7 +16,7 @@ use capsid_model::{
     versions,
 };
 use capsid_protocol::{
-    GuestAction, GuestResult, Hasher,
+    GuestAction, GuestResult,
     checkpoint::{Action, Phase, Status},
 };
 use capsid_runtime::{
@@ -34,8 +34,8 @@ use rustix::{
 };
 
 use crate::{
+    ledger::{self, Reservation},
     manifest::{CaptureIntent, compatibility, validate},
-    quota,
 };
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
@@ -49,12 +49,14 @@ struct Sources {
     application: Artifact,
 }
 
-pub fn capture(
+// Checks that this supervisor may capture its VM and promises the space for it,
+// while the VM still runs.
+pub fn reserve(
     root: &StateRoot,
     config: &SupervisorConfig,
     vm: &Path,
     intent: &CaptureIntent,
-) -> Result<Manifest> {
+) -> Result<Reservation> {
     validate(config, intent.in_place)?;
     if intent.schema_version != versions::STATE_RECORD
         || intent.instance != config.instance
@@ -65,12 +67,29 @@ pub fn capture(
         ));
     }
 
+    let private_bytes = open_file(&root.instance(config.instance).private_disk())?
+        .metadata()?
+        .len();
+    let needed = mib(u64::from(config.spec.resources.memory_mib))
+        .saturating_add(private_bytes)
+        .saturating_add(RESERVE_SLACK_BYTES);
+    ledger::reserve(
+        root,
+        config.project,
+        needed,
+        vec![root.checkpoint(intent.id).into(), vm.join(CHECKPOINT_STAGE)],
+    )
+}
+
+// Captures the VM into the space that `reserve` promised.
+pub fn capture(
+    root: &StateRoot,
+    config: &SupervisorConfig,
+    vm: &Path,
+    intent: &CaptureIntent,
+    _reserved: &Reservation,
+) -> Result<Manifest> {
     let disk = root.instance(config.instance).private_disk();
-    let private_bytes = open_file(&disk)?.metadata()?.len();
-    // Captures on one host take turns, so that two cannot both reserve the
-    // same free space.
-    let _capturing = capsid_host::lock_file(&root.checkpoint_lock())?;
-    reserve(root, config, private_bytes)?;
     let destination = root.checkpoint(intent.id);
     if destination.try_exists()? {
         return Err(Error::conflict("checkpoint capture storage already exists"));
@@ -87,18 +106,20 @@ pub fn capture(
         open_file(&vm.join(firecracker::volume_disk(index)))?.sync_all()?;
     }
 
-    let private_disk = copy_private_disk(&disk, &destination.join(PRIVATE_DISK), private_bytes)?;
+    let private_disk = destination.join(PRIVATE_DISK);
+    capsid_host::clone_private(&disk, &private_disk, None)?.sync_all()?;
     let manifest = Manifest {
         mode: config.mode,
         version: versions::STATE_RECORD,
         id: intent.id,
+        project: config.project,
         instance: config.instance,
         source_attempt: config.attempt,
         spec: config.spec.clone(),
         compatibility: sources.compatibility,
         memory: inspect_artifact(&destination.join(SNAPSHOT_MEMORY))?,
         machine_state: inspect_artifact(&destination.join(SNAPSHOT_MACHINE))?,
-        private_disk,
+        private_disk: inspect_artifact(&private_disk)?,
         kernel: sources.kernel,
         runtime: sources.runtime,
         application: sources.application,
@@ -107,16 +128,6 @@ pub fn capture(
     capsid_host::sync_directory(&destination)?;
     capsid_host::sync_directory(root.checkpoints())?;
     Ok(manifest)
-}
-
-fn reserve(root: &StateRoot, config: &SupervisorConfig, private_bytes: u64) -> Result<()> {
-    let memory_bytes = mib(u64::from(config.spec.resources.memory_mib));
-    // Include snapshot staging, publication, and a later writable restore copy.
-    let reserved = memory_bytes
-        .saturating_mul(2)
-        .saturating_add(private_bytes.saturating_mul(2))
-        .saturating_add(RESERVE_SLACK_BYTES);
-    quota::reserve(root, reserved)
 }
 
 fn inspect_sources(root: &StateRoot, config: &SupervisorConfig) -> Result<Sources> {
@@ -213,27 +224,6 @@ fn snapshot_machine(
         fs::rename(stage.join(name), destination.join(name))?;
     }
     Ok(())
-}
-
-// Copies the private disk and hashes it on the way, so the manifest describes
-// the bytes that were written.
-fn copy_private_disk(source: &Path, destination: &Path, private_bytes: u64) -> Result<Artifact> {
-    let mut source = open_file(source)?;
-    let mut output = capsid_host::create_private(destination)?;
-    let mut hasher = Hasher::default();
-    capsid_host::copy_exact(
-        &mut source,
-        &mut output,
-        private_bytes,
-        TIMEOUT,
-        "private disk",
-        |chunk| hasher.update(chunk),
-    )?;
-    output.sync_all()?;
-    Ok(Artifact {
-        size_bytes: private_bytes,
-        digest: hasher.digest(),
-    })
 }
 
 pub fn guest(config: &SupervisorConfig, vm: &Path, action: Action) -> Result<Status> {

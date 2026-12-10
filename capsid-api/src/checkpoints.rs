@@ -41,7 +41,7 @@ async fn fork(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ForkRequest>,
-) -> Result<Json<Creation>> {
+) -> Result<Json<Vec<Creation>>> {
     state.reply(control::Fork { target, request }).await
 }
 

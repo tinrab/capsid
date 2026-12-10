@@ -8,7 +8,7 @@ use std::{
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, ProjectId, Runtime, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
@@ -72,6 +72,7 @@ fn captured(root: &StateRoot) -> Result<Manifest> {
         mode: RuntimeMode::DiagnosticUnjailed,
         version: versions::STATE_RECORD,
         id,
+        project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
         source_attempt: AttemptId::new(),
         spec: spec(),
@@ -150,13 +151,12 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
         &StateRoot::new(other.path()),
         id
     )?);
-    assert_eq!(sweep(&StateRoot::new(other.path()), &BTreeSet::new())?, 0);
-    assert!(
-        StateRoot::new(other.path())
-            .checkpoint(id)
-            .join(FETCHED)
-            .is_file()
-    );
+    let other = StateRoot::new(other.path());
+    assert!(other.checkpoint(id).join(FETCHED).is_file());
+    assert_eq!(sweep(&other, &BTreeSet::from([id]))?, 0);
+    assert!(present(&other, id));
+    assert_eq!(sweep(&other, &BTreeSet::new())?, 1);
+    assert!(!present(&other, id));
 
     discard(&StateRoot::new(controller.path()), id)?;
     assert!(!present(&StateRoot::new(controller.path()), id));

@@ -112,6 +112,8 @@ impl Fixture {
                     memory_available_mib: 512,
                     storage_total_bytes: 4096,
                     storage_available_bytes: 2048,
+                    checkpoint_total_bytes: 1 << 40,
+                    checkpoint_free_bytes: 1 << 40,
                     gpus: Default::default(),
                 },
             },
@@ -338,5 +340,42 @@ fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_la
         registry.nodes(second_epoch, 103)?[0].availability,
         Availability::Online
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_worker_keeps_its_last_report_until_it_reports_to_a_new_leader() -> Result {
+    let fixture = Fixture::create()?;
+    let mut registry = fixture.cluster.registry()?;
+    let first_epoch = registry.next_controller_epoch()?;
+    let mut hello = fixture.hello();
+    let first = registry
+        .connect(&fixture.peer, &hello, first_epoch, fixture.current)?
+        .session;
+    assert!(!registry.nodes(first_epoch, 100)?[0].returning);
+    let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
+    registry.heartbeat(&fixture.peer, &heartbeat, first_epoch, fixture.current, 100)?;
+    assert!(!registry.nodes(first_epoch, 101)?[0].returning);
+
+    // The new leader reads the sessions before it opens its epoch.
+    let late = registry.nodes(first_epoch, 100 + LIVE_MS)?.remove(0);
+    let epoch = registry.next_controller_epoch()?;
+    let fenced = registry.nodes(epoch, 102)?.remove(0);
+    hello.last_controller_epoch = first_epoch.get();
+    let second = registry
+        .connect(&fixture.peer, &hello, epoch, fixture.current)?
+        .session;
+    let connected = registry.nodes(epoch, 103)?.remove(0);
+    for node in [late, fenced, connected] {
+        assert_eq!(node.availability, Availability::Offline);
+        assert!(node.returning);
+        assert!(node.reported(&[]));
+    }
+
+    let heartbeat = fixture.report(second, &hello.boot_id, 1)?;
+    registry.heartbeat(&fixture.peer, &heartbeat, epoch, fixture.current, 104)?;
+    let back = registry.nodes(epoch, 105)?.remove(0);
+    assert_eq!(back.availability, Availability::Online);
+    assert!(!back.returning);
     Ok(())
 }

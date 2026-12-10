@@ -334,6 +334,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn checkpoint(&mut self) -> Result<ControlFlow<()>> {
         let intent: CaptureIntent =
             capsid_host::read_json(&self.attempt.directory.checkpoint_intent())?;
+        let state = self.attempt.state;
+        // A checkpoint that does not fit leaves the sandbox as it is.
+        let reserved = match checkpoint::reserve(state, self.attempt.config, self.root, &intent) {
+            Ok(reserved) => reserved,
+            Err(error) => {
+                self.record_failure(&intent, &error, true)?;
+                return Ok(ControlFlow::Continue(()));
+            }
+        };
         self.publications.close();
         self.observe(ObservedState::Running {
             application_ready: false,
@@ -341,10 +350,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             sidecars: Vec::new(),
         });
         self.attempt.status.write()?;
-        let state = self.attempt.state;
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
-        match checkpoint::capture(state, self.attempt.config, self.root, &intent) {
+        match checkpoint::capture(state, self.attempt.config, self.root, &intent, &reserved) {
             Ok(_) => {
                 fault::point(state, "session_after_publish", id)?;
                 self.child.kill()?;
@@ -363,22 +371,13 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn capture_failed(&mut self, intent: &CaptureIntent, error: Error) -> Result<()> {
         let state = self.attempt.state;
         let config = self.attempt.config;
-        let directory = self.attempt.directory;
         let published = state.checkpoint(intent.id).join(MANIFEST).try_exists()?;
         let resumed = !published && checkpoint::cancel_capture(config, self.root, intent).is_ok();
-        capsid_host::atomic_json(
-            &directory.checkpoint_failure(),
-            &CaptureFailure {
-                schema_version: versions::STATE_RECORD,
-                checkpoint: intent.id,
-                source_resumed: resumed,
-                error: reason::of(&error),
-            },
-        )?;
-        capsid_host::rename_durable(
-            &directory.checkpoint_intent(),
-            &directory.checkpoint_handled(),
-        )?;
+        if !published {
+            fs::remove_dir_all(state.checkpoint(intent.id)).ignore_not_found()?;
+        }
+
+        self.record_failure(intent, &error, resumed)?;
         if !resumed {
             return Err(error);
         }
@@ -388,6 +387,24 @@ impl<'a, 'b> Monitor<'a, 'b> {
         *self.publications = TcpPorts::bind(config.host_ports())?;
         self.publications
             .start(self.channel.clone(), config.attempt)?;
+        Ok(())
+    }
+
+    fn record_failure(&self, intent: &CaptureIntent, error: &Error, resumed: bool) -> Result<()> {
+        let directory = self.attempt.directory;
+        capsid_host::atomic_json(
+            &directory.checkpoint_failure(),
+            &CaptureFailure {
+                schema_version: versions::STATE_RECORD,
+                checkpoint: intent.id,
+                source_resumed: resumed,
+                error: reason::of(error),
+            },
+        )?;
+        capsid_host::rename_durable(
+            &directory.checkpoint_intent(),
+            &directory.checkpoint_handled(),
+        )?;
         Ok(())
     }
 

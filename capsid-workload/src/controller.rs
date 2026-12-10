@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use capsid_authority::Changed;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
@@ -7,7 +9,7 @@ use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, RequestId, WorkloadId,
+    Instance, ReplicaId, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
     cluster::Role,
     placement::Blocked,
@@ -257,16 +259,53 @@ pub fn observe_workers(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> {
+// How long one pass may take, so that requests get their turn between passes
+// however many replicas have a step to make.
+const PASS_TIME: Duration = Duration::from_millis(250);
+
+// Where a pass that ran out of time stopped, and the next one goes on.
+#[derive(Default)]
+pub struct Turn {
+    next: Option<(WorkloadId, Option<ReplicaId>)>,
+}
+
+pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>, turn: &mut Turn) -> Result<()> {
+    let started = Instant::now();
+    let mut workloads = context.store.dispatch_workloads(due)?;
+    let mut first = None;
+    if let Some((workload, replica)) = turn.next.take()
+        && let Some(position) = workloads.iter().position(|w| w.id == workload)
+    {
+        workloads.rotate_left(position);
+        first = replica;
+    }
+
     let mut moving = Changed::default();
-    for workload in context.store.dispatch_workloads(due)? {
-        let advanced = advance(context, &workload);
+    let mut workloads = workloads.into_iter();
+    for workload in workloads.by_ref() {
+        let mut stopped = None;
+        let advanced = advance(context, &workload, first.take(), started).map(|at| stopped = at);
         context
             .failures
             .isolate("workload", &workload.name, advanced)?;
+        if let Some(replica) = stopped {
+            turn.next = Some((workload.id, Some(replica)));
+            moving.add(workload.id);
+            break;
+        }
+
         if in_transition(&context.store.find_workload(workload.id)?) {
             moving.add(workload.id);
         }
+
+        if started.elapsed() >= PASS_TIME {
+            break;
+        }
+    }
+
+    for workload in workloads {
+        turn.next.get_or_insert((workload.id, None));
+        moving.add(workload.id);
     }
 
     context.store.commits().workloads_changed(moving);
@@ -288,7 +327,13 @@ fn in_transition(workload: &Workload) -> bool {
         })
 }
 
-fn advance(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
+// Returns the replica to go on with when the pass ran out of time.
+fn advance(
+    context: &mut Context<'_>,
+    workload: &Workload,
+    first: Option<ReplicaId>,
+    started: Instant,
+) -> Result<Option<ReplicaId>> {
     if workload.system {
         reconcile_system(context, workload)?;
     }
@@ -297,11 +342,29 @@ fn advance(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
         .store
         .reconcile_workload(workload.id, context.wall)?;
     let workload = context.store.find_workload(workload.id)?;
-    for replica in &workload.replicas {
+    let count = workload.replicas.len();
+    let start = first
+        .and_then(|id| workload.replicas.iter().position(|r| r.id == id))
+        .unwrap_or(0);
+    for (done, replica) in workload
+        .replicas
+        .iter()
+        .cycle()
+        .skip(start)
+        .take(count)
+        .enumerate()
+    {
+        // At least one replica gets its step in every pass.
+        if done > 0 && started.elapsed() >= PASS_TIME {
+            return Ok(Some(replica.id));
+        }
+
         let polled = poll_replica(context, &workload, replica);
         context.failures.isolate("replica", replica.id, polled)?;
     }
-    finish_removal(context, workload.id)
+
+    finish_removal(context, workload.id)?;
+    Ok(None)
 }
 
 // Follows the workers a system workload covers; without a cluster there are

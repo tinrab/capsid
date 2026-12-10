@@ -5,7 +5,7 @@ use capsid_attempt::network::NetworkOptions;
 use capsid_cluster::agent;
 use capsid_core::diagnostic;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
 use capsid_model::{Isolation, RuntimeMode};
 pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
@@ -34,6 +34,8 @@ pub struct RuntimeOptions {
     pub egress_deny: Vec<Ipv4Addr>,
 
     pub cpu_overcommit: NonZeroU8,
+
+    pub storage: StorageOptions,
 }
 
 pub(crate) struct Runtime {
@@ -92,6 +94,7 @@ impl RuntimeOptions {
                     protected_addresses: self.egress_deny,
                 },
                 cpu_overcommit: self.cpu_overcommit,
+                storage: self.storage,
             },
             guest_assets,
         })

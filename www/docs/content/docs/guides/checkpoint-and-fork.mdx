@@ -8,19 +8,11 @@ You can continue it later, or make copies that all start from the same moment.
 
 Use it when getting somewhere takes time, for example when an agent has set up a project and you want to try three ideas from there.
 
-## Start a small sandbox
+## Start a sandbox
 
 ```sh
-capsid run -d --name box --memory-mib 256 --writable-mib 512 \
-  docker.io/library/python:3.13-slim -- sleep infinity
+capsid run -d --name box docker.io/library/python:3.13-slim -- sleep infinity
 ```
-
-The sizes matter here.
-A host has 4 GiB for checkpoints, and every copy takes as much of it as the sandbox's memory and disk together.
-This sandbox needs 768 MiB each time, so the checkpoint, the original, and three copies fit.
-The default disk of 2 GiB doesn't.
-
-The host also needs 20 GiB of free disk space on top.
 
 Start something that counts, so you can see what happens to it:
 
@@ -54,7 +46,15 @@ capsid exec copy-1 -- cat /root/n
 The counter in `copy-1` goes on from where it was.
 It didn't start again at 1.
 
-You can make more copies the same way.
+To start several at once, say how many:
+
+```sh
+capsid checkpoint fork ready --name idea --count 3
+```
+
+This starts `idea-1`, `idea-2`, and `idea-3`.
+If there isn't room for all of them, or one fails to start, none is left.
+
 They don't share anything after that, so whatever one does, the others don't see.
 
 ## Go back
@@ -83,7 +83,7 @@ import capsid
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
-with capsid.Sandbox.create(IMAGE, memory_mib=256, writable_mib=512) as box:
+with capsid.Sandbox.create(IMAGE) as box:
     box.write("/root/plan", "start here")
     copies = box.fork(2)
     for number, copy in enumerate(copies):
@@ -94,10 +94,11 @@ with capsid.Sandbox.create(IMAGE, memory_mib=256, writable_mib=512) as box:
 ```
 
 `fork` makes a checkpoint, starts the copies, continues the original, and removes the checkpoint.
+If the copies can't start, the original still continues.
 
 ## Good to know
 
-- If you see `checkpoint would exceed its logical storage budget`, use a smaller sandbox, or remove old checkpoints and copies.
+- Checkpoints may take a quarter of the host's disk. One that doesn't fit is refused with what it needs and what is free, and the sandbox keeps running. Remove old checkpoints, or start the daemon with a larger `--checkpoint-storage`.
 - Connections to other machines don't survive. The program sees them break and has to connect again.
 - Copies start with the same memory, so anything random that your program generated before is the same in each.
 - A checkpoint contains secrets that were in memory.

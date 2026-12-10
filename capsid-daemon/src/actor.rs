@@ -49,6 +49,7 @@ pub(crate) struct Actor {
     pub(crate) publishers: Publishers,
     pub(crate) workspaces: workspace::Controller,
     pub(crate) autoscale: autoscale::Controller,
+    pub(crate) turn: workload::Turn,
     pub(crate) sealing: Sealing,
     pub(crate) leading: bool,
     pub(crate) swept: Every,
@@ -154,6 +155,9 @@ impl Actor {
                 return;
             }
 
+            // The cluster listener opens the new epoch on its own time; until
+            // then workers look offline here too.
+            self.core.store.commits().lead();
             self.leading = true;
         }
 
@@ -177,6 +181,7 @@ impl Actor {
             publishers,
             workspaces,
             autoscale,
+            turn,
             swept,
             bundles_swept,
             reaped,
@@ -224,7 +229,7 @@ impl Actor {
             .admission
             .reserve_acquisitions(context.pulls.reservations());
 
-        reconcile_controllers(&mut context, workspaces, &due, room);
+        reconcile_controllers(&mut context, workspaces, &due, room, turn);
         if sweep {
             report("moves off workers", relocation::sweep(&mut context));
         }
@@ -270,11 +275,15 @@ fn reconcile_controllers(
     workspaces: &mut workspace::Controller,
     due: &Changed<WorkloadId>,
     room: bool,
+    turn: &mut workload::Turn,
 ) {
     report("run acquisition", runs::poll(context, room));
     report("job-group reconciliation", group::poll(context, due));
     report("revision acquisition", sources::poll(context));
-    report("workload reconciliation", workload::poll(context, due));
+    report(
+        "workload reconciliation",
+        workload::poll(context, due, turn),
+    );
     report(
         "file management expiry",
         context.store.expire_management(context.wall),

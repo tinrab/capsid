@@ -15,32 +15,19 @@ import uuid
 from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_capture import TcpCapture
 from acceptance_http import unused_port
-from acceptance_network import POSTGRES, command, host_namespace, namespaced
+from acceptance_network import (
+    POSTGRES,
+    command,
+    exact,
+    frame,
+    host_namespace,
+    namespaced,
+    receive,
+)
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from guest_images import PROTOCOL_VERSION, digest
-
-
-def frame(stream, value):
-    data = json.dumps(value).encode()
-    stream.sendall(struct.pack("!I", len(data)) + data)
-
-
-def exact(stream, size):
-    data = bytearray()
-    while len(data) < size:
-        chunk = stream.recv(size - len(data))
-        if not chunk:
-            raise ConnectionError("private connection closed before acceptance")
-        data.extend(chunk)
-    return data
-
-
-def receive(stream):
-    size = struct.unpack("!I", exact(stream, 4))[0]
-    assert 0 < size <= 65536
-    return json.loads(exact(stream, size))
 
 
 def start_database_query(stream):
@@ -523,8 +510,17 @@ def lab(args):
         report.check(
             "remote_backend_replacement_preserves_dns_and_cannot_restore_old_routes"
         )
+        limit = session.json("limits")["connections_per_replica"]
         assert (
-            probe("api", "saturate").strip()
+            session.command(
+                "exec",
+                "api",
+                "--",
+                "/app/private-network",
+                "saturate",
+                "db:5432",
+                limit,
+            ).strip()
             == "saturated-and-recovered: capsid-private"
         )
         report.check("remote_connection_saturation_recovers_without_leaked_capacity")

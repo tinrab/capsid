@@ -34,6 +34,7 @@ HOST = [
     ("cli", "core", "test_cli.py", [UNJAILED]),
     ("run-io", "core", "test_run_io.py", [UNJAILED]),
     ("sandboxes", "core", "test_sandboxes.py", [UNJAILED]),
+    ("sandboxes-cluster", "cluster", "test_sandboxes.py", [UNJAILED, "--cluster"]),
     ("web", "core", "test_web.py", [UNJAILED]),
     ("schedules", "core", "test_schedules.py", [UNJAILED]),
     ("snapshots", "core", "test_snapshots.py", [UNJAILED]),

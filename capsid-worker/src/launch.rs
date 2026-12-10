@@ -165,6 +165,7 @@ impl Worker {
             require_existing_disk: instance.previous_attempt.is_some(),
             purpose: Purpose::Application,
             network: self.network.clone(),
+            project: instance.project,
             instance: instance.id,
             attempt: instance.attempt,
             spec: instance.spec.clone(),

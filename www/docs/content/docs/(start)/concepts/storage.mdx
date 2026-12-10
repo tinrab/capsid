@@ -61,8 +61,9 @@ That's handy when getting to some state takes a while, such as a loaded model or
 
 Creating a checkpoint stops the sandbox, and `capsid restore ready` continues it.
 
-This is for small sandboxes: all checkpoints and copies on a host share 4 GiB, and a sandbox with the default disk of 2 GiB doesn't fit.
-[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) shows what to set.
+It takes as much disk as the sandbox's memory and the files it wrote.
+Copies share the saved memory, so they only add a disk of their own.
+[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) goes through it step by step.
 
 A checkpoint only works on hosts with the same CPU model, kernel, and Firecracker version.
 Don't use it as a backup.

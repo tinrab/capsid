@@ -89,10 +89,15 @@ pub fn restore_candidates(
     store: &ControllerStore,
     manifest: &Manifest,
 ) -> Result<Vec<Candidate>> {
+    // The worker that captured it has the files; any other one needs room for
+    // a copy.
+    let holder = store.find_instance(manifest.instance)?.worker;
     Ok(placement_candidates(root, store)?
         .into_iter()
         .filter(|candidate| {
             candidate.report.has(Capability::Execution)
+                && (candidate.node == holder
+                    || candidate.report.capacity.checkpoint_free_bytes >= manifest.size_bytes())
                 && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
         })
         .collect())

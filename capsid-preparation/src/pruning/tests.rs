@@ -149,6 +149,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             require_existing_disk: false,
             purpose: Purpose::Application,
             network: Default::default(),
+            project: created.instance.project,
             instance: created.instance.id,
             attempt,
             spec: created.instance.spec,
