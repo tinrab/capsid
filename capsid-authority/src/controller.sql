@@ -683,8 +683,8 @@ CREATE TABLE IF NOT EXISTS profiles (
     record TEXT NOT NULL,
     PRIMARY KEY(owner, name)
 );
-CREATE TABLE IF NOT EXISTS script_meter_reports (
-    attempt TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS meter_reports (
+    source TEXT PRIMARY KEY,
     sequence INTEGER NOT NULL,
     reported_at INTEGER NOT NULL
 );

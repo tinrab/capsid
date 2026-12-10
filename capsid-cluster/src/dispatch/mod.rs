@@ -19,6 +19,7 @@ use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
+    edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
     private_network::Network,
@@ -127,6 +128,8 @@ pub(crate) struct WorkerReport {
     pub calls: Option<Calls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Traffic>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -664,6 +667,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
     } = worker;
     let node = request.session.node;
     let cluster = registry.identity.info.id;
+    let controllers = registry.controller_nodes()?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         store.worker_receipt(node, request.receipt.as_ref())?;
         let (mut acknowledged, mut refused) = (Vec::new(), Vec::new());
@@ -690,6 +694,13 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
 
             let snapshot = store.volume_snapshot(cluster, node)?;
             store.observe_volumes(&snapshot, facts)?;
+        }
+
+        if let Some(traffic) = &request.traffic {
+            if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
+                return Err(Error::denied("the worker may not be an edge"));
+            }
+            store.report_traffic(traffic, now.wall)?;
         }
 
         let (commits, now) = (store.commits(), Instant::now());

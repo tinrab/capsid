@@ -98,6 +98,18 @@ pub(crate) enum Command {
         #[arg(long)]
         no_kind: bool,
 
+        #[arg(
+            long = "domain",
+            help = "Let the project's routes have this host name and those below it; check first that it's theirs"
+        )]
+        domains: Vec<String>,
+
+        #[arg(
+            long = "remove-domain",
+            help = "Take a domain away, and remove the routes that need it"
+        )]
+        removed_domains: Vec<String>,
+
         #[arg(long = "label", value_parser = parse::label)]
         labels: Vec<(String, String)>,
 
@@ -192,9 +204,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             no_profile,
             kind,
             no_kind,
+            domains,
+            removed_domains,
             labels,
             unlabels,
         } => {
+            let given = domains.into_iter().map(|domain| (domain, true));
+            let taken = removed_domains.into_iter().map(|domain| (domain, false));
             let labels = labels
                 .into_iter()
                 .map(|(key, value)| (key, Some(value)))
@@ -203,6 +219,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = UpdateRequest {
                 profile: change(profile, no_profile),
                 kind: change(kind, no_kind),
+                domains: given.chain(taken).collect(),
                 labels,
             };
             update(client, &target, &request, output).await

@@ -1,9 +1,9 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ApiKeyId, ProjectId, RequestId, Valid,
-    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec},
-    profile::{PolicyUpdate, ProfileUpdate},
-    project::CreateRequest,
+    ApiKeyId, ProjectId, ReporterId, RequestId, Valid,
+    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec, Traffic, Used},
+    profile::{LimitsUpdate, PolicyUpdate, ProfileUpdate},
+    project::{CreateRequest, UpdateRequest},
     time::UnixMillis,
 };
 
@@ -186,5 +186,90 @@ fn test_a_table_has_the_keys_that_still_work() -> Result {
     assert_eq!(later.keys.keys().collect::<Vec<_>>(), ["aa"]);
     store.remove_api_key("kept")?;
     assert!(store.edge_table(NOW.after(10))?.keys.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_project_gets_a_domain_from_one_that_has_it() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "apps.example", true)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let shop = project(&mut store, "acme/shop", None)?;
+    let other = project(&mut store, "other", Some("customer"))?;
+    let change = |store: &mut ControllerStore, project: ProjectId, domain: &str, given| {
+        store.set_scope(Scope::All);
+        let update = UpdateRequest {
+            domains: [(domain.to_owned(), given)].into(),
+            ..UpdateRequest::default()
+        };
+        store
+            .update_project(project, &update)
+            .map(|_| String::new())
+    };
+    let own = || spec(Some("shop.example"), "/");
+    for foreign in ["shop.example", "web.other.apps.example"] {
+        let taken = change(&mut store, shop, foreign, true);
+        assert_eq!(
+            refused(taken),
+            Some(Category::PermissionDenied),
+            "{foreign}"
+        );
+    }
+
+    change(&mut store, acme, "shop.example", true)?;
+    let early = put(&mut store, shop, "web", own()?)?;
+    assert_eq!(refused(early), Some(Category::PermissionDenied));
+    change(&mut store, shop, "shop.example", true)?;
+    put(&mut store, shop, "web", own()?)??;
+    put(&mut store, shop, "chat", spec(None, "/")?)??;
+    let beside = put(
+        &mut store,
+        other,
+        "web",
+        spec(Some("www.shop.example"), "/")?,
+    )?;
+    assert_eq!(refused(beside), Some(Category::PermissionDenied));
+
+    change(&mut store, acme, "shop.example", false)?;
+    store.set_scope(Scope::Project(shop));
+    let left: Vec<_> = store.list_routes()?.into_iter().map(|r| r.host).collect();
+    assert_eq!(left, ["chat.shop.acme.apps.example"]);
+    let late = put(&mut store, shop, "web", own()?)?;
+    assert_eq!(refused(late), Some(Category::PermissionDenied));
+    Ok(())
+}
+
+#[test]
+fn test_traffic_is_counted_once_and_closes_routes_when_a_budget_is_used_up() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "apps.example", true)?;
+    let limits = LimitsUpdate {
+        budgets: Some(vec!["route_requests=10/day".parse()?]),
+        ..LimitsUpdate::default()
+    };
+    let update = ProfileUpdate {
+        limits,
+        ..ProfileUpdate::default()
+    };
+    store.put_profile(None, "customer", &update)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    put(&mut store, acme, "web", spec(None, "/")?)??;
+    let route = store.list_routes()?.remove(0).id;
+    let edge = ReporterId::new();
+    // Budgets count from the first sample on.
+    store.sample_usage(NOW, &Default::default())?;
+    let traffic = |sequence, requests| Traffic {
+        edge,
+        sequence,
+        routes: [(route, Used { requests, bytes: 1 })].into(),
+    };
+    let spent =
+        |store: &ControllerStore| -> Result<bool> { Ok(store.edge_table(NOW)?.routes[0].spent) };
+    for _ in 0..3 {
+        store.report_traffic(&traffic(1, 9), NOW)?;
+    }
+    assert!(!spent(&store)?);
+    store.report_traffic(&traffic(2, 1), NOW)?;
+    assert!(spent(&store)?);
     Ok(())
 }

@@ -35,6 +35,9 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const CALLS_INTERVAL: Duration = Duration::from_millis(250);
 const CALLS_HEARTBEAT: Duration = Duration::from_secs(2);
 
+// Requests through routes are counted this late.
+const TRAFFIC_INTERVAL: Duration = Duration::from_secs(10);
+
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -51,6 +54,7 @@ pub(crate) struct Reports {
     usage: UsageSampler,
     // The private calls that it last heard of, and when.
     sent: Option<(Calls, Instant)>,
+    metered: Instant,
 }
 
 impl Reports {
@@ -72,6 +76,7 @@ impl Reports {
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
+            metered: Instant::now(),
         }
     }
 
@@ -106,7 +111,17 @@ impl Reports {
         } else {
             None
         };
-        if observations.is_empty() && !volumes && calls.is_none() && usage.is_none() {
+        let traffic = if self.metered.elapsed() >= TRAFFIC_INTERVAL {
+            self.shares.traffic.batch()
+        } else {
+            None
+        };
+        if observations.is_empty()
+            && !volumes
+            && calls.is_none()
+            && usage.is_none()
+            && traffic.is_none()
+        {
             return Ok(false);
         }
 
@@ -117,12 +132,18 @@ impl Reports {
             volumes: volumes.then_some(facts),
             calls,
             usage,
+            traffic,
         };
         let reported = self.link.call(&request).await?;
         if reported.session != session {
             return Err(Error::invalid(
                 "report reply belongs to another worker session",
             ));
+        }
+
+        if let Some(traffic) = &request.traffic {
+            self.shares.traffic.counted(traffic.sequence);
+            self.metered = Instant::now();
         }
 
         if volumes {

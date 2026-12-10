@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId, Validate,
@@ -16,7 +18,7 @@ pub(crate) use budgets::Notice;
 pub use quota::Spent;
 
 use crate::{
-    controller::{ControllerStore, access, profiles, tokens},
+    controller::{ControllerStore, access, edge, profiles, tokens},
     receipts::{self, RequestKind},
     scope::{Scope, in_projects},
 };
@@ -499,6 +501,7 @@ impl ControllerStore {
             kind: request.kind.clone(),
             profile,
             restriction: profile::Restriction::default(),
+            domains: BTreeSet::new(),
             labels: request.labels.clone(),
             suspension: None,
             removal: None,
@@ -549,6 +552,7 @@ impl ControllerStore {
             Resource::Project,
             project.id,
         )?;
+        edge::change_domains(&tx, &project, &update.domains)?;
         tx.commit()?;
         self.present(project)
     }

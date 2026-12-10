@@ -12,7 +12,7 @@ use capsid_host::net::Framed;
 use capsid_model::{
     ApiKeyId, AttemptId, CallId, FunctionId, InstanceId, NodeId, ProjectId, RouteId, WorkloadId,
     edge::{
-        Access, Destination, KEY_PREFIX, KeyGrant, Limits, Table, TableKey, TableRoute,
+        Access, Destination, KEY_PREFIX, KeyGrant, Limits, Table, TableKey, TableRoute, Used,
         calls::{Reply, RouteCall, Step},
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
@@ -43,6 +43,7 @@ struct Fake {
     // Replicas whose slots other edges have taken.
     full: Mutex<Vec<AttemptId>>,
     steps: Mutex<Vec<RouteCall>>,
+    used: Mutex<HashMap<RouteId, Used>>,
 }
 
 impl Fake {
@@ -154,6 +155,13 @@ impl Upstream for Fake {
         Box::new(Counted(Arc::clone(&self.waiting)))
     }
 
+    fn used(&self, route: RouteId, used: Used) {
+        let mut total = lock(&self.used);
+        let total = total.entry(route).or_default();
+        total.requests += used.requests;
+        total.bytes += used.bytes;
+    }
+
     fn call(&self, call: RouteCall) -> Calling<'_> {
         Box::pin(async move {
             time::sleep(Duration::from_millis(1)).await;
@@ -203,6 +211,7 @@ impl World {
             access: Access::Key,
             sticky_header: Some("x-conversation".into()),
             limits,
+            spent: false,
             to: Destination::Service {
                 workload: WorkloadId::new(),
                 port: NonZeroU16::MIN,
@@ -247,6 +256,7 @@ impl World {
             waiting: Arc::default(),
             full: Mutex::default(),
             steps: Mutex::default(),
+            used: Mutex::default(),
         });
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
@@ -622,6 +632,10 @@ async fn test_a_request_calls_a_function_and_gets_what_it_returns() -> Result {
     let said = world.send(&post("/say/loud", "", "")).await?;
     assert!(said.ends_with(r#"{"method":"loud","kwargs":{}}"#), "{said}");
 
+    let carried: Vec<Used> = lock(&world.fake.used).values().copied().collect();
+    let bytes = (13 + 38) + 29;
+    assert_eq!(carried, [Used { requests: 2, bytes }]);
+
     let failed = world
         .send(&post("/say", "", r#"{"raise":"a secret"}"#))
         .await?;
@@ -698,5 +712,28 @@ async fn test_a_call_is_cancelled_when_its_client_leaves_or_waits_too_long() -> 
     let late = world.send(&post("/say", "", r#"{"hang":1}"#)).await?;
     assert!(late.starts_with("HTTP/1.1 504"), "{late}");
     time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_requests_are_counted_until_the_budget_is_used_up() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let headers = format!("authorization: Bearer {SECRET}\r\ncontent-length: 3\r\n");
+    let request = get("web.example", "/", &headers) + "abc";
+    let answer = world.send(&request).await?;
+    let (_, body) = answer.split_once("\r\n\r\n").ok_or("no body")?;
+    let refused = world.get("web.example", "/", "").await?;
+    assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    let carried: Vec<Used> = lock(&world.fake.used).values().copied().collect();
+    let bytes = 3 + body.len() as u64;
+    assert_eq!(carried, [Used { requests: 1, bytes }]);
+
+    world.change(|table| {
+        for route in &mut table.routes {
+            route.spent = true;
+        }
+    });
+    let spent = world.send(&request).await?;
+    assert!(spent.starts_with("HTTP/1.1 429"), "{spent}");
     Ok(())
 }

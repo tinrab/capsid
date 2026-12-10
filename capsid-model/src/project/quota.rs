@@ -195,7 +195,11 @@ impl Measure {
                 Meter::DiskMibSeconds => needed.disk_mib > 0,
                 Meter::SnapshotMibSeconds => needed.snapshot_mib > 0,
                 Meter::DatasetMibSeconds => needed.dataset_mib > 0,
-                Meter::ScriptInvocations | Meter::ScriptCpuMs | Meter::FunctionCalls => false,
+                Meter::ScriptInvocations
+                | Meter::ScriptCpuMs
+                | Meter::FunctionCalls
+                | Meter::RouteRequests
+                | Meter::RouteMib => false,
             },
         }
     }
@@ -212,6 +216,11 @@ impl Measure {
             Self::Cost => true,
             Self::Item(item) => item.meter == Meter::FunctionCalls,
         }
+    }
+
+    // A request draws on money only through what it starts.
+    pub fn drawn_by_routes(&self) -> bool {
+        matches!(self, Self::Item(item) if matches!(item.meter, Meter::RouteRequests | Meter::RouteMib))
     }
 }
 

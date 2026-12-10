@@ -22,7 +22,7 @@ use capsid_model::{
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
-    body::{Body, Bytes, Frame, Incoming},
+    body::{Body, Bytes, Frame, Incoming, SizeHint},
     header::{self, HeaderName, HeaderValue},
 };
 use serde::de::IgnoredAny;
@@ -32,8 +32,8 @@ use tokio::{
 };
 
 use crate::{
-    admission::Queued, body::ResponseBody, clock::Clock, refusal::Refusal, request::Context,
-    upstream::Upstream,
+    admission::Queued, body::ResponseBody, clock::Clock, meter::Meter, refusal::Refusal,
+    request::Context, upstream::Upstream,
 };
 
 // Requests to functions are read whole before the call is sent. This is how
@@ -264,13 +264,18 @@ pub(crate) async fn answer(
     let sending = async {
         let (body, _held) = read(request.into_body(), most, &context.memory, &clock).await?;
         let input = input(method.as_deref(), &body)?;
-        submit(&line, input, mode).await
+        let call = submit(&line, input, mode).await?;
+        Ok::<_, Refusal>((call, body.len()))
     };
-    let call = tokio::select! {
+    let (call, sent) = tokio::select! {
         call = sending => call?,
         () = clock.run_out() => return Err(Refusal::TimedOut),
     };
     clock.touch();
+    let meter = Meter::start(&context.upstream, route.id);
+    meter.bytes(sent);
+    let metered =
+        |response: Response<ResponseBody>| response.map(|body| Metered { body, meter }.boxed());
     if mode == Mode::Async {
         let mut response = respond(StatusCode::ACCEPTED, call, running(call));
         let location = format!("{}/{CALLS}/{call}", route.path.trim_end_matches('/'));
@@ -278,7 +283,7 @@ pub(crate) async fn answer(
         let headers = response.headers_mut();
         headers.insert(header::LOCATION, location);
         headers.insert(PREFERENCE_APPLIED, HeaderValue::from_static(RESPOND_ASYNC));
-        return Ok(response);
+        return Ok(metered(response));
     }
 
     let open = Open {
@@ -295,7 +300,7 @@ pub(crate) async fn answer(
         }
     };
     tokio::select! {
-        response = answering => response,
+        response = answering => response.map(metered),
         () = ticking.run_out() => Err(Refusal::TimedOut),
     }
 }
@@ -481,6 +486,36 @@ impl Body for Pieces {
         self.0
             .poll_recv(context)
             .map(|piece| piece.map(|piece| piece.map(Frame::data)))
+    }
+}
+
+struct Metered {
+    body: ResponseBody,
+    meter: Meter,
+}
+
+impl Body for Metered {
+    type Data = Bytes;
+
+    type Error = Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut task::Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>>>> {
+        let polled = Pin::new(&mut self.body).poll_frame(context);
+        if let Poll::Ready(Some(Ok(frame))) = &polled {
+            self.meter.bytes(frame.data_ref().map_or(0, Bytes::len));
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 

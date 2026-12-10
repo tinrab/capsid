@@ -12,7 +12,7 @@ use capsid_model::{
         MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
-    usage::{MILLI, Meter, RETENTION_MS},
+    usage::{MILLI, Meter},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore,
-        metering::{Ledger, Owner},
+        metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
     named::{self, Named},
@@ -65,15 +65,6 @@ const PROJECT_VERSION: &str = "
 const DROP_VERSION: &str = "DELETE FROM script_versions WHERE script = ?1 AND id = ?2";
 
 const DROP_VERSIONS: &str = "DELETE FROM script_versions WHERE script = ?1";
-
-const REPORTED: &str = "SELECT sequence FROM script_meter_reports WHERE attempt = ?1";
-
-const PUT_REPORTED: &str = "
-    INSERT INTO script_meter_reports (attempt, sequence, reported_at) VALUES (?1, ?2, ?3)
-    ON CONFLICT(attempt) DO UPDATE
-    SET sequence = excluded.sequence, reported_at = excluded.reported_at";
-
-const PRUNE_REPORTED: &str = "DELETE FROM script_meter_reports WHERE reported_at < ?1";
 
 // How far in the future a cron claim may be, for a script host's clock that
 // runs ahead of the controller's.
@@ -455,8 +446,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let last: Option<u64> = records::value(&tx, REPORTED, [attempt])?;
-        if last.is_some_and(|last| last >= report.sequence) {
+        if !metering::first(&tx, &attempt.to_string(), report.sequence, now)? {
             return Ok(());
         }
 
@@ -484,9 +474,6 @@ impl ControllerStore {
         }
 
         ledger.write(&tx)?;
-        records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
-        let expired = now.before(RETENTION_MS);
-        records::execute(&tx, PRUNE_REPORTED, [expired])?;
         tx.commit()?;
         Ok(())
     }

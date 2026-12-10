@@ -26,6 +26,7 @@ use crate::{
     callers::Callers,
     clock::Clock,
     function::{self, Called, Memory},
+    meter::Meter,
     refusal::Refusal,
     upstream::Upstream,
 };
@@ -96,6 +97,10 @@ async fn handle(
         .callers
         .admit(&table, route, request.headers_mut(), UnixMillis::now())?;
 
+    if route.spent {
+        return Err(Refusal::Spent);
+    }
+
     let most = u64::from(route.limits.body_mib) * MIB;
     if request.body().size_hint().lower() > most {
         return Err(Refusal::TooLarge);
@@ -143,7 +148,8 @@ async fn handle(
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }
-    let upload = Upload::new(incoming, most, clock.clone());
+    let meter = Meter::start(&context.upstream, route.id);
+    let upload = Upload::new(incoming, most, clock.clone(), meter.clone());
 
     let (reader, writer) = io::split(stream);
     let (mut sender, connection) = http1::Builder::new()
@@ -187,8 +193,9 @@ async fn handle(
         tokio::spawn(async move {
             let _held = (lease, replica);
             if let Ok((client, replica)) = tokio::try_join!(client, replica_side) {
+                let mut client = meter.watch(TokioIo::new(client));
                 // Either side may close it at any time.
-                let _ = net::relay(&mut TokioIo::new(client), &mut TokioIo::new(replica)).await;
+                let _ = net::relay(&mut client, &mut TokioIo::new(replica)).await;
             }
         });
         let body = Empty::new().map_err(|never| match never {}).boxed();
@@ -198,7 +205,7 @@ async fn handle(
     // A server may advertise a protocol in an ordinary response.
     hop::take_upgrade(response.headers_mut());
     hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
-    Ok(response.map(|incoming| Download::new(incoming, clock, replica).boxed()))
+    Ok(response.map(|incoming| Download::new(incoming, clock, meter, replica).boxed()))
 }
 
 fn failed(error: &hyper::Error, clock: &Clock) -> Refusal {

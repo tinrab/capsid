@@ -1,4 +1,5 @@
 pub(crate) mod calls;
+mod traffic;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,9 +19,9 @@ use capsid_host::{
 };
 use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
-    NodeId, WorkloadId,
+    NodeId, RouteId, WorkloadId,
     cluster::{Role, WorkerSession},
-    edge::{Destination, Exposed, Table, calls::RouteCall},
+    edge::{Destination, Exposed, Table, Used, calls::RouteCall},
     private_network::Endpoint,
     time::UnixMillis,
 };
@@ -32,7 +33,10 @@ use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch, task};
 use tokio_rustls::server;
 
-use crate::{edge::calls::RouteCallRequest, private_calls::CallCounter};
+use crate::{
+    edge::{calls::RouteCallRequest, traffic::Uncounted},
+    private_calls::CallCounter,
+};
 
 // How long a replica's worker may take before the edge tries another replica.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
@@ -157,10 +161,11 @@ impl Share {
     }
 }
 
-// The share of this worker, as it changes.
+// The share of this worker, as it changes, and what its edge carried.
 #[derive(Clone)]
 pub(crate) struct Shares {
     root: StateRoot,
+    pub traffic: Uncounted,
     current: Arc<watch::Sender<Arc<Share>>>,
     table: Arc<watch::Sender<Arc<Table>>>,
 }
@@ -171,6 +176,7 @@ impl Shares {
         let table = table(&share);
         Ok(Self {
             root,
+            traffic: Uncounted::default(),
             current: Arc::new(watch::Sender::new(Arc::new(share))),
             table: Arc::new(watch::Sender::new(table)),
         })
@@ -281,6 +287,10 @@ impl Upstream for Replicas {
 
     fn wait(&self, workload: WorkloadId) -> Waiting {
         Box::new(self.calls.wait_at_edge(workload))
+    }
+
+    fn used(&self, route: RouteId, used: Used) {
+        self.shares.traffic.add(route, used);
     }
 
     fn call(&self, call: RouteCall) -> Calling<'_> {

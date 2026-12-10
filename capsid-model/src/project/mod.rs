@@ -1,7 +1,10 @@
 mod policy;
 mod quota;
 
-use std::{collections::BTreeMap, result};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    result,
+};
 
 use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -9,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::{
     InstanceId, ProjectId, RequestId,
     cluster::Labels,
+    edge,
     error::{Error, Result},
     name::NameRule,
     profile::{self, Restriction, Terms},
@@ -32,6 +36,8 @@ pub const MAX_PROJECTS: u64 = 16_384;
 
 // The most projects on a path from the cluster down, the project included.
 pub const MAX_DEPTH: usize = 5;
+
+const MAX_DOMAINS: usize = 64;
 
 pub const PROJECT_NAME: NameRule = NameRule::dns_label(
     "project names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
@@ -86,6 +92,11 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Restriction::is_empty")]
     pub restriction: Restriction,
 
+    // Domains that its parent gave it, such as one that a customer owns. Its
+    // routes may have these names and those below them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub domains: BTreeSet<String>,
+
     // The provider's own records, such as a customer or a plan.
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub labels: Labels,
@@ -109,6 +120,7 @@ impl Project {
             kind: None,
             profile: Some(profile::UNRESTRICTED.to_owned()),
             restriction: Restriction::default(),
+            domains: BTreeSet::new(),
             labels: Labels::default(),
             suspension: None,
             removal: None,
@@ -284,6 +296,10 @@ pub struct UpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub kind: Option<Option<String>>,
 
+    // Domains to give or, with `false`, to take away with their routes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub domains: BTreeMap<String, bool>,
+
     // Labels to set; `None` removes one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, Option<String>>,
@@ -315,6 +331,21 @@ impl UpdateRequest {
             }
 
             project.kind.clone_from(kind);
+        }
+
+        for (domain, given) in &self.domains {
+            if *given {
+                edge::validate_host(domain)?;
+                project.domains.insert(domain.clone());
+            } else {
+                project.domains.remove(domain);
+            }
+        }
+
+        if project.domains.len() > MAX_DOMAINS {
+            return Err(Error::invalid(format!(
+                "a project has at most {MAX_DOMAINS} domains"
+            )));
         }
 
         if !self.labels.is_empty() {
@@ -365,6 +396,7 @@ mod tests {
             kind: None,
             profile: Some(profile::DEFAULT.to_owned()),
             restriction: Restriction::default(),
+            domains: BTreeSet::new(),
             labels: Labels::default(),
             suspension: None,
             removal: None,

@@ -3,9 +3,9 @@ use std::{num::NonZeroU16, pin::Pin, sync::Arc};
 use capsid_client::Attachment;
 use capsid_error::Result;
 use capsid_model::{
-    WorkloadId,
+    RouteId, WorkloadId,
     edge::{
-        Table,
+        Table, Used,
         calls::{Reply, RouteCall},
     },
     private_network::Endpoint,
@@ -37,6 +37,9 @@ pub trait Upstream: Send + Sync + 'static {
 
     // Tells the controller that a request waits for a replica of the service.
     fn wait(&self, workload: WorkloadId) -> Waiting;
+
+    // What a route's requests used since it was last told.
+    fn used(&self, route: RouteId, used: Used);
 
     // Takes a step of a call to a function, which only a leader can.
     fn call(&self, call: RouteCall) -> Calling<'_>;

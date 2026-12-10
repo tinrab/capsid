@@ -1,17 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use capsid_core::Category;
+use capsid_core::{Category, units::MIB};
 use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
 use capsid_model::{
     ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
+    cluster::Labels,
     edge::{
         self, Access, ApiKey, Destination, Exposed, Hosts, Route, RouteSpec, Table, TableKey,
-        TableRoute, Target,
+        TableRoute, Target, Traffic,
     },
     function::Function,
     private_network::{Canary, Endpoint},
-    project::Limit,
+    project::{Limit, Measure, Project},
     time::UnixMillis,
+    usage::{MILLI, Meter},
     workload::{Kind, Lifecycle, State, UpdateStatus, Workload},
 };
 use rusqlite::{Connection, params};
@@ -20,6 +22,7 @@ use crate::{
     controller::{
         ControllerStore,
         functions::find_callable,
+        metering::{self, Ledger, Owner},
         projects::{self, quota, terms, terms_for},
     },
     named::{self, Named},
@@ -131,6 +134,64 @@ fn hosts(connection: &Connection, project: ProjectId) -> Result<Hosts> {
     Ok(hosts)
 }
 
+// Whether a route of the project may have the host: through its profiles, or
+// through a domain that was given to it and that its parent still has.
+fn may_have(connection: &Connection, project: ProjectId, host: &str) -> Result<bool> {
+    if hosts(connection, project)?.allow(host) {
+        return Ok(true);
+    }
+
+    for level in projects::path_to(connection, project)?.iter().rev() {
+        if !level
+            .domains
+            .iter()
+            .any(|domain| edge::within(host, domain))
+        {
+            return Ok(false);
+        }
+
+        match level.parent {
+            Some(parent) if !hosts(connection, parent)?.allow(host) => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+// A project gives away only what it has. When a domain is taken away, the
+// routes that needed it go too, also those of projects below.
+pub(crate) fn change_domains(
+    tx: &Connection,
+    project: &Project,
+    domains: &BTreeMap<String, bool>,
+) -> Result<()> {
+    for (domain, given) in domains {
+        if *given
+            && let Some(parent) = project.parent
+            && !may_have(tx, parent, domain)?
+        {
+            return Err(StoreError::denied(format!(
+                "the project above doesn't have {domain} itself"
+            )));
+        }
+    }
+
+    if domains.values().all(|given| *given) {
+        return Ok(());
+    }
+
+    let below = Scope::Subtree(project.id).glob();
+    for route in records::list::<Route>(tx, LIST_ROUTES, [below])? {
+        let taken = domains
+            .iter()
+            .any(|(domain, given)| !given && edge::within(&route.host, domain));
+        if taken && !may_have(tx, route.project, &route.host)? {
+            records::execute(tx, DELETE_ROUTE, [route.id])?;
+        }
+    }
+    Ok(())
+}
+
 fn host(
     connection: &Connection,
     project: ProjectId,
@@ -148,7 +209,7 @@ fn host(
         }
     };
     edge::validate_host(&host)?;
-    if !hosts.allow(&host) {
+    if !may_have(connection, project, &host)? {
         return Err(StoreError::denied(match hosts {
             Hosts::Below(domain) => {
                 format!("the project's routes have hosts below {domain}, not {host}")
@@ -323,10 +384,50 @@ impl ControllerStore {
         Ok(())
     }
 
+    // Adds what an edge carried to the usage of the routes' projects.
+    pub fn report_traffic(&mut self, traffic: &Traffic, now: UnixMillis) -> Result<()> {
+        let tx = self.connection.write()?;
+        if !metering::first(&tx, &traffic.edge.to_string(), traffic.sequence, now)? {
+            return Ok(());
+        }
+
+        let mut ledger = Ledger::open(&tx)?;
+        for (id, used) in &traffic.routes {
+            // A route removed since isn't billed.
+            let Some(route) = named::get_id::<Route>(&tx, id)? else {
+                continue;
+            };
+            let labels = Labels::default();
+            let owner = Owner::new(route.project, "route", route.id, &route.name, &labels);
+            let mib = used.bytes.saturating_mul(MILLI).div_ceil(MIB);
+            let requests = used.requests.saturating_mul(MILLI);
+            for (meter, amount) in [(Meter::RouteRequests, requests), (Meter::RouteMib, mib)] {
+                ledger.add(&owner, meter.into(), now, amount)?;
+            }
+        }
+        ledger.write(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn spent(&self, project: ProjectId) -> Result<bool> {
+        let terms = terms_for(&self.connection, project, self.home)?;
+        match quota::check_budgets(&self.connection, &terms, Measure::drawn_by_routes) {
+            Ok(()) => Ok(false),
+            Err(error) if error.category() == Category::QuotaExceeded => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     // Everything that an edge serves, for every project.
     pub fn edge_table(&self, now: UnixMillis) -> Result<Table> {
         let mut routes = Vec::new();
+        let mut budgets = BTreeMap::new();
         for route in records::list::<Route>(&self.connection, ALL_ROUTES, [])? {
+            let spent = match budgets.entry(route.project) {
+                Entry::Occupied(known) => *known.get(),
+                Entry::Vacant(unknown) => *unknown.insert(self.spent(route.project)?),
+            };
             routes.push(TableRoute {
                 to: self.destination(&route)?,
                 id: route.id,
@@ -337,6 +438,7 @@ impl ControllerStore {
                 access: route.spec.access,
                 sticky_header: route.spec.sticky_header,
                 limits: route.spec.limits,
+                spent,
             });
         }
 

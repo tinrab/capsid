@@ -8,7 +8,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use tokio_util::sync::DropGuard;
 
-use crate::clock::Clock;
+use crate::{clock::Clock, meter::Meter};
 
 pub(crate) type ResponseBody = BoxBody<Bytes, Error>;
 
@@ -17,14 +17,16 @@ pub(crate) struct Upload {
     incoming: Incoming,
     left: u64,
     clock: Clock,
+    meter: Meter,
 }
 
 impl Upload {
-    pub(crate) fn new(incoming: Incoming, most: u64, clock: Clock) -> Self {
+    pub(crate) fn new(incoming: Incoming, most: u64, clock: Clock, meter: Meter) -> Self {
         Self {
             incoming,
             left: most,
             clock,
+            meter,
         }
     }
 }
@@ -55,6 +57,7 @@ impl Body for Upload {
                 match self.left.checked_sub(length) {
                     Some(left) => {
                         self.left = left;
+                        self.meter.bytes(frame.data_ref().map_or(0, Bytes::len));
                         Some(Ok(frame))
                     }
                     None => Some(Err(Error::invalid("the request body is too large"))),
@@ -77,14 +80,16 @@ impl Body for Upload {
 pub(crate) struct Download {
     incoming: Incoming,
     clock: Clock,
+    meter: Meter,
     _replica: DropGuard,
 }
 
 impl Download {
-    pub(crate) fn new(incoming: Incoming, clock: Clock, replica: DropGuard) -> Self {
+    pub(crate) fn new(incoming: Incoming, clock: Clock, meter: Meter, replica: DropGuard) -> Self {
         Self {
             incoming,
             clock,
+            meter,
             _replica: replica,
         }
     }
@@ -104,6 +109,9 @@ impl Body for Download {
             return Poll::Pending;
         };
         self.clock.touch();
+        if let Some(Ok(frame)) = &frame {
+            self.meter.bytes(frame.data_ref().map_or(0, Bytes::len));
+        }
         Poll::Ready(frame.map(|frame| {
             frame.map_err(|error| {
                 Error::internal("the replica's response broke off").with_source(error)

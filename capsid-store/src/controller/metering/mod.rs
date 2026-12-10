@@ -43,6 +43,15 @@ const SET_CLOCK: &str = "
 
 const PRUNE: &str = "DELETE FROM usage_buckets WHERE hour < ?1";
 
+const REPORTED: &str = "SELECT sequence FROM meter_reports WHERE source = ?1";
+
+const PUT_REPORTED: &str = "
+    INSERT INTO meter_reports (source, sequence, reported_at) VALUES (?1, ?2, ?3)
+    ON CONFLICT(source) DO UPDATE
+    SET sequence = excluded.sequence, reported_at = excluded.reported_at";
+
+const PRUNE_REPORTED: &str = "DELETE FROM meter_reports WHERE reported_at < ?1";
+
 // Children draw from their parent's budget, which the parent is metered for.
 const INSTANCES: &str = "
     SELECT record FROM instances
@@ -337,6 +346,19 @@ impl ControllerStore {
 }
 
 // When the leader last sampled; budgets count usage as of then.
+// Whether a numbered report of a source is new. One that arrives twice, since
+// its sender heard no answer, is counted once.
+pub(crate) fn first(tx: &Connection, source: &str, sequence: u64, now: UnixMillis) -> Result<bool> {
+    let last: Option<u64> = records::value(tx, REPORTED, [source])?;
+    if last.is_some_and(|last| last >= sequence) {
+        return Ok(false);
+    }
+
+    records::execute(tx, PUT_REPORTED, params![source, sequence, now])?;
+    records::execute(tx, PRUNE_REPORTED, [now.before(RETENTION_MS)])?;
+    Ok(true)
+}
+
 pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> {
     records::value(connection, CLOCK, [])
 }

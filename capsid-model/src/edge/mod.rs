@@ -15,7 +15,8 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, FunctionId, Name, NodeId, ProjectId, RequestId, RouteId, Validate, WorkloadId,
+    ApiKeyId, FunctionId, Name, NodeId, ProjectId, ReporterId, RequestId, RouteId, Validate,
+    WorkloadId,
     error::{Error, Result},
     identity::Jwks,
     private_network::{Canary, Endpoint},
@@ -417,6 +418,29 @@ pub struct AllowEdge {
     pub allowed: bool,
 }
 
+// What requests through a route used, for the project's account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Used {
+    pub requests: u64,
+
+    // Of bodies, in both directions.
+    pub bytes: u64,
+}
+
+// One batch of what an edge carried. The leader counts each once, so the edge
+// repeats a batch until it is acknowledged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Traffic {
+    // A new one each time the edge starts.
+    pub edge: ReporterId,
+
+    pub sequence: u64,
+
+    pub routes: BTreeMap<RouteId, Used>,
+}
+
 // What an edge serves, which its worker keeps on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -449,6 +473,10 @@ pub struct TableRoute {
     pub sticky_header: Option<String>,
 
     pub limits: Limits,
+
+    // The project has used up a budget for requests.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub spent: bool,
 
     pub to: Destination,
 }
@@ -528,6 +556,7 @@ mod tests {
             access: Access::Key,
             sticky_header: None,
             limits: Limits::default(),
+            spent: false,
             to: Destination::Missing,
         })
     }

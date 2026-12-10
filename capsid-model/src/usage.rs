@@ -45,6 +45,10 @@ named_enum! {
         ScriptCpuMs = "script_cpu_ms",
         // Calls that a function accepted.
         FunctionCalls = "function_calls",
+        // Requests through routes that a replica or a function took, and the
+        // bodies of both directions.
+        RouteRequests = "route_requests",
+        RouteMib = "route_mib",
     }
 }
 
