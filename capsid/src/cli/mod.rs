@@ -12,8 +12,8 @@ use crate::{
     access, activity, api, bundle, checkpoint, cluster, context, daemon, dataset, doctor, durable,
     egress, events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger,
     limits, node, output::Output, peer, pending, pool, price, private_network, profile, project,
-    proxy, recovery, registry, script, secret, service, session, ssh, token, top, usage, volume,
-    workload, workspace,
+    proxy, recovery, registry, route, script, secret, service, session, ssh, token, top, usage,
+    volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -22,7 +22,7 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit pool bundle
-  Resources            volume dataset network secret issuer keyring identity egress workspace
+  Resources            volume dataset network route key secret issuer keyring identity egress workspace
                        ledger hook
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version";
@@ -169,6 +169,12 @@ pub(crate) enum DaemonCommands {
     )]
     Issuer(issuer::Command),
 
+    #[command(subcommand, about = "Routes from host names to services and functions")]
+    Route(route::Command),
+
+    #[command(subcommand, about = "API keys for the callers of a project's routes")]
+    Key(route::KeyCommand),
+
     #[command(
         subcommand,
         about = "Admission hooks: scripts or HTTPS endpoints that may refuse or change each deploy, create, and run"
@@ -271,6 +277,8 @@ impl DaemonCommands {
             Self::Ledger(command) => ledger::run(command, client, output).await,
             Self::Secret(command) => secret::run(command, client, output).await,
             Self::Issuer(command) => issuer::run(command, client, output).await,
+            Self::Route(command) => route::run(command, client, output).await,
+            Self::Key(command) => route::run_key(command, client, output).await,
             Self::Hook(command) => hook::run(command, client, output).await,
             Self::Identity(command) => identity::run(command, client, output).await,
             Self::Registry(command) => registry::run(command, client, output).await,

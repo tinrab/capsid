@@ -10,6 +10,7 @@ mod datasets;
 mod dispatch;
 mod drain;
 mod durables;
+mod edge;
 mod egress;
 mod events;
 mod failure;

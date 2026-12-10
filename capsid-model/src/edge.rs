@@ -1,0 +1,595 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{self, Display, Formatter},
+    num::{NonZeroU16, NonZeroU32},
+    str::FromStr,
+    time::Duration,
+};
+
+use capsid_core::{
+    is_default, named_enum, range,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ApiKeyId, FunctionId, Name, ProjectId, RequestId, RouteId, Validate, WorkloadId,
+    error::{Error, Result},
+    private_network::{Canary, Endpoint},
+    time::UnixMillis,
+};
+
+// Across every project.
+pub const MAX_ROUTES: u64 = 4096;
+
+pub const MAX_API_KEYS: u64 = 16_384;
+
+// Names the caller to the replica. The edge removes what a client sent.
+pub const CALLER_HEADER: &str = "capsid-caller";
+
+// Sets a key apart from an API token and from an identity token.
+pub const KEY_PREFIX: &str = "csk_";
+
+const MAX_HOST_BYTES: usize = 253;
+
+const MAX_LABEL_BYTES: usize = 63;
+
+const MAX_PATH_BYTES: usize = 256;
+
+const MAX_HEADER_BYTES: usize = 64;
+
+const MAX_KEY_ROUTES: usize = 64;
+
+const MAX_WAITING: u32 = 1024;
+
+const MAX_CONCURRENCY: u32 = 1024;
+
+const MAX_BODY_MIB: u32 = 1024;
+
+const MAX_REQUESTS_PER_MINUTE: u32 = 1_000_000;
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Access {
+        // An API key of the project, or the identity token of a sandbox in it.
+        #[default]
+        Key = "key",
+        Public = "public",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    Service { service: Name, port: NonZeroU16 },
+
+    Function { function: Name },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    // For each replica, counted by its worker, so that it holds with several
+    // edges.
+    pub max_concurrency: u32,
+
+    // At each edge.
+    pub max_waiting: u32,
+
+    pub wait_timeout_ms: u64,
+
+    // How long either side may be silent.
+    pub idle_timeout_ms: u64,
+
+    // For the whole request, if it has a limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_timeout_ms: Option<u64>,
+
+    pub body_mib: u32,
+}
+
+impl Limits {
+    pub fn wait_timeout(&self) -> Duration {
+        Duration::from_millis(self.wait_timeout_ms)
+    }
+
+    pub fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.idle_timeout_ms)
+    }
+
+    pub fn request_timeout(&self) -> Option<Duration> {
+        self.request_timeout_ms.map(Duration::from_millis)
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_concurrency: 64,
+            max_waiting: 128,
+            wait_timeout_ms: 5 * MINUTE_MS,
+            idle_timeout_ms: 5 * MINUTE_MS,
+            request_timeout_ms: None,
+            body_mib: 32,
+        }
+    }
+}
+
+impl Validate for Limits {
+    fn validate(&self) -> Result<()> {
+        range::check("max_concurrency", self.max_concurrency, 1..=MAX_CONCURRENCY)?;
+        range::check("max_waiting", self.max_waiting, 0..=MAX_WAITING)?;
+        range::check("wait_timeout_ms", self.wait_timeout_ms, SECOND_MS..=HOUR_MS)?;
+        range::check("idle_timeout_ms", self.idle_timeout_ms, SECOND_MS..=HOUR_MS)?;
+        if let Some(timeout) = self.request_timeout_ms {
+            range::check("request_timeout_ms", timeout, SECOND_MS..=DAY_MS)?;
+        }
+
+        range::check("body_mib", self.body_mib, 1..=MAX_BODY_MIB)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteSpec {
+    // Without one, the route gets its name below the project's domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+
+    #[serde(default = "root_path")]
+    pub path: String,
+
+    pub target: Target,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub access: Access,
+
+    // Requests with the same value of this header go to the same replica
+    // while it has room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_header: Option<String>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub limits: Limits,
+}
+
+fn root_path() -> String {
+    "/".to_owned()
+}
+
+impl Validate for RouteSpec {
+    fn validate(&self) -> Result<()> {
+        if let Some(host) = &self.host {
+            validate_host(host)?;
+        }
+
+        validate_path(&self.path)?;
+        if let Some(header) = &self.sticky_header
+            && (header.is_empty()
+                || header.len() > MAX_HEADER_BYTES
+                || !header
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
+        {
+            return Err(Error::invalid(
+                "sticky_header is a header name in lowercase, such as x-conversation",
+            ));
+        }
+        self.limits.validate()
+    }
+}
+
+// Lowercase, without a port or a final dot, so that comparing text is enough.
+pub fn validate_host(host: &str) -> Result<()> {
+    let label = |label: &str| {
+        !label.is_empty()
+            && label.len() <= MAX_LABEL_BYTES
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    };
+    if host.len() > MAX_HOST_BYTES || !host.contains('.') || !host.split('.').all(label) {
+        return Err(Error::invalid(
+            "a host is a full domain name in lowercase, such as chat.acme.example",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_path(path: &str) -> Result<()> {
+    let segment = |segment: &str| {
+        !matches!(segment, "" | "." | "..")
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    let valid = path == "/"
+        || path.len() <= MAX_PATH_BYTES
+            && path
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.split('/').all(segment));
+    if !valid {
+        return Err(Error::invalid(
+            "a route's path starts with / and doesn't end with it, such as /v1",
+        ));
+    }
+    Ok(())
+}
+
+// The host names that a project may give to its routes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub enum Hosts {
+    #[default]
+    None,
+
+    Any,
+
+    // This domain and the names below it.
+    Below(String),
+}
+
+impl Hosts {
+    // What both allow. A level can take a domain below its parent's, and no
+    // other.
+    pub fn narrow(&self, child: &Self) -> Self {
+        match (self, child) {
+            (Self::None, _) | (_, Self::None) => Self::None,
+            (Self::Any, hosts) | (hosts, Self::Any) => hosts.clone(),
+            (Self::Below(parent), Self::Below(domain)) if within(domain, parent) => child.clone(),
+            (Self::Below(parent), Self::Below(domain)) if within(parent, domain) => self.clone(),
+            (Self::Below(_), Self::Below(_)) => Self::None,
+        }
+    }
+
+    pub fn allow(&self, host: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Any => true,
+            Self::Below(domain) => within(host, domain),
+        }
+    }
+}
+
+impl Display for Hosts {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::None => "none",
+            Self::Any => "any",
+            Self::Below(domain) => domain,
+        })
+    }
+}
+
+impl From<Hosts> for String {
+    fn from(hosts: Hosts) -> Self {
+        hosts.to_string()
+    }
+}
+
+impl FromStr for Hosts {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "none" => Ok(Self::None),
+            "any" => Ok(Self::Any),
+            domain => {
+                validate_host(domain)?;
+                Ok(Self::Below(domain.to_owned()))
+            }
+        }
+    }
+}
+
+impl TryFrom<String> for Hosts {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+// Whether `host` is `domain` or a name below it.
+pub fn within(host: &str, domain: &str) -> bool {
+    host.strip_suffix(domain)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+// Whether a route for `prefix` takes `path`: /v1 takes /v1 and /v1/models, and
+// not /v10.
+pub fn covers(prefix: &str, path: &str) -> bool {
+    prefix == "/"
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub id: RouteId,
+
+    pub project: ProjectId,
+
+    pub name: Name,
+
+    // The one it asked for, or the one it got.
+    pub host: String,
+
+    pub spec: RouteSpec,
+
+    pub created_at: UnixMillis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutRoute {
+    pub spec: RouteSpec,
+}
+
+// Lets its holder call routes of one project. It opens nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiKey {
+    pub id: ApiKeyId,
+
+    pub project: ProjectId,
+
+    pub name: Name,
+
+    #[serde(flatten)]
+    pub grant: KeyGrant,
+
+    pub created_at: UnixMillis,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyGrant {
+    // Every route of the project if it names none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub routes: BTreeSet<Name>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<UnixMillis>,
+
+    // Counted by each edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<NonZeroU32>,
+}
+
+impl KeyGrant {
+    pub fn usable(&self, now: UnixMillis) -> bool {
+        self.expires_at.is_none_or(|expires| expires > now)
+    }
+
+    pub fn opens(&self, route: &Name) -> bool {
+        self.routes.is_empty() || self.routes.contains(route)
+    }
+}
+
+impl Validate for KeyGrant {
+    fn validate(&self) -> Result<()> {
+        if self.routes.len() > MAX_KEY_ROUTES {
+            return Err(Error::invalid(format!(
+                "a key names at most {MAX_KEY_ROUTES} routes"
+            )));
+        }
+
+        if let Some(rate) = self.requests_per_minute {
+            range::check(
+                "requests_per_minute",
+                rate.get(),
+                1..=MAX_REQUESTS_PER_MINUTE,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateKey {
+    pub request: RequestId,
+
+    pub name: Name,
+
+    #[serde(flatten)]
+    pub grant: KeyGrant,
+}
+
+// The only answer that has the secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatedKey {
+    pub key: ApiKey,
+
+    pub secret: String,
+}
+
+// What an edge serves, which its worker keeps on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    pub routes: Vec<TableRoute>,
+
+    // By the SHA-256 digest of the secret.
+    pub keys: BTreeMap<String, TableKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableRoute {
+    pub id: RouteId,
+
+    pub project: ProjectId,
+
+    pub name: Name,
+
+    pub host: String,
+
+    pub path: String,
+
+    pub access: Access,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_header: Option<String>,
+
+    pub limits: Limits,
+
+    pub to: Destination,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Destination {
+    Service {
+        workload: WorkloadId,
+
+        port: NonZeroU16,
+
+        backends: Vec<Endpoint>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        canary: Option<Canary>,
+
+        // Whether a request without a replica may wait for one.
+        wakes: bool,
+    },
+
+    Function {
+        function: FunctionId,
+    },
+
+    // What the route names is gone, or isn't there yet.
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableKey {
+    pub id: ApiKeyId,
+
+    pub project: ProjectId,
+
+    pub name: Name,
+
+    #[serde(flatten)]
+    pub grant: KeyGrant,
+}
+
+// A port of a replica that edges may reach, as its worker holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Exposed {
+    pub backend: Endpoint,
+
+    pub port: NonZeroU16,
+
+    pub max_concurrency: u32,
+}
+
+impl Table {
+    // The route with the longest path for a request. `host` is in lowercase and
+    // has no port.
+    pub fn find(&self, host: &str, path: &str) -> Option<&TableRoute> {
+        self.routes
+            .iter()
+            .filter(|route| route.host == host && covers(&route.path, path))
+            .max_by_key(|route| route.path.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    fn route(host: &str, path: &str) -> Result<TableRoute> {
+        Ok(TableRoute {
+            id: RouteId::new(),
+            project: ProjectId::DEFAULT,
+            name: "chat".parse()?,
+            host: host.to_owned(),
+            path: path.to_owned(),
+            access: Access::Key,
+            sticky_header: None,
+            limits: Limits::default(),
+            to: Destination::Missing,
+        })
+    }
+
+    #[test]
+    fn test_a_request_goes_to_the_longest_path_of_its_own_host() -> Result {
+        let table = Table {
+            routes: vec![
+                route("a.example", "/")?,
+                route("a.example", "/v1")?,
+                route("b.example", "/v1/models")?,
+            ],
+            keys: BTreeMap::new(),
+        };
+        let found = |host, path| table.find(host, path).map(|route| route.path.as_str());
+        assert_eq!(found("a.example", "/v1/models"), Some("/v1"));
+        assert_eq!(found("a.example", "/v10"), Some("/"));
+        assert_eq!(found("b.example", "/"), None);
+        assert_eq!(found("c.example", "/v1"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_domain_holds_only_names_below_it() {
+        assert!(within("chat.acme.example", "acme.example"));
+        assert!(within("acme.example", "acme.example"));
+        assert!(!within("evilacme.example", "acme.example"));
+        assert!(!within("example", "acme.example"));
+    }
+
+    #[test]
+    fn test_a_project_takes_hosts_only_below_its_parents_domain() -> Result {
+        let hosts = |value: &str| value.parse::<Hosts>();
+        let acme = hosts("acme.example")?;
+        assert_eq!(hosts("any")?.narrow(&acme), acme);
+        assert_eq!(acme.narrow(&hosts("any")?), acme);
+        assert_eq!(
+            acme.narrow(&hosts("shop.acme.example")?),
+            hosts("shop.acme.example")?
+        );
+        // A level may have the same profile as its parent.
+        assert_eq!(acme.narrow(&hosts("example.com")?), Hosts::None);
+        assert_eq!(
+            hosts("shop.acme.example")?.narrow(&acme),
+            hosts("shop.acme.example")?
+        );
+        assert_eq!(hosts("none")?.narrow(&hosts("any")?), Hosts::None);
+        assert!(acme.allow("chat.acme.example"));
+        assert!(!acme.allow("chat.other.example"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_hosts_and_paths_have_one_spelling() {
+        for host in ["chat.acme.example", "a-1.example"] {
+            assert!(validate_host(host).is_ok(), "{host}");
+        }
+        for host in [
+            "localhost",
+            "Chat.example",
+            "a..example",
+            "a.example.",
+            "a.example:80",
+            "-a.example",
+            "*.example",
+        ] {
+            assert!(validate_host(host).is_err(), "{host}");
+        }
+        for path in ["/", "/v1", "/v1/chat.completions"] {
+            assert!(validate_path(path).is_ok(), "{path}");
+        }
+        for path in ["", "v1", "/v1/", "//v1", "/a/../b", "/a%2fb", "/a?b"] {
+            assert!(validate_path(path).is_err(), "{path}");
+        }
+    }
+}

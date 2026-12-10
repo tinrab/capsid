@@ -6,7 +6,7 @@ use jiff::{civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, access, dataset, durable,
+    ProjectId, access, dataset, durable, edge,
     error::{Error, Result},
     function,
     gpu::Kind,
@@ -53,6 +53,12 @@ pub struct Quota {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub networks: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routes: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_keys: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<u32>,
@@ -320,6 +326,8 @@ named_enum! {
         SnapshotMib = "snapshot_mib",
         Sessions = "sessions",
         Networks = "networks",
+        Routes = "routes",
+        ApiKeys = "api_keys",
         Ledgers = "ledgers",
         Datasets = "datasets",
         DatasetMib = "dataset_mib",
@@ -375,6 +383,8 @@ impl Limit {
             Self::Instances => "instances",
             Self::Sessions => "sessions",
             Self::Networks => "private networks",
+            Self::Routes => "routes",
+            Self::ApiKeys => "API keys",
             Self::Ledgers => "ledgers",
             Self::Datasets => "datasets",
             Self::Pools => "pools",
@@ -400,6 +410,8 @@ impl Limit {
             Self::SnapshotMib => "snapshots",
             Self::Sessions => "sessions",
             Self::Networks => "networks",
+            Self::Routes => "routes",
+            Self::ApiKeys => "api-keys",
             Self::Ledgers => "ledgers",
             Self::Datasets => "datasets",
             Self::DatasetMib => "dataset-size",
@@ -419,6 +431,8 @@ impl Limit {
     pub fn cluster_cap(self) -> Option<u64> {
         match self {
             Self::Networks => Some(private_network::MAX_NETWORKS),
+            Self::Routes => Some(edge::MAX_ROUTES),
+            Self::ApiKeys => Some(edge::MAX_API_KEYS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS),
             Self::Datasets => Some(dataset::MAX_DATASETS),
             Self::Pools => Some(pool::MAX_POOLS),
@@ -462,6 +476,8 @@ impl Quota {
             Limit::SnapshotMib => self.snapshot_mib,
             Limit::Sessions => self.sessions.map(u64::from),
             Limit::Networks => self.networks.map(u64::from),
+            Limit::Routes => self.routes.map(u64::from),
+            Limit::ApiKeys => self.api_keys.map(u64::from),
             Limit::Ledgers => self.ledgers.map(u64::from),
             Limit::Datasets => self.datasets.map(u64::from),
             Limit::DatasetMib => self.dataset_mib,
@@ -511,6 +527,8 @@ impl Quota {
             Limit::SnapshotMib => self.snapshot_mib = value,
             Limit::Sessions => self.sessions = narrow(value)?,
             Limit::Networks => self.networks = narrow(value)?,
+            Limit::Routes => self.routes = narrow(value)?,
+            Limit::ApiKeys => self.api_keys = narrow(value)?,
             Limit::Ledgers => self.ledgers = narrow(value)?,
             Limit::Datasets => self.datasets = narrow(value)?,
             Limit::DatasetMib => self.dataset_mib = value,
@@ -546,6 +564,10 @@ pub struct Usage {
     pub sessions: u64,
 
     pub networks: u64,
+
+    pub routes: u64,
+
+    pub api_keys: u64,
 
     pub ledgers: u64,
 
@@ -583,6 +605,8 @@ impl Usage {
             Limit::SnapshotMib => &mut self.snapshot_mib,
             Limit::Sessions => &mut self.sessions,
             Limit::Networks => &mut self.networks,
+            Limit::Routes => &mut self.routes,
+            Limit::ApiKeys => &mut self.api_keys,
             Limit::Ledgers => &mut self.ledgers,
             Limit::Datasets => &mut self.datasets,
             Limit::DatasetMib => &mut self.dataset_mib,
@@ -612,6 +636,8 @@ impl Usage {
             Limit::SnapshotMib => self.snapshot_mib,
             Limit::Sessions => self.sessions,
             Limit::Networks => self.networks,
+            Limit::Routes => self.routes,
+            Limit::ApiKeys => self.api_keys,
             Limit::Ledgers => self.ledgers,
             Limit::Datasets => self.datasets,
             Limit::DatasetMib => self.dataset_mib,

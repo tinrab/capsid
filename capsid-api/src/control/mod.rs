@@ -6,6 +6,7 @@ pub(crate) mod cluster;
 pub(crate) mod commits;
 pub(crate) mod datasets;
 pub(crate) mod durables;
+pub(crate) mod edge;
 pub(crate) mod egress;
 pub(crate) mod events;
 pub(crate) mod functions;

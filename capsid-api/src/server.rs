@@ -33,8 +33,8 @@ use crate::{
     access::{self, Gate, Routes, Transport},
     activity, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
-    datasets, durables, egress, events, functions, grants, groups, health, hooks, identity, images,
-    instances, issuers, keyring, ledgers, metrics, networks, pools, profiles, projects,
+    datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
+    images, instances, issuers, keyring, ledgers, metrics, networks, pools, profiles, projects,
     registry_logins, relocations, scratch, scripts, secrets, tls, top, usage, volumes, workloads,
     workspaces,
 };
@@ -181,6 +181,7 @@ pub(crate) fn routes() -> Routes {
         networks::routes(),
         ledgers::routes(),
         secrets::routes(),
+        edge::routes(),
         issuers::routes(),
         hooks::routes(),
         commits::routes(),

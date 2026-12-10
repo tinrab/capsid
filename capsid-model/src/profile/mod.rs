@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ProjectId, Runtime, Validate,
     cluster::Labels,
+    edge::Hosts,
     error::{Error, Result},
     function,
     gpu::{self, Kind, Kinds},
@@ -423,6 +424,12 @@ pub struct PolicyUpdate {
     pub public_bind: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Hosts>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_routes: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub egress: Option<EgressMode>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -460,6 +467,14 @@ impl PolicyUpdate {
 
         if let Some(public_bind) = self.public_bind {
             policy.public_bind = public_bind;
+        }
+
+        if let Some(hosts) = &self.hosts {
+            policy.hosts.clone_from(hosts);
+        }
+
+        if let Some(public_routes) = self.public_routes {
+            policy.public_routes = public_routes;
         }
 
         if let Some(egress) = self.egress {

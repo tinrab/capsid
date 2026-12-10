@@ -82,6 +82,8 @@ macro_rules! count_named {
 fn counted(limit: Limit) -> Option<&'static str> {
     Some(match limit {
         Limit::Networks => count_named!("private_networks"),
+        Limit::Routes => count_named!("edge_routes"),
+        Limit::ApiKeys => count_named!("api_keys"),
         Limit::Ledgers => count_named!("ledgers"),
         Limit::Datasets => count_named!("datasets"),
         Limit::Pools => count_named!("sandbox_pools"),

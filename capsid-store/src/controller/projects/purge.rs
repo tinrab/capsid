@@ -4,7 +4,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     BackupId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId, FunctionId,
     Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference,
-    PoolId, ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::UnixMillis,
@@ -68,6 +68,8 @@ const NETWORKS: &str = "SELECT id FROM private_networks WHERE project = ?1 AND n
 
 const EGRESS: &str =
     "SELECT id, revision FROM egress_catalog WHERE project = ?1 AND name IS NOT NULL";
+
+const ROUTES: &str = "SELECT id FROM edge_routes WHERE project = ?1";
 
 const ISSUERS: &str = "SELECT name FROM issuers WHERE project = ?1";
 
@@ -258,6 +260,10 @@ impl ControllerStore {
                 format_args!("egress policy {}", reference.id),
                 self.remove_egress(request, reference),
             );
+        }
+
+        for route in ids::<RouteId>(&self.connection, ROUTES, id)? {
+            refusals.note(format_args!("route {route}"), self.remove_route(route));
         }
 
         // An issuer holds its admin secret until its users are revoked.

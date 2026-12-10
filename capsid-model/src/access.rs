@@ -42,6 +42,9 @@ named_enum! {
         Artifact = "artifact",
         Bundle = "bundle",
         Network = "network",
+        Route = "route",
+        // Keys for a project's routes, which open nothing in the API.
+        ApiKey = "api_key",
         Ledger = "ledger",
         Dataset = "dataset",
         Workspace = "workspace",
@@ -233,7 +236,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 19] = [
+const PROJECT_KINDS: [ObjectKind; 20] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -248,6 +251,7 @@ const PROJECT_KINDS: [ObjectKind; 19] = [
     ObjectKind::Artifact,
     ObjectKind::Bundle,
     ObjectKind::Network,
+    ObjectKind::Route,
     ObjectKind::Ledger,
     ObjectKind::Dataset,
     ObjectKind::Workspace,
@@ -316,6 +320,7 @@ impl Role {
             .copied()
             .chain([
                 ActionPattern::of(ObjectKind::Token),
+                ActionPattern::of(ObjectKind::ApiKey),
                 ActionPattern::of(ObjectKind::Access),
                 ActionPattern::of(ObjectKind::Restriction),
                 ActionPattern::of(ObjectKind::Hook),

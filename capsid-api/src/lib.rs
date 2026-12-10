@@ -12,6 +12,7 @@ mod conversion;
 mod datasets;
 mod delegations;
 mod durables;
+mod edge;
 mod egress;
 mod events;
 mod functions;

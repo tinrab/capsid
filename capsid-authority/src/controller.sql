@@ -479,6 +479,24 @@ CREATE TABLE IF NOT EXISTS issuers (
     record TEXT NOT NULL,
     UNIQUE(project, name)
 );
+CREATE TABLE IF NOT EXISTS edge_routes (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    path TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name),
+    UNIQUE(host, path)
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    secret_sha256 TEXT UNIQUE NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
 CREATE TABLE IF NOT EXISTS credentials (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

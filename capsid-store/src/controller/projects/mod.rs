@@ -53,7 +53,7 @@ const RUNNING: &str = concat!(
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 20] = [
+const CONTENTS: [(&str, &str); 21] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -138,6 +138,10 @@ const CONTENTS: [(&str, &str); 20] = [
         WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
     ),
     (
+        "routes",
+        "SELECT name FROM edge_routes WHERE project = ?1 ORDER BY 1 LIMIT 10",
+    ),
+    (
         "issuers",
         "SELECT name FROM issuers WHERE project = ?1 ORDER BY 1 LIMIT 10",
     ),
@@ -155,7 +159,8 @@ const CONTENTS: [(&str, &str); 20] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 9] = [
+const LEFTOVERS: [&str; 10] = [
+    "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM prices WHERE project = ?1",
     "DELETE FROM budget_marks WHERE project = ?1",
     "DELETE FROM registry_logins WHERE project = ?1",

@@ -39,6 +39,7 @@ mod project;
 mod proxy;
 mod recovery;
 mod registry;
+mod route;
 mod script;
 mod secret;
 mod service;

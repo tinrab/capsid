@@ -1,6 +1,7 @@
 mod checkpoints_cases;
 mod datasets_cases;
 mod durables_cases;
+mod edge_cases;
 mod functions_cases;
 mod groups_cases;
 mod images_cases;
@@ -28,8 +29,9 @@ use capsid_egress::access::{
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
-    CallId, IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState, OperationKind,
-    ReporterId, RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
+    ApiKeyId, CallId, IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState,
+    OperationKind, ReporterId, RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid,
+    VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget, Token,
@@ -45,6 +47,7 @@ use capsid_model::{
     checkpoint::{self, ForkRequest},
     dataset::{Dataset, Entry, Manifest},
     durable::{ClassRequest, ClassSpec},
+    edge::{ApiKey, Hosts, KeyGrant, RouteSpec},
     function,
     image::{ImportRequest, Preparation, pull::PullRequest},
     issuer::{IssuerSpec, PostgresIssuer},
@@ -53,6 +56,7 @@ use capsid_model::{
     logs::LogStream,
     pool::{self, ChangeRequest, ClaimRequest},
     private_network::{Network, NetworkSpec},
+    profile::{PolicyUpdate, ProfileUpdate},
     project,
     relocation::MoveRequest,
     script,
@@ -149,13 +153,25 @@ fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> 
     execute(request, core.context()?)
 }
 
+// Any host, so that only another project's route can refuse one.
 fn project(core: &mut Core, name: &str) -> Result<project::Project> {
+    core.store.put_profile(
+        None,
+        "routed",
+        &ProfileUpdate {
+            policy: PolicyUpdate {
+                hosts: Some(Hosts::Any),
+                ..PolicyUpdate::default()
+            },
+            ..ProfileUpdate::default()
+        },
+    )?;
     Ok(core.store.create_project(
         &project::CreateRequest {
             request_id: RequestId::new(),
             path: name.into(),
             kind: None,
-            profile: None,
+            profile: Some("routed".into()),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
@@ -511,6 +527,22 @@ impl World {
                 failure: HookFailure::Deny,
             },
         )?;
+        core.store.put_route(
+            &"web".parse()?,
+            Valid::create(web_route("/")?)?,
+            UnixMillis::from_ms(1),
+        )?;
+        core.store.create_api_key(
+            RequestId::new(),
+            &ApiKey {
+                id: ApiKeyId::new(),
+                project: core.store.project(),
+                name: "app".parse()?,
+                grant: KeyGrant::default(),
+                created_at: UnixMillis::from_ms(1),
+            },
+            "00",
+        )?;
         core.store.put_issuer(
             "orders",
             IssuerSpec::Postgres(PostgresIssuer {
@@ -647,6 +679,8 @@ impl World {
         assert_eq!(self.core.store.list_durables("chat")?.len(), 1);
         assert!(self.core.store.find_workspace("files").is_ok());
         assert!(self.core.store.get_secret("token")?.is_some());
+        assert_eq!(self.core.store.find_route("web")?.spec, web_route("/")?);
+        assert_eq!(self.core.store.list_api_keys()?.len(), 1);
         assert!(self.core.store.inspect_issuer("orders").is_ok());
         assert_eq!(self.core.store.list_registry_logins()?.len(), 1);
         assert_eq!(self.core.store.list_bundles()?, vec![self.bundle.clone()]);
@@ -659,6 +693,14 @@ impl World {
 
         Ok(())
     }
+}
+
+fn web_route(path: &str) -> Result<RouteSpec> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "host": "web.example",
+        "path": path,
+        "target": {"kind": "service", "service": "web", "port": 80},
+    }))?)
 }
 
 type Cases = fn(&mut World, &mut Coverage) -> Result;
@@ -676,6 +718,7 @@ const DOMAINS: &[Cases] = &[
     groups_cases::cases,
     workspaces_cases::cases,
     secrets_cases::cases,
+    edge_cases::cases,
     datasets_cases::cases,
     projects_cases::cases,
     usage_cases::cases,

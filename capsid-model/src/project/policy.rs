@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     EgressPolicy, Runtime,
     cluster::Labels,
+    edge::Hosts,
     error::{Error, Result},
     gpu::Kinds,
     placement::Tolerations,
@@ -77,6 +78,12 @@ pub struct Policy {
 
     pub public_bind: bool,
 
+    // The host names that the project's routes may have.
+    pub hosts: Hosts,
+
+    // Whether a route may be open to callers without a key.
+    pub public_routes: bool,
+
     pub egress: EgressMode,
 
     // How much one instance may send, and how much receive, in a second.
@@ -140,6 +147,8 @@ impl Default for Policy {
             gpu_runtimes: BTreeSet::from([Runtime::Gvisor]),
             host_ports: None,
             public_bind: false,
+            hosts: Hosts::None,
+            public_routes: true,
             egress: EgressMode::Public,
             network_mib: DEFAULT_NETWORK_MIB,
             placement: Labels::default(),
@@ -171,6 +180,8 @@ impl Policy {
             gpu_runtimes: &self.gpu_runtimes & &child.gpu_runtimes,
             host_ports,
             public_bind: self.public_bind && child.public_bind,
+            hosts: self.hosts.narrow(&child.hosts),
+            public_routes: self.public_routes && child.public_routes,
             egress: self.egress.min(child.egress),
             network_mib: self.network_mib.min(child.network_mib),
             placement: self.placement.under(&child.placement),
@@ -208,6 +219,8 @@ impl Policy {
                 last: u16::MAX,
             }),
             public_bind: true,
+            hosts: Hosts::Any,
+            public_routes: true,
             egress: EgressMode::Public,
             network_mib: MAX_NETWORK_MIB,
             placement: Labels::default(),

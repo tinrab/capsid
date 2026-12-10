@@ -71,6 +71,8 @@ routes! {
         WORKSPACES = "/v1/workspaces";
         SECRETS = "/v1/secrets";
         ISSUERS = "/v1/issuers";
+        ROUTES = "/v1/routes";
+        API_KEYS = "/v1/api-keys";
         HOOKS = "/v1/hooks";
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
@@ -250,6 +252,9 @@ routes! {
         SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
 
         ISSUER, issuer = "/v1/issuers/{name}" (name);
+        EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
+        EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);
+        API_KEY_REMOVE, api_key_remove = "/v1/api-keys/{name}/remove" (name);
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
 
         HOOK, hook = "/v1/hooks/{name}" (name);

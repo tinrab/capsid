@@ -35,6 +35,7 @@ named_enum! {
     pub(crate) enum RequestKind {
         Access = "access",
         Admission = "admission",
+        ApiKey = "api_key",
         Checkpoint = "checkpoint",
         Dataset = "dataset",
         Durable = "durable",
@@ -62,6 +63,7 @@ impl RequestKind {
         match self {
             Self::Access => "grant",
             Self::Admission => "admission",
+            Self::ApiKey => "API key",
             Self::Checkpoint => "checkpoint",
             Self::Dataset => "dataset",
             Self::Durable => "durable class",

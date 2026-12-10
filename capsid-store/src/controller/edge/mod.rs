@@ -1,0 +1,460 @@
+use std::collections::BTreeMap;
+
+use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
+use capsid_model::{
+    ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
+    edge::{
+        self, Access, ApiKey, Destination, Exposed, Hosts, Route, RouteSpec, Table, TableKey,
+        TableRoute, Target,
+    },
+    function::Function,
+    private_network::{Canary, Endpoint},
+    project::Limit,
+    time::UnixMillis,
+    workload::{Kind, Lifecycle, State, UpdateStatus, Workload},
+};
+use rusqlite::{Connection, params};
+
+use crate::{
+    controller::{
+        ControllerStore,
+        projects::{self, quota, terms, terms_for},
+    },
+    named::{self, Named},
+    receipts::{self, RequestKind},
+    scope::{Scope, in_scope},
+};
+
+const LIST_ROUTES: &str = concat!(
+    "
+    SELECT record FROM edge_routes
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY name, id"
+);
+
+const ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
+
+const PUT_ROUTE: &str = "
+    INSERT INTO edge_routes (id, project, name, host, path, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    ON CONFLICT(id) DO UPDATE
+    SET host = excluded.host, path = excluded.path, record = excluded.record";
+
+const DELETE_ROUTE: &str = "DELETE FROM edge_routes WHERE id = ?1";
+
+// A host belongs to one project, whatever the paths of its routes.
+const HOST_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM edge_routes WHERE host = ?1 AND project <> ?2)";
+
+const PATH_TAKEN: &str = "
+    SELECT EXISTS(SELECT 1 FROM edge_routes WHERE host = ?1 AND path = ?2 AND id <> ?3)";
+
+const LIST_KEYS: &str = concat!(
+    "
+    SELECT record FROM api_keys
+    WHERE ",
+    in_scope!("?1"),
+    "
+    ORDER BY name, id"
+);
+
+const ALL_KEYS: &str = "SELECT secret_sha256, record FROM api_keys ORDER BY id";
+
+const INSERT_KEY: &str =
+    "INSERT INTO api_keys (id, project, name, secret_sha256, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const KEY_NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM api_keys WHERE project = ?1 AND name = ?2)";
+
+const DELETE_KEY: &str = "DELETE FROM api_keys WHERE id = ?1";
+
+impl Named for Route {
+    type Id = RouteId;
+
+    const RESOURCE: Resource = Resource::Route;
+
+    const BY_ID: &'static str = concat!(
+        "SELECT record FROM edge_routes WHERE id = ?1 AND (",
+        in_scope!("?2"),
+        ")"
+    );
+
+    const BY_NAME: &'static str = concat!(
+        "SELECT record FROM edge_routes WHERE name = ?1 AND (",
+        in_scope!("?2"),
+        ")"
+    );
+}
+
+impl Named for ApiKey {
+    type Id = ApiKeyId;
+
+    const RESOURCE: Resource = Resource::ApiKey;
+
+    const BY_ID: &'static str = concat!(
+        "SELECT record FROM api_keys WHERE id = ?1 AND (",
+        in_scope!("?2"),
+        ")"
+    );
+
+    const BY_NAME: &'static str = concat!(
+        "SELECT record FROM api_keys WHERE name = ?1 AND (",
+        in_scope!("?2"),
+        ")"
+    );
+}
+
+// The hosts that a project's routes may have. Each project below a domain gets
+// its own name there, so two with the same profile can't take each other's.
+fn hosts(connection: &Connection, project: ProjectId) -> Result<Hosts> {
+    let mut hosts = Hosts::Any;
+    for level in terms(connection, project)?.levels {
+        if let Some(profile) = &level.profile {
+            hosts = hosts.narrow(&profile.policy.hosts);
+        }
+
+        if let Hosts::Below(domain) = &hosts {
+            let name = projects::find(connection, level.project)?.name;
+            hosts = Hosts::Below(format!("{name}.{domain}"));
+        }
+    }
+    Ok(hosts)
+}
+
+fn host(
+    connection: &Connection,
+    project: ProjectId,
+    name: &Name,
+    spec: &RouteSpec,
+) -> Result<String> {
+    let hosts = hosts(connection, project)?;
+    let host = match (&spec.host, &hosts) {
+        (Some(host), _) => host.clone(),
+        (None, Hosts::Below(domain)) => format!("{name}.{domain}"),
+        (None, _) => {
+            return Err(StoreError::invalid(
+                "the project has no domain, so the route needs a host, such as chat.acme.example",
+            ));
+        }
+    };
+    edge::validate_host(&host)?;
+    if !hosts.allow(&host) {
+        return Err(StoreError::denied(match hosts {
+            Hosts::Below(domain) => {
+                format!("the project's routes have hosts below {domain}, not {host}")
+            }
+            _ => "the project may have no routes; the provider can give it a domain with `capsid profile set PROFILE --hosts DOMAIN`".to_owned(),
+        }));
+    }
+    Ok(host)
+}
+
+// The ready replicas of a service, and the part of them that an update tries.
+struct Serving {
+    backends: Vec<Endpoint>,
+    canary: Option<Canary>,
+}
+
+impl ControllerStore {
+    pub fn put_route(
+        &mut self,
+        name: &Name,
+        spec: Valid<RouteSpec>,
+        now: UnixMillis,
+    ) -> Result<Route> {
+        let (home, project) = (self.home, self.project());
+        let spec = spec.into_inner();
+        let tx = self.connection.write()?;
+        let old: Option<Route> = records::get(
+            &tx,
+            Route::BY_NAME,
+            params![name.as_str(), Scope::Project(project).glob()],
+        )?;
+        if old.is_none() {
+            quota::admit_record(&tx, home, project, Limit::Routes)?;
+        }
+
+        if spec.access == Access::Public && !terms_for(&tx, project, home)?.policy().public_routes {
+            return Err(StoreError::denied(
+                "the project's routes need a key; the provider can allow others with `capsid profile set PROFILE --public-routes true`",
+            ));
+        }
+
+        let host = host(&tx, project, name, &spec)?;
+        let route = Route {
+            id: old.as_ref().map_or_else(RouteId::new, |old| old.id),
+            project,
+            name: name.clone(),
+            host,
+            created_at: old.map_or(now, |old| old.created_at),
+            spec,
+        };
+        // It doesn't say whose the host is.
+        if records::exists(&tx, HOST_TAKEN, params![route.host, project])?
+            || records::exists(
+                &tx,
+                PATH_TAKEN,
+                params![route.host, route.spec.path, route.id],
+            )?
+        {
+            return Err(StoreError::conflict(format!(
+                "{}{} is in use by another route",
+                route.host, route.spec.path
+            )));
+        }
+
+        records::execute(
+            &tx,
+            PUT_ROUTE,
+            params![
+                route.id,
+                project,
+                name.as_str(),
+                route.host,
+                route.spec.path,
+                records::encode(&route)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(route)
+    }
+
+    pub fn list_routes(&self) -> Result<Vec<Route>> {
+        records::list(&self.connection, LIST_ROUTES, [self.scope.glob()])
+    }
+
+    pub fn find_route(&self, target: impl Into<Lookup<RouteId>>) -> Result<Route> {
+        named::find_named(&self.connection, self.scope, target)
+    }
+
+    pub fn remove_route(&mut self, target: impl Into<Lookup<RouteId>>) -> Result<Route> {
+        let tx = self.connection.write()?;
+        let route: Route = named::find_named(&tx, self.scope, target)?;
+        records::execute(&tx, DELETE_ROUTE, [route.id])?;
+        tx.commit()?;
+        Ok(route)
+    }
+
+    pub fn create_api_key(
+        &mut self,
+        request: RequestId,
+        key: &ApiKey,
+        secret_sha256: &str,
+    ) -> Result<()> {
+        let tx = self.connection.write()?;
+        if let Some(id) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::ApiKey,
+            request,
+            |id: ApiKeyId| Some(id),
+        )? {
+            return Err(StoreError::conflict(format!(
+                "request already created API key {id}; its secret is shown only once"
+            )));
+        }
+
+        quota::admit_record(&tx, self.home, key.project, Limit::ApiKeys)?;
+        if records::exists(&tx, KEY_NAME_TAKEN, params![key.project, key.name.as_str()])? {
+            return Err(StoreError::conflict("the name of the API key is in use"));
+        }
+
+        // A misspelled name would make a key that opens nothing.
+        for route in &key.grant.routes {
+            records::find::<Route>(
+                &tx,
+                Route::BY_NAME,
+                params![route.as_str(), Scope::Project(key.project).glob()],
+                Resource::Route,
+                route,
+            )?;
+        }
+
+        records::execute(
+            &tx,
+            INSERT_KEY,
+            params![
+                key.id,
+                key.project,
+                key.name.as_str(),
+                secret_sha256,
+                records::encode(key)?
+            ],
+        )?;
+        receipts::insert(&tx, self.scope, RequestKind::ApiKey, request, &key.id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_api_keys(&self) -> Result<Vec<ApiKey>> {
+        records::list(&self.connection, LIST_KEYS, [self.scope.glob()])
+    }
+
+    pub fn remove_api_key(&mut self, target: impl Into<Lookup<ApiKeyId>>) -> Result<ApiKey> {
+        let tx = self.connection.write()?;
+        let key: ApiKey = named::find_named(&tx, self.scope, target)?;
+        records::execute(&tx, DELETE_KEY, [key.id])?;
+        tx.commit()?;
+        Ok(key)
+    }
+
+    // Everything that an edge serves, for every project.
+    pub fn edge_table(&self, now: UnixMillis) -> Result<Table> {
+        let mut routes = Vec::new();
+        for route in records::list::<Route>(&self.connection, ALL_ROUTES, [])? {
+            routes.push(TableRoute {
+                to: self.destination(&route)?,
+                id: route.id,
+                project: route.project,
+                name: route.name,
+                host: route.host,
+                path: route.spec.path,
+                access: route.spec.access,
+                sticky_header: route.spec.sticky_header,
+                limits: route.spec.limits,
+            });
+        }
+
+        let rows: Vec<(String, String)> = records::rows(&self.connection, ALL_KEYS, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        let mut keys = BTreeMap::new();
+        for (digest, record) in rows {
+            let key: ApiKey = records::decode(&record)?;
+            if key.grant.usable(now) {
+                keys.insert(
+                    digest,
+                    TableKey {
+                        id: key.id,
+                        project: key.project,
+                        name: key.name,
+                        grant: key.grant,
+                    },
+                );
+            }
+        }
+        Ok(Table { routes, keys })
+    }
+
+    // The ports on one worker that edges may reach. If several routes name a
+    // port, the lowest limit holds, since they share the replica.
+    pub fn edge_ports(&self, node: NodeId) -> Result<Vec<Exposed>> {
+        let mut ports: BTreeMap<_, Exposed> = BTreeMap::new();
+        for route in records::list::<Route>(&self.connection, ALL_ROUTES, [])? {
+            let Destination::Service { port, backends, .. } = self.destination(&route)? else {
+                continue;
+            };
+            let max_concurrency = route.spec.limits.max_concurrency;
+            for backend in backends.into_iter().filter(|backend| backend.node == node) {
+                ports
+                    .entry((backend, port))
+                    .and_modify(|old| {
+                        old.max_concurrency = old.max_concurrency.min(max_concurrency)
+                    })
+                    .or_insert(Exposed {
+                        backend,
+                        port,
+                        max_concurrency,
+                    });
+            }
+        }
+        Ok(ports.into_values().collect())
+    }
+
+    // Whether a route leads to the service.
+    pub fn routed(&self, workload: &Workload) -> Result<bool> {
+        Ok(records::list::<Route>(
+            &self.connection,
+            LIST_ROUTES,
+            [Scope::Project(workload.project).glob()],
+        )?
+        .iter()
+        .any(|route| {
+            matches!(&route.spec.target, Target::Service { service, .. } if service.as_str() == workload.name)
+        }))
+    }
+
+    fn destination(&self, route: &Route) -> Result<Destination> {
+        match &route.spec.target {
+            Target::Function { function } => {
+                let found: Option<Function> = records::get(
+                    &self.connection,
+                    Function::BY_NAME,
+                    params![function.as_str(), Scope::Project(route.project).glob()],
+                )?;
+                Ok(
+                    found.map_or(Destination::Missing, |function| Destination::Function {
+                        function: function.id,
+                    }),
+                )
+            }
+            Target::Service { service, port } => {
+                let found: Option<Workload> = records::get(
+                    &self.connection,
+                    Workload::BY_NAME,
+                    params![service.as_str(), Scope::Project(route.project).glob()],
+                )?;
+                let Some(workload) = found else {
+                    return Ok(Destination::Missing);
+                };
+                let revision = self.find_workload_revision(workload.revision)?;
+                if workload.state != Lifecycle::Active
+                    || revision.spec.kind != Kind::Service
+                    || !revision.spec.launch.exposed_ports.contains(port)
+                {
+                    return Ok(Destination::Missing);
+                }
+
+                let admission = self.admission(&workload, &revision)?;
+                let Serving { backends, canary } = self.serving(&workload)?;
+                Ok(Destination::Service {
+                    workload: workload.id,
+                    port: *port,
+                    backends,
+                    canary,
+                    wakes: admission.hold && !admission.full,
+                })
+            }
+        }
+    }
+
+    fn serving(&self, workload: &Workload) -> Result<Serving> {
+        let split = workload
+            .update_status
+            .as_ref()
+            .and_then(UpdateStatus::split);
+        let mut backends = Vec::new();
+        let mut tried: Vec<InstanceId> = Vec::new();
+        for replica in &workload.replicas {
+            let State::Bound { instance } = replica.state else {
+                continue;
+            };
+            let instance = self.find_instance(instance)?;
+            if !instance.serves_traffic() {
+                continue;
+            }
+
+            if split.is_some_and(|split| split.revision == replica.revision) {
+                tried.push(instance.id);
+            }
+            backends.push(Endpoint {
+                instance: instance.id,
+                attempt: instance.attempt,
+                node: instance.worker,
+            });
+        }
+        backends.sort_unstable();
+        Ok(Serving {
+            backends,
+            canary: split.map(|split| Canary {
+                percent: split.percent,
+                backends: tried.into_iter().collect(),
+            }),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

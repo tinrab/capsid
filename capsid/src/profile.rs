@@ -6,6 +6,7 @@ use capsid_model::{
     Runtime,
     api::route,
     cluster::Labels,
+    edge::Hosts,
     gpu,
     placement::Tolerations,
     profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
@@ -58,6 +59,12 @@ struct QuotaArgs {
     dataset_size: Option<u64>,
 
     #[arg(long)]
+    routes: Option<u64>,
+
+    #[arg(long)]
+    api_keys: Option<u64>,
+
+    #[arg(long)]
     pools: Option<u64>,
 
     #[arg(long)]
@@ -95,6 +102,8 @@ impl QuotaArgs {
             (Limit::SnapshotMib, self.snapshots),
             (Limit::Sessions, self.sessions),
             (Limit::Networks, self.networks),
+            (Limit::Routes, self.routes),
+            (Limit::ApiKeys, self.api_keys),
             (Limit::Ledgers, self.ledgers),
             (Limit::Datasets, self.datasets),
             (Limit::DatasetMib, self.dataset_size),
@@ -173,6 +182,15 @@ pub(crate) struct PolicyArgs {
     #[arg(long)]
     public_bind: Option<bool>,
 
+    #[arg(
+        long,
+        help = "The host names of a project's routes: `any`, `none`, or a domain such as apps.example, with the names below it"
+    )]
+    hosts: Option<Hosts>,
+
+    #[arg(long, help = "Whether a route may be open to callers without a key")]
+    public_routes: Option<bool>,
+
     #[arg(long)]
     egress: Option<EgressMode>,
 
@@ -232,6 +250,8 @@ impl PolicyArgs {
                 .map(|runtimes| runtimes.into_iter().collect()),
             host_ports,
             public_bind: self.public_bind,
+            hosts: self.hosts,
+            public_routes: self.public_routes,
             egress: self.egress,
             network_mib: self.network_speed.map(u32::try_from).transpose()?,
             placement,
