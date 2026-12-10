@@ -47,6 +47,12 @@ pub(crate) struct CommitArgs {
 
     name: String,
 
+    #[arg(
+        long,
+        help = "The runtime to prepare the image for; the sandbox's own by default"
+    )]
+    runtime: Option<Runtime>,
+
     #[command(flatten)]
     request: RequestArgs,
 }
@@ -177,6 +183,7 @@ async fn commit(client: &Client, args: CommitArgs, output: Output) -> Result<Exi
     let request = CommitRequest {
         request_id: args.request.announce("commit", output),
         name: args.name,
+        runtime: args.runtime,
     };
     let preparation: Preparation = client
         .post(&route::instance_commit(&args.sandbox), &request)

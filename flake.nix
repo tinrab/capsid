@@ -230,7 +230,6 @@
 
             # Guest filesystem/image utilities.
             e2fsprogs
-            gvisor
             util-linux
 
             # General development tools.

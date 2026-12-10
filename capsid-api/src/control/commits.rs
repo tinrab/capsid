@@ -34,6 +34,8 @@ pub(crate) struct Base {
     pub argv: Vec<String>,
 
     pub process: ProcessSettings,
+
+    pub runtime: Runtime,
 }
 
 impl Request for Source {
@@ -95,6 +97,7 @@ impl Request for Source {
             manifest: image.manifest.clone(),
             argv: instance.spec.argv.clone(),
             process: instance.spec.process.clone(),
+            runtime: instance.spec.runtime,
         })
     }
 }

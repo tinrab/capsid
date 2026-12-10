@@ -420,6 +420,41 @@ def main():
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
         report.check("stop_and_start_keep_container_files")
 
+        if gvisor:
+            session.command(
+                "exec",
+                "web",
+                "--",
+                "/bin/sh",
+                "-c",
+                "rm /etc/motd; rm -r /etc/apk; mkdir /etc/apk; echo new > /etc/apk/only",
+            )
+            look = "cat /kept.txt; ls /etc/apk; test -e /etc/motd || echo gone"
+            for other in ("gvisor", "firecracker"):
+                session.command(
+                    "commit", "--runtime", other, "web", "committed", timeout=300
+                )
+                result = session.execute(
+                    "run",
+                    "--rm",
+                    "--runtime",
+                    other,
+                    "--egress",
+                    "none",
+                    "committed",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    look,
+                    timeout=300,
+                )
+                assert result.stdout.split() == ["kept", "only", "gone"], result
+            assert (
+                session.command("exec", "web", "--", "cat", "/kept.txt").strip()
+                == "kept"
+            )
+            report.check("a_committed_sandbox_runs_in_gvisor_and_in_a_vm")
+
         session.crash_daemon()
         session.start()
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
