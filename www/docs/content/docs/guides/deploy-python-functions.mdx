@@ -146,8 +146,10 @@ def count_words(text):
 - `reuse=True` lets a sandbox take one call after another. Calls can then see what earlier ones left in memory and on disk, so don't use it for code that you don't trust.
 - `calls_per_sandbox=8` runs 8 calls at once in each, in threads, or in one event loop if the function is `async`. It helps when they mostly wait for something.
 - `warm=2` keeps 2 sandboxes waiting, so the first call doesn't wait for a boot.
+- `snapshot=True` starts sandboxes from a [copy](/docs/reference/function#snapshots) that has imported your code already.
 
 To load something once and use it for many calls, write a class, as in [Serve a model from Python](/docs/guides/serve-a-model).
+[`examples/batch`](https://github.com/tinrab/capsid/tree/main/examples/batch) sends a thousand texts through one, 64 at a time.
 
 ## Go back to an earlier version
 

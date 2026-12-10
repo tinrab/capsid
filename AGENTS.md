@@ -55,7 +55,7 @@ The layers, from the bottom:
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
-6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, and `capsid-proxy`.
+6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, and `capsid-edge`.
 7. The worker: `capsid-worker`.
 8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
 9. Binaries: `capsid-daemon` wires the host service together, and `capsid` is the executable.
@@ -66,7 +66,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Shared definitions
 
-- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
+- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
   It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
@@ -123,11 +123,11 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
 - `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
-- `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
+- `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
-- `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.
+- `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and in `snapshot` captures and restores snapshots of booted guests and of functions after their setup.
 - `capsid-preparation`: registry pulls, the builder VM that turns pulled layers into disks, and cache pruning.
 
 ### Cluster
@@ -139,6 +139,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, and direct grants with the `Delegator`.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
+- `capsid-edge`: the HTTP edge: routes by host and path, API keys, TLS certificates, requests that wait for a replica, limits that hold across edges, and calls of functions over HTTP.
 
 ### The worker
 
@@ -153,7 +154,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, and the gateway each worker runs.
-- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, and the agent each enrolled worker runs.
+- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 
@@ -165,7 +166,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Other directories
 
 - `guest/`: guest-side scripts and probes that the fixtures install.
-- `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
+- `examples/`: manifests and images for services, jobs, the ledger examples, the crawler swarm, a chat model, a batch of embeddings, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `www`: a pnpm and Turborepo workspace for the websites; run `pnpm` commands from it.

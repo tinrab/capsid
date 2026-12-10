@@ -76,6 +76,7 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 | `warm`              | 0                                                      | Sandboxes to keep waiting for calls                                                                                   |
 | `max_sandboxes`     | 32                                                     | The most at one time, up to 256                                                                                       |
 | `shared`            | `False`                                                | Let the projects below call it                                                                                        |
+| `snapshot`          | `False`                                                | Start sandboxes from a [copy](/docs/reference/function#snapshots) of the first, taken after its setup                 |
 | `keep`              | a day                                                  | Seconds that the result of `spawn` stays, up to 7 days                                                                |
 | `schedule`          | none                                                   | A cron expression, for `app.deploy()`                                                                                 |
 | `timezone`          | UTC                                                    | For the schedule                                                                                                      |
@@ -157,12 +158,13 @@ class Model:
 Model(size="large").ask.remote("Why?")
 ```
 
-| In the class         | Meaning                                                                      |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `capsid.parameter()` | A `str`, `int`, `float`, or `bool`. Each set of values has its own sandboxes |
-| `@capsid.enter`      | Runs before the first call                                                   |
-| `@capsid.method`     | Can be called with `remote`, `spawn`, and `map`                              |
-| `@capsid.exit`       | Runs before the sandbox stops, within half of `stop_grace`                   |
+| In the class                         | Meaning                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------- |
+| `capsid.parameter()`                 | A `str`, `int`, `float`, or `bool`. Each set of values has its own sandboxes |
+| `@capsid.enter`                      | Runs before the first call                                                   |
+| `@capsid.enter(after_snapshot=True)` | Runs after those, and with `snapshot` in each copy too                       |
+| `@capsid.method`                     | Can be called with `remote`, `spawn`, and `map`                              |
+| `@capsid.exit`                       | Runs before the sandbox stops, within half of `stop_grace`                   |
 
 All of them can be `async`.
 `__init__` gets no arguments.

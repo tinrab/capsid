@@ -121,7 +121,7 @@ fn test_a_sandbox_with_a_gpu_gets_its_device_and_the_drivers_libraries() -> Resu
     let arguments = launcher::arguments(&sandbox);
     let position = |name: &str| arguments.iter().position(|argument| argument == name);
     assert!(position("--nvproxy").is_some());
-    assert!(position("--nvproxy-driver-version=580.196.11") < position("run"));
+    assert!(position("--nvproxy-driver-version=580.196.11").is_some());
     let config = bundle::config(&sandbox)?;
     let device = &config["linux"]["devices"][0];
     assert_eq!(

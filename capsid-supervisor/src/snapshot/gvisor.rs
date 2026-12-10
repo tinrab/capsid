@@ -24,6 +24,7 @@ use capsid_runtime::{
     Channel, Gvisor, Process,
     firecracker::PRIVATE_DISK,
     gvisor::{Sandbox, Saved},
+    host::remove_root,
 };
 
 use crate::{
@@ -53,6 +54,10 @@ pub(crate) fn programs(settings: &Gvisor) -> Result<ContentDigest> {
     Ok(ContentDigest::of(&serde_json::to_vec(&found)?))
 }
 
+// What `runsc` and the launcher wrote. The guest chose the modes of the files in it,
+// so only the directory itself is moved.
+const SAVED: &str = "saved";
+
 // Links a saved state to where the launcher restores it from. The launcher copies
 // the files of a sandbox that has no disk of its own.
 pub(crate) fn claim(
@@ -74,7 +79,7 @@ pub(crate) fn claim(
         )?;
         capsid_host::rename_durable(&staging, disk)?;
     }
-    Ok(symlink(source, sandbox.restored())?)
+    Ok(symlink(source.join(SAVED), sandbox.restored())?)
 }
 
 pub(crate) fn unclaim(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
@@ -141,7 +146,7 @@ pub(crate) fn freeze(
         let status = checkpoint::guest(config, &channel, Action::Prepare { checkpoint })?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
-        save(config, process, &sandbox, disk, staging)?;
+        let memory_bytes = save(config, process, &sandbox, disk, staging)?;
         Ok(Manifest {
             schema_version: versions::STATE_RECORD,
             key: ContentDigest::of(b""),
@@ -151,7 +156,7 @@ pub(crate) fn freeze(
             host_boot_id: capsid_host::boot_id()?,
             compatibility: None,
             sockets: sockets(&sandbox.channel)?,
-            memory_bytes: size(staging)?,
+            memory_bytes,
             machine_bytes: 0,
             disk_bytes: match config.mode {
                 RuntimeMode::Jailed => fs::metadata(staging.join(PRIVATE_DISK))?.len(),
@@ -171,7 +176,11 @@ pub(crate) fn freeze(
     });
     match released {
         Err(error) if prepared => Err(Failure::Fatal(error)),
-        _ => saved.map_err(Failure::Skipped),
+        _ => saved.map_err(|error| {
+            // The attempt's directory is later removed without care for modes.
+            let _ = remove_root(&sandbox.saved());
+            Failure::Skipped(error)
+        }),
     }
 }
 
@@ -181,7 +190,7 @@ fn save(
     sandbox: &Sandbox,
     disk: &Path,
     staging: &Path,
-) -> Result<()> {
+) -> Result<u64> {
     let socket = guest_socket(&sandbox.channel, ports::GUEST);
     poll_until(RELEASE_TIMEOUT, POLL, || {
         Ok::<_, Error>((!socket.try_exists()?).then_some(()))
@@ -200,27 +209,11 @@ fn save(
         return Err(Error::internal(error));
     }
 
-    for entry in fs::read_dir(sandbox.saved())? {
-        let entry = entry?;
-        fs::rename(entry.path(), staging.join(entry.file_name()))?;
-    }
-
+    fs::rename(sandbox.saved(), staging.join(SAVED))?;
     if config.mode == RuntimeMode::Jailed {
         // What the sandbox wrote has to be in the file that is copied.
         rustix::fs::sync();
         capsid_host::clone_private(disk, &staging.join(PRIVATE_DISK), None)?;
     }
-    Ok(())
-}
-
-// Of the files that `runsc` wrote.
-fn size(directory: &Path) -> Result<u64> {
-    let mut bytes = 0;
-    for entry in fs::read_dir(directory)? {
-        let metadata = entry?.metadata()?;
-        if metadata.is_file() {
-            bytes += metadata.len();
-        }
-    }
-    Ok(bytes)
+    Ok(saved.bytes)
 }

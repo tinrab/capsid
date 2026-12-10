@@ -2,10 +2,10 @@ pub(crate) mod gvisor;
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, DirBuilder, File},
     io::{self, ErrorKind},
     num::NonZero,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt},
     path::{Path, PathBuf},
     result,
     time::{Duration, Instant, SystemTime},
@@ -13,12 +13,9 @@ use std::{
 
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{self as checkpoint, compatibility, restore};
-use capsid_core::{
-    IgnoreNotFound, Scratch, files,
-    units::{MIB, mib},
-};
+use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::{STAGING_GRACE, StateRoot};
+use capsid_host::{FileLock, STAGING_GRACE, StateRoot};
 use capsid_model::{
     AttemptId, InstanceSpec, Name, ProjectId, RuntimeMode, checkpoint::Compatibility, time::BootId,
     versions,
@@ -29,6 +26,7 @@ use capsid_runtime::{
     firecracker::{
         PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
     },
+    host::remove_root,
 };
 use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
@@ -36,10 +34,9 @@ use serde::{Deserialize, Serialize};
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
 const FORMAT: u32 = 2;
 
-const BUDGET_BYTES: u64 = 16 * 1024 * MIB;
-
-// What a capture leaves free on the disk.
-const MIN_FREE_BYTES: u64 = 4 * 1024 * MIB;
+// Snapshots take at most one part in this many of the disk that nothing else
+// uses.
+const DISK_SHARE: u64 = 4;
 
 const MAX_SNAPSHOTS: usize = 16;
 
@@ -53,6 +50,9 @@ const STAGE: &str = "snapshot-stage";
 
 // Why a snapshot was dropped that nothing should capture again.
 const FAILURE: &str = "failure.json";
+
+// Sandboxes share it while they load the snapshot.
+const LOCK: &str = "lock";
 
 // Everything that decides the state of a guest that has booted and waits for
 // its launch. The attempt is not part of it: a clone binds to its own.
@@ -132,9 +132,15 @@ pub(crate) struct Restore {
     key: ContentDigest,
     pub(crate) after_setup: bool,
     pub(crate) sockets: Vec<String>,
+    // Keeps the files that a gVisor sandbox loads; a VM has links of its own.
+    hold: Option<FileLock>,
 }
 
 impl Restore {
+    pub(crate) fn release(&mut self) {
+        self.hold = None;
+    }
+
     pub(crate) fn key(&self) -> &ContentDigest {
         &self.key
     }
@@ -299,8 +305,14 @@ pub(crate) fn claim(
     }
 
     let source = directory(state, &plan.key);
+    let mut hold = None;
     let result = (|| {
         if host.is_none() {
+            hold = capsid_host::try_lock_file_shared(&source.join(LOCK))?;
+            // Who has the lock alone removes the snapshot, and the manifest first.
+            if hold.is_none() || read_manifest(state, &plan.key)?.is_none() {
+                return Err(Error::not_found("the snapshot is being removed"));
+            }
             return gvisor::claim(state, config, &source, &manifest, disk);
         }
 
@@ -356,6 +368,7 @@ pub(crate) fn claim(
         key: plan.key.clone(),
         after_setup: plan.after_setup,
         sockets: manifest.sockets,
+        hold,
     }))
 }
 
@@ -401,7 +414,7 @@ pub(crate) fn capture(
     files::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
     let published = directory(state, &plan.key);
     let staging = snapshots.join(format!(".{}.capture", plan.key.hex()));
-    match fs::create_dir(&staging) {
+    match DirBuilder::new().mode(0o700).create(&staging) {
         Ok(()) => {}
         // Another attempt with the same key is capturing it.
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
@@ -414,8 +427,10 @@ pub(crate) fn capture(
             return Ok(false);
         }
 
-        let memory_bytes = mib(u64::from(config.spec.resources.memory_mib));
-        make_room(state, memory_bytes)?;
+        let resources = &config.spec.resources;
+        let most = mib(u64::from(resources.memory_mib))
+            .saturating_add(mib(u64::from(resources.writable_mib)));
+        make_room(state, most, capsid_host::available_disk_bytes(&snapshots)?)?;
         if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
             let mut manifest = gvisor::freeze(state, config, process, disk, staging.path())?;
             manifest.key = plan.key.clone();
@@ -534,31 +549,32 @@ fn freeze(
 }
 
 // Removes the least recently restored snapshots until one more of this size fits.
-fn make_room(state: &StateRoot, memory_bytes: u64) -> Result<()> {
-    let needed = memory_bytes.saturating_mul(2);
-    if needed > BUDGET_BYTES {
-        return Err(Error::quota_exceeded(
-            "the snapshot budget cannot hold this guest's memory",
-        ));
-    }
-
-    if capsid_host::available_disk_bytes(&state.snapshots())?
-        < needed.saturating_add(MIN_FREE_BYTES)
-    {
-        return Err(Error::quota_exceeded("the disk has no room for a snapshot"));
-    }
-
+fn make_room(state: &StateRoot, needed: u64, free: u64) -> Result<()> {
     let mut snapshots = list(state)?;
     snapshots.sort_by_key(|stored| stored.used);
     let mut total: u64 = snapshots.iter().map(|stored| stored.bytes).sum();
+    let budget = free.saturating_add(total) / DISK_SHARE;
+    if needed > budget {
+        return Err(Error::quota_exceeded(
+            "the disk has no room for a snapshot of this guest",
+        ));
+    }
+
     let mut index = 0;
-    while (total.saturating_add(needed) > BUDGET_BYTES || snapshots.len() - index >= MAX_SNAPSHOTS)
+    while (total.saturating_add(needed) > budget || snapshots.len() - index >= MAX_SNAPSHOTS)
         && index < snapshots.len()
     {
         let stored = &snapshots[index];
-        fs::remove_dir_all(&stored.path).ignore_not_found()?;
-        total = total.saturating_sub(stored.bytes);
+        if remove(&stored.path)? {
+            total = total.saturating_sub(stored.bytes);
+        }
         index += 1;
+    }
+
+    if total.saturating_add(needed) > budget {
+        return Err(Error::quota_exceeded(
+            "the snapshots that could make room are in use",
+        ));
     }
     Ok(())
 }
@@ -611,20 +627,54 @@ pub fn usage(state: &StateRoot) -> Result<(usize, u64)> {
 }
 
 fn discard(state: &StateRoot, key: &ContentDigest) -> Result<()> {
-    fs::remove_dir_all(directory(state, key)).ignore_not_found()?;
+    remove(&directory(state, key))?;
     Ok(())
+}
+
+// Removes a snapshot unless a sandbox is loading it, and says whether it's gone.
+// Without its manifest, no other sandbox starts to.
+fn remove(path: &Path) -> Result<bool> {
+    let Some(lock) = empty(path)? else {
+        return Ok(!path.try_exists()?);
+    };
+    remove_root(path)?;
+    drop(lock);
+    Ok(true)
+}
+
+// Takes everything out of a snapshot but the note that it failed.
+fn empty(path: &Path) -> Result<Option<FileLock>> {
+    fs::remove_file(path.join(MANIFEST)).ignore_not_found()?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+
+    let Some(lock) = capsid_host::try_lock_file(&path.join(LOCK))? else {
+        return Ok(None);
+    };
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() != FAILURE && entry.file_name() != LOCK {
+            // The guest chose the modes of the files that it wrote.
+            remove_root(&entry.path())?;
+        }
+    }
+    Ok(Some(lock))
 }
 
 // Drops a snapshot that failed. One that was taken after a setup leaves its empty
 // directory, so that nothing captures it again for a while: some programs can't
 // go on from a copy.
 pub(crate) fn fail(state: &StateRoot, restore: &Restore, reason: &str) -> Result<()> {
-    discard(state, &restore.key)?;
-    if restore.after_setup {
-        let blocked = directory(state, &restore.key);
-        files::private_directory(&blocked)?;
-        capsid_host::atomic_json(&blocked.join(FAILURE), &reason)?;
+    if !restore.after_setup {
+        return discard(state, &restore.key);
     }
+
+    let blocked = directory(state, &restore.key);
+    files::private_directory(&blocked)?;
+    capsid_host::atomic_json(&blocked.join(FAILURE), &reason)?;
+    // The sweep tries again if another sandbox is loading it.
+    empty(&blocked)?;
     Ok(())
 }
 
@@ -636,8 +686,11 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
     let mut removed = 0;
     for stored in list(state)? {
         if now.duration_since(stored.used).unwrap_or_default() >= stored.idle {
-            fs::remove_dir_all(stored.path).ignore_not_found()?;
-            removed += 1;
+            removed += usize::from(remove(&stored.path)?);
+        } else if stored.path.join(FAILURE).try_exists()? {
+            empty(&stored.path)?;
+        } else if !stored.path.join(MANIFEST).try_exists()? {
+            removed += usize::from(remove(&stored.path)?);
         }
     }
 
@@ -649,7 +702,7 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
         if entry.file_name().to_string_lossy().starts_with('.')
             && capsid_host::older_than(&entry.path(), STAGING_GRACE)?
         {
-            fs::remove_dir_all(entry.path()).ignore_not_found()?;
+            remove_root(&entry.path())?;
         }
     }
     Ok(removed)
@@ -659,6 +712,7 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
 mod tests {
     use std::{
         fs::{self, File},
+        os::unix::fs::PermissionsExt as _,
         path::PathBuf,
         time::{Duration, SystemTime},
     };
@@ -673,7 +727,7 @@ mod tests {
     use capsid_protocol::{CheckpointId, ContentDigest};
     use capsid_transfer::MANIFEST;
 
-    use crate::snapshot::{IDLE, Manifest, make_room, sweep};
+    use crate::snapshot::{IDLE, LOCK, Manifest, make_room, remove, sweep};
 
     fn manifest(bytes: u64) -> Result<Manifest> {
         Ok(Manifest {
@@ -714,12 +768,13 @@ mod tests {
         let state_root = StateRoot::new(state.path());
         let now = SystemTime::now();
         let gib = 1024 * MIB;
-        let old = publish(&state_root, "old", 15 * gib, now - Duration::from_secs(60))?;
+        let old = publish(&state_root, "old", 3 * gib, now - Duration::from_secs(60))?;
         let new = publish(&state_root, "new", gib, now)?;
-        make_room(&state_root, gib / 2)?;
+        // A quarter of the 12 GiB that are free and the 4 GiB that snapshots hold.
+        make_room(&state_root, gib, 12 * gib)?;
         assert!(!old.exists());
         assert!(new.exists());
-        assert!(make_room(&state_root, 16 * gib).is_err());
+        assert!(make_room(&state_root, 5 * gib, 12 * gib).is_err());
         assert!(new.exists());
         Ok(())
     }
@@ -741,6 +796,25 @@ mod tests {
         assert!(used.exists());
         assert!(!staging.exists());
         assert!(live.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_snapshot_stays_while_a_sandbox_loads_it_and_goes_whatever_its_modes() -> Result {
+        let state = tempfile::tempdir()?;
+        let state_root = StateRoot::new(state.path());
+        let path = publish(&state_root, "loading", 1, SystemTime::now())?;
+        let closed = path.join("saved/upper");
+        fs::create_dir_all(closed.join("inner"))?;
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
+        let hold = capsid_host::try_lock_file_shared(&path.join(LOCK))?;
+        assert!(hold.is_some());
+        assert!(!remove(&path)?);
+        assert!(closed.exists());
+        assert!(!path.join(MANIFEST).exists());
+        drop(hold);
+        assert_eq!(sweep(&state_root)?, 1);
+        assert!(!path.exists());
         Ok(())
     }
 }

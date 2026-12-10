@@ -262,6 +262,15 @@ build-ledger-image output:
 build-crawler-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/crawler
 
+# Build the image of the batch example as an OCI layout archive with Docker buildx.
+build-batch-image output:
+    docker buildx build --output type=oci,dest={{ output }} examples/batch
+
+# Run one of the examples `chat`, `batch`, and `platform` as their users would.
+[positional-arguments]
+test-examples *args:
+    {{ python }} scripts/test_examples.py "$@"
+
 # Run the crawler example on two workers in a disposable network namespace, and lose one of them.
 [positional-arguments]
 test-crawler-swarm *args:

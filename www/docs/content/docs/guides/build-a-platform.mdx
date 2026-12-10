@@ -202,6 +202,8 @@ capsid project create x/acme --kind customer --profile small --label customer=ac
 capsid --project x/acme token create acme-app --role member --ttl 30d --credentials acme-app.json
 ```
 
+If they should have GPUs, the plan of `x` and the one it gives them both need `--gpu-kinds`.
+
 All customers of `x` together can't use more than you sold to `x`.
 They see only their own project, not `x` or each other.
 If the limit of `x` is reached, they learn that a project above them is full, but not which one or how much it has.
@@ -212,6 +214,8 @@ In your export, these projects are listed on their own.
 `capsid --json project ls` has each project's `parent`, which leads you to the one who pays.
 
 To share an image with all its customers, `x` runs `capsid image share NAME --with subtree`.
+
+[`examples/platform`](https://github.com/tinrab/capsid/tree/main/examples/platform) is a program that does all of this with two customers, one of whom has a customer too.
 
 ## Next
 

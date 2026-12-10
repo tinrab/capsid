@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import example_models
 from guest_images import build_guest_packages, digest
 
 REPO = Path(__file__).resolve().parent.parent
@@ -234,6 +235,13 @@ def fixtures():
         workspace("workspace-sshfs"),
         image("ledger", "ledgers"),
         image("crawler", "crawler"),
+        image("batch", "batch"),
+        Fixture(
+            "models",
+            FIXTURES / "models",
+            lambda: {"script": script("example_models.py")},
+            example_models.fetch,
+        ),
         isolate(),
         Fixture(
             "wheel",

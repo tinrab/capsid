@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Error, Result,
     gvisor::{CONTAINER, Sandbox, Writable},
-    host::enter_user_namespace,
+    host::{enter_user_namespace, remove_root},
 };
 
 const EXIT_POLL: Timespec = Timespec {
@@ -136,6 +136,9 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
 #[serde(deny_unknown_fields)]
 pub struct Saved {
     pub error: Option<String>,
+
+    // Of the state and the files.
+    pub bytes: u64,
 }
 
 // Saves the sandbox, which goes on afterwards. Its processes are stopped, so its
@@ -143,18 +146,36 @@ pub struct Saved {
 fn keep(sandbox: &Sandbox, mut saver: Command) -> Result<()> {
     let result = (|| {
         let saved = sandbox.saved();
-        fs::remove_dir_all(&saved).ignore_not_found()?;
+        remove_root(&saved)?;
         files::private_directory(&saved)?;
         run(saver.stdin(Stdio::null()), "saving the sandbox")?;
         if let Writable::Directory(directory) = &sandbox.writable {
             copy_files(directory, &saved)?;
         }
-        Ok::<_, Error>(())
+        Ok::<_, Error>(size(&saved)?)
     })();
-    let saved = Saved {
-        error: result.err().map(|error| error.report().to_string()),
+    let saved = match result {
+        Ok(bytes) => Saved { error: None, bytes },
+        Err(error) => Saved {
+            error: Some(error.report().to_string()),
+            bytes: 0,
+        },
     };
     Ok(capsid_host::atomic_json(&sandbox.save_result(), &saved)?)
+}
+
+fn size(directory: &Path) -> io::Result<u64> {
+    let mut bytes: u64 = 0;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        bytes = bytes.saturating_add(if metadata.is_dir() {
+            size(&entry.path())?
+        } else {
+            metadata.len()
+        });
+    }
+    Ok(bytes)
 }
 
 // Gives a sandbox the files of the one that its state was saved from. A private

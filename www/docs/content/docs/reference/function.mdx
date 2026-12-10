@@ -40,6 +40,7 @@ writable_mib = 512
 | `warm`               | 0                   | 0 to the next            | Sandboxes that wait for calls, on top of the busy ones                 |
 | `max_sandboxes`      | 32                  | 1 to 256                 | The most at one time                                                   |
 | `shared`             | `false`             |                          | Lets the [projects below](#shared-functions) call it                   |
+| `snapshot`           | `false`             |                          | Starts sandboxes from a [copy](#snapshots) of one that is set up       |
 | `[schedule]`         | none                |                          | [Calls it at set times](#schedule)                                     |
 | `environment`        | empty               |                          | A table of variables                                                   |
 | `egress`             | `none`              |                          | As in a [manifest](/docs/reference/manifest#network)                   |
@@ -75,6 +76,7 @@ A sandbox that reaches `max_age_ms` stays until a new one is ready, or goes firs
 
 The cluster measures how long sandboxes take to get ready, and how long calls take.
 With `reuse`, it adds a sandbox only for calls that the present ones wouldn't finish before the new one is ready.
+If a call has waited for that long anyway, it adds one.
 
 A sandbox that has nothing to do goes after `idle_ms`, except for the `warm` ones.
 Idle sandboxes beyond the `warm` ones also give up their place to other work, whatever its priority.
@@ -88,6 +90,30 @@ On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/archit
 `setup_timeout_ms` starts when the program does, so copying an image or a dataset doesn't count.
 If the program reports that it [can't get ready](/docs/reference/guest-api#function-calls), or takes too long, the cluster tries another sandbox, after a pause that grows.
 `capsid function inspect` shows the error as `blocked`, and for each sandbox what it's `waiting` for.
+
+### Snapshots
+
+With `snapshot`, a worker saves the function's first sandbox after its setup, and starts the next ones from the copy.
+That helps if the setup takes long, such as to import PyTorch or load a model.
+
+The program has to say when it's set up, by stopping itself with SIGSTOP.
+Capsid continues it with SIGCONT, in the first sandbox and in each copy.
+The Python SDK does this for you.
+
+In a copy:
+
+- Memory and files are as they were. That includes secrets, which are then in a file that only root can read on the worker.
+- The identity is its own. Ask for tokens and certificates after the program goes on.
+- Connections from before are dead.
+- Random numbers repeat if the program seeded its generator before. The SDK seeds those of Python, NumPy, and PyTorch again.
+
+It works under Firecracker and gVisor, and with one GPU under gVisor.
+Use gVisor 20261026 or later for this: 20260406 crashed in our tests when a program stopped itself.
+The worker needs free disk of four times the sandbox's memory and writable disk.
+With Docker, several GPUs, or a dataset under Firecracker, sandboxes start normally.
+
+Each worker makes its own copy, and deletes it when it wasn't used for a day.
+If a program fails in a copy, the worker goes back to normal starts for that revision.
 
 ### Parameters
 

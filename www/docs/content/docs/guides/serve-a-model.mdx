@@ -110,6 +110,30 @@ capsid function scale chat-chat --warm 1
 
 This holds until the next deploy, so also add `warm=1` to the class.
 
+## Start faster
+
+Loading the model takes most of a cold start.
+With `snapshot=True` on the class, a worker keeps a copy of the first sandbox after `load`, and starts the next ones from it:
+
+```python
+@app.cls(gpu="any", snapshot=True, ...)
+class Chat:
+    @capsid.enter
+    def load(self):
+        ...
+
+    @capsid.enter(after_snapshot=True)
+    def connect(self):
+        ...
+```
+
+The copy also has what `load` put on the GPU.
+Do things that a copy can't share in a second function with `after_snapshot=True`, such as opening a connection to a database.
+
+Give the sandbox enough `memory_mib` for what's on the GPU, because it's moved there before it's saved.
+This needs an NVIDIA driver of version 570 or later.
+If it doesn't work, `capsid logs function/chat-chat` says so, and the function starts as before.
+
 ## Let others call it over HTTP
 
 Programs without the SDK can call the class through a [route](/docs/concepts/routes).
@@ -137,6 +161,7 @@ curl -N http://chat.localhost:8000/tell \
 ```
 
 If you already have a server that speaks OpenAI's API, such as vLLM, run it as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-keys-and-tls) and make a route to its port.
+[`examples/chat`](https://github.com/tinrab/capsid/tree/main/examples/chat) does this with llama.cpp, and has a GPU only while someone asks.
 
 ## Offer several sizes
 

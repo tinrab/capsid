@@ -84,6 +84,9 @@ HOST = [
     ("gpu-cluster", "cluster", "test_gpu_cluster.py", []),
     ("datasets", "cluster", "test_datasets.py", []),
     ("gpus", "images", "test_gpus.py", []),
+    ("example-chat", "images", "test_examples.py", ["chat"]),
+    ("example-batch", "images", "test_examples.py", ["batch"]),
+    ("example-platform", "images", "test_examples.py", ["platform"]),
     ("gpus-docker", "images", "test_gpus.py", ["--runtime", "docker"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (

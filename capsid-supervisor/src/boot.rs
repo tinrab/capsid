@@ -678,14 +678,16 @@ impl Attempt<'_> {
             restore::load(self.config, root)?;
         }
 
-        if let Some(clone) = &self.clone {
-            if let Err(error) = snapshot::resume(self.state, self.config, root, clone) {
+        if let Some(clone) = &mut self.clone {
+            let resumed = snapshot::resume(self.state, self.config, root, clone);
+            clone.release();
+            if let Err(error) = resumed {
                 // A snapshot that does not restore is not offered to the next attempt.
                 let reason = reason::truncate(&format!("snapshot restore: {}", error.report()));
                 snapshot::fail(self.state, clone, &reason)?;
                 startup::snapshot(
                     self.directory,
-                    self.id(),
+                    self.config.attempt,
                     snapshot::Use::RestoreFailed {
                         reason: reason.clone(),
                     },
@@ -700,7 +702,7 @@ impl Attempt<'_> {
 
             startup::snapshot(
                 self.directory,
-                self.id(),
+                self.config.attempt,
                 snapshot::Use::Restored {
                     key: clone.key().clone(),
                 },
