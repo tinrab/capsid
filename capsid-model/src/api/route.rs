@@ -187,6 +187,8 @@ routes! {
 
         FUNCTION, function = "/v1/functions/{target}" (target);
         FUNCTION_RENEW, function_renew = "/v1/functions/{target}/renew" (target);
+        FUNCTION_SCALE, function_scale = "/v1/functions/{target}/scale" (target);
+        FUNCTION_ROLLBACK, function_rollback = "/v1/functions/{target}/rollback" (target);
         FUNCTION_REMOVE, function_remove = "/v1/functions/{target}/remove" (target);
         FUNCTION_CALLS, function_calls = "/v1/functions/{target}/calls" (target);
         FUNCTION_ANSWERS, function_answers = "/v1/functions/{target}/answers" (target);

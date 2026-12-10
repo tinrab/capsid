@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from capsid import call
-from capsid.call import Call
+from capsid.call import Call, Target
 from capsid.options import _deployed_name
 
 if TYPE_CHECKING:
@@ -14,7 +14,50 @@ if TYPE_CHECKING:
     from capsid.options import Options, Running
 
 
-class Function:
+class Remote:
+    """What can be called in sandboxes."""
+
+    app: "App | None"
+    keep: float | None
+    _target: Target
+    _cli: "Cli | None"
+
+    @property
+    def _shown(self) -> bool:
+        """Whether someone watches this program, who should know why a call waits."""
+        return self.app is not None and self.app._run is not None
+
+    def remote(self, *args: Any, **kwargs: Any) -> Any:
+        """Run one call in a sandbox, and return its value or raise its exception."""
+        return call.remote(self._target, args, kwargs, self._cli, self._shown)
+
+    def spawn(self, *args: Any, **kwargs: Any) -> Call:
+        """Start one call and return its `Call` without waiting for it.
+
+        The result stays for `keep` seconds after the call ended, or a day.
+        """
+        return call.spawn(self._target, args, kwargs, self.keep, self._cli)
+
+    def map(
+        self,
+        inputs: Iterable[Any],
+        *,
+        order: bool = True,
+        return_exceptions: bool = False,
+    ) -> Iterator[Any]:
+        """Call the function once for each input, and yield the results.
+
+        Results come in input order, or as calls end with `order=False`. The
+        function's `max_sandboxes` says how many calls run at the same time.
+        The first exception ends the map and cancels the calls that are left,
+        unless `return_exceptions` yields exceptions as results.
+        """
+        return call.each(
+            self._target, inputs, order, return_exceptions, self._cli, self._shown
+        )
+
+
+class Function(Remote):
     """A function whose calls run in sandboxes: `.remote`, `.spawn`, and `.map`."""
 
     __name__: str
@@ -71,34 +114,9 @@ class Function:
             return self._found[0]
         return self.app._deployed(self)
 
-    def remote(self, *args: Any, **kwargs: Any) -> Any:
-        """Run one call in a sandbox, and return its value or raise its exception."""
-        return call.remote(self.deployed_name, args, kwargs, self._cli)
-
-    def spawn(self, *args: Any, **kwargs: Any) -> Call:
-        """Start one call and return its `Call` without waiting for it.
-
-        The result stays for `keep` seconds after the call ended, or a day.
-        """
-        return call.spawn(self.deployed_name, args, kwargs, self.keep, self._cli)
-
-    def map(
-        self,
-        inputs: Iterable[Any],
-        *,
-        order: bool = True,
-        return_exceptions: bool = False,
-    ) -> Iterator[Any]:
-        """Call the function once for each input, and yield the results.
-
-        Results come in input order, or as calls end with `order=False`. The
-        function's `max_sandboxes` says how many calls run at the same time.
-        The first exception ends the map and cancels the calls that are left,
-        unless `return_exceptions` yields exceptions as results.
-        """
-        return call.each(
-            self.deployed_name, inputs, order, return_exceptions, self._cli
-        )
+    @property
+    def _target(self) -> Target:
+        return Target(self.deployed_name)
 
     @property
     def _cli(self):

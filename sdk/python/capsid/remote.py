@@ -25,8 +25,8 @@ class _Unpickler(pickle.Unpickler):
         return super().find_class(module, name)
 
 
-def _input(args, kwargs):
-    data = pickle.dumps((args, kwargs))
+def _input(args, kwargs, method=None):
+    data = pickle.dumps((args, kwargs, method))
     if len(data) > MAX_PAYLOAD_BYTES:
         raise ValueError(
             f"the arguments of a call hold at most {MAX_PAYLOAD_BYTES} bytes, and these "

@@ -58,6 +58,8 @@ named_enum! {
         FunctionSandboxes = "function_sandboxes",
         FunctionWarm = "function_warm",
         FunctionTimeoutMs = "function_timeout_ms",
+        FunctionSetupTimeoutMs = "function_setup_timeout_ms",
+        FunctionIdleMs = "function_idle_ms",
         JobTimeoutMs = "job_timeout_ms",
         JobAttempts = "job_attempts",
         ScriptCpuMs = "script_cpu_ms",
@@ -83,6 +85,8 @@ impl Ceiling {
             Self::WorkloadReplicas => u64::from(workload::MAX_REPLICAS),
             Self::FunctionSandboxes | Self::FunctionWarm => u64::from(function::MAX_SANDBOXES),
             Self::FunctionTimeoutMs => function::MAX_TIMEOUT_MS,
+            Self::FunctionSetupTimeoutMs => function::MAX_SETUP_TIMEOUT_MS,
+            Self::FunctionIdleMs => function::MAX_IDLE_MS,
             Self::JobTimeoutMs => job::MAX_TIMEOUT_MS,
             Self::JobAttempts => u64::from(job::MAX_ATTEMPTS),
             Self::ScriptCpuMs => script::MAX_CPU_MS,
@@ -101,6 +105,8 @@ impl Ceiling {
             Self::ScriptMemoryMib => u64::from(script::MIN_MEMORY_MIB),
             Self::JobTimeoutMs => job::MIN_TIMEOUT_MS,
             Self::FunctionTimeoutMs => function::MIN_TIMEOUT_MS,
+            Self::FunctionSetupTimeoutMs => function::MIN_SETUP_TIMEOUT_MS,
+            Self::FunctionIdleMs => function::MIN_IDLE_MS,
             Self::InstanceGpus
             | Self::FunctionWarm
             | Self::InstancePriority
@@ -877,7 +883,14 @@ impl Terms {
     pub fn check_function(&self, spec: &function::Spec) -> Result<()> {
         self.check(Ceiling::FunctionSandboxes, u64::from(spec.max_sandboxes))?;
         self.check(Ceiling::FunctionWarm, u64::from(spec.warm))?;
-        self.check(Ceiling::FunctionTimeoutMs, spec.timeout_ms)
+        self.check(Ceiling::FunctionTimeoutMs, spec.timeout_ms)?;
+        self.check(Ceiling::FunctionSetupTimeoutMs, spec.setup_timeout_ms)?;
+        self.check(Ceiling::FunctionIdleMs, spec.idle_ms)
+    }
+
+    pub fn check_function_scale(&self, warm: u16, max_sandboxes: u16) -> Result<()> {
+        self.check(Ceiling::FunctionSandboxes, u64::from(max_sandboxes))?;
+        self.check(Ceiling::FunctionWarm, u64::from(warm))
     }
 
     // Why a change that needs `shortfall` more is refused, naming who can

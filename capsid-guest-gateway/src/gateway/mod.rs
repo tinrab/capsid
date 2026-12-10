@@ -105,6 +105,9 @@ impl AttemptGateway for Gateway {
 
     const ATTEMPT_CONNECTIONS: usize = GUEST_CONNECTIONS;
 
+    // A function's sandbox reports its calls before it ends.
+    const SERVES_STOPPING: bool = true;
+
     // The host runtime's root is the socket's owner, as Firecracker's VMM
     // is; a container's process runs as the container's user, and gVisor's as
     // root or the daemon's user, so only their pids are checked.

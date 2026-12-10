@@ -9,7 +9,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from capsid import guest
 from capsid.remote import _input, _outcome
@@ -28,6 +28,58 @@ RETRY_INTERVAL = 0.5
 # 421 comes from a controller that no longer leads, and 502 from `capsid api`
 # when it reaches none.
 PASSING = (421, 502, 503, 504)
+
+
+# After this long, a program that is watched says what its calls wait for.
+NOTICE_SECONDS = 3
+
+
+class Target(NamedTuple):
+    """What a call runs: a function, or a method of an object with some parameters."""
+
+    name: str
+    method: str | None = None
+    parameters: dict[str, str] | None = None
+
+    def call(self, args, kwargs):
+        call = {
+            "id": str(uuid.uuid4()),
+            "input": _input(args, kwargs, self.method),
+        }
+        if self.parameters:
+            call["parameters"] = self.parameters
+        return call
+
+
+class Notices:
+    """Says on standard error why calls wait, each reason once in a row."""
+
+    def __init__(self, client, function):
+        self.client = client
+        self.function = function
+        self.last = None
+
+    def show(self):
+        import sys
+
+        reason = self._reason()
+        if reason is not None and reason != self.last:
+            print(f"capsid: waiting: {reason}", file=sys.stderr, flush=True)
+        self.last = reason
+
+    def _reason(self):
+        try:
+            found = self.client.call("GET", f"/functions/{self.function}")
+        except (guest.CapsidError, OSError, http.client.HTTPException):
+            return None
+        if not found["counts"]["queued"]:
+            return None
+        if found["function"].get("blocked"):
+            return found["function"]["blocked"]
+        for runner in found["runners"]:
+            if runner.get("waiting"):
+                return runner["waiting"]
+        return None
 
 
 def in_sandbox() -> bool:
@@ -120,10 +172,10 @@ class Call:
         cli = self._cli or Cli.default()
         return cli.output("function", "logs", self.id).decode(errors="replace")
 
-    def _wait(self, timeout):
+    def _wait(self, timeout, notices=None):
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            wait = WAIT_SECONDS
+            wait = WAIT_SECONDS if notices is None else NOTICE_SECONDS
             if deadline is not None:
                 wait = min(wait, max(0, deadline - time.monotonic()))
             answers = self._answers(wait)
@@ -131,6 +183,8 @@ class Call:
                 return _outcome(self.id, answers[0]["outcome"])
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError(f"{self.id} is still going after {timeout:g} s")
+            if notices is not None:
+                notices.show()
 
     def _answers(self, wait):
         return _answers(_client(self._cli), self.function, [self.id], [], wait)
@@ -141,16 +195,16 @@ def spawn(target, args, kwargs, keep, cli, *, batch=True) -> Call:
 
     Calls that someone waits for go before a `batch`.
     """
-    call = str(uuid.uuid4())
-    calls = [{"id": call, "input": _input(args, kwargs)}]
-    submitted = _submit(_client(cli), target, calls, keep, batch)
-    return Call(call, function=submitted["function"], cli=cli)
+    call = target.call(args, kwargs)
+    submitted = _submit(_client(cli), target.name, [call], keep, batch)
+    return Call(call["id"], function=submitted["function"], cli=cli)
 
 
-def remote(target, args, kwargs, cli) -> Any:
+def remote(target, args, kwargs, cli, shown=False) -> Any:
     call = spawn(target, args, kwargs, None, cli, batch=False)
     try:
-        call._outcome = call._wait(None)
+        notices = Notices(_client(cli), call.function) if shown else None
+        call._outcome = call._wait(None, notices)
     except BaseException:
         call.cancel()
         raise
@@ -158,7 +212,7 @@ def remote(target, args, kwargs, cli) -> Any:
     return call.get()
 
 
-def each(target, inputs, order, return_exceptions, cli) -> Iterator[Any]:
+def each(target, inputs, order, return_exceptions, cli, shown=False) -> Iterator[Any]:
     """Send a call for each input, as many at a time as the function has use for."""
     client = _client(cli)
     inputs = enumerate(inputs)
@@ -167,23 +221,29 @@ def each(target, inputs, order, return_exceptions, cli) -> Iterator[Any]:
     received: list[str] = []
     function, window, following = None, MAX_BATCH, 0
     held, more = None, True
+    notices = None
     try:
         while True:
             while more and len(waiting) < window:
-                batch, held, more = _batch(inputs, held, window - len(waiting))
+                batch, held, more = _batch(target, inputs, held, window - len(waiting))
                 if not batch:
                     break
                 waiting.update((call["id"], index) for index, call in batch)
                 calls = [call for _, call in batch]
-                submitted = _submit(client, target, calls, None, True)
+                submitted = _submit(client, target.name, calls, None, True)
                 # A redeployed function keeps its ID.
                 function, window = submitted["function"], submitted["window"]
 
             if not waiting:
                 return
             asked = list(waiting)[:MAX_BATCH]
-            answers = _answers(client, function, asked, received, WAIT_SECONDS)
+            if shown and notices is None:
+                notices = Notices(client, function)
+            wait = NOTICE_SECONDS if shown else WAIT_SECONDS
+            answers = _answers(client, function, asked, received, wait)
             received = []
+            if not answers and notices is not None:
+                notices.show()
             for answer in answers:
                 index = waiting.pop(answer["call"])
                 received.append(answer["call"])
@@ -207,7 +267,7 @@ def each(target, inputs, order, return_exceptions, cli) -> Iterator[Any]:
                 _answers(client, function, [], received, 0)
 
 
-def _batch(inputs, held, room):
+def _batch(target, inputs, held, room):
     """The next calls that fit in one request, the one that didn't, and whether more may come."""
     batch, size = [], 0
     while len(batch) < min(room, MAX_BATCH):
@@ -216,7 +276,7 @@ def _batch(inputs, held, room):
                 index, item = next(inputs)
             except StopIteration:
                 return batch, None, False
-            held = index, {"id": str(uuid.uuid4()), "input": _input((item,), {})}
+            held = index, target.call((item,), {})
         size += len(held[1]["input"]["data"]) * 3 // 4
         if batch and size > MAX_BATCH_BYTES:
             break

@@ -30,6 +30,29 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::FUNCTION_REMOVE],
         dispatch(functions::Remove { target: target() }, &mut world.core),
     );
+    cases.hidden(
+        &[route::FUNCTION_SCALE],
+        dispatch(
+            functions::Scale {
+                target: target(),
+                request: function::ScaleRequest {
+                    warm: Some(1),
+                    max_sandboxes: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::FUNCTION_ROLLBACK],
+        dispatch(
+            functions::RollBack {
+                target: target(),
+                revision: None,
+            },
+            &mut world.core,
+        ),
+    );
     for target in [target(), world.call.function.to_string()] {
         cases.hidden(
             &[route::FUNCTION_CALLS],
@@ -38,6 +61,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     target: target.clone(),
                     request: function::SubmitRequest {
                         calls: vec![function::NewCall {
+                            parameters: Default::default(),
                             id: CallId::new(),
                             input: function::Payload {
                                 format: function::Format::Json,

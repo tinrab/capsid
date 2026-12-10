@@ -65,7 +65,13 @@ def main():
             start(index)
         first, second = cluster.nodes
         session.command(
-            "image", "import", "--runtime", "gvisor", args.layout.resolve(), "--name", "base"
+            "image",
+            "import",
+            "--runtime",
+            "gvisor",
+            args.layout.resolve(),
+            "--name",
+            "base",
         )
 
         # A model as Hugging Face keeps it: content, and links to it.
@@ -76,7 +82,13 @@ def main():
         (model / "empty").touch()
         session.command("dataset", "create", "weights")
         session.refused(
-            "run", "--runtime", "gvisor", "--dataset", "weights=/m", "base", contains="no version"
+            "run",
+            "--runtime",
+            "gvisor",
+            "--dataset",
+            "weights=/m",
+            "base",
+            contains="no version",
         )
         put = session.json("dataset", "put", "weights", model)
         assert put["number"] == 1, put
@@ -86,14 +98,21 @@ def main():
 
         (root / "secret").write_text("not yours")
         (model / "outside").symlink_to("../secret")
-        session.refused("dataset", "put", "weights", model, contains="not in the dataset")
+        session.refused(
+            "dataset", "put", "weights", model, contains="not in the dataset"
+        )
         (model / "outside").unlink()
         report.check("a_link_that_leads_outside_is_refused")
 
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
         write = run(
-            "--node", first, "--dataset", "weights=/m", script="echo x > /m/weights", expected=None
+            "--node",
+            first,
+            "--dataset",
+            "weights=/m",
+            script="echo x > /m/weights",
+            expected=None,
         )
         assert write.returncode != 0, write
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
@@ -126,11 +145,16 @@ def main():
         report.check("a_sandbox_that_ends_well_publishes_what_it_wrote")
 
         failed = run(
-            "--dataset", "weights:new=/out", script="echo bad > /out/weights; exit 3", expected=None
+            "--dataset",
+            "weights:new=/out",
+            script="echo bad > /out/weights; exit 3",
+            expected=None,
         )
         assert failed.returncode == 3, failed
         outputs = [worker.root / "dataset-outputs" for worker in cluster.workers]
-        session.wait(lambda: not any(list(path.glob("*.json")) for path in outputs), timeout=60)
+        session.wait(
+            lambda: not any(list(path.glob("*.json")) for path in outputs), timeout=60
+        )
         assert newest("weights") == 2
         report.check("a_sandbox_that_fails_publishes_nothing")
 
@@ -153,19 +177,27 @@ def main():
         mount = ["run", "--runtime", "gvisor", "--dataset", "shared=/m", "base"]
         before = session.execute("--project", "team/app", *mount, expected=None)
         assert before.returncode != 0 and "shared" in before.stderr, before
-        session.command("--project", "team", "dataset", "share", "shared", "--with", "subtree")
+        session.command(
+            "--project", "team", "dataset", "share", "shared", "--with", "subtree"
+        )
         for project, allowed in [("team/app", True), ("other", False)]:
             found = session.execute(
                 "--project", project, "dataset", "inspect", "shared", expected=None
             )
             assert found.returncode != 0, (project, found)
-            outcome = session.execute("--project", project, *mount, expected=None, timeout=120)
+            outcome = session.execute(
+                "--project", project, *mount, expected=None, timeout=120
+            )
             told = "shared" in outcome.stderr and "dataset" in outcome.stderr
             assert told != allowed, (project, outcome)
         report.check("only_projects_below_mount_a_shared_dataset")
 
         session.refused(
-            "run", "--dataset", "weights=/m", "base", contains="a VM cannot mount datasets"
+            "run",
+            "--dataset",
+            "weights=/m",
+            "base",
+            contains="a VM cannot mount datasets",
         )
         report.check("a_vm_refuses_datasets")
 
@@ -187,7 +219,11 @@ def main():
             objects = cluster.workers[1].root / "datasets"
 
             def copying():
-                return [part for part in objects.glob("*/objects/*.partial") if part.stat().st_size]
+                return [
+                    part
+                    for part in objects.glob("*/objects/*.partial")
+                    if part.stat().st_size
+                ]
 
             partial = session.wait(copying, timeout=60, interval=0.01)[0]
             cluster.workers[1].daemon.kill()

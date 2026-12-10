@@ -7,15 +7,18 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{len_u64, millis, units::SECOND_MS};
+use capsid_core::{
+    len_u64, millis,
+    units::{HOUR_MS, SECOND_MS},
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, CallId, FunctionId, Selector,
+    AttemptId, CallId, FunctionId, Name, RequestId, Selector,
     api::route,
     function::{
         Answer, AnswersRequest, Call, CallState, CancelRequest, DeployRequest, Format, Function,
-        Inspection, MAX_WAIT_MS, NewCall, Outcome, Payload, Place, Spec, SubmitRequest, Submitted,
-        Summary,
+        Inspection, MAX_WAIT_MS, NewCall, Outcome, Parameters, Payload, Place, RollbackRequest,
+        ScaleRequest, Spec, SubmitRequest, Submitted, Summary,
     },
 };
 use capsid_protocol::GuestResult;
@@ -27,10 +30,17 @@ use crate::{
     cli::{PlacementArgs, TargetArgs, parse},
     conversion::to_usize,
     definition::read_definition,
+    instance,
     output::{self, Output, Table},
 };
 
 const COPY_WAIT_MS: u64 = 2 * SECOND_MS;
+
+// The main process of a sandbox that only a shell uses.
+const IDLE: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done";
+
+// Ends the sandbox of a shell whose client went away.
+const MAX_SHELL_MS: u64 = 8 * HOUR_MS;
 
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -55,6 +65,25 @@ pub(crate) enum Command {
 
     Inspect(TargetArgs),
 
+    #[command(about = "Change how many sandboxes a function has, until its next deploy")]
+    Scale {
+        target: Selector,
+
+        #[arg(long, help = "The sandboxes that wait for calls")]
+        warm: Option<u16>,
+
+        #[arg(long, help = "The most sandboxes at the same time")]
+        max: Option<u16>,
+    },
+
+    #[command(about = "Deploy an earlier revision again, the one before unless you name one")]
+    Rollback {
+        target: Selector,
+
+        #[arg(long)]
+        revision: Option<u32>,
+    },
+
     #[command(about = "Call a function with JSON arguments and print what it returns")]
     Call {
         target: Selector,
@@ -64,6 +93,17 @@ pub(crate) enum Command {
 
         #[arg(long = "arg", value_name = "NAME=JSON", help = "An argument by name")]
         named: Vec<String>,
+
+        #[arg(long, help = "The method to call, for a class of the Python SDK")]
+        method: Option<String>,
+
+        #[arg(
+            long = "parameter",
+            value_name = "NAME=VALUE",
+            value_parser = parse::label,
+            help = "A value that the sandbox is set up with; each set of values has its own"
+        )]
+        parameters: Vec<(String, String)>,
 
         #[arg(long, help = "Print the call's ID instead of waiting for its result")]
         detach: bool,
@@ -98,6 +138,16 @@ pub(crate) enum Command {
         call: CallId,
     },
 
+    #[command(
+        about = "Open a shell in a new sandbox with a function's image, code, datasets, secrets, and GPU"
+    )]
+    Shell {
+        target: Selector,
+
+        #[arg(last = true, default_value = "/bin/sh")]
+        argv: Vec<String>,
+    },
+
     #[command(about = "Remove a function and stop its calls")]
     Rm(TargetArgs),
 }
@@ -125,20 +175,52 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let inspection: Inspection = client.get(&route::function(&args.target)).await?;
             output.describe(&inspection)?;
         }
+        Command::Scale { target, warm, max } => {
+            if warm.is_none() && max.is_none() {
+                return Err(Error::invalid("set --warm, --max, or both"));
+            }
+
+            let request = ScaleRequest {
+                warm,
+                max_sandboxes: max,
+            };
+            let path = route::function_scale(&target);
+            let function: Function = client.post(&path, &request).await?;
+            output.show(&function, |out| {
+                writeln!(
+                    out,
+                    "{}: {} warm, at most {}",
+                    function.name, function.warm, function.max_sandboxes
+                )
+            })?;
+        }
+        Command::Rollback { target, revision } => {
+            let path = route::function_rollback(&target);
+            let function: Function = client.post(&path, &RollbackRequest { revision }).await?;
+            output.show(&function, |out| {
+                writeln!(out, "{} revision {}", function.name, function.revision)
+            })?;
+        }
         Command::Call {
             target,
             arguments,
             named,
+            method,
+            parameters,
             detach,
             keep,
         } => {
             let input = Payload {
                 format: Format::Json,
-                data: input(&arguments, &named)?,
+                data: input(&arguments, &named, method.as_deref())?,
             };
             let id = CallId::new();
             let request = SubmitRequest {
-                calls: vec![NewCall { id, input }],
+                calls: vec![NewCall {
+                    id,
+                    input,
+                    parameters: Parameters(parameters.into_iter().collect()),
+                }],
                 keep_ms: keep.map(millis),
                 batch: detach,
             };
@@ -165,6 +247,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(&route::function_cancel(record.function), &request)
                 .await?;
         }
+        Command::Shell { target, argv } => return shell(client, &target, argv, output).await,
         Command::Rm(args) => {
             let function: Function = client
                 .post_empty(&route::function_remove(&args.target))
@@ -173,6 +256,38 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn shell(
+    client: &Client,
+    target: &Selector,
+    argv: Vec<String>,
+    output: Output,
+) -> Result<ExitCode> {
+    let inspection: Inspection = client.get(&route::function(target)).await?;
+    let mut run = inspection.revision.spec.run();
+    let request = RequestId::new();
+    run.name = Name::create(format!("shell-{request}"))?;
+    run.auto_remove = true;
+    run.launch.entrypoint = Some("/bin/sh".to_owned());
+    run.launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
+    run.launch.lifetime_ms = Some(MAX_SHELL_MS);
+    // A shell looks around; what it writes is no version of a dataset.
+    run.launch.datasets.retain(|mount| !mount.writes());
+    let instance = instance::create::start(client, run, output).await?;
+    let outcome = instance::exec::terminal(client, &instance, argv).await;
+    let stopped = instance::change(
+        client,
+        instance.id,
+        instance::Change::Stop,
+        RequestId::new(),
+        None,
+        output,
+    )
+    .await;
+    let outcome = outcome?;
+    stopped?;
+    Ok(outcome)
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
@@ -203,7 +318,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
 }
 
 // The arguments as the runner of an SDK reads them.
-fn input(arguments: &[String], named: &[String]) -> Result<Vec<u8>> {
+fn input(arguments: &[String], named: &[String], method: Option<&str>) -> Result<Vec<u8>> {
     let value = |text: &str| -> Result<Value> {
         serde_json::from_str(text).map_err(|error| {
             Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'"))
@@ -220,7 +335,7 @@ fn input(arguments: &[String], named: &[String]) -> Result<Vec<u8>> {
         kwargs.insert(name.to_owned(), value(text)?);
     }
     Ok(serde_json::to_vec(
-        &json!({ "args": args, "kwargs": kwargs }),
+        &json!({ "args": args, "kwargs": kwargs, "method": method }),
     )?)
 }
 

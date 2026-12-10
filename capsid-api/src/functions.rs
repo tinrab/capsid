@@ -14,7 +14,7 @@ use capsid_model::{
     api::route,
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
-        MAX_BATCH_BYTES, SubmitRequest, Submitted, Summary,
+        MAX_BATCH_BYTES, RollbackRequest, ScaleRequest, SubmitRequest, Submitted, Summary,
     },
 };
 use tokio::time::{Instant, timeout_at};
@@ -53,6 +53,27 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
 
 async fn renew(state: ApiState, Path(target): Path<String>) -> Result<Json<Function>> {
     state.reply(control::Renew { target }).await
+}
+
+async fn scale(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<ScaleRequest>,
+) -> Result<Json<Function>> {
+    state.reply(control::Scale { target, request }).await
+}
+
+async fn roll_back(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<RollbackRequest>,
+) -> Result<Json<Function>> {
+    state
+        .reply(control::RollBack {
+            target,
+            revision: request.revision,
+        })
+        .await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Function>> {
@@ -124,6 +145,8 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::FUNCTION, function(), get(inspect))
         .route(route::FUNCTION_RENEW, function(), post(renew))
+        .route(route::FUNCTION_SCALE, function(), post(scale))
+        .route(route::FUNCTION_ROLLBACK, function(), post(roll_back))
         .route(route::FUNCTION_REMOVE, function(), post(remove))
         .route(
             route::FUNCTION_CALLS,

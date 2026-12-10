@@ -291,6 +291,7 @@ CREATE TABLE IF NOT EXISTS function_runners (
     request TEXT PRIMARY KEY,
     function TEXT NOT NULL REFERENCES functions(id),
     revision INTEGER NOT NULL,
+    parameters TEXT NOT NULL,
     state TEXT NOT NULL,
     record TEXT NOT NULL
 );
@@ -301,6 +302,8 @@ CREATE TABLE IF NOT EXISTS function_calls (
     function TEXT NOT NULL,
     project TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    -- The values its sandbox is set up with, as JSON with sorted names.
+    parameters TEXT NOT NULL,
     -- The order in which calls were sent, which rows of one change don't keep.
     position INTEGER NOT NULL,
     -- Whether nobody waits for it, so that others go first.
@@ -315,7 +318,7 @@ CREATE TABLE IF NOT EXISTS function_calls (
     result TEXT,
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS function_calls_queue ON function_calls(function, state, revision, batch, position);
+CREATE INDEX IF NOT EXISTS function_calls_queue ON function_calls(function, state, revision, parameters, batch, position);
 CREATE INDEX IF NOT EXISTS function_calls_position ON function_calls(position);
 CREATE INDEX IF NOT EXISTS function_calls_project ON function_calls(project, state);
 CREATE INDEX IF NOT EXISTS function_calls_due ON function_calls(state, due);

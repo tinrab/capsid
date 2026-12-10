@@ -10,11 +10,11 @@ use capsid_model::{
     DesiredState, FunctionId, Instance, ObservedState, ProjectId,
     function::{Function, MAX_START_FAILURES, Runner, RunnerState, State},
     run::State as RunState,
-    time::Backoff,
+    time::{Backoff, UnixMillis},
 };
-use capsid_store::Interruption;
+use capsid_store::{ControllerStore, Interruption};
 
-pub use self::calls::{answers, next, report, submit};
+pub use self::calls::{answers, next, report, set_up_failed, submit};
 use crate::updates;
 
 const START_BACKOFF: Backoff = Backoff {
@@ -61,7 +61,7 @@ fn poll_function(context: &mut Context<'_>, function: &Function) -> Result<()> {
     context.store.schedule_function(id, context.wall)?;
     context.store.time_out_calls(id, context.wall)?;
     for runner in context.store.function_runners(id)? {
-        poll_runner(context, function, &runner)?;
+        poll_runner(context, &runner)?;
     }
 
     for runner in context.store.size_function(id, context.wall)? {
@@ -94,9 +94,6 @@ fn ended(context: &Context<'_>, instance: &Instance) -> Result<Option<End>> {
         {
             Some(End::Failed(instance.observed.to_string()))
         }
-        _ if instance.desired != DesiredState::Running => {
-            Some(End::Lost("its sandbox was stopped".to_owned()))
-        }
         ObservedState::Stopped { .. } | ObservedState::Failed { .. } => {
             Some(End::Lost(instance.observed.to_string()))
         }
@@ -107,8 +104,24 @@ fn ended(context: &Context<'_>, instance: &Instance) -> Result<Option<End>> {
     })
 }
 
-fn poll_runner(context: &mut Context<'_>, function: &Function, runner: &Runner) -> Result<()> {
+fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
     if !runner.live() {
+        // A sandbox that was asked to stop may still finish its calls.
+        if let Some(instance) = context.store.runner_instance(runner)?
+            && context.store.runner_holds_calls(instance.attempt)?
+            && let Some(end) = ended(context, &instance)?
+        {
+            let reason = match end {
+                End::Lost(reason) | End::Failed(reason) => reason,
+            };
+            context.store.interrupt_runner(
+                runner,
+                instance.attempt,
+                &Interruption::Lost(reason),
+                context.wall,
+            )?;
+        }
+
         if updates::remove_launch(
             context,
             runner.run_request,
@@ -125,27 +138,34 @@ fn poll_runner(context: &mut Context<'_>, function: &Function, runner: &Runner) 
             None => begin(context, runner),
             Some(intent) => match intent.state {
                 RunState::Pending { .. } | RunState::Created { .. } => Ok(()),
-                RunState::Failed { reason } => fail(context, function, runner, &reason),
+                RunState::Failed { reason } => fail(context.store, runner, &reason, context.wall),
                 RunState::Cancelled => Ok(context.store.retire_runner(runner)?),
             },
         };
     };
     let end = ended(context, &instance)?;
+    if end.is_none() && instance.desired != DesiredState::Running {
+        return Ok(context.store.retire_runner(runner)?);
+    }
+
     match (runner.state, end) {
         (RunnerState::Starting, None) => match runner.start_deadline {
-            None => context.store.await_runner(runner, context.wall)?,
+            None => {
+                let running = matches!(instance.observed, ObservedState::Running { .. });
+                context.store.await_runner(runner, running, context.wall)?;
+            }
             Some(deadline) if deadline.reached_by(context.wall) => {
                 fail(
-                    context,
-                    function,
+                    context.store,
                     runner,
-                    "its sandbox runs but never asked for a call",
+                    "its setup took longer than setup_timeout_ms allows",
+                    context.wall,
                 )?;
             }
             Some(_) => {}
         },
         (RunnerState::Starting | RunnerState::Idle, Some(End::Failed(reason))) => {
-            fail(context, function, runner, &reason)?;
+            fail(context.store, runner, &reason, context.wall)?;
         }
         (_, Some(End::Lost(reason))) => context.store.interrupt_runner(
             runner,
@@ -169,28 +189,29 @@ fn begin(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
         Ok(()) => Ok(()),
         // The queue of runs has room again soon.
         Err(error) if error.is_busy() => Ok(()),
-        Err(error) => {
-            let function = context.store.find_function(runner.function)?;
-            fail(context, &function, runner, &error.report().to_string())
-        }
+        Err(error) => fail(
+            context.store,
+            runner,
+            &error.report().to_string(),
+            context.wall,
+        ),
     }
 }
 
 // A sandbox that can't start is tried again, later each time. After several in
 // a row, whoever waits for a result hears why there is none.
-fn fail(
-    context: &mut Context<'_>,
-    function: &Function,
+pub(crate) fn fail(
+    store: &mut ControllerStore,
     runner: &Runner,
     reason: &str,
+    wall: UnixMillis,
 ) -> Result<()> {
-    let wall = context.wall;
-    let updated = context.store.fail_runner(runner, reason, |failures| {
+    let updated = store.fail_runner(runner, reason, |failures| {
         wall.after(START_BACKOFF.delay_ms(failures))
     })?;
     if updated.failures >= MAX_START_FAILURES {
-        context.store.fail_queued_calls(
-            function.id,
+        store.fail_queued_calls(
+            runner.function,
             &format!("no sandbox of the function starts: {reason}"),
             wall,
         )?;

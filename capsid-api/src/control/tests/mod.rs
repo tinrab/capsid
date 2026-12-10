@@ -394,6 +394,7 @@ impl World {
             "square",
             &function::SubmitRequest {
                 calls: vec![function::NewCall {
+                    parameters: Default::default(),
                     id: call,
                     input: function::Stored {
                         format: function::Format::Json,

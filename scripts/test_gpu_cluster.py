@@ -109,7 +109,9 @@ def main():
                 session.command("rm", name, timeout=60)
 
         def held():
-            return Counter(gpu.get("holder") for gpu in gpus().values() if gpu.get("holder"))
+            return Counter(
+                gpu.get("holder") for gpu in gpus().values() if gpu.get("holder")
+            )
 
         def waiting(name, *argv):
             """Start a run that finds no room, and return it with the reason."""
@@ -134,7 +136,13 @@ def main():
             start(index)
         big, small, plain = cluster.nodes
         session.command(
-            "image", "import", "--runtime", "gvisor", args.layout.resolve(), "--name", "base"
+            "image",
+            "import",
+            "--runtime",
+            "gvisor",
+            args.layout.resolve(),
+            "--name",
+            "base",
         )
         session.wait(lambda: len(gpus()) == 6, timeout=60)
         assert {gpu["kind"] for gpu in gpus().values()} == {"h100-80gb"}
@@ -181,7 +189,9 @@ def main():
         first = session.wait(replica, timeout=60)
         assert first["worker"] == small, first
         broken = session.wait(
-            lambda: [u for u, gpu in gpus().items() if gpu.get("holder") == first["id"]],
+            lambda: [
+                u for u, gpu in gpus().items() if gpu.get("holder") == first["id"]
+            ],
             timeout=60,
         )[0]
         index = int(broken.rsplit("-", 1)[1])

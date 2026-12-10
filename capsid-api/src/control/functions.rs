@@ -5,7 +5,7 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb},
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
-        SubmitRequest, Submitted, Summary,
+        ScaleRequest, SubmitRequest, Submitted, Summary,
     },
 };
 use capsid_store::Readable;
@@ -32,6 +32,36 @@ impl Request for Deploy {
         Ok(context
             .store
             .deploy_function(&request, manifest, sandbox, context.wall)?)
+    }
+}
+
+pub(crate) struct Scale {
+    pub target: String,
+
+    pub request: ScaleRequest,
+}
+
+impl Request for Scale {
+    type Reply = Function;
+
+    fn run(self, context: Context<'_>) -> Result<Function> {
+        Ok(context.store.scale_function(&self.target, &self.request)?)
+    }
+}
+
+pub(crate) struct RollBack {
+    pub target: String,
+
+    pub revision: Option<u32>,
+}
+
+impl Request for RollBack {
+    type Reply = Function;
+
+    fn run(self, context: Context<'_>) -> Result<Function> {
+        Ok(context
+            .store
+            .roll_back_function(&self.target, self.revision, context.wall)?)
     }
 }
 

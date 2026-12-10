@@ -93,10 +93,11 @@ With `json`, the data is an object with `args` and `kwargs`.
 
 The sandboxes of a function use these two:
 
-| Request               | Does                                                                                                                          |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/calls/next` | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has |
-| `POST /v1/calls/ID`   | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, or `fatal` for an error that a retry won't fix         |
+| Request                       | Does                                                                                                                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                |
+| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, or `handed_back` for another sandbox to run. The last two have no `payload` |
+| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                             |
 
 ## Child sandboxes
 

@@ -85,6 +85,8 @@ impl AttemptGateway for Gateway {
 
     const MAX_ATTEMPTS: usize = MAX_LISTENERS;
 
+    const SERVES_STOPPING: bool = false;
+
     const ATTEMPT_CONNECTIONS: usize = workspace::MAX_MOUNTS;
 
     // Workspaces mount only in Firecracker, so the peer is always the VMM

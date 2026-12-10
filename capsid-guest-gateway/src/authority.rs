@@ -25,6 +25,14 @@ use crate::{
     Broker, FunctionOperation, GuestCall, GuestOperation, GuestReply, ScriptOperation, children,
 };
 
+// A sandbox that was asked to stop may still say how its calls ended.
+fn ends_call(operation: &GuestOperation) -> bool {
+    matches!(
+        operation,
+        GuestOperation::Function(FunctionOperation::Report(_))
+    )
+}
+
 pub fn execute(
     root: &StateRoot,
     store: &mut ControllerStore,
@@ -36,7 +44,7 @@ pub fn execute(
     let instance = store.find_instance(call.instance)?;
     if instance.worker != node
         || instance.attempt != call.attempt
-        || instance.desired != DesiredState::Running
+        || instance.desired != DesiredState::Running && !ends_call(&call.operation)
     {
         return Err(Error::conflict(
             "guest call does not belong to the current running attempt",
@@ -182,6 +190,10 @@ fn function(
         },
         FunctionOperation::Report(report) => {
             functions::report(root, store, instance, report.clone(), now)?;
+            GuestReply::Done
+        }
+        FunctionOperation::SetUpFailed { error } => {
+            functions::set_up_failed(store, instance, error, now)?;
             GuestReply::Done
         }
         FunctionOperation::Submit { function, request } => {

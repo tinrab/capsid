@@ -1,0 +1,118 @@
+---
+title: Serve a model from Python
+description: Load a model once into a Capsid sandbox with a GPU, send it many calls, and let sandboxes come and go with the load.
+---
+
+A model takes longer to load than to answer.
+In this guide, you write a class that loads one when its sandbox starts, and then answers call after call.
+
+You need a worker with a [GPU](/docs/guides/use-gpus) and the `gvisor` runtime, and the [SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+
+## Get the model
+
+Follow [Share a model between sandboxes](/docs/guides/share-a-model) to put one into the dataset `smollm`.
+
+## Write the class
+
+```python title="chat.py"
+import capsid
+
+image = capsid.Image("docker.io/library/python:3.13-slim").pip(
+    "torch==2.9.0", "transformers==4.57.1"
+)
+app = capsid.App("chat", image=image)
+
+
+@app.cls(
+    gpu="any",
+    cpus=4,
+    memory_mib=16384,
+    datasets={"/model": "smollm"},
+    setup_timeout=600,
+    idle=300,
+)
+class Chat:
+    @capsid.enter
+    def load(self):
+        from transformers import pipeline
+
+        self.pipe = pipeline("text-generation", model="/model", device="cuda")
+
+    @capsid.method
+    def answer(self, question):
+        messages = [{"role": "user", "content": question}]
+        result = self.pipe(messages, max_new_tokens=200)
+        return result[0]["generated_text"][-1]["content"]
+
+
+if __name__ == "__main__":
+    with app.run():
+        print(Chat().answer.remote("What is a microVM?"))
+```
+
+Run it with the same Python version as the image:
+
+```sh
+python3.13 chat.py
+```
+
+The first run installs the packages, which can take several minutes.
+Later runs use the image that it made.
+
+While a call waits, the program prints the reason, such as a GPU that isn't free.
+
+## Keep it running
+
+Replace `app.run()` with `app.deploy()`.
+Any program can then call the class:
+
+```python
+chat = capsid.Class.lookup("chat", "Chat")()
+print(chat.answer.remote("What is a microVM?"))
+```
+
+Or from the shell:
+
+```sh
+capsid function call chat-chat --method answer '"What is a microVM?"'
+```
+
+With no calls for 5 minutes, which is what `idle` says, the sandbox goes and gives back its GPU.
+The next call then waits for a new one.
+To always have one ready:
+
+```sh
+capsid function scale chat-chat --warm 1
+```
+
+This holds until the next deploy, so also add `warm=1` to the class.
+
+## Offer several sizes
+
+```python
+@app.cls(gpu="any", datasets={"/models": "smollm-all"})
+class Chat:
+    size: str = capsid.parameter(default="135m")
+
+    @capsid.enter
+    def load(self):
+        self.model = load("/models/" + self.size)
+```
+
+`Chat(size="360m")` gets sandboxes of its own.
+At most 8 sizes have sandboxes at the same time, unless you set `max_parameter_sets`.
+
+## If loading fails
+
+```sh
+capsid function inspect chat-chat
+```
+
+`blocked` has the end of the traceback.
+After 5 failures in a row, the calls that wait fail with it.
+
+To look around yourself, open a shell in a sandbox that has the same image, files, and GPU:
+
+```sh
+capsid function shell chat-chat
+```

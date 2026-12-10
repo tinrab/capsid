@@ -21,6 +21,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import tomllib
 import unittest
 import uuid
@@ -102,12 +103,80 @@ def unsent():
 PACKAGES = """
 import capsid
 
-app = capsid.App("packages", packages=["pkg-b==2"])
+base = capsid.Image("base:1").pip("pkg-b==2")
+app = capsid.App("packages", image=base)
 
 
-@app.function(packages=["pkg-a==1"])
+@app.function(image=base.run("make model", gpu="any", secrets={"TOKEN": "hub"}))
 def version():
     return "installed"
+
+
+@app.function()
+def plain():
+    return "plain"
+"""
+
+CLASSES = """
+import asyncio
+import os
+import time
+
+import capsid
+
+app = capsid.App("classes")
+
+
+@app.cls(calls_per_sandbox=4, datasets={"/models": capsid.Dataset("weights", 3)})
+class Model:
+    size: str = capsid.parameter(default="7b")
+    layers: int = capsid.parameter(default=2)
+
+    @capsid.enter
+    async def load(self):
+        self.loaded = [self.size, self.layers]
+
+    @capsid.method
+    def describe(self, word, end=""):
+        return [*self.loaded, word + end]
+
+    @capsid.method
+    async def later(self, word):
+        await asyncio.sleep(0.01)
+        return word
+
+    def hidden(self):
+        return "hidden"
+
+    @capsid.method
+    def wait(self, seconds):
+        time.sleep(seconds)
+        return "waited"
+
+    @capsid.method
+    async def wait_async(self, seconds):
+        await asyncio.sleep(seconds)
+        return "waited"
+
+    @capsid.method
+    def spin(self):
+        while True:
+            time.sleep(0.01)
+
+    @capsid.exit
+    def close(self):
+        print("closed", flush=True)
+
+
+@app.cls()
+class Broken:
+    @capsid.enter
+    def load(self):
+        raise OSError("no weights here")
+
+    @capsid.method
+    def run(self):
+        return 1
 """
 
 SCRIPT = """
@@ -151,7 +220,12 @@ def fake(argv):
         print(json.dumps(images(state)))
         return 0
     if command in ("commit", "pull"):
-        names = images(state) + [{"name": rest[-1]}]
+        manifest = "sha256:" + hashlib.sha256(rest[-1].encode()).hexdigest()
+        preparation = {
+            "request": {"runtime": "firecracker"},
+            "state": {"kind": "ready", "image": {"manifest": manifest}},
+        }
+        names = [*images(state), {"name": rest[-1], "preparation": preparation}]
         (state / "images.json").write_text(json.dumps(names))
         return 0
     if command == "inspect":
@@ -336,6 +410,8 @@ class Daemon:
             name: value.replace(mount["target"], str(code))
             for name, value in spec["environment"].items()
         }
+        if new.get("parameters"):
+            environment["CAPSID_PARAMETERS"] = json.dumps(new["parameters"])
         environment |= {
             "PATH": os.environ["PATH"],
             "CAPSID_SOCKET": str(directory / "s"),
@@ -393,7 +469,7 @@ class Sdk(unittest.TestCase):
             self.cli._api.wait()
         self.daemon.close()
         sys.path.remove(str(self.project))
-        for module in ("tasks", "packages"):
+        for module in ("tasks", "packages", "classes"):
             sys.modules.pop(module, None)
         os.environ.clear()
         os.environ.update(self.saved)
@@ -626,22 +702,149 @@ class Sdk(unittest.TestCase):
         self.assertFalse((stored / ".venv").exists())
         self.assertFalse((stored / "data.bin").exists())
 
-    def test_packages_commit_one_image_per_base_image_and_package_list(self):
+    def test_each_step_of_an_image_runs_once(self):
         packages = self.module("packages", PACKAGES)
         with packages.app.run():
             self.assertEqual(packages.version.remote(), "installed")
+            self.assertEqual(packages.plain.remote(), "plain")
+            specs = {spec["spec"]["image"] for spec in self.daemon.functions.values()}
         packages.app.deploy()
         commands = self.commands()
-        commits = [command for command in commands if command[0] == "commit"]
-        self.assertEqual(len(commits), 1)
-        builder = commits[0][1]
-        install = next(command for command in commands if "pip" in command)
-        self.assertEqual(install[:2], ["exec", builder])
-        self.assertEqual(install[-2:], ["pkg-a==1", "pkg-b==2"])
-        self.assertIn(["stop", builder], commands)
-        self.assertIn(["rm", builder], commands)
-        spec = self.daemon.functions["packages-version"]["spec"]
-        self.assertEqual(spec["image"], commits[0][2])
+        commits = [command[-1] for command in commands if command[0] == "commit"]
+        self.assertEqual(len(commits), 2)
+        self.assertEqual(specs, set(commits))
+        runs = [command for command in commands if command[0] == "run"]
+        # The second step starts from what the first one left.
+        self.assertIn("base:1", runs[0])
+        self.assertIn(commits[0], runs[1])
+        self.assertIn("TOKEN=hub", runs[1])
+        self.assertIn("--gpu", runs[1])
+        scripts = [command[-1] for command in commands if command[0] == "exec"]
+        self.assertTrue(scripts[0].endswith(" pkg-b==2"))
+        self.assertEqual(scripts[1], "make model")
+
+    def test_an_object_has_its_parameters_and_only_marked_methods(self):
+        classes = self.module("classes", CLASSES)
+        with classes.app.run():
+            model = classes.Model()
+            self.assertEqual(model.describe.remote("a", end="b"), ["7b", 2, "ab"])
+            large = classes.Model(size="70b", layers=8)
+            self.assertEqual(large.describe.remote("a"), ["70b", 8, "a"])
+            self.assertEqual(list(model.later.map(["x", "y"])), ["x", "y"])
+            [spec] = [
+                deployed["spec"]
+                for name, deployed in self.daemon.functions.items()
+                if "model" in name
+            ]
+        self.assertTrue(spec["reuse"])
+        self.assertEqual(spec["runtime"], "gvisor")
+        self.assertEqual(
+            spec["datasets"],
+            [{"dataset": "weights", "target": "/models", "version": 3}],
+        )
+        # Spelling out a default asks for the same sandboxes.
+        self.assertEqual(classes.Model(size="7b")._given, {})
+        with self.assertRaises(AttributeError):
+            model.hidden  # noqa: B018
+        with self.assertRaises(TypeError):
+            classes.Model(color="red")
+
+    def runner(self, name, calls, *, together=1, grace=2, timeout=60):
+        """A runner that gets `calls`, each a method and its arguments."""
+        from capsid.remote import _input
+
+        classes = self.module("classes", CLASSES)
+        work = [
+            {
+                "call": str(index),
+                "attempt": 1,
+                "timeout_ms": round(timeout * 1000),
+                "input": _input(args, {}, method),
+            }
+            for index, (method, *args) in enumerate(calls)
+        ]
+        reports, ended = {}, threading.Event()
+
+        def answer(path, body):
+            if path == "calls/next":
+                if work:
+                    return 200, {"call": work.pop(0)}
+                if len(reports) == len(calls):
+                    return 200, "stop"
+                ended.wait(0.05)
+                return 200, "wait"
+            reports[path.removeprefix("calls/")] = body
+            return 200, None
+
+        server = Server(self.directory / "guest", answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        process = subprocess.Popen(
+            [sys.executable, "-m", "capsid.runner"],
+            cwd=self.project,
+            env={
+                "PATH": os.environ["PATH"],
+                "PYTHONPATH": f"{SDK}:{self.project}",
+                "CAPSID_SOCKET": str(self.directory / "guest"),
+                "CAPSID_FUNCTION": f"{classes.__name__}:{name}",
+                "CAPSID_CALLS": str(together),
+                "CAPSID_STOP_GRACE": str(grace),
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(process.kill)
+        return process, work, reports
+
+    def test_a_call_that_takes_too_long_ends_alone(self):
+        for together in (1, 4):
+            with self.subTest(together=together):
+                calls = [("wait_async", 30), ("spin",), ("wait", 0.1)]
+                if together == 1:
+                    calls.append(("wait", 30))
+                process, _, reports = self.runner(
+                    "Model", calls, together=together, timeout=0.5
+                )
+                output, errors = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 0, errors)
+                self.assertEqual(output, "closed\n")
+                verdicts = [reports[str(n)]["verdict"] for n in range(len(calls))]
+                expected = ["timed_out", "timed_out", "returned", "timed_out"]
+                self.assertEqual(verdicts, expected[: len(calls)])
+                shutil.rmtree(self.project / "__pycache__", ignore_errors=True)
+                sys.modules.pop("classes")
+                (self.directory / "guest").unlink()
+
+    def test_a_sandbox_that_stops_finishes_or_gives_back_its_calls(self):
+        for together in (1, 2):
+            with self.subTest(together=together):
+                calls = [("wait", 30), ("wait", 0.8)][:together]
+                process, work, reports = self.runner(
+                    "Model", calls, together=together, grace=3
+                )
+                deadline = time.monotonic() + 20
+                while work and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.3)
+                process.terminate()
+                started = time.monotonic()
+                output, errors = process.communicate(timeout=20)
+                self.assertLess(time.monotonic() - started, 3, errors)
+                self.assertEqual((process.returncode, output), (0, "closed\n"), errors)
+                self.assertEqual(reports["0"], {"verdict": "handed_back"})
+                if together == 2:
+                    self.assertEqual(reports["1"]["verdict"], "returned")
+                sys.modules.pop("classes")
+                (self.directory / "guest").unlink()
+
+    def test_a_failed_setup_is_reported_with_its_traceback(self):
+        process, _, reports = self.runner("Broken", [("run",)])
+        _, errors = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 1)
+        self.assertIn("no weights here", errors)
+        self.assertIn("in load", reports["setup-failed"]["error"])
+        self.assertNotIn("0", reports)
 
     def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
         script = self.project / "script.py"

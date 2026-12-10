@@ -5,13 +5,9 @@
 unjailed otherwise; an unjailed gVisor instance mounts no volumes.
 """
 
-import fcntl
 import json
 import os
-import pty
-import struct
 import subprocess
-import termios
 import urllib.request
 from pathlib import Path
 
@@ -20,6 +16,7 @@ from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
+from terminal_session import interactive_exec
 
 IMAGE = "docker.io/library/alpine:3.22"
 
@@ -110,45 +107,6 @@ def running(name, session, root):
         check=True,
     ).stdout
     return output.strip() == "true"
-
-
-def interactive(session, name, command):
-    """Run `exec -it` on a pseudo-terminal and return what the terminal showed."""
-    primary, secondary = pty.openpty()
-    fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-    process = subprocess.Popen(
-        [
-            str(session.capsid),
-            "--socket",
-            str(session.socket_path),
-            "exec",
-            "-it",
-            name,
-            "--",
-            "/bin/sh",
-            "-c",
-            command,
-        ],
-        stdin=secondary,
-        stdout=secondary,
-        stderr=secondary,
-        env=session.environment,
-    )
-    os.close(secondary)
-    output = b""
-    try:
-        while True:
-            try:
-                chunk = os.read(primary, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            output += chunk
-    finally:
-        os.close(primary)
-        process.wait(timeout=30)
-    return process.returncode, output.decode(errors="replace")
 
 
 def image_loaded(manifest):
@@ -305,7 +263,9 @@ def main():
                 session.command("rm", name, timeout=120)
             report.check("one_container_writes_a_volume_at_a_time")
             session.command("volume", "rm", "data", timeout=120)
-            session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
+            session.wait(
+                lambda: "data" not in session.command("volume", "ls"), timeout=60
+            )
             report.check("volumes_outlive_their_containers")
 
         endpoint = free_endpoint()
@@ -349,7 +309,7 @@ def main():
         )
         report.check("logs_and_exec_reach_the_container")
 
-        code, screen = interactive(session, "web", "tty; echo interactive done")
+        code, screen = interactive_exec(session, "web", "tty; echo interactive done")
         assert code == 0 and "/dev/pts/" in screen and "interactive done" in screen, (
             code,
             screen,

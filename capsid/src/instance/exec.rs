@@ -168,6 +168,29 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
     attach(client, selected, exec, args.argv, overrides).await
 }
 
+// An interactive command on the terminal of the caller.
+pub(crate) async fn terminal(
+    client: &Client,
+    instance: &Instance,
+    argv: Vec<String>,
+) -> Result<ExitCode> {
+    let selected = Selected {
+        instance: instance.id,
+        attempt: instance.attempt,
+        request: RequestId::new(),
+    };
+    let options = session::Options {
+        stdin: true,
+        tty: true,
+    };
+    let exec = Session {
+        terminal: Terminal::prepare(true, true)?,
+        options,
+        offset: 0,
+    };
+    attach(client, selected, exec, argv, ExecOverrides::default()).await
+}
+
 async fn start(
     client: &Client,
     selected: &Selected,

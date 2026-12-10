@@ -59,7 +59,7 @@ def square(x):
 if PACKAGES:
 
     @app.function(
-        image=IMAGE, packages=["six==1.17.0"], memory_mib=256, writable_mib=512
+        image=capsid.Image(IMAGE).pip("six==1.17.0"), memory_mib=256, writable_mib=512
     )
     def packaged():
         import six

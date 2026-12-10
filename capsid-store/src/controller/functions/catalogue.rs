@@ -1,10 +1,12 @@
 use capsid_authority::Changed;
+use capsid_core::range;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    CallId, FunctionId, InstanceSpec, Validate,
+    CallId, FunctionId, InstanceSpec, ObservedState, Validate,
     function::{
-        Content, Counts, DeployRequest, Function, Inspection, Lease, NewCall, Revision,
-        RunnerInspection, RunnerState, Spec, State, Stored, Summary,
+        Content, Counts, DeployRequest, Function, Inspection, KEPT_REVISIONS, Lease, MAX_SANDBOXES,
+        NewCall, Pace, Parameters, Revision, RunnerInspection, RunnerState, ScaleRequest, Spec,
+        State, Stored, Summary,
     },
     job::schedule::{self, Concurrency},
     project::Limit,
@@ -45,10 +47,10 @@ const PUT_REVISION: &str = "
     INSERT INTO function_revisions (function, number, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(function, number) DO UPDATE SET record = excluded.record";
 
-// Revisions that no call waits for and no sandbox runs.
+// Revisions too old for a rollback that no call waits for and no sandbox runs.
 const DROP_REVISIONS: &str = "
     DELETE FROM function_revisions
-    WHERE function = ?1 AND number <> ?2
+    WHERE function = ?1 AND number < ?2
         AND NOT EXISTS (
             SELECT 1 FROM function_calls c
             WHERE c.function = ?1 AND c.revision = function_revisions.number
@@ -58,7 +60,10 @@ const DROP_REVISIONS: &str = "
             WHERE r.function = ?1 AND r.revision = function_revisions.number)";
 
 const OLD_REVISIONS: &str = "
-    SELECT EXISTS(SELECT 1 FROM function_revisions WHERE function = ?1 AND number <> ?2)";
+    SELECT EXISTS(SELECT 1 FROM function_revisions WHERE function = ?1 AND number < ?2)";
+
+const PREVIOUS: &str =
+    "SELECT MAX(number) FROM function_revisions WHERE function = ?1 AND number < ?2";
 
 const ALL_REVISIONS: &str = "SELECT record FROM function_revisions";
 
@@ -73,6 +78,7 @@ fn same_sandbox(
         && old.sandbox == *sandbox
         && old.spec.reuse == spec.reuse
         && old.spec.calls_per_sandbox == spec.calls_per_sandbox
+        && old.spec.setup_timeout_ms == spec.setup_timeout_ms
 }
 
 // A changed schedule starts from now; the others go on.
@@ -198,6 +204,8 @@ impl ControllerStore {
             }
 
             function.shared = spec.shared;
+            function.warm = spec.warm;
+            function.max_sandboxes = spec.max_sandboxes;
             function.lease = lease;
             function.failures = 0;
             function.retry_at = None;
@@ -214,6 +222,9 @@ impl ControllerStore {
                 state: State::Active,
                 revision: 1,
                 shared: spec.shared,
+                warm: spec.warm,
+                max_sandboxes: spec.max_sandboxes,
+                pace: Pace::default(),
                 lease,
                 schedule: scheduled(spec, None, now)?,
                 failures: 0,
@@ -239,6 +250,77 @@ impl ControllerStore {
             PUT_REVISION,
             params![function.id, next.number, records::encode(&next)?],
         )?;
+        tx.commit()?;
+        Ok(function)
+    }
+
+    // Changes how many sandboxes a function has without a new revision. The next
+    // deploy sets both again.
+    pub fn scale_function(
+        &mut self,
+        target: impl Into<Target<FunctionId>>,
+        request: &ScaleRequest,
+    ) -> Result<Function> {
+        let tx = self.connection.write()?;
+        let mut function: Function = named::find_named(&tx, self.scope, target)?;
+        if function.state != State::Active {
+            return Err(StoreError::conflict("the function is being removed"));
+        }
+
+        function.max_sandboxes = request.max_sandboxes.unwrap_or(function.max_sandboxes);
+        function.warm = request.warm.unwrap_or(function.warm);
+        range::check("max_sandboxes", function.max_sandboxes, 1..=MAX_SANDBOXES)?;
+        range::check("warm", function.warm, 0..=function.max_sandboxes)?;
+        terms_for(&tx, function.project, self.home)?
+            .check_function_scale(function.warm, function.max_sandboxes)?;
+        update(&tx, &function)?;
+        tx.commit()?;
+        Ok(function)
+    }
+
+    // Deploys an earlier revision again, as a new one.
+    pub fn roll_back_function(
+        &mut self,
+        target: impl Into<Target<FunctionId>>,
+        number: Option<u32>,
+        now: UnixMillis,
+    ) -> Result<Function> {
+        let tx = self.connection.write()?;
+        let mut function: Function = named::find_named(&tx, self.scope, target)?;
+        if function.state != State::Active {
+            return Err(StoreError::conflict("the function is being removed"));
+        }
+
+        let before = match number {
+            Some(number) => Some(number),
+            None => records::one(&tx, PREVIOUS, params![function.id, function.revision])?,
+        };
+        let before = before
+            .filter(|number| *number != function.revision)
+            .ok_or_else(|| StoreError::conflict("the function has no earlier revision"))?;
+        let current = revision(&tx, function.id, function.revision)?;
+        let mut next = revision(&tx, function.id, before)?;
+        policy::check(&tx, self.home, function.project, &next.sandbox)?;
+        terms_for(&tx, function.project, self.home)?.check_function(&next.spec)?;
+        function.schedule = scheduled(&next.spec, Some((&current.spec, &function)), now)?;
+        function.revision = function
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| StoreError::conflict("the function was deployed too often"))?;
+        function.shared = next.spec.shared;
+        function.warm = next.spec.warm;
+        function.max_sandboxes = next.spec.max_sandboxes;
+        function.pace = Pace::default();
+        function.failures = 0;
+        function.retry_at = None;
+        function.blocked = None;
+        next.number = function.revision;
+        records::execute(
+            &tx,
+            PUT_REVISION,
+            params![function.id, next.number, records::encode(&next)?],
+        )?;
+        update(&tx, &function)?;
         tx.commit()?;
         Ok(function)
     }
@@ -306,7 +388,8 @@ impl ControllerStore {
     }
 
     pub fn drop_old_revisions(&mut self, function: &Function) -> Result<()> {
-        let scope = params![function.id, function.revision];
+        let oldest = function.revision.saturating_sub(KEPT_REVISIONS);
+        let scope = params![function.id, oldest];
         if !records::exists(&self.connection, OLD_REVISIONS, scope)? {
             return Ok(());
         }
@@ -356,6 +439,7 @@ impl ControllerStore {
         {
             let call = NewCall {
                 id: CallId::new(),
+                parameters: Parameters::default(),
                 input: Stored {
                     format: schedule.input.format,
                     content: Content::Inline(schedule.input.data.clone()),
@@ -382,9 +466,24 @@ impl ControllerStore {
         let runners = runners::list(&tx, function.id)?
             .into_iter()
             .map(|runner| {
+                let instance = runners::instance(&tx, &runner)?;
+                let waiting = match &instance {
+                    _ if runner.state != RunnerState::Starting => None,
+                    None => runners::obstacle(&tx, &runner)?,
+                    Some(instance) => Some(match &instance.observed {
+                        ObservedState::Pending {
+                            reason: Some(reason),
+                            ..
+                        } => reason.to_string(),
+                        ObservedState::Pending { stage, .. } => {
+                            format!("a sandbox is starting: {stage}")
+                        }
+                        _ => "a sandbox is being set up".to_owned(),
+                    }),
+                };
                 Ok(RunnerInspection {
-                    instance: runners::instance(&tx, &runner)?.map(|instance| instance.id),
-                    blocked: runners::obstacle(&tx, &runner)?,
+                    instance: instance.map(|instance| instance.id),
+                    waiting,
                     runner,
                 })
             })

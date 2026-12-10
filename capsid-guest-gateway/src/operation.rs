@@ -116,6 +116,11 @@ pub enum FunctionOperation {
 
     Report(Report),
 
+    // It could not get ready for calls.
+    SetUpFailed {
+        error: String,
+    },
+
     // The rest is for a guest whose spec lets it call the function.
     Submit {
         function: String,

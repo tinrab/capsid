@@ -23,24 +23,29 @@ memory_mib = 512
 writable_mib = 512
 ```
 
-| Field               | Default          | Range or values | Meaning                                                  |
-| ------------------- | ---------------- | --------------- | -------------------------------------------------------- |
-| `name`              | required         |                 | The function's name in its project                       |
-| `image`             | required         |                 | An image that's already here. Deploying doesn't pull     |
-| `argv`              | the image's      |                 | The program that [asks for calls](#the-program-inside)   |
-| `timeout_ms`        | 300,000          | 100 to a day    | How long one attempt may take                            |
-| `retries`           | 0                | 0 to 10         | How often a failed call runs again                       |
-| `reuse`             | `false`          |                 | Lets a sandbox take another call after its first         |
-| `calls_per_sandbox` | 1                | 1 to 64         | Calls that a sandbox has at the same time. Needs `reuse` |
-| `warm`              | 0                | 0 to the next   | Sandboxes that wait for calls, on top of the busy ones   |
-| `max_sandboxes`     | 32               | 1 to 256        | The most at one time                                     |
-| `shared`            | `false`          |                 | Lets the [projects below](#shared-functions) call it     |
-| `[schedule]`        | none             |                 | [Calls it at set times](#schedule)                       |
-| `environment`       | empty            |                 | A table of variables                                     |
-| `egress`            | `none`           |                 | As in a [manifest](/docs/reference/manifest#network)     |
-| `functions`         | none             |                 | Functions that its sandboxes may call                    |
-| `[resources]`       | as in a manifest |                 | As in a [manifest](/docs/reference/manifest#resources)   |
-| `[placement]`       | any worker       |                 | As in a [manifest](/docs/reference/manifest#placement)   |
+| Field                | Default             | Range or values          | Meaning                                                                |
+| -------------------- | ------------------- | ------------------------ | ---------------------------------------------------------------------- |
+| `name`               | required            |                          | The function's name in its project                                     |
+| `image`              | required            |                          | An image that's already here. Deploying doesn't pull                   |
+| `argv`               | the image's         |                          | The program that [asks for calls](#the-program-inside)                 |
+| `timeout_ms`         | 300,000             | 100 to a day             | How long one attempt may take                                          |
+| `setup_timeout_ms`   | 300,000             | 1 second to an hour      | How long the program may take to ask for its first call                |
+| `idle_ms`            | 60,000              | 1 second to a day        | How long a sandbox beyond the `warm` ones waits for a call             |
+| `max_age_ms`         | no limit            | 1 minute to 30 days      | When a sandbox with `reuse` is replaced                                |
+| `retries`            | 0                   | 0 to 10                  | How often a failed call runs again                                     |
+| `reuse`              | `false`             |                          | Lets a sandbox take another call after its first                       |
+| `calls_per_sandbox`  | 1                   | 1 to 64                  | Calls that a sandbox has at the same time. Needs `reuse`               |
+| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox` | Calls in each sandbox before another one starts                        |
+| `max_parameter_sets` | 8                   | 1 to 256                 | Sets of [parameters](#parameters) that have sandboxes at the same time |
+| `warm`               | 0                   | 0 to the next            | Sandboxes that wait for calls, on top of the busy ones                 |
+| `max_sandboxes`      | 32                  | 1 to 256                 | The most at one time                                                   |
+| `shared`             | `false`             |                          | Lets the [projects below](#shared-functions) call it                   |
+| `[schedule]`         | none                |                          | [Calls it at set times](#schedule)                                     |
+| `environment`        | empty               |                          | A table of variables                                                   |
+| `egress`             | `none`              |                          | As in a [manifest](/docs/reference/manifest#network)                   |
+| `functions`          | none                |                          | Functions that its sandboxes may call                                  |
+| `[resources]`        | as in a manifest    |                          | As in a [manifest](/docs/reference/manifest#resources)                 |
+| `[placement]`        | any worker          |                          | As in a [manifest](/docs/reference/manifest#placement)                 |
 
 Secrets, bundles, datasets, and identity work as in a [manifest](/docs/reference/manifest).
 Volumes, workspaces, published ports, checks, restarts, and a lifetime don't exist for a function.
@@ -65,12 +70,40 @@ The cluster starts a sandbox for each call that waits, until there are `max_sand
 At most 16 of a function's sandboxes start at the same time.
 
 Without `reuse`, a sandbox takes one call and is deleted.
-With it, the sandbox takes the next one, until it's an hour old or a call in it runs out of time.
+With it, the sandbox takes the next one.
+A sandbox that reaches `max_age_ms` stays until a new one is ready, or goes first if there's no room for both.
 
-A sandbox that has nothing to do goes after a minute, except for the `warm` ones.
+The cluster measures how long sandboxes take to get ready, and how long calls take.
+With `reuse`, it adds a sandbox only for calls that the present ones wouldn't finish before the new one is ready.
+
+A sandbox that has nothing to do goes after `idle_ms`, except for the `warm` ones.
 Idle sandboxes beyond the `warm` ones also give up their place to other work, whatever its priority.
 The `warm` ones stay, except for work of a higher priority in the same project or a project above.
 On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/architecture/scheduling#small-and-large) if others need its room more.
+
+`capsid function scale NAME --warm 2 --max 10` changes both numbers until the next deploy, without a new revision.
+
+### Setup
+
+`setup_timeout_ms` starts when the program does, so copying an image or a dataset doesn't count.
+If the program reports that it [can't get ready](/docs/reference/guest-api#function-calls), or takes too long, the cluster tries another sandbox, after a pause that grows.
+`capsid function inspect` shows the error as `blocked`, and for each sandbox what it's `waiting` for.
+
+### Parameters
+
+A call can have up to 16 parameters, which are names with text values and 1 KiB in total.
+It only goes to a sandbox that was started with the same ones, and finds them there in `CAPSID_PARAMETERS`, as JSON.
+If `max_parameter_sets` sets have sandboxes, the calls of another set wait until one of them has nothing to do.
+
+### When a sandbox has to stop
+
+The program gets SIGTERM, and `stop_grace_ms` to finish.
+In that time it can still report its calls, or hand them back for another sandbox.
+
+### Writing a dataset
+
+Without `reuse`, a function can mount a [new version](/docs/concepts/datasets) of a dataset.
+The version is published when the program ends with status 0.
 
 ### Which call goes first
 
@@ -86,6 +119,9 @@ Within each group, the oldest goes first.
 | A sandbox didn't start                                       | Waits for another. After 5 in a row, the waiting calls fail with the reason |
 | The project's profile no longer allows the sandbox           | Waits until it does. `capsid function inspect` shows the reason             |
 
+If a call runs out of time, the program can end it and go on.
+If it doesn't within 2 seconds, the sandbox is stopped, and its other calls move to another one.
+
 So a call can run more than once, even with `retries = 0`.
 If that's a problem, let the function check whether the work is already done.
 
@@ -93,6 +129,9 @@ If that's a problem, let the function check whether the work is already done.
 
 A deploy that changes what the sandboxes run makes a new revision.
 A call keeps the revision that it was sent to, so calls on their way finish with the old code.
+
+The last 10 revisions stay.
+`capsid function rollback NAME` deploys the one before the current one again, and `--revision` picks another.
 
 ## Shared functions
 
@@ -151,5 +190,3 @@ while (answer := post("/calls/next", {"holding": [], "wait_ms": 20000})) != "sto
         {"verdict": "returned", "payload": {"format": "json", "data": value}},
     )
 ```
-
-It has 5 minutes from the time it's placed to ask for its first call.

@@ -8,12 +8,14 @@ use capsid_host::StateRoot;
 use capsid_model::{
     CallId, FunctionId, Instance, Validate as _,
     function::{
-        Answer, AnswersRequest, Call, CallState, MAX_BATCH_BYTES, NewCall, Next, Outcome, Report,
-        SubmitRequest, Submitted, Work,
+        Answer, AnswersRequest, Call, CallState, MAX_BATCH_BYTES, MAX_SETUP_ERROR_BYTES, NewCall,
+        Next, Outcome, Report, RunnerState, SubmitRequest, Submitted, Work,
     },
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, Readable};
+
+use crate::functions::fail;
 
 // How long the other controllers may take to send a file that this one lacks.
 const COPY_TIME_MS: u64 = MINUTE_MS;
@@ -33,6 +35,7 @@ pub fn submit(
             Ok(NewCall {
                 id: call.id,
                 input: payload::keep(root, call.input)?,
+                parameters: call.parameters,
             })
         })
         .collect::<Result<_>>()?;
@@ -167,4 +170,26 @@ pub fn report(
         output_to: report.output_to,
     };
     Ok(store.report_call(instance, &report, now)?)
+}
+
+// The runner could not load the function or set it up. `error` is its traceback,
+// whose end says the most.
+pub fn set_up_failed(
+    store: &mut ControllerStore,
+    instance: &Instance,
+    error: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    let runner = store.runner_of(instance.id)?;
+    if runner.state != RunnerState::Starting {
+        return Ok(());
+    }
+
+    let from = error.ceil_char_boundary(error.len().saturating_sub(MAX_SETUP_ERROR_BYTES));
+    fail(
+        store,
+        &runner,
+        &format!("its setup failed: {}", &error[from..]),
+        now,
+    )
 }

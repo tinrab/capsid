@@ -21,6 +21,7 @@
     "schedule-cron-jobs",
     "run-a-batch-of-jobs",
     "deploy-python-functions",
+    "serve-a-model",
     "run-javascript-handlers",
     "build-a-web-scraper",
     "crawl-with-a-browser-swarm",

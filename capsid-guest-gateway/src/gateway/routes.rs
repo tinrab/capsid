@@ -147,6 +147,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/script-meters", post(script_meters))
         .route("/calls/next", post(next_call))
+        .route("/calls/setup-failed", post(setup_failed))
         .route("/calls/{call}", post(report_call))
         .route("/functions/{function}/calls", post(submit_calls))
         .route("/functions/{function}/answers", post(call_answers))
@@ -446,8 +447,21 @@ async fn next_call(State(context): State<Arc<Context>>, body: Body) -> Reply<Nex
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetupFailure {
+    error: String,
+}
+
+async fn setup_failed(State(context): State<Arc<Context>>, body: Body) -> Reply<()> {
+    let SetupFailure { error } =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid setup failure").await?;
+    function(&context, FunctionOperation::SetUpFailed { error }).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReportBody {
     verdict: Verdict,
+    #[serde(default)]
     payload: Payload,
 }
 

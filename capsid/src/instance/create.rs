@@ -730,6 +730,16 @@ async fn resolve_workspaces(
     Ok(selected)
 }
 
+// Starts an instance that a command drives afterwards, and waits until it runs.
+pub(crate) async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
+    let request_id = RequestId::new();
+    let request = RunRequest { request_id, run };
+    let response: RunResponse = client.post(route::RUNS, &request).await?;
+    let creation = wait_run(client, request_id, response).await?;
+    wait_operation(client, creation.operation, output).await?;
+    Ok(creation.instance)
+}
+
 async fn wait_run(client: &Client, request: RequestId, response: RunResponse) -> Result<Creation> {
     let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);

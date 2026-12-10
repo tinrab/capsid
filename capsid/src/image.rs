@@ -36,7 +36,7 @@ pub(crate) enum Command {
     Pull(PullArgs),
 
     #[command(
-        about = "Save a running Firecracker sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's"
+        about = "Save a running Firecracker or gVisor sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's"
     )]
     Commit(CommitArgs),
 }

@@ -139,8 +139,18 @@ def count_words(text):
 ```
 
 - `reuse=True` lets a sandbox take one call after another. Calls can then see what earlier ones left in memory and on disk, so don't use it for code that you don't trust.
-- `calls_per_sandbox=8` runs 8 calls at once in each, in threads. It helps when they mostly wait for something.
+- `calls_per_sandbox=8` runs 8 calls at once in each, in threads, or in one event loop if the function is `async`. It helps when they mostly wait for something.
 - `warm=2` keeps 2 sandboxes waiting, so the first call doesn't wait for a boot.
+
+To load something once and use it for many calls, write a class, as in [Serve a model from Python](/docs/guides/serve-a-model).
+
+## Go back to an earlier version
+
+```sh
+capsid function rollback texts-count-words
+```
+
+This deploys the revision before the current one again, with the code it had.
 
 ## Call one function from another
 

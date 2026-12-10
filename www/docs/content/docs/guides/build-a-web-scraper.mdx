@@ -24,7 +24,7 @@ app = capsid.App("scraper")
 
 
 @app.function(
-    packages=["httpx==0.28.1", "beautifulsoup4==4.13.4"],
+    image=capsid.Image().pip("httpx==0.28.1", "beautifulsoup4==4.13.4"),
     egress="public",
     timeout=60,
     retries=1,
@@ -67,7 +67,7 @@ python3 scraper.py
 
 The first run takes longer, because it installs the packages into an image.
 
-- `packages` are installed in the sandbox, not on your machine. That's why the function imports them inside.
+- `pip` installs the packages into the sandbox's image, not on your machine. That's why the function imports them inside.
 - `egress="public"` allows the internet, but not your private network.
 - `timeout` and `retries` apply to each call. A retry gets a new VM.
 - `max_sandboxes=4` runs up to four calls at once. The results come in the order of your list, or as they finish with `order=False`.
@@ -80,7 +80,7 @@ Other objects are sent back with `pickle`, so you can't read those of a package 
 If you make many calls, keep some VMs ready:
 
 ```python
-@app.function(packages=[...], egress="public", warm=4)
+@app.function(image=..., egress="public", warm=4)
 def scrape(url):
     ...
 ```

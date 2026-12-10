@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, millis, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, CallId, FunctionId, Instance, ProjectId,
     access::Principal,
     function::{
         Call, CallState, Content, Counts, DEFAULT_KEEP_MS, EXPIRED_RETENTION_MS, Function,
-        MAX_LOSSES, MAX_SANDBOX_AGE_MS, MAX_START_FAILURES, MAX_UNFINISHED_CALLS, NewCall, Next,
-        Outcome, Place, Report, Revision, Runner, RunnerState, State, Stored, SubmitRequest,
+        MAX_LOSSES, MAX_START_FAILURES, MAX_UNFINISHED_CALLS, NewCall, Next, Outcome, Pace,
+        Parameters, Place, Report, Revision, Runner, RunnerState, State, Stored, SubmitRequest,
         Submitted, Verdict, Work,
     },
     project::{Measure, queue_refusal, queue_share},
@@ -28,6 +28,10 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
+// The runner ends a call at its timeout if it can, and takes only that call with
+// it. This is how much longer it may take to say so.
+const TIMEOUT_MARGIN_MS: u64 = 2 * SECOND_MS;
+
 const RETRY: Backoff = Backoff {
     initial_ms: 100,
     max_ms: 30_000,
@@ -43,9 +47,10 @@ const CALL: &str = concat!(
 );
 
 const INSERT: &str = "
-    INSERT INTO function_calls (id, function, project, revision, position, state, due, input, record, batch)
+    INSERT INTO function_calls
+        (id, function, project, revision, position, state, due, input, record, batch, parameters)
     VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM function_calls),
-        'queued', 0, ?5, ?6, ?7)";
+        'queued', 0, ?5, ?6, ?7, ?8)";
 
 const UPDATE: &str = "
     UPDATE function_calls
@@ -57,17 +62,19 @@ const COUNTS: &str = "
     FROM function_calls WHERE function = ?1 AND state IN ('queued', 'running')";
 
 const QUEUED: &str = "
-    SELECT revision, COUNT(*) FROM function_calls
+    SELECT revision, parameters, COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND due <= ?2
-    GROUP BY revision";
+    GROUP BY revision, parameters
+    ORDER BY revision, MIN(position)";
 
 const AWAITED: &str = "
     SELECT COUNT(*) FROM function_calls
-    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND batch = 0 AND due <= ?3";
+    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4
+        AND batch = 0 AND due <= ?3";
 
 const RUNNING: &str = "
     SELECT COUNT(*) FROM function_calls
-    WHERE function = ?1 AND state = 'running' AND revision = ?2";
+    WHERE function = ?1 AND state = 'running' AND revision = ?2 AND parameters = ?3";
 
 const UNFINISHED_FROM: &str = "
     SELECT COUNT(*) FROM function_calls
@@ -85,7 +92,7 @@ const UNFINISHED: &str = concat!(
 
 const NEXT: &str = "
     SELECT record FROM function_calls
-    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND due <= ?3
+    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4 AND due <= ?3
     ORDER BY batch, position LIMIT 1";
 
 const ON_RUNNER: &str = "SELECT record FROM function_calls WHERE runner = ?1 ORDER BY position";
@@ -149,7 +156,7 @@ fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
     let (due, runner, result) = match &call.state {
         CallState::Queued { not_before } => (not_before.unwrap_or_default(), None, None),
         CallState::Running { started_at } => (
-            started_at.after(timeout_ms),
+            started_at.after(timeout_ms).after(TIMEOUT_MARGIN_MS),
             call.place.map(|place| place.attempt),
             None,
         ),
@@ -195,6 +202,14 @@ fn requeue(tx: &Connection, mut call: Call, now: UnixMillis) -> Result<()> {
         not_before: Some(now.after(RETRY.delay_ms(attempts.max(1)))),
     };
     save(tx, &call, 0)
+}
+
+// The calls and sandboxes that belong together.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Group {
+    pub revision: u32,
+
+    pub parameters: Parameters,
 }
 
 // Who sends a call.
@@ -254,6 +269,7 @@ pub(crate) fn insert(
             Sender::Schedule => function.project,
         },
         scheduled: matches!(sender, Sender::Schedule),
+        parameters: new.parameters.clone(),
         state: CallState::Queued { not_before: None },
         errors: 0,
         losses: 0,
@@ -270,7 +286,8 @@ pub(crate) fn insert(
             call.revision,
             file(&new.input),
             records::encode(&call)?,
-            !matches!(sender, Sender::Caller { batch: false, .. })
+            !matches!(sender, Sender::Caller { batch: false, .. }),
+            records::encode(&call.parameters)?
         ],
     )?;
     Ok(())
@@ -287,33 +304,55 @@ pub(crate) fn counts(connection: &Connection, function: FunctionId) -> Result<Co
     })
 }
 
-// The calls that may start now, by the revision they need.
+// The calls that may start now, by the sandboxes they need, the oldest first.
 pub(crate) fn queued(
     connection: &Connection,
     function: FunctionId,
     now: UnixMillis,
-) -> Result<Vec<(u32, usize)>> {
-    records::rows(connection, QUEUED, params![function, now], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })
+) -> Result<Vec<(Group, usize)>> {
+    let rows = records::rows(connection, QUEUED, params![function, now], |row| {
+        Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
+    })?;
+    rows.into_iter()
+        .map(|(revision, parameters, count)| {
+            let parameters = records::decode(&parameters)?;
+            Ok((
+                Group {
+                    revision,
+                    parameters,
+                },
+                count,
+            ))
+        })
+        .collect()
 }
 
 // The queued calls that someone waits for.
 pub(crate) fn awaited(
     connection: &Connection,
     function: FunctionId,
-    revision: u32,
+    group: &Group,
     now: UnixMillis,
 ) -> Result<usize> {
-    records::one(connection, AWAITED, params![function, revision, now])
+    let parameters = records::encode(&group.parameters)?;
+    records::one(
+        connection,
+        AWAITED,
+        params![function, group.revision, now, parameters],
+    )
 }
 
 pub(crate) fn running(
     connection: &Connection,
     function: FunctionId,
-    revision: u32,
+    group: &Group,
 ) -> Result<usize> {
-    records::one(connection, RUNNING, params![function, revision])
+    let parameters = records::encode(&group.parameters)?;
+    records::one(
+        connection,
+        RUNNING,
+        params![function, group.revision, parameters],
+    )
 }
 
 pub(crate) fn latest(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
@@ -408,14 +447,12 @@ pub(crate) fn meter_calls(
     ledger.write(tx)
 }
 
-fn window(revision: &Revision) -> usize {
+fn window(function: &Function, revision: &Revision) -> usize {
     const PER_SLOT: usize = 4;
     const LEAST: usize = 16;
     const MOST: usize = 1000;
-    (PER_SLOT
-        * usize::from(revision.spec.max_sandboxes)
-        * usize::from(revision.spec.calls_per_sandbox))
-    .clamp(LEAST, MOST)
+    (PER_SLOT * usize::from(function.max_sandboxes) * usize::from(revision.spec.calls_per_sandbox))
+        .clamp(LEAST, MOST)
 }
 
 // What the runner does once one of its calls ended.
@@ -497,7 +534,7 @@ impl ControllerStore {
         let submitted = Submitted {
             function: function.id,
             revision: function.revision,
-            window: window(&revision(&tx, function.id, function.revision)?),
+            window: window(&function, &revision(&tx, function.id, function.revision)?),
         };
         if !new.is_empty() {
             tx.commit()?;
@@ -595,20 +632,18 @@ impl ControllerStore {
                 .count();
             self.gives_way(instance, stopping, now)?
         };
-        let waiting =
-            self.connection
-                .query_row(NEXT, params![runner.function, runner.revision, now], |_| {
-                    Ok(())
-                });
+        let parameters = records::encode(&runner.parameters)?;
+        let waiting = self.connection.query_row(
+            NEXT,
+            params![runner.function, runner.revision, now, parameters],
+            |_| Ok(()),
+        );
         let undelivered = on_runner(&self.connection, instance.attempt)?
             .into_iter()
             .any(|call| !holding.contains(&call.id));
         // A sandbox that takes one call after another would keep its place
         // forever, so it makes room between two calls.
-        let old = crowded
-            || runner
-                .ready_at
-                .is_some_and(|at| at.after(MAX_SANDBOX_AGE_MS).reached_by(now));
+        let old = crowded || runners::replaced(&self.connection, &runner, now)?;
         if runner.state != RunnerState::Starting
             && !undelivered
             && !old
@@ -635,12 +670,15 @@ impl ControllerStore {
             runner.ready_at = Some(now);
             runner.idle_since = Some(now);
             runners::update(&tx, &runner)?;
-            if function.failures != 0 {
-                function.failures = 0;
-                function.retry_at = None;
-                function.blocked = None;
-                update(&tx, &function)?;
+            if let Some(placed) = runner.placed_at {
+                let took = millis(now.duration_since(placed));
+                function.pace.setup_ms = Pace::smooth(function.pace.setup_ms, took);
             }
+
+            function.failures = 0;
+            function.retry_at = None;
+            function.blocked = None;
+            update(&tx, &function)?;
         } else if old {
             if held.is_empty() {
                 retire(&tx, &runner)?;
@@ -652,7 +690,11 @@ impl ControllerStore {
 
         let room = held.len() < usize::from(current.spec.calls_per_sandbox);
         let next: Option<Call> = if room {
-            records::get(&tx, NEXT, params![function.id, runner.revision, now])?
+            records::get(
+                &tx,
+                NEXT,
+                params![function.id, runner.revision, now, parameters],
+            )?
         } else {
             None
         };
@@ -692,10 +734,9 @@ impl ControllerStore {
             ));
         }
 
-        if !matches!(call.state, CallState::Running { .. }) {
+        let CallState::Running { started_at } = call.state else {
             return Ok(());
-        }
-
+        };
         let current = revision(&tx, call.function, call.revision)?;
         if let Some(place) = &mut call.place {
             place.output_to = Some(report.output_to);
@@ -703,7 +744,23 @@ impl ControllerStore {
 
         let payload = report.payload.clone();
         match report.verdict {
-            Verdict::Returned => finish(&tx, call, Outcome::Returned { value: payload }, now)?,
+            Verdict::Returned => {
+                let mut function = find(&tx, call.function)?;
+                let pace = Pace::smooth(
+                    function.pace.call_ms,
+                    millis(now.duration_since(started_at)),
+                );
+                if pace != function.pace.call_ms {
+                    function.pace.call_ms = pace;
+                    update(&tx, &function)?;
+                }
+                finish(&tx, call, Outcome::Returned { value: payload }, now)?;
+            }
+            Verdict::TimedOut => interrupt(&tx, call, &Interruption::TimedOut, now)?,
+            Verdict::HandedBack => {
+                let cause = Interruption::Lost("its sandbox was stopped".to_owned());
+                interrupt(&tx, call, &cause, now)?;
+            }
             Verdict::Raised if call.errors < current.spec.retries => {
                 call.errors += 1;
                 requeue(&tx, call, now)?;
@@ -718,6 +775,11 @@ impl ControllerStore {
             release(&tx, runner, &current, instance.attempt, now)?;
         }
         tx.commit()
+    }
+
+    // Whether a sandbox that takes no more calls still has some.
+    pub fn runner_holds_calls(&self, attempt: AttemptId) -> Result<bool> {
+        Ok(!on_runner(&self.connection, attempt)?.is_empty())
     }
 
     // Ends what a sandbox that is gone was running, and retires it.
