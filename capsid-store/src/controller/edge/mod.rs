@@ -11,9 +11,10 @@ use capsid_model::{
     },
     function::Function,
     private_network::{Canary, Endpoint},
-    project::{Limit, Measure, Project},
+    profile::Terms,
+    project::{Limit, Overrun, Project},
     time::UnixMillis,
-    usage::{MILLI, Meter},
+    usage::{MILLI, Meter, hour_of},
     workload::{Kind, Lifecycle, State, UpdateStatus, Workload},
 };
 use rusqlite::{Connection, params};
@@ -24,7 +25,7 @@ use crate::{
         events::{self, Routed},
         functions::find_callable,
         measures::{self, Counted, Counter},
-        metering::{self, Ledger, Owner},
+        metering::{self, Ledger, Owner, prices},
         projects::{self, quota, terms, terms_for},
     },
     named::{self, Named},
@@ -40,6 +41,22 @@ const LIST_ROUTES: &str = concat!(
     "
     ORDER BY name, id"
 );
+
+const STORED_BYTES: &str = concat!(
+    "
+    SELECT SUM(bytes) FROM (
+        SELECT length(record) AS bytes FROM edge_routes WHERE ",
+    in_scope!("?1"),
+    "
+        UNION ALL
+        SELECT length(record) FROM api_keys WHERE ",
+    in_scope!("?1"),
+    "
+    )"
+);
+
+// A quarter of what an edge holds.
+const MAX_PROJECT_BYTES: u64 = MIB / 2;
 
 const ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
 
@@ -233,6 +250,27 @@ pub(crate) fn routes_in(connection: &Connection, scope: Scope) -> Result<Vec<Rou
     records::list(connection, LIST_ROUTES, [scope.glob()])
 }
 
+fn top_level(connection: &Connection, project: ProjectId) -> Result<ProjectId> {
+    Ok(projects::path_ids(connection, project)?
+        .first()
+        .copied()
+        .unwrap_or(project))
+}
+
+// Every edge holds the routes and keys of all projects in one table, so a
+// top-level project, with those below it, gets a part of that.
+fn check_room(connection: &Connection, project: ProjectId) -> Result<()> {
+    let top = top_level(connection, project)?;
+    let bytes: Option<u64> =
+        records::value(connection, STORED_BYTES, [Scope::Subtree(top).glob()])?;
+    if bytes.unwrap_or_default() > MAX_PROJECT_BYTES {
+        return Err(StoreError::quota_exceeded(
+            "the project's routes and API keys take too much room at the edges; remove some, or let keys name fewer routes",
+        ));
+    }
+    Ok(())
+}
+
 fn delete(tx: &Connection, route: &Route) -> Result<()> {
     records::execute(tx, DELETE_ROUTE, [route.id])?;
     measures::forget(tx, &route.id.to_string())?;
@@ -275,6 +313,16 @@ impl ControllerStore {
             created_at: old.as_ref().map_or(now, |old| old.created_at),
             spec,
         };
+        // A project that lost the host since makes room for this one.
+        for other in records::list::<Route>(&tx, ALL_ROUTES, [])? {
+            if other.host == route.host
+                && other.project != project
+                && !may_have(&tx, other.project, &other.host)?
+            {
+                delete(&tx, &other)?;
+            }
+        }
+
         // It doesn't say whose the host is.
         if records::exists(&tx, HOST_TAKEN, params![route.host, project])?
             || records::exists(
@@ -310,6 +358,7 @@ impl ControllerStore {
             removed: false,
         };
         events::record(&tx, old.as_ref(), &new, now)?;
+        check_room(&tx, project)?;
         tx.commit()?;
         Ok(route)
     }
@@ -377,6 +426,7 @@ impl ControllerStore {
             ],
         )?;
         receipts::insert(&tx, self.scope, RequestKind::ApiKey, request, &key.id)?;
+        check_room(&tx, key.project)?;
         tx.commit()?;
         Ok(())
     }
@@ -429,6 +479,7 @@ impl ControllerStore {
                 ledger.add(&owner, meter.into(), now, amount)?;
             }
         }
+
         ledger.write(&tx)?;
 
         for (id, answers) in &traffic.answers {
@@ -446,27 +497,62 @@ impl ControllerStore {
 
             counted.add_times(Counter::AnswerTimes, &answers.times)?;
         }
+
         tx.commit()?;
         Ok(())
     }
 
-    fn spent(&self, project: ProjectId) -> Result<bool> {
-        let terms = terms_for(&self.connection, project, self.home)?;
-        match quota::check_budgets(&self.connection, &terms, Measure::drawn_by_routes) {
-            Ok(()) => Ok(false),
-            Err(error) if error.category() == Category::QuotaExceeded => Ok(true),
-            Err(error) => Err(error),
+    fn spent(&self, terms: &Terms, now: UnixMillis) -> Result<bool> {
+        // A budget counts at the prices of the project that has it.
+        let mut priced = Vec::new();
+        for level in &terms.levels {
+            let prices = prices::list(&self.connection, Some(level.project))?;
+            priced.push(
+                [Meter::RouteRequests, Meter::RouteMib]
+                    .into_iter()
+                    .any(|meter| {
+                        prices
+                            .price(&meter.into(), hour_of(now))
+                            .is_some_and(|price| price.parts() > 0)
+                    }),
+            );
         }
+
+        let spent = quota::spent(
+            &self.connection,
+            terms,
+            Overrun::Refuse,
+            |level, measure| measure.drawn_by_routes(priced[level]),
+        )?;
+        Ok(spent.is_some())
+    }
+
+    // The project that answers for the room which this one takes at the edges.
+    pub fn edge_owner(&self, project: ProjectId) -> Result<ProjectId> {
+        top_level(&self.connection, project)
     }
 
     // Everything that an edge serves, for every project.
     pub fn edge_table(&self, now: UnixMillis) -> Result<Table> {
         let mut routes = Vec::new();
-        let mut budgets = BTreeMap::new();
+        let mut projects = BTreeMap::new();
         for route in records::list::<Route>(&self.connection, ALL_ROUTES, [])? {
-            let spent = match budgets.entry(route.project) {
+            let (spent, public) = match projects.entry(route.project) {
                 Entry::Occupied(known) => *known.get(),
-                Entry::Vacant(unknown) => *unknown.insert(self.spent(route.project)?),
+                Entry::Vacant(unknown) => {
+                    let terms = terms_for(&self.connection, route.project, self.home)?;
+                    *unknown.insert((self.spent(&terms, now)?, terms.policy().public_routes))
+                }
+            };
+            // The project's terms may have changed since the route was made.
+            if !may_have(&self.connection, route.project, &route.host)? {
+                continue;
+            }
+
+            let access = if public {
+                route.spec.access
+            } else {
+                Access::Key
             };
             routes.push(TableRoute {
                 to: self.destination(&route)?,
@@ -475,7 +561,7 @@ impl ControllerStore {
                 name: route.name,
                 host: route.host,
                 path: route.spec.path,
-                access: route.spec.access,
+                access,
                 sticky_header: route.spec.sticky_header,
                 limits: route.spec.limits,
                 spent,
@@ -625,12 +711,14 @@ impl ControllerStore {
             if split.is_some_and(|split| split.revision == replica.revision) {
                 tried.push(instance.id);
             }
+
             backends.push(Endpoint {
                 instance: instance.id,
                 attempt: instance.attempt,
                 node: instance.worker,
             });
         }
+
         backends.sort_unstable();
         Ok(Serving {
             backends,

@@ -1,17 +1,17 @@
-use std::{collections::BTreeSet, num::NonZeroU16};
+use std::{collections::BTreeSet, num::NonZeroU16, result};
 
 use capsid_cluster_protocol::sessions::Node;
 use capsid_core::testing::Result;
 use capsid_model::{
     ApiKeyId, AttemptId, InstanceId, NodeId, ProjectId, RequestId, Valid,
-    edge::{ApiKey, Entrance, Exposed, KeyGrant, RouteSpec},
+    edge::{ApiKey, Entrance, Exposed, KeyGrant, RouteSpec, Table, TableKey},
     private_network::Endpoint,
     time::UnixMillis,
 };
 use capsid_store::testing;
 
 use crate::{
-    edge::{Share, Shares},
+    edge::{Share, Shares, fit},
     private_calls::CallCounter,
     tests::private_routes::node,
 };
@@ -108,5 +108,31 @@ fn test_a_share_outlives_its_process_and_counts_its_ports() -> Result {
     assert_eq!(active(&Share::default()), Some(1));
     drop(second);
     assert_eq!(active(&Share::default()), None);
+    Ok(())
+}
+
+#[test]
+fn test_a_table_that_is_too_large_loses_only_who_fills_it() -> Result {
+    let key = |project, routes: usize| -> Result<TableKey> {
+        Ok(TableKey {
+            id: ApiKeyId::new(),
+            project,
+            name: "app".parse()?,
+            grant: KeyGrant {
+                routes: (0..routes)
+                    .map(|index| format!("route-{index}").parse())
+                    .collect::<result::Result<_, _>>()?,
+                ..KeyGrant::default()
+            },
+        })
+    };
+    let (greedy, other) = (ProjectId::new(), ProjectId::new());
+    let mut table = Table::default();
+    for index in 0..50 {
+        table.keys.insert(format!("a{index}"), key(greedy, 50)?);
+    }
+    table.keys.insert("b".to_owned(), key(other, 1)?);
+    fit(&mut table, 10_000, Ok)?;
+    assert_eq!(table.keys.keys().collect::<Vec<_>>(), ["b"]);
     Ok(())
 }

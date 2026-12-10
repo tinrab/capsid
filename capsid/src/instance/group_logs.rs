@@ -172,6 +172,7 @@ fn print(label: &str, read: &mut Read, rest: bool) -> Result<()> {
         writeln!(out)?;
         read.open.clear();
     }
+
     out.flush()?;
     Ok(())
 }

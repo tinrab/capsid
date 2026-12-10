@@ -131,6 +131,7 @@ impl Subject<'_> {
             )?;
             avoid.extend(id);
         }
+
         let gpu_kinds =
             policy::gpu_kinds(connection, self.project, &demand.resources, self.restarting)?;
         Ok(Prepared {

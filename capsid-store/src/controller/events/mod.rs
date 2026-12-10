@@ -382,6 +382,7 @@ impl Evented for Function {
                 max: after.max_sandboxes,
             });
         }
+
         details.extend(blocked(
             before.and_then(|before| before.blocked.as_ref()),
             after.blocked.as_ref(),
@@ -416,6 +417,7 @@ impl Evented for Pool {
                 revision: after.revision,
             });
         }
+
         details.extend(blocked(
             before.and_then(|before| before.blocked.as_ref()),
             after.blocked.as_ref(),

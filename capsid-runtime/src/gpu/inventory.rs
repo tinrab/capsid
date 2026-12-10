@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(devices[1].recovery.as_deref(), Some("Reset"));
         assert_eq!(devices[2].memory_mib, 23034);
         assert!(devices[2].recovery.is_none());
-        assert!(parse("")?.is_empty());
+        assert_eq!(parse("")?.len(), 0);
         assert!(parse("No devices were found").is_err());
         assert!(
             parse("0, GPU-one, bus, name, [GPU is lost], 1.2.3, Disabled, 0, 0, 0, 0").is_err()

@@ -55,6 +55,13 @@ fn nearest(connection: &Connection, project: ProjectId) -> Result<Option<(Projec
     Ok(None)
 }
 
+// The path of a project as the sink's owner writes it, without the projects
+// above, whose names are not for them.
+fn below(owner: &str, path: &str) -> String {
+    let above = owner.rfind('/').map_or(0, |end| end + 1);
+    path.get(above..).unwrap_or(path).to_owned()
+}
+
 impl ControllerStore {
     pub fn set_log_sink(&mut self, sink: Option<Valid<Sink>>) -> Result<()> {
         let project = self.project();
@@ -75,6 +82,7 @@ impl ControllerStore {
                 records::execute(&tx, REMOVE, [project])?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }
@@ -108,7 +116,10 @@ impl ControllerStore {
         };
         Ok(Some(LogSource {
             sink,
-            project: projects::find(&self.connection, instance.project)?.path,
+            project: below(
+                &projects::find(&self.connection, sink)?.path,
+                &projects::find(&self.connection, instance.project)?.path,
+            ),
             owner: Owner::of(&self.connection, &instance)?.name,
             instance: instance.spec.name.to_string(),
         }))

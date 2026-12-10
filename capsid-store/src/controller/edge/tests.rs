@@ -1,10 +1,11 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     ApiKeyId, ProjectId, ReporterId, RequestId, Valid,
     edge::{Access, Answers, ApiKey, Destination, KeyGrant, RouteSpec, Traffic, Used},
     metrics::Times,
+    price::{Change, SetRequest},
     profile::{LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
     time::UnixMillis,
@@ -153,6 +154,82 @@ fn test_a_route_needs_a_domain_and_may_need_a_key() -> Result {
 }
 
 #[test]
+fn test_a_route_follows_the_terms_of_its_project() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "any", true)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let mut open = spec(Some("a.example"), "/")?.into_inner();
+    open.access = Access::Public;
+    put(&mut store, acme, "web", Valid::create(open)?)??;
+    let access = |store: &ControllerStore| -> Result<Option<Access>> {
+        Ok(store
+            .edge_table(NOW)?
+            .routes
+            .first()
+            .map(|route| route.access))
+    };
+    store.set_scope(Scope::All);
+    assert_eq!(access(&store)?, Some(Access::Public));
+    profile(&mut store, "any", false)?;
+    assert_eq!(access(&store)?, Some(Access::Key));
+    profile(&mut store, "apps.example", false)?;
+    assert_eq!(access(&store)?, None);
+
+    // The host is free for a project that may have it.
+    let other = project(&mut store, "other", None)?;
+    store.set_scope(Scope::All);
+    store.update_project(
+        "other",
+        &UpdateRequest {
+            domains: [("a.example".to_owned(), true)].into(),
+            ..UpdateRequest::default()
+        },
+    )?;
+    put(&mut store, other, "web", spec(Some("a.example"), "/")?)??;
+    store.set_scope(Scope::All);
+    assert_eq!(store.list_routes()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn test_a_project_takes_only_its_part_of_the_edges() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "any", true)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let mut routes = BTreeSet::new();
+    for index in 0..60 {
+        let name = format!("{index:0>63}");
+        put(
+            &mut store,
+            acme,
+            &name,
+            spec(Some("a.example"), &format!("/{index}"))?,
+        )??;
+        routes.insert(name.parse()?);
+    }
+
+    let mut refusal = None;
+    for index in 0..400 {
+        let key = ApiKey {
+            id: ApiKeyId::new(),
+            project: acme,
+            name: format!("key-{index}").parse()?,
+            grant: KeyGrant {
+                routes: routes.clone(),
+                ..KeyGrant::default()
+            },
+            created_at: NOW,
+        };
+        if let Err(error) = store.create_api_key(RequestId::new(), &key, &format!("{index}")) {
+            refusal = Some(error.category());
+            break;
+        }
+    }
+    assert_eq!(refusal, Some(Category::QuotaExceeded));
+    Ok(())
+}
+
+#[test]
 fn test_a_table_has_the_keys_that_still_work() -> Result {
     let mut store = testing::store()?;
     profile(&mut store, "any", true)?;
@@ -240,6 +317,56 @@ fn test_a_project_gets_a_domain_from_one_that_has_it() -> Result {
     assert_eq!(left, ["chat.shop.acme.apps.example"]);
     let late = put(&mut store, shop, "web", own()?)?;
     assert_eq!(refused(late), Some(Category::PermissionDenied));
+    Ok(())
+}
+
+#[test]
+fn test_a_budget_of_money_closes_routes_if_requests_cost_any() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "apps.example", true)?;
+    let update = ProfileUpdate {
+        limits: LimitsUpdate {
+            budgets: Some(vec!["cost=1/day".parse()?]),
+            ..LimitsUpdate::default()
+        },
+        ..ProfileUpdate::default()
+    };
+    store.put_profile(None, "customer", &update)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    put(&mut store, acme, "web", spec(None, "/")?)??;
+    let route = store.list_routes()?.remove(0).id;
+    store.set_scope(Scope::All);
+    store.sample_usage(NOW, &Default::default())?;
+    let spent =
+        |store: &ControllerStore| -> Result<bool> { Ok(store.edge_table(NOW)?.routes[0].spent) };
+    let traffic = Traffic {
+        edge: ReporterId::new(),
+        sequence: 1,
+        routes: [(
+            route,
+            Used {
+                requests: 100,
+                bytes: 1,
+            },
+        )]
+        .into(),
+        answers: Default::default(),
+    };
+    store.report_traffic(&traffic, NOW)?;
+    assert!(!spent(&store)?);
+    store.set_prices(
+        None,
+        &SetRequest {
+            project: None,
+            prices: vec![Change {
+                item: Meter::RouteRequests.into(),
+                price: Some("0.1".parse()?),
+            }],
+            from: None,
+        },
+        NOW,
+    )?;
+    assert!(spent(&store)?);
     Ok(())
 }
 

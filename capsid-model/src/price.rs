@@ -14,8 +14,10 @@ const PLACES: usize = 12;
 
 const ONE: u128 = 1_000_000_000_000;
 
+const MILLION: u128 = 1_000_000;
+
 // The most one unit of a meter costs.
-const MAX_PRICE: u128 = 1_000_000 * ONE;
+const MAX_PRICE: u128 = MILLION * ONE;
 
 // The prices one project or the cluster sets, the replaced ones included.
 pub const MAX_PRICES: u64 = 1_000;

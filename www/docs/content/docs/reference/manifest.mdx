@@ -201,7 +201,7 @@ This table can't change later: remove the service and deploy it again.
 ## Storage
 
 Each `[[mounts]]` entry mounts a volume that you created with `capsid volume create`.
-A workload with one can have only one replica.
+A workload with one can have only one replica, and needs the runtime that the volume was created for.
 
 | Field       | Default  | Meaning                 |
 | ----------- | -------- | ----------------------- |

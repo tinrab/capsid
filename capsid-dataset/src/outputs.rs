@@ -1,12 +1,15 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
-use capsid_core::{IgnoreNotFound, files};
-use capsid_error::Result;
+use capsid_core::{IgnoreNotFound, files, units::DAY_MS};
+use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, DatasetId, InstanceId, ProjectId};
+use capsid_model::{AttemptId, DatasetId, InstanceId, ProjectId, dataset::Manifest};
 use serde::{Deserialize, Serialize};
 
-use crate::{Key, adopt, scan};
+use crate::{Key, adopt, cache::limit, files::read_manifest, scan};
+
+// How long a project may refuse a version, such as because it is full.
+const PUBLISH_GRACE: Duration = Duration::from_millis(DAY_MS);
 
 // A new version that a sandbox wrote, kept on its worker until a controller has
 // it.
@@ -31,7 +34,8 @@ impl Output {
     }
 }
 
-// Keeps what a sandbox wrote in `directory`, which is about to be unmounted.
+// Keeps what a sandbox wrote in `directory`, which is about to be unmounted. It
+// wrote at most `most` bytes, unless its files have holes.
 pub fn collect(
     root: &StateRoot,
     directory: &Path,
@@ -39,12 +43,27 @@ pub fn collect(
     attempt: AttemptId,
     dataset: DatasetId,
     project: ProjectId,
+    most: u64,
 ) -> Result<()> {
+    let scanned = scan(directory, most)?;
+    let mut waiting = scanned.manifest.bytes();
+    for output in outputs(root)? {
+        waiting =
+            waiting.saturating_add(Manifest::decode(&read_manifest(root, &output.key)?)?.bytes());
+    }
+
+    // Nothing can evict these, so they leave room for what sandboxes read.
+    if waiting > limit(root, None)? / 2 {
+        return Err(Error::quota_exceeded(
+            "too many new versions wait on this worker to be published",
+        ));
+    }
+
     let output = Output {
         instance,
         attempt,
         dataset,
-        key: adopt(root, project, &scan(directory)?)?,
+        key: adopt(root, project, &scanned)?,
         wanted: false,
     };
     files::private_directory(&root.dataset_outputs())?;
@@ -91,6 +110,14 @@ pub fn settle(root: &StateRoot, attempt: AttemptId, succeeded: bool) -> Result<(
 pub fn discard(root: &StateRoot, output: &Output) -> Result<()> {
     fs::remove_file(root.dataset_outputs().join(output.name())).ignore_not_found()?;
     Ok(())
+}
+
+// Whether the version was refused for so long that it should go.
+pub fn expired(root: &StateRoot, output: &Output) -> Result<bool> {
+    Ok(capsid_host::older_than(
+        &root.dataset_outputs().join(output.name()),
+        PUBLISH_GRACE,
+    )?)
 }
 
 // Drops what attempts left that this worker no longer knows.

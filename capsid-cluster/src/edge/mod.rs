@@ -10,7 +10,7 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
-use capsid_core::{IgnoreNotFound as _, len_u64};
+use capsid_core::{IgnoreNotFound as _, diagnostic, len_u64};
 use capsid_edge::{Calling, Connected, Connecting, Upstream, Waiting};
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -19,7 +19,7 @@ use capsid_host::{
 };
 use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
-    NodeId, RouteId, WorkloadId,
+    NodeId, ProjectId, RouteId, WorkloadId,
     cluster::{Role, WorkerSession},
     edge::{Destination, Exposed, Table, Used, calls::RouteCall},
     private_network::Endpoint,
@@ -47,6 +47,9 @@ const LEADER_TIMEOUT: Duration = Duration::from_secs(15);
 // Beside the private routes, which may take as much, in the reply to a poll.
 const MAX_SHARE_BYTES: usize = EXECUTION_BODY_LIMIT / 4;
 
+// Leaves room for the addresses and ports in the same share.
+const MAX_TABLE_BYTES: usize = MAX_SHARE_BYTES / 4 * 3;
+
 // What a worker holds of the edge. It keeps it on disk, so that requests go on
 // without a leader.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +73,57 @@ pub(crate) struct Serving {
     pub table: Table,
 
     pub ingress: BTreeMap<NodeId, Ingress>,
+}
+
+// A table that is too large would reach no edge, and neither would the removal
+// of a key. The projects that take the most leave it, until the rest fits.
+pub(crate) fn fit(
+    table: &mut Table,
+    most: usize,
+    owner: impl Fn(ProjectId) -> Result<ProjectId>,
+) -> Result<()> {
+    let mut sizes: BTreeMap<ProjectId, usize> = BTreeMap::new();
+    for route in &table.routes {
+        *sizes.entry(owner(route.project)?).or_default() += serde_json::to_vec(route)?.len();
+    }
+
+    for (digest, key) in &table.keys {
+        let bytes = digest.len() + serde_json::to_vec(key)?.len();
+        *sizes.entry(owner(key.project)?).or_default() += bytes;
+    }
+
+    let mut dropped = BTreeSet::new();
+    while sizes.values().sum::<usize>() > most {
+        let Some(largest) = sizes
+            .iter()
+            .max_by_key(|(_, bytes)| **bytes)
+            .map(|(owner, _)| *owner)
+        else {
+            break;
+        };
+        diagnostic::error!(
+            "the routes of project {largest} and those below it take too much room, so no edge serves them"
+        );
+        sizes.remove(&largest);
+        dropped.insert(largest);
+    }
+
+    if !dropped.is_empty() {
+        let mut kept = BTreeMap::new();
+        for project in table
+            .routes
+            .iter()
+            .map(|route| route.project)
+            .chain(table.keys.values().map(|key| key.project))
+        {
+            kept.insert(project, !dropped.contains(&owner(project)?));
+        }
+
+        let keeps = |project| kept.get(&project).copied().unwrap_or_default();
+        table.routes.retain(|route| keeps(route.project));
+        table.keys.retain(|_, key| keeps(key.project));
+    }
+    Ok(())
 }
 
 impl Share {
@@ -113,6 +167,9 @@ impl Share {
                     .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
                     .collect();
                 let mut table = store.edge_table(now)?;
+                fit(&mut table, MAX_TABLE_BYTES, |project| {
+                    Ok(store.edge_owner(project)?)
+                })?;
                 let mut ingress = BTreeMap::new();
                 for route in &mut table.routes {
                     if let Destination::Service { backends, .. } = &mut route.to {

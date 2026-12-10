@@ -585,14 +585,19 @@ impl Leader {
         .await
     }
 
-    async fn fetch_dataset(&self, instance: InstanceId, mib: u64, key: &Key) -> Result<()> {
+    fn make_room(&self, bytes: u64) -> Result<()> {
         // A controller on this host keeps every version anyway.
-        if !self.beside_controller {
-            let journal = WorkerJournal::open(&self.root.worker_db())?;
-            let used = used_datasets(&self.root, &journal)?;
-            task::block_in_place(|| dataset::make_room(&self.root, &used, units::mib(mib)))?;
+        if self.beside_controller {
+            return Ok(());
         }
 
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        let used = used_datasets(&self.root, &journal)?;
+        task::block_in_place(|| dataset::make_room(&self.root, &used, bytes))
+    }
+
+    async fn fetch_dataset(&self, instance: InstanceId, mib: u64, key: &Key) -> Result<()> {
+        self.make_room(units::mib(mib))?;
         let fetched = dataset::fetch(&self.root, key, |file, offset| {
             let request = Artifact::Dataset(DatasetChunk {
                 session: self.session,
@@ -623,10 +628,18 @@ impl Leader {
         }
         .await;
         match sent {
-            Ok(_) => dataset::discard(&self.root, output),
+            Ok(_) => {
+                dataset::discard(&self.root, output)?;
+                // It can be evicted now, and counts as what was used last.
+                self.make_room(0)
+            }
             // The dataset or the instance is gone. Any other refusal may pass, such
-            // as that of a stale session or a full project.
-            Err(error) if error.category() == Category::NotFound => {
+            // as that of a stale session or a full project, but not forever.
+            Err(error)
+                if error.category() == Category::NotFound
+                    || error.category() == Category::QuotaExceeded
+                        && dataset::expired(&self.root, output)? =>
+            {
                 dataset::discard(&self.root, output)?;
                 Err(error)
             }

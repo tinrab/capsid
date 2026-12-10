@@ -101,7 +101,12 @@ async fn receive(
     Query(file): Query<Missing>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let record = state.call(control::Find { target }).await?;
+    let (record, most) = state
+        .call(control::Receive {
+            target,
+            file: file.clone(),
+        })
+        .await?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "dataset upload", async move {
         let piece = body::to_bytes(body, to_usize(CHUNK_BYTES, "dataset piece limit")?)
             .await
@@ -110,7 +115,7 @@ async fn receive(
         let root = Arc::clone(&state.root);
         let held = task::spawn_blocking(move || {
             let _permit = permit;
-            dataset::receive(&root, record.project, &file, &piece)
+            dataset::receive(&root, record.project, &file, &piece, most)
         })
         .await??;
         Ok(Json(held))

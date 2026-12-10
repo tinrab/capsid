@@ -2,6 +2,7 @@ use std::{
     fmt, fs, io,
     path::Path,
     process::{Command, Stdio},
+    result,
     str::FromStr,
 };
 
@@ -45,7 +46,7 @@ impl FromStr for Version {
         let numbers: Vec<u32> = text
             .split('.')
             .map(str::parse)
-            .collect::<std::result::Result<_, _>>()
+            .collect::<result::Result<_, _>>()
             .map_err(|error| {
                 Error::invalid(format!(
                     "a driver version looks like 580.196.11, not {text}"
@@ -113,25 +114,25 @@ impl DriverList {
     // A fix goes into several lines of one branch, so 620.71.02 may lack what
     // 620.70.10 has: a version is fixed if it follows a fixed one in its own
     // line, or the last fixed one of its branch.
-    pub fn check(&self, driver: &Version) -> std::result::Result<(), String> {
+    pub fn check(&self, driver: &Version) -> Result<()> {
         let branch = || {
             self.fixed
                 .iter()
                 .filter(|fixed| fixed.branch() == driver.branch())
         };
         let Some(last) = branch().max() else {
-            return Err(format!(
+            return Err(Error::unsupported(format!(
                 "no version of driver branch {} is known to be safe for sandboxes",
                 driver.branch()
-            ));
+            )));
         };
         let line = |version: &Version| version.numbers.get(1).copied();
         if driver >= last || branch().any(|fixed| line(fixed) == line(driver) && driver >= fixed) {
             return Ok(());
         }
-        Err(format!(
+        Err(Error::unsupported(format!(
             "driver {driver} has known holes that {last} closes"
-        ))
+        )))
     }
 }
 
@@ -146,25 +147,19 @@ pub fn clears_memory() -> io::Result<bool> {
 // The version whose interface `runsc` uses for this driver. It has to know the
 // driver exactly, unless the operator accepted it; then it is the last one
 // before it in the same branch.
-pub fn gvisor_abi(
-    runsc: &Path,
-    driver: &Version,
-    accepted: bool,
-) -> std::result::Result<String, String> {
+pub fn gvisor_abi(runsc: &Path, driver: &Version, accepted: bool) -> Result<String> {
     let output = Command::new(runsc)
         .args(["nvproxy", "list-supported-drivers"])
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| format!("runsc did not list the drivers it supports: {error}"))?;
+        .map_err(|error| {
+            Error::unsupported("runsc did not list the drivers it supports").with_source(error)
+        })?;
     let listed = String::from_utf8_lossy(&output.stdout);
     choose_abi(&listed, driver, accepted)
 }
 
-fn choose_abi(
-    listed: &str,
-    driver: &Version,
-    accepted: bool,
-) -> std::result::Result<String, String> {
+fn choose_abi(listed: &str, driver: &Version, accepted: bool) -> Result<String> {
     let known: Vec<Version> = listed
         .lines()
         .filter_map(|line| line.trim().parse().ok())
@@ -178,7 +173,7 @@ fn choose_abi(
         .filter(|version| accepted && version.branch() == driver.branch() && version < driver)
         .max()
         .map(|version| version.to_string())
-        .ok_or_else(|| format!("runsc does not support driver {driver}"))
+        .ok_or_else(|| Error::unsupported(format!("runsc does not support driver {driver}")))
 }
 
 #[cfg(test)]
@@ -196,7 +191,7 @@ mod tests {
             ("580.200.01", true),
             ("580.196.07", false),
             ("595.99", false),
-            ("615.78.08", false),
+            ("615.90.03", false),
             ("620.70.10", true),
             ("620.71.02", false),
             ("620.73.04", true),
@@ -216,7 +211,7 @@ mod tests {
             choose_abi(listed, &"580.196.11".parse()?, false)?,
             "580.196.11"
         );
-        let newer = "615.78.08".parse()?;
+        let newer = "615.90.03".parse()?;
         assert!(choose_abi(listed, &newer, false).is_err());
         assert_eq!(choose_abi(listed, &newer, true)?, "615.71.09");
         assert!(choose_abi(listed, &"550.1.2".parse()?, true).is_err());

@@ -17,10 +17,11 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    activity::Activity,
     admission::Admission,
     callers::Callers,
     certificates::Certificates,
-    function::Memory,
+    memory::Memory,
     request::{self, Client, Context, MAX_HEADER_BYTES},
     upstream::Upstream,
 };
@@ -186,9 +187,15 @@ async fn accept(
 }
 
 async fn serve(stream: impl Stream + 'static, client: Client, context: Arc<Context>) {
+    let activity = Activity::start();
+    let requests = activity.clone();
     let service = service_fn(move |request| {
         let context = Arc::clone(&context);
-        async move { Ok::<_, Infallible>(request::answer(context, client, request).await) }
+        let busy = requests.request();
+        async move {
+            let response = request::answer(context, client, request).await;
+            Ok::<_, Infallible>(busy.until_sent(response))
+        }
     });
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
@@ -204,10 +211,12 @@ async fn serve(stream: impl Stream + 'static, client: Client, context: Arc<Conte
         .max_header_list_size(HEADER_LIST_BYTES)
         .max_concurrent_streams(MAX_STREAMS)
         .keep_alive_interval(KEEP_ALIVE_INTERVAL);
-    // A client that goes away or sends nonsense is no failure of the edge.
-    let _ = builder
-        .serve_connection_with_upgrades(TokioIo::new(stream), service)
-        .await;
+    let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+    tokio::select! {
+        // A client that goes away or sends nonsense is no failure of the edge.
+        _ = connection => {}
+        () = activity.ended() => {}
+    }
 }
 
 #[cfg(test)]

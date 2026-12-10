@@ -35,7 +35,7 @@ pub(crate) mod volumes;
 pub(crate) mod workloads;
 pub(crate) mod workspaces;
 
+pub use projects::resume as resume_project;
+
 #[cfg(test)]
 mod tests;
-
-pub use projects::resume as resume_project;

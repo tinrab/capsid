@@ -1,6 +1,6 @@
 mod intervals;
 mod ledger;
-mod prices;
+pub(crate) mod prices;
 
 use std::collections::BTreeMap;
 

@@ -44,7 +44,8 @@ fn template_mounts(
     project: ProjectId,
     template: &Template,
 ) -> Result<Vec<VolumeMount>> {
-    let mounts = resolve_mounts(connection, project, &template.launch.mounts)?;
+    let runtime = template.launch.runtime;
+    let mounts = resolve_mounts(connection, project, runtime, &template.launch.mounts)?;
     if let Some(mount) = mounts.first() {
         let worker = match template.launch.placement.node {
             Some(node) => node,
@@ -53,7 +54,7 @@ fn template_mounts(
                     .worker
             }
         };
-        validate_placed_mounts(connection, project, &mounts, worker)?;
+        validate_placed_mounts(connection, project, runtime, &mounts, worker)?;
     }
     Ok(mounts)
 }

@@ -16,6 +16,7 @@ use capsid_protocol::{
     ports, read_bounded, read_frame, reason, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
+use nix::unistd::sync;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
@@ -409,7 +410,7 @@ fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
 
 fn stream_layer(wire: &mut Wire, request_id: RequestId, upper: &Path) -> Result<()> {
     // gVisor may still hold writes that the upper directory doesn't show.
-    nix::unistd::sync();
+    sync();
     let mut measure = HashingWriter::new(io::sink());
     if let Err(error) = layer::write(upper, &mut measure, copy::MAX_LAYER_BYTES) {
         write_frame(

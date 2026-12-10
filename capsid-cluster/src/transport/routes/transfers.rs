@@ -13,8 +13,8 @@ use hyper::{body::Incoming, http::Request};
 
 use crate::{
     dispatch::{
-        Artifact, DatasetCheck, DatasetStep, DatasetUpload, Progress, Subject, Upload, UploadCheck,
-        UploadTarget,
+        Artifact, DatasetCheck, DatasetChecked, DatasetStep, DatasetUpload, Progress, Subject,
+        Upload, UploadCheck, UploadTarget,
     },
     transport::{
         Connection,
@@ -131,30 +131,31 @@ pub(crate) async fn upload_dataset(
         &body(request, Route::DatasetUpload).await?,
         "invalid dataset upload",
     )?;
-    let check = |publish| {
+    let check = |step| {
         let check = DatasetCheck {
             session,
             output: output.clone(),
-            publish,
+            step,
         };
         submit(connection, peer.clone(), check)
     };
-    check(None).await?;
     let root = Arc::clone(&connection.root);
     let key = output.key.clone();
     match step {
         DatasetStep::Piece { file, data } => {
+            let most = check(DatasetChecked::Piece(file.clone())).await?;
             connection
                 .operations
-                .transfer(move || dataset::receive(&root, key.project, &file, &data))
+                .transfer(move || dataset::receive(&root, key.project, &file, &data, most))
                 .await
         }
         DatasetStep::Publish => {
+            check(DatasetChecked::Start).await?;
             let manifest = connection
                 .operations
                 .transfer(move || dataset::complete(&root, &key))
                 .await?;
-            check(Some(manifest)).await?;
+            check(DatasetChecked::Publish(manifest)).await?;
             Ok(0)
         }
     }

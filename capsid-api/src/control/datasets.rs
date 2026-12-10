@@ -2,7 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     DatasetId, RequestId,
-    dataset::{CreateRequest, Dataset, Inspection, Manifest, Version},
+    dataset::{CreateRequest, Dataset, Inspection, Manifest, Missing, Version},
 };
 
 pub(crate) struct Create {
@@ -102,6 +102,22 @@ impl Request for Find {
 
     fn run(self, context: Context<'_>) -> Result<Dataset> {
         Ok(context.store.find_dataset(&self.target)?)
+    }
+}
+
+pub(crate) struct Receive {
+    pub target: String,
+
+    pub file: Missing,
+}
+
+impl Request for Receive {
+    type Reply = (Dataset, Option<u64>);
+
+    fn run(self, context: Context<'_>) -> Result<Self::Reply> {
+        let dataset = context.store.find_dataset(&self.target)?;
+        let most = context.store.admit_dataset_file(&dataset, &self.file)?;
+        Ok((dataset, most))
     }
 }
 

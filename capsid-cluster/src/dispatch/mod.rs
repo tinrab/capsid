@@ -285,11 +285,17 @@ pub(crate) enum DatasetStep {
 }
 
 // Checks that the instance writes the dataset and, with the files of the new
-// version, records it.
+// version, records it. The reply is the most that the project may have here.
 pub(crate) struct DatasetCheck {
     pub session: WorkerSession,
     pub output: Output,
-    pub publish: Option<Manifest>,
+    pub step: DatasetChecked,
+}
+
+pub(crate) enum DatasetChecked {
+    Piece(Missing),
+    Start,
+    Publish(Manifest),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -405,9 +411,9 @@ impl WorkerCall for UploadCheck {
 }
 
 impl WorkerCall for DatasetCheck {
-    type Reply = ();
+    type Reply = Option<u64>;
 
-    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<()> {
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<u64>> {
         chunks::dataset_output(worker, &self)
     }
 }
@@ -660,6 +666,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
                 Err(error) => polled.private_routes_error = Some(reason::of(&error)),
             }
         }
+
         let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;
         routed |= report.edge.is_some() || report.serves_ingress();
         match share.digest() {
@@ -719,6 +726,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
                 return Err(Error::denied("the worker may not be an edge"));
             }
+
             store.report_traffic(traffic, now.wall)?;
         }
 

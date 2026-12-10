@@ -75,7 +75,11 @@ fn take(
     let readable = Readable::Own(call.caller.clone());
     let one = |call: CallId| BTreeSet::from([call]);
     Ok(Decision::Reply(match &call.step {
-        Step::KeepPart(part) => Reply::Kept(payload::keep_part(root, part)?),
+        // The call itself comes later, so it is checked here too.
+        Step::KeepPart(part) => {
+            store.admit_part(function)?;
+            Reply::Kept(payload::keep_part(root, part)?)
+        }
         Step::Submit(new) => {
             let request = SubmitRequest {
                 calls: vec![(**new).clone()],

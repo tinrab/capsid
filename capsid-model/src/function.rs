@@ -542,6 +542,7 @@ impl Pace {
         if self.setup_ms == 0 || self.call_ms == 0 {
             return 0;
         }
+
         let each = usize::try_from(self.setup_ms / self.call_ms).unwrap_or(0);
         slots.saturating_mul(each)
     }

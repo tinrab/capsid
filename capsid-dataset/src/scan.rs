@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
+    io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
@@ -12,7 +13,6 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, HashingReader};
 use rustix::fs::{Mode, OFlags, open};
-use std::io;
 
 const ANY_EXECUTE: u32 = 0o111;
 
@@ -24,8 +24,10 @@ pub struct Scanned {
 }
 
 // Reads every file of `directory`. A link must lead to another file in it, and
-// sockets and devices are refused.
-pub fn scan(directory: &Path) -> Result<Scanned> {
+// sockets and devices are refused. The files may have `most` bytes together,
+// which is checked before they are read: one with holes takes no room until then.
+pub fn scan(directory: &Path, most: u64) -> Result<Scanned> {
+    let mut total: u64 = 0;
     let mut scanned = Scanned {
         manifest: Manifest::default(),
         sources: BTreeMap::new(),
@@ -63,6 +65,13 @@ pub fn scan(directory: &Path) -> Result<Scanned> {
                     })?,
                 }
             } else if kind.is_file() {
+                total = total.saturating_add(child.metadata()?.len());
+                if total > most {
+                    return Err(Error::quota_exceeded(format!(
+                        "the files have more than {most} bytes together"
+                    )));
+                }
+
                 let (digest, bytes, executable) = hash(&path)?;
                 scanned.sources.entry(digest.clone()).or_insert(path);
                 Entry::File {

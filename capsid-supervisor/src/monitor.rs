@@ -26,7 +26,10 @@ use capsid_protocol::{
     reason,
 };
 use capsid_publication::TcpPorts;
-use capsid_runtime::{Channel, Exit, Process, firecracker::CHECKPOINT_STAGE, label};
+use capsid_runtime::{
+    Channel, Exit, Process, RuntimeConfig, docker::check_channel, firecracker::CHECKPOINT_STAGE,
+    label,
+};
 use capsid_transfer::MANIFEST;
 
 use crate::{
@@ -53,6 +56,8 @@ const DATASET_GRACE: Duration = Duration::from_secs(60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+const CHANNEL_INTERVAL: Duration = Duration::from_secs(1);
 
 const LOG_CATCH_UP: Duration = Duration::from_millis(200);
 
@@ -102,6 +107,7 @@ pub(crate) struct Monitor<'a, 'b> {
     workspace_capable: bool,
     // What the guest's launch waits for, and why.
     launch_blocked: Option<(StartupStage, String)>,
+    channel_checked: Instant,
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
@@ -146,6 +152,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
+            channel_checked: Instant::now(),
         }
     }
 
@@ -202,6 +209,12 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.isolate()?;
+        if !matches!(self.attempt.config.runtime, RuntimeConfig::Firecracker(_))
+            && self.channel_checked.elapsed() >= CHANNEL_INTERVAL
+        {
+            self.channel_checked = Instant::now();
+            check_channel(self.attempt.state, self.attempt.config.instance)?;
+        }
 
         self.publications.check()?;
         if !matches!(

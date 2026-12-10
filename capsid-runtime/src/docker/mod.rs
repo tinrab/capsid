@@ -3,7 +3,6 @@ use std::{
     fmt, fs,
     future::Future,
     io::Write as _,
-    os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::Duration,
@@ -26,6 +25,7 @@ use capsid_core::{
     units::{MIB, mib},
 };
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
+use capsid_image::remove_root;
 use capsid_model::{InstanceId, VolumeId};
 use capsid_protocol::{
     ContentDigest,
@@ -46,6 +46,11 @@ use crate::{
     gpu::Assignment,
 };
 
+// What a guest may have in its channel at once.
+const MAX_CHANNEL_FILES: usize = 64;
+
+const MAX_CHANNEL_BYTES: u64 = MIB;
+
 // Docker limits a container's CPU in billionths of a CPU.
 const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
 
@@ -58,6 +63,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const LOAD_BYTES_PER_SECOND: u64 = 8 * MIB;
 const AGENT: &str = "/.capsid/agent";
 const RUN_DIRECTORY: &str = "/run/capsid";
+
 // Named outright: an engine whose default runtime is NVIDIA's would hand GPUs
 // to containers that asked for none.
 const RUNTIME: &str = "runc";
@@ -456,15 +462,41 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
     Ok(())
 }
 
+// A guest can write to its channel, whatever its size.
+fn clear(channel: &Path) -> Result<()> {
+    for entry in fs::read_dir(channel)? {
+        remove_root(&entry?.path())?;
+    }
+    Ok(())
+}
+
+// Nothing else bounds what a guest writes to its channel, which is on the host's
+// disk. The agent and the host put only sockets and a few small files there.
+pub fn check_channel(state: &StateRoot, instance: InstanceId) -> Result<()> {
+    let channel = channel_directory(state, instance);
+    let Some(entries) = fs::read_dir(&channel).ignore_not_found()? else {
+        return Ok(());
+    };
+    let mut bytes: u64 = 0;
+    for (index, entry) in entries.enumerate() {
+        let Some(metadata) = entry?.metadata().ignore_not_found()? else {
+            continue;
+        };
+        bytes = bytes.saturating_add(metadata.len());
+        if index >= MAX_CHANNEL_FILES || metadata.is_dir() || bytes > MAX_CHANNEL_BYTES {
+            clear(&channel)?;
+            return Err(Error::invalid(
+                "the program filled the directory of the guest agent's sockets",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<PathBuf> {
     let channel = channel_directory(state, instance);
     files::private_directory(&channel)?;
-    for entry in fs::read_dir(&channel)? {
-        let entry = entry?;
-        if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
-            fs::remove_file(entry.path())?;
-        }
-    }
+    clear(&channel)?;
     Ok(channel)
 }
 

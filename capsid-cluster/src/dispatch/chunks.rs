@@ -22,8 +22,8 @@ use capsid_volume::{backup as volume_backup, transfer as volumes};
 use crate::{
     artifacts::read_object_chunk,
     dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, DatasetCheck, DatasetChunk, Image,
-        ImageRequest, Progress, Subject, UploadCheck, VolumeChunk,
+        Artifact, Asset, BundleChunk, CheckpointChunk, DatasetCheck, DatasetChecked, DatasetChunk,
+        Image, ImageRequest, Progress, Subject, UploadCheck, VolumeChunk,
     },
 };
 
@@ -232,7 +232,7 @@ fn dataset_chunk(
     })
 }
 
-pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Result<()> {
+pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Result<Option<u64>> {
     let Worker {
         registry,
         store,
@@ -256,15 +256,19 @@ pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Resu
             return Err(Error::denied("the dataset belongs to another project"));
         }
 
-        if let Some(manifest) = &request.publish {
-            // Sent again, it finds the version that it made before.
-            let id = RequestId::derived(
-                RequestId::from_uuid(output.attempt.as_uuid()),
-                &format!("dataset/{}", output.dataset),
-            );
-            store.publish_dataset(id, dataset.id, manifest, now.wall)?;
+        match &request.step {
+            DatasetChecked::Start => Ok(None),
+            DatasetChecked::Piece(file) => Ok(store.admit_dataset_file(&dataset, file)?),
+            DatasetChecked::Publish(manifest) => {
+                // Sent again, it finds the version that it made before.
+                let id = RequestId::derived(
+                    RequestId::from_uuid(output.attempt.as_uuid()),
+                    &format!("dataset/{}", output.dataset),
+                );
+                store.publish_dataset(id, dataset.id, manifest, now.wall)?;
+                Ok(None)
+            }
         }
-        Ok(())
     })
 }
 

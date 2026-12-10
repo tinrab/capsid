@@ -12,6 +12,7 @@ use capsid_model::{
         SubmitRequest, Submitted, Verdict, Work,
     },
     metrics::Times,
+    profile::Terms,
     project::{Measure, queue_refusal, queue_share},
     time::{Backoff, UnixMillis},
     usage::{MILLI, Meter},
@@ -532,7 +533,32 @@ fn release(
     runners::update(tx, &runner)
 }
 
+// Whether the function takes calls from the project at all.
+fn callable(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    function: &Function,
+    from: ProjectId,
+) -> Result<Terms> {
+    quota::check_starts(connection, function.project)?;
+    let terms = terms_for(connection, function.project, home)?;
+    quota::check_budgets(connection, &terms, Measure::drawn_by_calls)?;
+    if from != function.project {
+        quota::check_starts(connection, from)?;
+    }
+    Ok(terms)
+}
+
 impl ControllerStore {
+    // Whether a part of a large input may come, before the call that names it.
+    pub fn admit_part(&self, target: impl Into<Target<FunctionId>>) -> Result<()> {
+        let function = find_callable(&self.connection, self.scope, target)?;
+        let from = self.scope.project().unwrap_or(function.project);
+        let terms = callable(&self.connection, self.home, &function, from)?;
+        terms.check_function_value(1)?;
+        admit(&self.connection, function.project, from, 1)
+    }
+
     pub fn submit_calls(
         &mut self,
         target: impl Into<Target<FunctionId>>,
@@ -565,14 +591,9 @@ impl ControllerStore {
         }
 
         if !new.is_empty() {
-            quota::check_starts(&tx, function.project)?;
-            let terms = terms_for(&tx, function.project, self.home)?;
-            quota::check_budgets(&tx, &terms, Measure::drawn_by_calls)?;
+            let terms = callable(&tx, self.home, &function, from)?;
             for call in &new {
                 terms.check_function_value(parts(&call.input))?;
-            }
-            if from != function.project {
-                quota::check_starts(&tx, from)?;
             }
         }
 
@@ -868,6 +889,7 @@ impl ControllerStore {
                     function.pace.call_ms = pace;
                     update(&tx, &function)?;
                 }
+
                 finish(&tx, call, Outcome::Returned { value: payload }, now)?;
             }
             Verdict::TimedOut => interrupt(&tx, call, &Interruption::TimedOut, now)?,

@@ -26,7 +26,8 @@ use crate::{
     body::{Download, ResponseBody, Upload},
     callers::Callers,
     clock::Clock,
-    function::{self, Called, Memory},
+    function::{self, Called},
+    memory::Memory,
     meter::{Meter, Timed},
     refusal::Refusal,
     upstream::Upstream,
@@ -87,6 +88,17 @@ pub(crate) async fn answer(
     }
 }
 
+fn speaks_http(protocol: &HeaderValue) -> bool {
+    protocol.to_str().map_or(true, |protocols| {
+        protocols.split(',').any(|protocol| {
+            let protocol = protocol.trim().to_ascii_lowercase();
+            protocol.starts_with("h2")
+                || protocol.starts_with("http")
+                || protocol.starts_with("tls")
+        })
+    })
+}
+
 async fn handle(
     context: &Context,
     client: Client,
@@ -131,6 +143,12 @@ async fn handle(
     }
 
     let protocol = hop::take_upgrade(request.headers_mut());
+    // Requests inside such a connection would reach the replica past the routes
+    // and their keys.
+    if protocol.as_ref().is_some_and(speaks_http) {
+        return Err(Refusal::Invalid);
+    }
+
     let upgraded = protocol.is_some().then(|| upgrade::on(&mut request));
     let sticky = route
         .sticky_header
@@ -159,6 +177,7 @@ async fn handle(
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }
+
     let meter = Meter::start(&context.upstream, route.id);
     let upload = Upload::new(incoming, most, clock.clone(), meter.clone());
 

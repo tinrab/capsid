@@ -153,6 +153,7 @@ impl Validate for Spec {
                 "pool requires ready <= ready_max <= max_total, max_total 1..{MAX_MEMBERS}, buffer_percent 0..{MAX_BUFFER_PERCENT}, 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}, and ready_timeout_ms 100..300000"
             )));
         }
+
         if self.datasets.iter().any(dataset::Mount::writes) {
             return Err(Error::invalid(
                 "a pool only reads datasets; write a new version from a job or a run",

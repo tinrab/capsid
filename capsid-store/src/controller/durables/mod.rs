@@ -725,7 +725,7 @@ impl ControllerStore {
             .run(durable.instance_name.clone(), durable.volume);
         let mut spec = class.sandbox.clone();
         spec.name = run.name.clone();
-        spec.mounts = self.resolve_mounts(&run.launch.mounts)?;
+        spec.mounts = self.resolve_mounts(run.launch.runtime, &run.launch.mounts)?;
         let source = RunSource::Resolved {
             manifest: class.manifest.clone(),
             spec: Box::new(spec),

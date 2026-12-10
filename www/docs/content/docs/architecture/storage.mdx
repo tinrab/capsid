@@ -22,6 +22,14 @@ In return, your program can't hit a full host disk halfway through a write.
 Volumes have to be on ext4, XFS, or Btrfs on the host.
 Capsid refuses network filesystems and `tmpfs`, where data you thought was saved might not be.
 
+## One runtime for each volume
+
+A VM mounts its disks itself, with its own kernel.
+With gVisor and Docker there's no guest kernel that could do it, so the host mounts the volume.
+
+A program that is root in a VM can write anything to its disk, also a filesystem made to attack the kernel that mounts it.
+That's why a volume belongs to the runtime it was created for, and the host never mounts one that a VM has written to.
+
 ## One writer at a time
 
 Two VMs writing to the same ext4 disk would destroy it.

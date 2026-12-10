@@ -1,4 +1,4 @@
-use std::error;
+use std::io;
 
 use capsid_core::Category;
 use serde_json::{Value, json};
@@ -118,10 +118,8 @@ fn test_saved_resolutions_round_trip_and_reject_tampering() -> Result<()> {
     Ok(())
 }
 
-type ServerResult = Result<Vec<String>, Box<dyn error::Error + Send + Sync>>;
-
 // Answers one connection for each reply and returns the requests it read.
-async fn serve(listener: TcpListener, replies: Vec<Vec<u8>>) -> ServerResult {
+async fn serve(listener: TcpListener, replies: Vec<Vec<u8>>) -> io::Result<Vec<String>> {
     let mut requests = Vec::new();
     for reply in replies {
         let (mut stream, _) = listener.accept().await?;
@@ -129,7 +127,7 @@ async fn serve(listener: TcpListener, replies: Vec<Vec<u8>>) -> ServerResult {
         while !head.ends_with(b"\r\n\r\n") {
             head.push(stream.read_u8().await?);
         }
-        requests.push(String::from_utf8(head)?.to_ascii_lowercase());
+        requests.push(String::from_utf8_lossy(&head).to_ascii_lowercase());
         stream.write_all(&reply).await?;
         stream.shutdown().await?;
     }
@@ -183,7 +181,7 @@ async fn test_an_interrupted_download_continues_where_it_stopped() -> capsid_cor
     assert!(session.download(&layer, &path).await.is_err());
     assert!(!path.exists());
 
-    let requests = server.await?.map_err(|error| error.to_string())?;
+    let requests = server.await??;
     assert!(!requests[0].contains("range:"));
     assert!(requests[1].contains("range: bytes=4-"), "{}", requests[1]);
     assert!(requests[2].contains("range: bytes=2-"), "{}", requests[2]);

@@ -46,7 +46,7 @@ struct Interval {
 }
 
 impl Interval {
-    fn new(connection: &Connection, instance: &Instance, from: UnixMillis) -> Result<Self> {
+    fn create(connection: &Connection, instance: &Instance, from: UnixMillis) -> Result<Self> {
         let running = quota::running(&instance.spec);
         let gpus = Item {
             meter: Meter::GpuSeconds,
@@ -110,7 +110,7 @@ pub(crate) fn observe(connection: &Connection, instance: &Instance, span: Span) 
     let mut interval = match known {
         Some(interval) => interval,
         None if quota::is_child_instance(connection, instance.id)? => return Ok(()),
-        None => Interval::new(connection, instance, span.from)?,
+        None => Interval::create(connection, instance, span.from)?,
     };
     if let Some(to) = span.to {
         let mut ledger = Ledger::open(connection)?;

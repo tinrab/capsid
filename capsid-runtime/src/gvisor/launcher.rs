@@ -19,7 +19,7 @@ use nix::{
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    io::Errno,
+    io::{Errno, read},
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +116,7 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
             Ok(0) | Err(Errno::INTR) => {}
             Ok(_) => {
                 let mut request = [0];
-                if rustix::io::read(lifeline, &mut request).map_err(io::Error::from)? == 1
+                if read(lifeline, &mut request).map_err(io::Error::from)? == 1
                     && request == SAVE_REQUEST
                 {
                     save()?;
@@ -350,7 +350,7 @@ impl Mounted {
         let access = if read_only { "ro" } else { "rw" };
         let output = Command::new("mount")
             .args(["-t", "ext4", "-o"])
-            .arg(format!("loop,nosuid,nodev,{access}"))
+            .arg(format!("loop,nosuid,nodev,errors=remount-ro,{access}"))
             .arg(backing)
             .arg(target)
             .stdin(Stdio::null())

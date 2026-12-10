@@ -119,6 +119,7 @@ fn stamp(directory: &Path) -> Result<Stamp> {
             files.push((path, changed));
         }
     }
+
     files.sort_unstable();
     Ok(files)
 }

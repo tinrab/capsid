@@ -36,6 +36,8 @@ const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 
+const MAX_SOCKETS: usize = 64;
+
 const POLL: Duration = Duration::from_millis(10);
 
 // The programs that a state was saved with, which can't restore that of others.
@@ -100,7 +102,10 @@ pub(crate) fn stand_in(
     for name in sockets {
         let path = channel.join(name);
         if !path.try_exists()? {
-            UnixListener::bind(path)?;
+            UnixListener::bind(&path)?;
+            if config.mode == RuntimeMode::Jailed {
+                capsid_host::chown_nobody(&path)?;
+            }
         }
     }
     relisten(state, config)
@@ -113,6 +118,11 @@ fn sockets(channel: &Path) -> Result<Vec<String>> {
         if entry.file_type()?.is_socket() {
             names.extend(entry.file_name().into_string().ok());
         }
+    }
+
+    // `check_channel` allows no more than a few, but a guest is quick.
+    if names.len() > MAX_SOCKETS {
+        return Err(Error::invalid("the sandbox has too many sockets"));
     }
     Ok(names)
 }

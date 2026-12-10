@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs::{self, Permissions},
+    io,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
     sync::Mutex,
@@ -10,7 +11,10 @@ use std::{
 use capsid_core::{Category, sync, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, DatasetId, InstanceId, ProjectId, dataset::Missing};
+use capsid_model::{
+    AttemptId, DatasetId, InstanceId, ProjectId,
+    dataset::{Entry, Missing},
+};
 use capsid_protocol::ContentDigest;
 
 use super::*;
@@ -35,7 +39,7 @@ fn model(directory: &Path, content: &str) -> Result<Scanned> {
     fs::write(model.join("run.sh"), "#!/bin/sh")?;
     fs::set_permissions(model.join("run.sh"), Permissions::from_mode(0o755))?;
     symlink("blobs/weights", model.join("model.safetensors"))?;
-    Ok(scan(&model)?)
+    Ok(scan(&model, u64::MAX)?)
 }
 
 async fn copy(
@@ -88,7 +92,7 @@ fn test_a_version_is_laid_out_once_with_its_links_and_modes() -> Result {
         fs::read_to_string(tree.join("blobs/weights"))?,
         "weights of a model"
     );
-    assert_eq!(scan(&tree)?.manifest, scanned.manifest);
+    assert_eq!(scan(&tree, u64::MAX)?.manifest, scanned.manifest);
     Ok(())
 }
 
@@ -99,10 +103,10 @@ fn test_links_that_lead_outside_are_refused() -> Result {
     let data = directory.path().join("data");
     fs::create_dir(&data)?;
     symlink("../secret", data.join("link"))?;
-    assert!(scan(&data).is_err());
+    assert!(scan(&data, u64::MAX).is_err());
     fs::remove_file(data.join("link"))?;
     symlink(directory.path().join("secret"), data.join("link"))?;
-    assert!(scan(&data).is_err());
+    assert!(scan(&data, u64::MAX).is_err());
     Ok(())
 }
 
@@ -132,14 +136,14 @@ fn test_a_file_with_other_content_is_dropped() -> Result {
         offset: 0,
     };
     let project = ProjectId::DEFAULT;
-    assert_eq!(receive(&root, project, &file, b"wr")?, 2);
+    assert_eq!(receive(&root, project, &file, b"wr", None)?, 2);
     // A sender that lost count learns what is here.
-    assert_eq!(receive(&root, project, &file, b"wr")?, 2);
+    assert_eq!(receive(&root, project, &file, b"wr", None)?, 2);
     file.offset = 2;
-    assert!(receive(&root, project, &file, b"ong, and longer").is_err());
-    assert!(receive(&root, project, &file, b"ong").is_err());
+    assert!(receive(&root, project, &file, b"ong, and longer", None).is_err());
+    assert!(receive(&root, project, &file, b"ong", None).is_err());
     file.offset = 0;
-    assert_eq!(receive(&root, project, &file, b"right")?, 5);
+    assert_eq!(receive(&root, project, &file, b"right", None)?, 5);
     let key = |project| Key {
         project,
         manifest: ContentDigest::of(b""),
@@ -206,6 +210,7 @@ fn test_a_sweep_keeps_recorded_versions_and_recent_uploads() -> Result {
 async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
     let directory = tempfile::tempdir()?;
     let (worker, controller) = (root(directory.path(), "w"), root(directory.path(), "c"));
+    fs::create_dir(&*worker)?;
     model(directory.path(), "trained weights")?;
     let (instance, attempt) = (InstanceId::new(), AttemptId::new());
     let written = directory.path().join("model");
@@ -217,12 +222,13 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
         attempt,
         DatasetId::new(),
         project,
+        u64::MAX,
     )?;
     settle(&worker, attempt, true)?;
     let output = outputs(&worker)?.pop().ok_or("no output")?;
     assert!(output.wanted);
     upload(&worker, &output.key, PIECE, |file, data| {
-        let received = receive(&controller, project, &file, &data);
+        let received = receive(&controller, project, &file, &data, None);
         async move { received }
     })
     .await?;
@@ -239,8 +245,74 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
         attempt,
         DatasetId::new(),
         project,
+        u64::MAX,
     )?;
     settle(&worker, attempt, false)?;
     assert!(outputs(&worker)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_version_costs_what_its_files_have() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let mut scanned = model(directory.path(), "weights")?;
+    let project = ProjectId::DEFAULT;
+    adopt(&root, project, &scanned)?;
+    for entry in scanned.manifest.entries.values_mut() {
+        if let Entry::File { bytes, .. } = entry {
+            *bytes = 0;
+        }
+    }
+    assert!(store_manifest(&root, project, &scanned.manifest).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_files_that_no_version_names_have_a_bound() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let content = vec![7; 64 * 1024];
+    let file = |content: &[u8]| Missing {
+        digest: ContentDigest::of(content),
+        bytes: 64 * 1024,
+        offset: 0,
+    };
+    let most = Some(100 * 1024);
+    let project = ProjectId::DEFAULT;
+    receive(&root, project, &file(&content), &content, most)?;
+    let other = vec![8; 64 * 1024];
+    assert!(receive(&root, project, &file(&other), &other, most).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_file_with_holes_is_refused_before_it_is_read() -> Result {
+    let directory = tempfile::tempdir()?;
+    let data = directory.path().join("data");
+    fs::create_dir(&data)?;
+    fs::File::create(data.join("holes"))?.set_len(1 << 40)?;
+    assert!(scan(&data, 1 << 20).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_one_copy_serves_every_name_of_a_program() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let data = directory.path().join("data");
+    fs::create_dir(&data)?;
+    for name in ["a", "b"] {
+        fs::write(data.join(name), "program")?;
+        fs::set_permissions(data.join(name), Permissions::from_mode(0o755))?;
+    }
+    let key = adopt(&root, ProjectId::DEFAULT, &scan(&data, u64::MAX)?)?;
+    let tree = check_out(&root, &key)?;
+    let inode = |name| Ok::<_, io::Error>(fs::metadata(tree.join(name))?.ino());
+    assert_eq!(inode("a")?, inode("b")?);
+    assert_eq!(
+        fs::metadata(tree.join("a"))?.permissions().mode() & 0o777,
+        0o555
+    );
     Ok(())
 }

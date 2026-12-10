@@ -46,6 +46,7 @@ impl CallOutput {
                     if shown {
                         out.write_all(line)?;
                     }
+
                     self.shown = Some(shown);
                     self.open.clear();
                 }

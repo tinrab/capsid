@@ -28,6 +28,9 @@ capsid run -d --name db --mount volume=data,target=/var/lib/data,mode=rw IMAGE
 It exists until you remove it.
 One instance uses it at a time.
 
+A volume is for one runtime, `firecracker` unless you create it with `--runtime`.
+An instance with another runtime can't mount it.
+
 A volume is on one host, and the instance has to run there.
 `capsid volume move` takes it to another worker, if nothing uses it.
 `capsid move` takes an instance together with its volumes.

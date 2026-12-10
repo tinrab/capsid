@@ -132,6 +132,10 @@ pub struct Request {
     pub memory_mib: u64,
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
 fn is_one(count: &u8) -> bool {
     *count == 1
 }
@@ -142,6 +146,7 @@ impl Request {
         if self.kinds.is_empty() {
             return ANY.to_owned();
         }
+
         let kinds: Vec<&str> = self.kinds.iter().map(Kind::as_str).collect();
         kinds.join(",")
     }

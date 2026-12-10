@@ -27,18 +27,14 @@ use hyper::{
 };
 use serde::de::IgnoredAny;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::mpsc,
     time::{self, Instant},
 };
 
 use crate::{
-    admission::Queued, body::ResponseBody, clock::Clock, meter::Meter, refusal::Refusal,
-    request::Context, upstream::Upstream,
+    admission::Queued, body::ResponseBody, clock::Clock, memory::Held, meter::Meter,
+    refusal::Refusal, request::Context, upstream::Upstream,
 };
-
-// Requests to functions are read whole before the call is sent. This is how
-// much of them an edge holds at once, in MiB.
-const HELD_MIB: usize = 256;
 
 const POLL_WAIT: Duration = Duration::from_secs(5);
 
@@ -66,16 +62,6 @@ const JSON: HeaderValue = HeaderValue::from_static("application/json");
 const EVENTS: &str = "text/event-stream";
 
 const LINES: &str = "application/x-ndjson";
-
-// The memory for request bodies on their way to a function.
-#[derive(Clone)]
-pub(crate) struct Memory(Arc<Semaphore>);
-
-impl Default for Memory {
-    fn default() -> Self {
-        Self(Arc::new(Semaphore::new(HELD_MIB)))
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Streamed {
@@ -252,7 +238,12 @@ pub(crate) async fn answer(
     let queued = context.admission.queue(route)?;
     let method = match asked {
         Asked::Call { method } => method,
-        Asked::Result(call) => return earlier(line, call).await,
+        Asked::Result(call) => {
+            let meter = Meter::start(&context.upstream, route.id);
+            let open = Earlier { queued, clock };
+            let response = earlier(line, call, open).await?;
+            return Ok(response.map(|body| Metered { body, meter }.boxed()));
+        }
         Asked::Cancel(call) => {
             let cancelled = line.ask(Step::Cancel { call }).await;
             cancelled.map_err(|error| refused(&error))?;
@@ -262,7 +253,8 @@ pub(crate) async fn answer(
     let mode = Mode::of(request.headers());
     let most = u64::from(route.limits.body_mib).min(MAX_PARTS as u64) * MIB;
     let sending = async {
-        let (body, _held) = read(request.into_body(), most, &context.memory, &clock).await?;
+        let mut held = context.memory.hold(route.project);
+        let body = read(request.into_body(), most, &mut held, &clock).await?;
         let input = input(method.as_deref(), &body)?;
         let call = submit(&line, input, mode).await?;
         Ok::<_, Refusal>((call, body.len()))
@@ -296,7 +288,7 @@ pub(crate) async fn answer(
     let answering = async {
         match mode {
             Mode::Stream(format) => stream(open, format, clock).await,
-            _ => wait(open).await,
+            _ => wait(open, clock).await,
         }
     };
     tokio::select! {
@@ -310,11 +302,10 @@ pub(crate) async fn answer(
 async fn read(
     mut incoming: Incoming,
     most: u64,
-    memory: &Memory,
+    held: &mut Held,
     clock: &Clock,
-) -> Result<(Vec<u8>, Vec<OwnedSemaphorePermit>), Refusal> {
+) -> Result<Vec<u8>, Refusal> {
     let mut body = Vec::new();
-    let mut held = Vec::new();
     while let Some(frame) = incoming.frame().await {
         let Ok(data) = frame.map_err(|_| Refusal::Invalid)?.into_data() else {
             continue;
@@ -325,13 +316,10 @@ async fn read(
             return Err(Refusal::TooLarge);
         }
 
-        while capsid_core::len_u64(held.len()) * MIB < length {
-            let permit = Arc::clone(&memory.0).try_acquire_owned();
-            held.push(permit.map_err(|_| Refusal::Busy)?);
-        }
+        held.grow(length)?;
         body.extend_from_slice(&data);
     }
-    Ok((body, held))
+    Ok(body)
 }
 
 // The fields of a JSON object are the function's keyword arguments. The
@@ -392,7 +380,7 @@ fn refused(error: &Error) -> Refusal {
     }
 }
 
-async fn wait(open: Open) -> Result<Response<ResponseBody>, Refusal> {
+async fn wait(open: Open, clock: Clock) -> Result<Response<ResponseBody>, Refusal> {
     loop {
         let answer = open.line.answer(open.call, POLL_WAIT).await;
         if let Some(answer) = answer.map_err(|error| refused(&error))? {
@@ -407,7 +395,7 @@ async fn wait(open: Open) -> Result<Response<ResponseBody>, Refusal> {
                 open.line.clone(),
                 call,
                 value.parts.len(),
-                Some(open),
+                Reader::Waiting(open, clock),
             ));
         }
     }
@@ -415,7 +403,11 @@ async fn wait(open: Open) -> Result<Response<ResponseBody>, Refusal> {
 
 // The result of a call that nobody waited for. It stays until it expires, so
 // the client can ask again.
-async fn earlier(line: Line, call: CallId) -> Result<Response<ResponseBody>, Refusal> {
+async fn earlier(
+    line: Line,
+    call: CallId,
+    open: Earlier,
+) -> Result<Response<ResponseBody>, Refusal> {
     let answer = line.answer(call, Duration::ZERO).await;
     let Some(answer) = answer.map_err(|error| refused(&error))? else {
         return Ok(respond(StatusCode::ACCEPTED, call, running(call)));
@@ -424,7 +416,7 @@ async fn earlier(line: Line, call: CallId) -> Result<Response<ResponseBody>, Ref
     Ok(if value.parts.is_empty() {
         respond(StatusCode::OK, call, value.data.into())
     } else {
-        in_parts(line, call, value.parts.len(), None)
+        in_parts(line, call, value.parts.len(), Reader::Earlier(open))
     })
 }
 
@@ -519,9 +511,27 @@ impl Body for Metered {
     }
 }
 
-fn in_parts(line: Line, call: CallId, count: usize, open: Option<Open>) -> Response<ResponseBody> {
+// A request for a result, which takes a place in the route's queue until it has
+// all of it.
+struct Earlier {
+    queued: Queued,
+    clock: Clock,
+}
+
+enum Reader {
+    Waiting(Open, Clock),
+    Earlier(Earlier),
+}
+
+fn in_parts(line: Line, call: CallId, count: usize, reader: Reader) -> Response<ResponseBody> {
     let (sender, receiver) = mpsc::channel(BUFFERED);
-    tokio::spawn(async move {
+    let (clock, open, queued) = match reader {
+        Reader::Waiting(open, clock) => (clock, Some(open), None),
+        Reader::Earlier(Earlier { queued, clock }) => (clock, None, Some(queued)),
+    };
+    let ticking = clock.clone();
+    let sending = async move {
+        let _queued = queued;
         for index in 0..count {
             let piece = match line
                 .ask(Step::ResultPart(PartRequest { call, index }))
@@ -535,9 +545,19 @@ fn in_parts(line: Line, call: CallId, count: usize, open: Option<Open>) -> Respo
             if sender.send(piece).await.is_err() || broken {
                 return;
             }
+
+            clock.touch();
         }
+
         if let Some(open) = open {
             open.received().await;
+        }
+    };
+    tokio::spawn(async move {
+        tokio::select! {
+            () = sending => {}
+            // The client stopped reading.
+            () = ticking.run_out() => {}
         }
     });
     describe(StatusCode::OK, call, Some(JSON), Pieces(receiver).boxed())
@@ -611,6 +631,7 @@ async fn pump(
             if sender.send(Ok(piece.into())).await.is_err() {
                 return;
             }
+
             clock.touch();
         }
 
@@ -625,6 +646,7 @@ async fn pump(
                 };
                 let _ = sender.send(last).await;
             }
+
             open.received().await;
             return;
         }

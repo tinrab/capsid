@@ -184,10 +184,12 @@ impl Resources {
 
     // Programs that use a GPU pass tensors between processes in shared memory.
     pub fn shared_memory_mib(&self) -> u32 {
-        self.shm_mib.unwrap_or(if self.gpu.is_some() {
-            GPU_SHM_MIB.min(self.memory_mib)
-        } else {
-            DEFAULT_SHM_MIB
+        self.shm_mib.unwrap_or_else(|| {
+            if self.gpu.is_some() {
+                GPU_SHM_MIB.min(self.memory_mib)
+            } else {
+                DEFAULT_SHM_MIB
+            }
         })
     }
 }

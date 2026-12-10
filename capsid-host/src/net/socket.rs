@@ -1,22 +1,27 @@
 use std::{
-    fs::{self, Permissions},
-    io,
+    fs, io,
     os::{
         fd::AsFd,
-        unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, chown},
+        unix::fs::{FileTypeExt as _, MetadataExt as _, lchown},
     },
     path::Path,
     time::Duration,
 };
 
 use capsid_core::IgnoreNotFound;
-use rustix::process;
+use rustix::{
+    fs::{Mode, fchmod},
+    process,
+};
+use socket2::{Domain, SockAddr, Socket, Type};
 use tokio::{
     io::{Interest, unix::AsyncFd},
     net::{TcpStream, UnixListener, UnixStream},
 };
 
 use crate::error::{Error, Result};
+
+const BACKLOG: i32 = 1024;
 
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);
 
@@ -69,7 +74,8 @@ pub fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
 }
 
 // Binds a private socket for `uid`, replacing a stale socket that user owns.
-// A socket for another user is handed to it after the bind.
+// A guest may write to the directory and swap the name at any time, so nothing
+// here follows it: the socket has its mode before it has a name.
 pub fn bind_socket_for(path: &Path, uid: u32) -> Result<UnixListener> {
     if let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? {
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
@@ -82,12 +88,14 @@ pub fn bind_socket_for(path: &Path, uid: u32) -> Result<UnixListener> {
         fs::remove_file(path)?;
     }
 
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    let socket = Socket::new(Domain::UNIX, Type::STREAM.nonblocking(), None)?;
+    fchmod(&socket, Mode::RUSR | Mode::WUSR).map_err(io::Error::from)?;
+    socket.bind(&SockAddr::unix(path)?)?;
+    socket.listen(BACKLOG)?;
     if uid != process::geteuid().as_raw() {
-        chown(path, Some(uid), Some(uid))?;
+        lchown(path, Some(uid), Some(uid))?;
     }
-    Ok(listener)
+    Ok(UnixListener::from_std(socket.into())?)
 }
 
 // Binds a private socket like `bind_owned_socket`, but refuses to replace one

@@ -4,7 +4,10 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     num::NonZeroU16,
-    os::{self, fd::OwnedFd},
+    os::{
+        self,
+        fd::{AsRawFd as _, OwnedFd},
+    },
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -16,6 +19,7 @@ use capsid_protocol::{
     boot::{guest_socket, host_socket},
     decode_frame, forwarding, ports, read_frame_body, write_frame,
 };
+use rustix::fs::{self, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
 pub use streams::{CopyOpening, attached};
@@ -127,11 +131,16 @@ impl Channel {
 
         let deadline = Instant::now() + timeout;
         let connection = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        let socket = match self {
-            Self::Vsock { socket } => socket.clone(),
-            Self::Unix { directory } => guest_socket(directory, port),
-        };
-        connection.connect_timeout(&SockAddr::unix(&socket)?, timeout)?;
+        match self {
+            Self::Vsock { socket } => {
+                connection.connect_timeout(&SockAddr::unix(socket)?, timeout)?;
+            }
+            Self::Unix { directory } => {
+                let socket = GuestSocket::open(&guest_socket(directory, port))?;
+                connection.connect_timeout(&SockAddr::unix(socket.path())?, timeout)?;
+            }
+        }
+
         let mut stream = DeadlineStream {
             stream: connection.into(),
             deadline,
@@ -157,7 +166,8 @@ impl Channel {
         let socket = match self {
             Self::Vsock { socket } => socket,
             Self::Unix { directory } => {
-                return UnixStream::connect(guest_socket(directory, port)).await;
+                let socket = GuestSocket::open(&guest_socket(directory, port))?;
+                return UnixStream::connect(socket.path()).await;
             }
         };
         let mut stream = UnixStream::connect(socket).await?;
@@ -236,6 +246,21 @@ impl Channel {
 
         response.result.validate()?;
         Ok(response.result)
+    }
+}
+
+// A guest can put a link to any socket of the host in its channel. This holds
+// the file itself, and a link that was opened this way takes no connection.
+struct GuestSocket(OwnedFd);
+
+impl GuestSocket {
+    fn open(path: &Path) -> io::Result<Self> {
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Ok(Self(fs::open(path, flags, Mode::empty())?))
+    }
+
+    fn path(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
     }
 }
 

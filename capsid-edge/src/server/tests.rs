@@ -436,6 +436,11 @@ async fn test_a_request_that_could_mean_two_things_is_refused() -> Result {
         get("open.example", "/a/../b", ""),
         get("open.example", "/a%2fb", ""),
         get("open.example", "/", "connection: host\r\n"),
+        get(
+            "open.example",
+            "/",
+            "connection: upgrade\r\nupgrade: h2c\r\nhttp2-settings: AAAA\r\n",
+        ),
         "POST / HTTP/1.1\r\nhost: open.example\r\ncontent-length: 1\r\ncontent-length: 2\r\n\r\nab"
             .to_owned(),
     ];

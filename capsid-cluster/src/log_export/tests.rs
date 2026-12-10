@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, error::Error as StdError};
+use std::{collections::BTreeSet, io};
 
 use capsid_core::testing::Result as Tested;
 use capsid_model::CallId;
@@ -78,10 +78,7 @@ fn test_records_name_their_project_owner_and_call() -> Tested {
 }
 
 // Answers one request with a status, and returns what it got.
-async fn serve(
-    listener: TcpListener,
-    status: &str,
-) -> Result<String, Box<dyn StdError + Send + Sync>> {
+async fn serve(listener: TcpListener, status: &str) -> io::Result<String> {
     let (mut stream, _) = listener.accept().await?;
     let mut request = Vec::new();
     while !request.ends_with(b"{}") {
@@ -96,7 +93,7 @@ async fn serve(
     let answer =
         format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nlocation: http://127.0.0.1:1/\r\n\r\n");
     stream.write_all(answer.as_bytes()).await?;
-    Ok(String::from_utf8(request)?)
+    Ok(String::from_utf8_lossy(&request).into_owned())
 }
 
 #[tokio::test]
@@ -125,7 +122,7 @@ async fn test_a_sink_is_reached_only_where_the_policy_allows() -> Tested {
         let server = tokio::spawn(serve(listener, status));
         let result = post(&access, b"{}".to_vec()).await;
         if allow {
-            let request = server.await?.map_err(|error| error.to_string())?;
+            let request = server.await??;
             assert!(request.starts_with("POST /v1/logs"), "{request}");
             assert!(request.contains("x-api-key: word"), "{request}");
         } else {

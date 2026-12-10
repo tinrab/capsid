@@ -361,7 +361,10 @@ pub(crate) fn claim(
     }
 
     // The manifest's modification time records the last restore for the sweep.
-    File::open(source.join(MANIFEST))?.set_modified(SystemTime::now())?;
+    if let Some(manifest) = File::open(source.join(MANIFEST)).ignore_not_found()? {
+        manifest.set_modified(SystemTime::now())?;
+    }
+
     Ok(Some(Restore {
         checkpoint: manifest.checkpoint,
         source_attempt: manifest.source_attempt,
@@ -568,6 +571,7 @@ fn make_room(state: &StateRoot, needed: u64, free: u64) -> Result<()> {
         if remove(&stored.path)? {
             total = total.saturating_sub(stored.bytes);
         }
+
         index += 1;
     }
 

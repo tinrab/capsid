@@ -42,6 +42,13 @@ The edge keeps it on disk and decides from it alone.
 So requests to running replicas go on without a leader, also after the edge restarts.
 Until a leader is back, a removed key keeps working, and no replicas are started.
 
+A route is in the table only while its project's profile allows it.
+If the profile no longer allows the host, the route stops working, and another project can take the host.
+If it no longer allows public routes, the route asks for a key.
+
+A table that is too large would reach no edge, and a removed key would go on working.
+So each top-level project gets a part of the table, and if they don't fit together, the largest is left out and the daemon logs an error.
+
 Each worker gets a second, smaller list: its own ports that routes lead to, and the edges that may connect.
 
 ## Who may be an edge
@@ -77,6 +84,10 @@ A body of several gigabytes isn't taken in for a service that may never start.
 Calls of a function are in the [store](/docs/architecture/elasticity#calls-of-a-function), so the edge has to ask the leader.
 It names the route with every step, and the leader checks that the route leads to the function.
 Whoever makes the request is recorded as the caller, and can read only their own calls.
+
+The edge reads the whole body before it sends the call.
+It has 512 MiB for that, and one project can use a quarter of it.
+When there's no more room, the client gets a 503.
 
 The edge makes up the call's ID.
 If the leader changes in the middle, it repeats the step, and the call runs once.

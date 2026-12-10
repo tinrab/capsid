@@ -81,6 +81,7 @@ impl<'a> Control<'a> {
             if self.agent.is_quiesced() && !relistened {
                 listener = self.transport.relisten(listener, ports::GUEST)?;
             }
+
             relistened = self.agent.is_quiesced();
         }
 

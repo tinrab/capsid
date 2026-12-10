@@ -14,6 +14,9 @@ argv = [
   "--port", "8080",
   "--parallel", "4",
   "--ctx-size", "8192",
+  # Without these it would run on the CPU when it finds no GPU.
+  "--device", "CUDA0",
+  "--n-gpu-layers", "999",
 ]
 exposed_ports = [8080]
 

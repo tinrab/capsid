@@ -283,7 +283,7 @@ impl ControllerStore {
         datasets::pin(&tx, project, &mut run.launch.datasets.clone())?;
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, project, &run.launch.workspaces)?,
-            mounts: resolve_mounts(&tx, project, &run.launch.mounts)?,
+            mounts: resolve_mounts(&tx, project, run.launch.runtime, &run.launch.mounts)?,
             request_id: request,
             project,
             run,
@@ -706,7 +706,7 @@ fn admit_creation(
     }
 
     private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
-    validate_placed_mounts(tx, project, &spec.mounts, worker)?;
+    validate_placed_mounts(tx, project, spec.runtime, &spec.mounts, worker)?;
     workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
     let intent = get_intent(tx, request)?;
     if intent.as_ref().is_some_and(|intent| {

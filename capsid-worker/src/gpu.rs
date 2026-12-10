@@ -145,6 +145,7 @@ impl Probe {
                 }
                 Err(_) => {}
             }
+
             drop(inventory);
             // Nobody waits for any answer but the first.
             let _ = answered.try_send(());
@@ -161,6 +162,7 @@ impl Probe {
                 Ok(driver.clone())
             } else {
                 self.sandboxed(runsc, &driver)
+                    .map_err(|error| error.report().to_string())
             }
         });
         let docker = self.engine.as_ref().map(|engine| {
@@ -242,27 +244,25 @@ impl Probe {
 
     // The version of the driver's interface for sandboxes, or why code that
     // nobody trusts must not reach this driver.
-    fn sandboxed(&self, runsc: &Path, driver: &str) -> std::result::Result<String, String> {
-        let version: Version = driver
-            .parse()
-            .map_err(|error: capsid_runtime::Error| error.to_string())?;
+    fn sandboxed(&self, runsc: &Path, driver: &str) -> Result<String> {
+        let version: Version = driver.parse()?;
         let accepted = self.options.accepted.as_ref() == Some(&version);
         if !accepted {
             self.options.drivers.check(&version)?;
         }
 
-        match gpu::clears_memory() {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err("the driver does not clear GPU memory between programs".to_owned());
-            }
-            Err(error) => return Err(format!("the driver's settings are unreadable: {error}")),
+        if !gpu::clears_memory()? {
+            return Err(Error::unsupported(
+                "the driver does not clear GPU memory between programs",
+            ));
         }
 
         if let Some(missing) = CONTROL_NODES.iter().find(|node| !Path::new(node).exists()) {
-            return Err(format!("{missing} is missing; run nvidia-modprobe -u -c 0"));
+            return Err(Error::unsupported(format!(
+                "{missing} is missing; run nvidia-modprobe -u -c 0"
+            )));
         }
-        gpu::gvisor_abi(runsc, &version, accepted)
+        Ok(gpu::gvisor_abi(runsc, &version, accepted)?)
     }
 }
 

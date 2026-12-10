@@ -35,7 +35,10 @@ If it exits with status 0, Capsid publishes what it wrote a moment later.
 Otherwise the files are dropped.
 
 The files are on the sandbox's writable disk until then, so make that large enough with `--writable-mib`.
-If the project has no room for the new version, the worker keeps the files and tries again until it does.
+If the project has no room for the new version, the worker keeps the files and tries again for a day.
+The files together can't be larger than the sandbox's writable disk, and a file with holes counts in full.
+New versions that wait on a worker can take half of its room for datasets.
+One that doesn't fit is dropped.
 Only the `gvisor` runtime can write versions.
 
 ## Where the files are
@@ -71,3 +74,4 @@ They can't write to it or list its files through the API.
 A version has at most 20,000 files and directories, and a file at most 1 TiB.
 Links have to lead to a file or directory of the same version.
 The [profile](/docs/reference/profiles) of a project limits how large a version can be and how much the datasets hold together.
+An upload counts before it's published, and files that no version needs are deleted after a day.

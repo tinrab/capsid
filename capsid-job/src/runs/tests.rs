@@ -33,7 +33,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let id = PreparationId::new();
     let prepared = serde_json::json!({
         "kind":"ready", "cache_hit":false,
-        "image":{"id":image,"manifest":format!("sha256:{}", "b".repeat(64)),"assets":"fixture",
+        "image":{"id":image,"manifest":format!("sha256:{}", "b".repeat(64)),"assets":"fixture","stored_mib":1,
             "defaults":{"entrypoint":["/app"],"command":[],"environment":{},"working_directory":"/","user":"0:0","stop_signal":"SIGTERM"}}
     });
     let mut preparation = serde_json::json!({

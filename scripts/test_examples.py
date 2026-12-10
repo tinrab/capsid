@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Run the model examples as their users would, under gVisor.
 
-`chat` needs a GPU, and pulls the server's image. `batch` needs none.
+`chat` needs a GPU, and the server's image from `just fixtures --large`. `batch` needs none.
 `platform` pretends to have two kinds of GPU, which needs a fault-injection build.
 """
 
+import http.client
 import os
 import re
 import shutil
@@ -102,6 +103,8 @@ def chat(report, state, args):
         *("--edge", f"127.0.0.1:{edge}"),
         *(["--accept-gpu-driver", accepted] if accepted else []),
     )
+    if not (FIXTURES / "oci/llama").exists():
+        raise Blocked("the image of the server is missing; run `just fixtures --large`")
     session.start()
     try:
         session.wait(lambda: session.json("node", "gpus"), timeout=30)
@@ -114,13 +117,32 @@ def chat(report, state, args):
     session.command(
         "dataset", "put", "smollm2", FIXTURES / "models/smollm2", timeout=300
     )
-    session.command("pull", "--runtime", "gvisor", SERVER, timeout=1800)
-    session.command("deploy", "-d", EXAMPLES / "chat/chat.toml")
+    session.command(
+        *("image", "import", "--runtime", "gvisor", "--name", "llama"),
+        FIXTURES / "oci/llama",
+        timeout=1800,
+    )
+    manifest = (EXAMPLES / "chat/chat.toml").read_text()
+    assert SERVER in manifest
+    local = report.root / "chat.toml"
+    local.write_text(manifest.replace(SERVER, "llama"))
+    session.command("deploy", "-d", local)
     route = session.json(
         *("route", "put", "chat", "--service", "chat", "--port", "8080"),
         *("--wait-timeout", "5m"),
     )
     key = session.json("key", "create", "chat", "--route", "chat")["secret"]
+
+    def served():
+        """Whether the edge knows the route, which takes it a moment."""
+        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=10)
+        try:
+            client.request("GET", "/", headers={"Host": route["host"]})
+            return client.getresponse().status == 401
+        finally:
+            client.close()
+
+    session.wait(served, timeout=30)
 
     def holders():
         return [gpu["holder"] for gpu in session.json("node", "gpus") if "holder" in gpu]
@@ -138,7 +160,18 @@ def chat(report, state, args):
         )
         return answer, time.monotonic() - started
 
+    def used_mib():
+        """What the host's driver says is in use, whoever uses it."""
+        output = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        return sum(int(line) for line in output.split())
+
     assert not holders()
+    before = used_mib()
     answer, cold = ask("What is the capital of France? Answer in one sentence.")
     report["answer"] = answer
     assert "Paris" in answer, answer
@@ -146,7 +179,9 @@ def chat(report, state, args):
     assert len(holders()) == 1, holders()
     log = session.command("logs", "service/chat")
     (report.directory / "server.log").write_text(log)
-    assert re.search(r"CUDA0", log), log[-2000:]
+    report["gpu_mib"] = used_mib() - before
+    # The weights alone have more than this.
+    assert report["gpu_mib"] > 300, log[-2000:]
     report.check("the_model_is_on_the_gpu")
     answer, warm = ask("What is the capital of Italy? Answer in one sentence.")
     assert "Rome" in answer, answer

@@ -140,7 +140,9 @@ fn admit(context: &Context<'_>, run: &RunSpec) -> Result<(Vec<VolumeMount>, Vec<
     context
         .store
         .validate_private_attachment(run.launch.private_network.as_ref())?;
-    let mounts = context.store.resolve_mounts(&run.launch.mounts)?;
+    let mounts = context
+        .store
+        .resolve_mounts(run.launch.runtime, &run.launch.mounts)?;
     let workspaces = context.store.resolve_workspaces(&run.launch.workspaces)?;
     Ok((mounts, workspaces))
 }

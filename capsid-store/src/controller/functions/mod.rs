@@ -10,17 +10,17 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
+pub use self::calls::{Followed, Interruption, Readable};
+pub(crate) use self::{
+    calls::counts,
+    catalogue::in_scope,
+    runners::{idle, launch_source, list as runners, owning_runner, retire, starting, warm},
+};
 use crate::{
     controller::{events, projects::path_to},
     named::{self, Named},
     scope::{Scope, in_scope},
 };
-
-pub(crate) use self::calls::counts;
-pub use self::calls::{Followed, Interruption, Readable};
-pub(crate) use self::catalogue::in_scope;
-pub(crate) use self::runners::list as runners;
-pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting, warm};
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 

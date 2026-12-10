@@ -91,13 +91,14 @@ fn remove_unnamed(root: &StateRoot, before: SystemTime) -> Result<()> {
             let name = entry.file_name();
             let digest = name
                 .to_str()
-                .map(|name| name.trim_end_matches(".partial"))
+                .and_then(|name| name.split('.').next())
                 .and_then(|name| ContentDigest::from_hex(name).ok());
             if digest.is_some_and(|digest| named.contains(&digest))
                 || entry.metadata()?.modified()? >= before
             {
                 continue;
             }
+
             fs::remove_file(entry.path()).ignore_not_found()?;
         }
     }
@@ -118,14 +119,17 @@ pub fn sweep(root: &StateRoot, recorded: &BTreeSet<Key>) -> Result<()> {
 }
 
 // The room that stored files take, each counted once.
-fn size(directory: &Path) -> Result<u64> {
+pub(crate) fn size(directory: &Path) -> Result<u64> {
     let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
         return Ok(0);
     };
     const BLOCK_BYTES: u64 = 512;
     let mut bytes = 0;
     for entry in entries {
-        bytes += entry?.metadata()?.blocks() * BLOCK_BYTES;
+        // One may be finished, and renamed, while this counts.
+        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
+            bytes += metadata.blocks() * BLOCK_BYTES;
+        }
     }
     Ok(bytes)
 }

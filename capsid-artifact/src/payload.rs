@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use capsid_core::{IgnoreNotFound as _, files};
+use capsid_core::{IgnoreNotFound as _, files, units::GIB};
 use capsid_error::{Error, Result};
 use capsid_host::{Entries, STAGING_GRACE, StateRoot};
 use capsid_model::{
@@ -15,6 +15,8 @@ use capsid_model::{
     function::{Content, KeptPart, MAX_INLINE_BYTES, Part, Payload, Stored},
 };
 use capsid_protocol::{ContentDigest, DigestError};
+
+const MIN_FREE_BYTES: u64 = GIB;
 
 // Puts an input or result where its record can name it: in the record itself,
 // or in a file when it is larger.
@@ -111,6 +113,13 @@ fn write(root: &StateRoot, digest: &ContentDigest, data: &[u8]) -> Result<()> {
     if path.is_file() {
         touch(root, digest)?;
     } else {
+        // The controller's own records are on this disk too.
+        if capsid_host::available_disk_bytes(&root.payloads())? < MIN_FREE_BYTES {
+            return Err(Error::quota_exceeded(
+                "the controller has no room for the values of calls",
+            ));
+        }
+
         files::atomic_write(&path, |file| file.write_all(data))?;
     }
     Ok(())

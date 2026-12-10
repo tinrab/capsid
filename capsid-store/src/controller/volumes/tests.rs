@@ -337,7 +337,7 @@ fn test_a_failed_backup_clears_the_volume_and_docker_volumes_are_refused() -> Re
     let docker = f.source.create_volume(
         RequestId::new(),
         Valid::create(Spec {
-            runtime: capsid_model::Runtime::Docker,
+            runtime: Runtime::Docker,
             name: valid_name("engine"),
             ..f.volume.spec.clone()
         })?,

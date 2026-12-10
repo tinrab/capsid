@@ -265,6 +265,7 @@ impl Exporter {
                     Some(_) | None => unknown = true,
                 }
             }
+
             open.insert(attempt, record);
         }
 

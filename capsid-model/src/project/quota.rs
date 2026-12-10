@@ -222,9 +222,12 @@ impl Measure {
         }
     }
 
-    // A request draws on money only through what it starts.
-    pub fn drawn_by_routes(&self) -> bool {
-        matches!(self, Self::Item(item) if matches!(item.meter, Meter::RouteRequests | Meter::RouteMib))
+    // Requests have a price only if the operator sets one.
+    pub fn drawn_by_routes(&self, priced: bool) -> bool {
+        match self {
+            Self::Cost => priced,
+            Self::Item(item) => matches!(item.meter, Meter::RouteRequests | Meter::RouteMib),
+        }
     }
 }
 

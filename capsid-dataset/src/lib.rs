@@ -13,7 +13,7 @@ pub use files::{
     adopt, check_out, checked_out, complete, fetch, holds, missing, read, receive, store_manifest,
     upload,
 };
-pub use outputs::{Output, collect, discard, outputs, retain, settle};
+pub use outputs::{Output, collect, discard, expired, outputs, retain, settle};
 pub use scan::{Scanned, scan};
 
 // A version's files: their project and the digest of their manifest. Projects

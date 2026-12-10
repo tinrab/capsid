@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 
-use capsid_core::units::MIB;
+use capsid_core::units::{MIB, mib};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DatasetId, Instance, InstanceSpec, Launch, Name, ObservedState, ProjectId, RequestId,
     dataset::{
-        Content, Dataset, Inspection, MAX_VERSIONS, Manifest, Mount, Pinned, Selected, Version,
+        Content, Dataset, Inspection, MAX_FILE_BYTES, MAX_VERSIONS, Manifest, Missing, Mount,
+        Pinned, Selected, Version,
     },
     project::{Limit, Usage},
     time::UnixMillis,
@@ -307,6 +308,34 @@ impl ControllerStore {
     // yet.
     pub fn check_dataset_version(&self, dataset: &Dataset, manifest: &Manifest) -> Result<()> {
         admit(&self.connection, self.home, dataset, manifest)
+    }
+
+    // Whether the project may send a file, and the most that it may have on a
+    // controller: files that no version names are there too for a while.
+    pub fn admit_dataset_file(&self, dataset: &Dataset, file: &Missing) -> Result<Option<u64>> {
+        if file.bytes > MAX_FILE_BYTES {
+            return Err(StoreError::invalid(format!(
+                "a file of a dataset has at most {MAX_FILE_BYTES} bytes"
+            )));
+        }
+
+        let project = dataset.project;
+        if !records::exists(
+            &self.connection,
+            PROJECT_HAS_FILE,
+            params![project, file.digest],
+        )? {
+            let needed = Usage {
+                dataset_mib: file.bytes / MIB,
+                ..Usage::default()
+            };
+            quota::admit(&self.connection, self.home, project, &needed)?;
+        }
+
+        let terms = terms_for(&self.connection, project, self.home)?;
+        Ok(terms
+            .limit_from(Limit::DatasetMib)
+            .map(|limit| mib(limit.value).saturating_mul(2)))
     }
 
     // Records a version whose files this controller has. The same files as the

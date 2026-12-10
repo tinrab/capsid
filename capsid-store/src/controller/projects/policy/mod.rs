@@ -242,6 +242,7 @@ pub(crate) fn gpu_kinds(
         if request.kinds.is_empty() || request.kinds.contains(&kind) {
             reason = Some(spent);
         }
+
         full.insert(kind);
     }
 

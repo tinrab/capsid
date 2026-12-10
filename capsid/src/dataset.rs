@@ -141,7 +141,7 @@ async fn put(
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
-    let scanned = task::spawn_blocking(move || scan(&directory)).await??;
+    let scanned = task::spawn_blocking(move || scan(&directory, u64::MAX)).await??;
     let missing: Vec<Missing> = client
         .post(&route::dataset_missing(dataset), &scanned.manifest)
         .await?;

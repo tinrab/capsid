@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use std::{fs, num::NonZeroU64, process, time::Duration};
+use std::{fs, num::NonZeroU64, process, sync::Arc, time::Duration};
 
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
@@ -687,6 +686,7 @@ impl Services {
         if let Some(peer) = &self.peer {
             peer.check()?;
         }
+
         self.logs.check()?;
         self.egress.check()
     }

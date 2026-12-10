@@ -584,6 +584,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
                     write_frame(&mut channel, &frame).await?;
                 }
             }
+
             channel.shutdown().await?;
         }
         Prepared::Guest(socket) => {

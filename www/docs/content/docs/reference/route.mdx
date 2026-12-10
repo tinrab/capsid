@@ -53,6 +53,9 @@ capsid key create phone-app --route chat --ttl 90d --requests-per-minute 600
 A key opens routes and nothing else.
 For the Capsid API, use a [token](/docs/reference/roles#tokens).
 
+A top-level project and those below it can have 512 KiB of routes and keys together.
+That's enough for thousands of them, unless many keys each list many routes.
+
 Members of a project can manage its routes.
 Keys take the role `admin`.
 
@@ -73,6 +76,9 @@ On a public route, an `Authorization` header that isn't Capsid's reaches your pr
 
 When a client leaves, the edge closes the connection to the replica, so a model can stop writing.
 WebSockets, other upgrades, and server-sent events work.
+Upgrades to HTTP/2 or TLS are refused, because the edge couldn't check the requests inside.
+
+A client has 15 seconds after it connects to send a request, and can keep a connection without one for 90 seconds.
 
 ## Functions
 

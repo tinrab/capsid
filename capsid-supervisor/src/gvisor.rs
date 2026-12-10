@@ -9,7 +9,7 @@ use std::{
 
 use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{ErrorReport, diagnostic, files, poll_until};
+use capsid_core::{ErrorReport, diagnostic, files, poll_until, units::mib};
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -173,6 +173,7 @@ fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox
             config.attempt,
             pinned.dataset,
             pinned.project,
+            mib(u64::from(config.spec.resources.writable_mib)),
         ) {
             diagnostic::error!(
                 "the new version of dataset {} was not kept: {}",

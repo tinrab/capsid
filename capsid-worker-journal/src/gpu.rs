@@ -161,6 +161,7 @@ impl WorkerJournal {
                 records::execute(&tx, RELEASE, [&holding.uuid])?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }

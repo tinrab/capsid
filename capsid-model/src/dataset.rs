@@ -404,6 +404,7 @@ impl Mount {
                     "an instance writes one new version of a dataset",
                 ));
             }
+
             targets.push(&mount.target);
         }
         Ok(())
