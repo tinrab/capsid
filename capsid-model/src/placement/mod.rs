@@ -163,9 +163,9 @@ impl fmt::Display for Refusal {
             Rejection::PublicEgress => {
                 formatter.write_str("placement blocked: no online worker permits public egress")
             }
-            Rejection::PrivateNetwork => {
-                formatter.write_str("placement blocked: no online worker supports private networks")
-            }
+            Rejection::PrivateNetwork => formatter.write_str(
+                "placement blocked: no online worker supports private networks, which need CAP_NET_ADMIN and CAP_SYS_ADMIN",
+            ),
             Rejection::Ingress => {
                 formatter.write_str("placement blocked: no online worker supports published ports")
             }
@@ -179,7 +179,7 @@ impl fmt::Display for Refusal {
                 "placement blocked: no online worker advertises a compatible execution platform",
             ),
             Rejection::Runtime => formatter.write_str(
-                "placement blocked: no online worker supports the instance's runtime",
+                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers docker with --docker-socket, and host with --allow-host-runtime",
             ),
             Rejection::Isolation => formatter.write_str(
                 "placement blocked: no online worker provides the instance's isolation",

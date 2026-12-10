@@ -547,9 +547,7 @@ fn stopped_copy_target(
     let report = placement_candidates(context.root, context.store)?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
-        .ok_or_else(|| {
-            Error::conflict("copying from a stopped instance requires its worker online")
-        })?
+        .ok_or_else(|| Error::busy("copying from a stopped instance requires its worker online"))?
         .report;
     if !context.store.restart_ready(instance)? {
         return Ok(CopyTarget::Waiting {

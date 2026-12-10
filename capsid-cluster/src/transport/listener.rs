@@ -222,6 +222,9 @@ fn take_leadership(authority: &Authority, identity: &Arc<Identity>) -> Result<No
         registry.connection.set_address(&endpoint.to_string())?;
     }
 
+    // The new epoch ends every worker's session, so requests wait for workers
+    // to return from before that.
+    registry.connection.commits().lead();
     registry.next_controller_epoch()
 }
 
@@ -292,10 +295,6 @@ impl Accepting {
             .await
         {
             Ok(epoch) => {
-                if let Some(execution) = self.connection.execution.get() {
-                    execution.commits.lead();
-                }
-
                 let lead = &self.connection.lead;
                 lead.epoch.store(epoch.get(), Ordering::Release);
                 lead.leading.store(true, Ordering::Release);

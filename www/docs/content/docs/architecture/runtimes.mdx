@@ -56,7 +56,8 @@ It gets its own view of the filesystem and its own process list, through a user 
 It runs as the daemon's user and uses the host's network.
 
 That's convenient for trusted tools on a laptop, and no protection at all against a hostile program.
-A daemon refuses it unless you start it with `--allow-host-runtime`.
+A worker offers it only if you start its daemon with `--allow-host-runtime`.
+Until one does, a run that asks for it waits, and says why.
 
 ## One interface
 

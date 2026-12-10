@@ -311,6 +311,16 @@ def main():
         )
         report.check("the_forgotten_worker_is_refused_and_told_to_enroll_again")
 
+        state = cluster.workers[0].root
+        journal = (state / "worker.db").read_bytes()
+        (state / "recovery.json").write_text("{}\n")
+        fenced = cluster.start(0, ["pool=compute"], expect_online=False)
+        assert fenced.wait(timeout=60) == 1
+        log = report.directory / f"agent-0-{len(cluster.agents) - 1}.log"
+        assert "state recovery is incomplete" in log.read_text()
+        assert (state / "worker.db").read_bytes() == journal
+        report.check("a_worker_with_unfinished_recovery_does_not_start")
+
         session.command("stop", "held")
         session.command("rm", "held")
         for name in ("stateful", "batch"):

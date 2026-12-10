@@ -102,21 +102,34 @@ def main():
             "host",
             timeout=300,
         )
-        session.refused(
-            *dev,
-            "run",
-            *host,
-            "base",
-            "--",
-            "-c",
-            "true",
-            contains="--allow-host-runtime",
-        )
+        with subprocess.Popen(
+            [
+                *(session.capsid, "--socket", session.socket_path, *dev),
+                *("run", "-d", "--name", "waited", *host, "base", "--", "-c", "true"),
+            ],
+            env=session.environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as waiting:
+            try:
+                listed = session.wait(lambda: session.json(*dev, "pending"), 30)
+            finally:
+                waiting.kill()
+        assert "--allow-host-runtime" in listed[0]["blocked"]["reason"], listed
         report.check("a_daemon_offers_the_host_runtime_only_when_allowed")
 
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
         session.start()
+        session.wait(
+            lambda: (
+                session.json(*dev, "inspect", "waited")["observed"]["kind"] == "stopped"
+            ),
+            60,
+            ignored=(AssertionError,),
+        )
+        session.command(*dev, "rm", "waited")
+        report.check("a_waiting_run_starts_once_a_worker_offers_its_runtime")
         session.command(
             "image",
             "import",

@@ -23,7 +23,12 @@ use crate::{
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Volume>> {
-    state.reply(control::Create { request }).await
+    state
+        .call_worker(|| control::Create {
+            request: request.clone(),
+        })
+        .await
+        .map(Json)
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
@@ -52,7 +57,13 @@ async fn relocate(
     Path(target): Path<String>,
     Json(request): Json<MoveRequest>,
 ) -> Result<Json<Volume>> {
-    state.reply(control::Move { target, request }).await
+    state
+        .call_worker(|| control::Move {
+            target: target.clone(),
+            request: request.clone(),
+        })
+        .await
+        .map(Json)
 }
 
 async fn create_backup(
@@ -110,7 +121,13 @@ async fn restore(
     Path(target): Path<String>,
     Json(request): Json<RestoreRequest>,
 ) -> Result<Json<Volume>> {
-    state.reply(control::Restore { target, request }).await
+    state
+        .call_worker(|| control::Restore {
+            target: target.clone(),
+            request: request.clone(),
+        })
+        .await
+        .map(Json)
 }
 
 async fn backup_policy(

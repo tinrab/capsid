@@ -54,8 +54,16 @@ pub fn process_is_live(identity: &ProcessIdentity) -> Result<bool> {
 pub fn detach_supervisor_session() -> io::Result<()> {
     // An orphaned process group with a stopped VMM receives kernel SIGHUP.
     // A separate session keeps daemon death from signalling its supervisor.
-    process::setsid()?;
-    Ok(())
+    match process::setsid() {
+        // The main process of a systemd unit already leads a session of its own.
+        // Only then is there one to ask for: `getsid` fails on a session from
+        // outside this PID namespace.
+        Err(Errno::PERM) if process::getsid(None)? == process::getpid() => Ok(()),
+        result => {
+            result?;
+            Ok(())
+        }
+    }
 }
 
 pub fn terminate_process(identity: &ProcessIdentity) -> Result<()> {

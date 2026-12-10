@@ -179,10 +179,13 @@ def lab(args):
             case["worker_after_death"] = saved
             if point in CLEANUP:
                 assert saved["observed"] == snapshot["observed"], saved
-                assert session.inspect(name)["observed"]["outcome"] == {
-                    "kind": "code",
-                    "value": 0,
-                }
+                session.wait(
+                    lambda: (
+                        session.inspect(name)["observed"].get("outcome")
+                        == {"kind": "code", "value": 0}
+                    ),
+                    30,
+                )
                 session.command(*argv[3:])
             else:
                 started = time.monotonic()

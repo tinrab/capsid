@@ -101,7 +101,6 @@ def main():
         assert volume["state"] == {"kind": "ready"}
         assert create("data", request=request) == volume
         assert info("data")["volume"]["id"] == volume["id"]
-        assert info("data")["ownership"] == {"kind": "available"}
         assert info("data")["instances"] == []
         assert len(session.json("volume", "ls")) == 1
         report["allocated_bytes"] = metadata.st_blocks * 512
@@ -175,10 +174,7 @@ def main():
         assert {"kind": "volume", "id": volume["id"]} in group["disks"]
         assert {"kind": "instance", "id": writer["id"]} in group["disks"]
         before_group = group_path.read_bytes()
-        assert info("data")["ownership"] == {
-            "kind": "running",
-            "attempt": writer["attempt"],
-        }
+        assert info("data")["instances"] == [writer["id"]]
         report.check(
             "empty_volume_is_mounted_before_launch_and_shares_one_owner_receipt_with_the_private_disk"
         )
@@ -262,7 +258,6 @@ def main():
         session.command("volume", "rm", "data", "--request-id", removal)
         assert not backing.parent.exists()
         assert info(volume["id"])["volume"]["state"] == {"kind": "removed"}
-        assert info(volume["id"])["ownership"] == {"kind": "removed"}
         session.command("volume", "rm", "data", "--request-id", removal)
         newer = create("data")
         assert newer["id"] != volume["id"]

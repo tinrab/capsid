@@ -163,7 +163,14 @@ def run(session, root, report, instance, definition):
         )
         for row in kernel["nftables"]
     ), kernel
-    denied = session.execute(*fetch, expected=1)
+
+    # Opening the cluster made the worker reconnect, and its gateway answers 503
+    # until it can ask the controller again.
+    def answered():
+        denied = session.execute(*fetch, expected=1)
+        return None if "503" in denied.stderr else denied
+
+    denied = session.wait(answered, 30, 0.5)
     assert "403" in denied.stderr, denied.stderr
     assert "allowed-page" in session.command(
         "exec", instance["id"], "--", "/bin/cat", "/state/result"

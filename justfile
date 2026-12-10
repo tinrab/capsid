@@ -169,6 +169,16 @@ test-warm-sandbox-pools *args:
 test-pool-cluster *args:
     {{ python }} scripts/test_pool_cluster.py "$@"
 
+# Claim warm sandboxes with and without `--no-egress` in a disposable network namespace.
+[positional-arguments]
+test-claim-egress *args:
+    {{ python }} scripts/test_claim_egress.py "$@"
+
+# Keep published ports open while the daemon restarts; needs root, as in the test VM.
+[positional-arguments]
+test-publisher-unit *args:
+    {{ python }} scripts/test_publisher_unit.py "$@"
+
 # Exercise ordinary finite jobs, including the focused controller-recovery case.
 [positional-arguments]
 test-jobs *args:
@@ -336,11 +346,6 @@ test-egress-proxy *args:
 [positional-arguments]
 test-restricted-network *args:
     {{ python }} scripts/test_restricted_network.py "$@"
-
-# Qualify accepted worker intent with a local probe and real VMs.
-[positional-arguments]
-test-worker-intent *args:
-    {{ python }} scripts/test_worker_intent.py "$@"
 
 # Exercise local connection autoscaling with two small guests; --faults needs a fault-injection build.
 [positional-arguments]

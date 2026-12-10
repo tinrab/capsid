@@ -222,8 +222,9 @@ async fn probe(path: &OsStr) -> io::Result<()> {
         "name":"host-proxy-fixture", "image":FIXTURE_IMAGE, "argv":["/fixture"], "environment":{},
         "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
+    let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec))
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))
         .map_err(io::Error::other)?
         .instance;
     let grant = store
@@ -231,7 +232,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
             Issue {
                 request_id: RequestId::new(),
                 scope: Scope {
-                    node: NodeId::new(),
+                    node,
                     cluster: None,
                     instance: instance.id,
                     attempt: instance.attempt,

@@ -20,7 +20,7 @@ use capsid_model::{
     workload::{Spec, Workload},
 };
 use capsid_placement::{
-    labels_match,
+    covers, labels_match,
     node::{Capability, Capacity, Ingress, Report, Scheduling},
     reservation::Reservations,
 };
@@ -769,6 +769,20 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
             "{axis}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn test_the_host_runtime_needs_no_worker_that_gives_guests_a_network() -> Result {
+    let (_, mut spec) = input("first")?;
+    spec.egress = EgressPolicy::Public;
+    let mut worker = candidate(1);
+    worker.report.runtimes.insert(Runtime::Host);
+    let none = Labels::default();
+    let covered = |spec: &InstanceSpec| covers(&worker, &spec.into(), &none, &none);
+    assert_eq!(covered(&spec), Err(Rejection::PublicEgress));
+    spec.runtime = Runtime::Host;
+    assert_eq!(covered(&spec), Ok(()));
     Ok(())
 }
 

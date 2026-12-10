@@ -75,6 +75,7 @@ zeroize.workspace = true
 [dev-dependencies]
 axum.workspace = true
 capsid-database.workspace = true
+capsid-store = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 
 [lints]

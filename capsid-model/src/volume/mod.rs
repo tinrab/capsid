@@ -18,7 +18,7 @@ pub const MAX_PROVISIONING_JOBS: u64 = 2;
 
 pub const PROVISIONER_MEMORY_MIB: u64 = 256;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     // The worker that holds it; by default, the one with the most free disk.

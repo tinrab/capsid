@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Reject private networking before acquisition on a node without network privileges."""
+"""Hold work that needs private networking on a node without network privileges, and say why."""
 
-import sqlite3
-import uuid
+import json
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
@@ -22,64 +21,48 @@ def network_privileges(unjailed):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args, "capsid-pnc-", requires=network_privileges) as report:
         root = report.root
-        session = CliSession(args.capsid, root, report.directory, True)
+        session = CliSession(
+            args.capsid.resolve(), root, report.directory, True, args.assets.resolve()
+        )
         report.defer(session.stop_daemon)
         session.start()
         assert "private_networks" not in session.json("node", "inspect").get(
             "capabilities", []
         )
-        network = session.json("network", "create", "app", "--service", "db:5432")
-        attachment = {"network": network["id"], "allow": ["db:5432"]}
-        run = {
-            "name": "unsupported",
-            "image": "docker.io/library/alpine:latest",
-            "private_network": attachment,
-            "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
-        }
-        workload = {
-            "name": "unsupported",
-            "kind": "service",
-            "image": run["image"],
-            "egress": "none",
-            "private_network": attachment,
-        }
-        for route, spec in (("/v1/runs", run), ("/v1/workloads", workload)):
-            request = {
-                "request_id": str(uuid.uuid4()),
-                "run" if route.endswith("runs") else "spec": spec,
-            }
-            connection = session.send(route, request)
-            try:
-                response = connection.getresponse()
-                body = response.read().decode()
-                assert (
-                    response.status >= 400
-                    and "private networking requires CAP_NET_ADMIN" in body
-                ), (response.status, body)
-            finally:
-                connection.close()
-        assert session.command("--json", "ps").strip() == "[]"
-        assert session.command("--json", "image", "ls").strip() == "[]"
-        with sqlite3.connect(root / "controller.db") as database:
-            for table in (
-                "run_intents",
-                "instances",
-                "workloads",
-                "workload_revisions",
-            ):
-                assert (
-                    database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
-                )
-        assert not list((root / "attempts").iterdir())
-        report.check(
-            "run_and_deploy_reject_unavailable_host_capability_before_acquisition_or_allocation"
+        session.command(
+            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
         )
+        network = session.json("network", "create", "app", "--service", "db:5432")
+        manifest = root / "unsupported.toml"
+        for kind in ("service", "job"):
+            manifest.write_text(
+                f'name = "private-{kind}"\nkind = "{kind}"\nimage = "base"\n'
+                'egress = "none"\n[private_network]\n'
+                f'network = "{network["id"]}"\nallow = ["db:5432"]\n'
+                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+            )
+            session.command("deploy", "--detach", manifest)
+
+        def held():
+            listed = session.json("pending")
+            return listed if len(listed) == 2 else None
+
+        report["pending"] = session.wait(held, 30)
+        for entry in report["pending"]:
+            assert "CAP_NET_ADMIN" in entry["blocked"]["reason"], json.dumps(entry)
+        assert session.json("ps") == []
+        assert not list((root / "attempts").iterdir())
+        report.check("work_waits_for_a_worker_with_network_privileges_and_says_so")
+
+        for kind in ("service", "job"):
+            session.command("workload", "rm", f"private-{kind}", timeout=60)
+        session.wait(lambda: session.json("pending") == [], 30)
+        report.check("removed_work_no_longer_waits")
         report.succeed()
-        print("PASS: private network host-capability rejection")
 
 
 if __name__ == "__main__":

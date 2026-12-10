@@ -79,7 +79,6 @@ HOST = [
     ("disruption", "cluster", "test_disruption.py", []),
     ("system", "cluster", "test_system.py", []),
     ("placement", "cluster", "test_placement.py", []),
-    ("worker-intent", "cluster", "test_worker_intent.py", []),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",
@@ -112,6 +111,7 @@ HOST = [
     ),
     ("private-workers", "network", "test_private_workers.py", []),
     ("capabilities", "network", "test_private_network_capabilities.py", []),
+    ("claim-egress", "network", "test_claim_egress.py", []),
     ("egress", "network", "test_egress.py", []),
     ("egress-faults", "network", "test_egress_faults.py", []),
     ("egress-proxy", "network", "test_egress_proxy.py", []),
@@ -179,6 +179,7 @@ ROOT = [
         "test_restricted_network.py",
         ["--vm", "--broker", "--brokered", *DOCKER],
     ),
+    ("publisher-unit", "root", "test_publisher_unit.py", []),
     ("gvisor", "root", "test_gvisor.py", []),
     (
         "guest-protocol",
@@ -241,8 +242,6 @@ def build():
             "--locked",
             "-p",
             "capsid-daemon",
-            "--example",
-            "worker_intent_probe",
             "--example",
             "egress_proxy",
         ],

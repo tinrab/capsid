@@ -102,6 +102,11 @@ impl Footprint<'_> {
         }
     }
 
+    // Whether the instance has a network of its own on the worker.
+    fn networked(&self) -> bool {
+        self.runtime != Runtime::Host && (self.egress != EgressPolicy::None || self.private_network)
+    }
+
     pub fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
         u64::from(self.resources.memory_mib)
             .saturating_add(supervisor_mib)
@@ -110,13 +115,11 @@ impl Footprint<'_> {
             } else {
                 0
             })
-            .saturating_add(
-                if self.egress != EgressPolicy::None || self.private_network {
-                    network_mib.saturating_add(self.holder_memory_mib())
-                } else {
-                    0
-                },
-            )
+            .saturating_add(if self.networked() {
+                network_mib.saturating_add(self.holder_memory_mib())
+            } else {
+                0
+            })
             .saturating_add(if self.egress.policy().is_some() {
                 gateway::MEMORY_MIB
             } else {

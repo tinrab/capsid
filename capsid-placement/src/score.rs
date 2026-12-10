@@ -598,7 +598,11 @@ fn missing_capability(
         Some(Rejection::PrivateNetwork)
     } else if demand.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
         Some(Rejection::RestrictedEgress)
-    } else if demand.egress.public() && !capabilities.public_egress {
+    } else if demand.egress.public()
+        && !capabilities.public_egress
+        // It shares the host's network.
+        && demand.runtime != Runtime::Host
+    {
         Some(Rejection::PublicEgress)
     } else {
         None
