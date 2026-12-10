@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
-use capsid_model::{Isolation, Runtime};
+use capsid_model::Runtime;
 
 use crate::{
-    Error, Firecracker, Host, Result, RuntimeConfig,
+    Error, Firecracker, Gvisor, Host, Result, RuntimeConfig,
     docker::{Docker, Engine},
 };
 
@@ -13,6 +13,8 @@ pub struct Drivers {
     pub executable: PathBuf,
 
     pub firecracker: Option<Firecracker>,
+
+    pub gvisor: Option<Gvisor>,
 
     pub docker: Option<DockerDriver>,
 
@@ -28,10 +30,11 @@ pub struct DockerDriver {
 }
 
 impl Drivers {
-    // A host with Docker or the host runtime may lack Firecracker; any
-    // other host needs it.
+    // A host with another runtime may lack Firecracker; any other host needs
+    // it.
     pub fn discover(
         executable: PathBuf,
+        gvisor: Option<Gvisor>,
         docker: Option<Docker>,
         host: Option<Host>,
     ) -> Result<Self> {
@@ -41,13 +44,16 @@ impl Drivers {
 
         let firecracker = match Firecracker::locate() {
             Ok(tools) => Some(tools),
-            Err(error) if docker.is_none() && host.is_none() => return Err(error),
+            Err(error) if gvisor.is_none() && docker.is_none() && host.is_none() => {
+                return Err(error);
+            }
             Err(_) => None,
         };
         let docker = docker.map(DockerDriver::connect).transpose()?;
         Ok(Self {
             executable,
             firecracker,
+            gvisor,
             docker,
             host,
         })
@@ -61,6 +67,15 @@ impl Drivers {
                 .map(RuntimeConfig::Firecracker)
                 .ok_or_else(|| {
                     Error::unsupported("this worker is not configured for the firecracker runtime")
+                }),
+            Runtime::Gvisor => self
+                .gvisor
+                .clone()
+                .map(RuntimeConfig::Gvisor)
+                .ok_or_else(|| {
+                    Error::unsupported(
+                        "this worker does not offer the gvisor runtime; its daemon found no working runsc",
+                    )
                 }),
             Runtime::Docker => Ok(RuntimeConfig::Docker(self.docker()?.settings.clone())),
             Runtime::Host => self.host.clone().map(RuntimeConfig::Host).ok_or_else(|| {
@@ -81,34 +96,20 @@ impl Drivers {
         Ok(&self.docker()?.engine)
     }
 
-    pub fn minimum_isolation(&self) -> Isolation {
-        self.docker.as_ref().map_or(Isolation::Standard, |docker| {
-            docker.settings.minimum_isolation
-        })
-    }
-
     pub fn gpus(&self) -> &[String] {
         self.docker
             .as_ref()
             .map_or(&[][..], |docker| docker.settings.gpus.as_slice())
     }
 
-    pub fn gvisor(&self) -> bool {
-        self.docker
-            .as_ref()
-            .is_some_and(|docker| docker.settings.gvisor.is_some())
-    }
-
-    pub fn gvisor_gpu(&self) -> bool {
-        self.docker
-            .as_ref()
-            .is_some_and(|docker| docker.settings.gvisor_gpu.is_some())
-    }
-
     pub fn runtimes(&self) -> BTreeSet<Runtime> {
         let mut runtimes = BTreeSet::new();
         if self.firecracker.is_some() {
             runtimes.insert(Runtime::Firecracker);
+        }
+
+        if self.gvisor.is_some() {
+            runtimes.insert(Runtime::Gvisor);
         }
 
         if self.docker.is_some() {

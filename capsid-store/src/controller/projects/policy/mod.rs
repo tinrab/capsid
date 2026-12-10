@@ -1,11 +1,9 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    EgressPolicy, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort, Resources,
-    Runtime,
+    EgressPolicy, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources, Runtime,
     cluster::Labels,
     placement::Priority,
     profile::{self, Ceiling, Terms},
-    project::RuntimeChoice,
     workload::Template,
 };
 use capsid_placement::{Candidate, labels_match};
@@ -16,7 +14,6 @@ use crate::controller::projects::{terms, terms_for};
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
     runtime: Runtime,
-    isolation: Isolation,
     resources: &'a Resources,
     ports: &'a [PublishedPort],
     egress: &'a EgressPolicy,
@@ -28,7 +25,6 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
     fn from(spec: &'a InstanceSpec) -> Self {
         Self {
             runtime: spec.runtime,
-            isolation: spec.isolation,
             resources: &spec.resources,
             ports: &spec.published_ports,
             egress: &spec.egress,
@@ -42,7 +38,6 @@ impl<'a> From<&'a Launch> for Shape<'a> {
     fn from(launch: &'a Launch) -> Self {
         Self {
             runtime: launch.runtime,
-            isolation: launch.isolation,
             resources: &launch.resources,
             ports: &launch.published_ports,
             egress: &launch.egress,
@@ -115,10 +110,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
     }
 
     let policy = terms.policy();
-    let choice = RuntimeChoice {
-        runtime: shape.runtime,
-        isolation: shape.isolation,
-    };
+    let choice = shape.runtime;
     if !policy.runtimes.contains(&choice) {
         let mut allowed: Vec<String> = policy.runtimes.iter().map(ToString::to_string).collect();
         allowed.push(choice.to_string());

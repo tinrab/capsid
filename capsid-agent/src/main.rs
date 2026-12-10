@@ -12,7 +12,6 @@ mod layer;
 mod lifecycle;
 mod pause;
 mod platform;
-mod probe;
 mod process;
 mod sessions;
 mod volumes;
@@ -44,12 +43,6 @@ enum Mode {
     Hold,
 
     #[command(hide = true)]
-    ContainerProbe {
-        #[arg(long)]
-        gpu: bool,
-    },
-
-    #[command(hide = true)]
     WorkspaceClient(workspaces::ClientArguments),
 
     #[command(hide = true)]
@@ -66,8 +59,10 @@ fn run() -> Result<()> {
     let boot = platform::boot()?;
     let transport = Transport::for_platform(boot.platform);
     let root = ApplicationRoot::open(platform::application_root())?;
-    // A container runtime provides the resolver configuration.
-    if boot.network != Network::Isolated && boot.platform == Platform::Vm {
+    // Docker provides the resolver configuration, and the host runtime copies
+    // the host's.
+    if boot.network != Network::Isolated && matches!(boot.platform, Platform::Vm | Platform::Gvisor)
+    {
         root.configure_dns()?;
     }
 
@@ -112,7 +107,6 @@ fn main() -> ExitCode {
             boot::load().map(|boot| println!("{}", boot.network)),
         ),
         Some(Mode::Hold) => hold(),
-        Some(Mode::ContainerProbe { gpu }) => report("container probe failed", probe::run(gpu)),
         Some(Mode::WorkspaceClient(arguments)) => report(
             "workspace client failed",
             workspaces::run_client(&arguments),

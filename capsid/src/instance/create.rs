@@ -12,9 +12,9 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, ObservedState,
-    PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, Name, ObservedState, PublishedPort,
+    PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount, VolumeMountRequest,
+    WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
     bundle, event,
     ledger::Binding,
@@ -269,9 +269,6 @@ pub(crate) struct RunArgs {
     #[arg(long, help = "`firecracker` unless --local, which runs `host`")]
     pub(crate) runtime: Option<Runtime>,
 
-    #[arg(long, default_value = "standard")]
-    isolation: Isolation,
-
     #[arg(
         long,
         default_value_t = Priority::default(),
@@ -330,7 +327,6 @@ struct Settings {
     identity: Delivery,
     resources: Resources,
     runtime: Runtime,
-    isolation: Isolation,
     priority: Priority,
     preemptible: bool,
     placement: Rules,
@@ -511,7 +507,6 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             gpus: args.gpus,
         },
         runtime: args.runtime.unwrap_or_default(),
-        isolation: args.isolation,
         priority: args.priority,
         preemptible: args.preemptible,
         placement: args.placement.rules()?,
@@ -565,7 +560,6 @@ fn run_spec(
             identity: settings.identity,
             resources: settings.resources,
             runtime: settings.runtime,
-            isolation: settings.isolation,
             priority: settings.priority,
             preemptible: settings.preemptible,
         },
@@ -645,7 +639,6 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         process,
         resources: settings.resources,
         runtime: settings.runtime,
-        isolation: settings.isolation,
         identity: settings.identity,
         placement: settings.placement,
         priority: settings.priority,

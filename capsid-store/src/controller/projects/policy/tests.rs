@@ -7,7 +7,7 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, Isolation, NodeId, PublishedPort, RequestId, Runtime,
+    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
@@ -93,7 +93,6 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(labels)?,
                 taints: Default::default(),
@@ -121,12 +120,11 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
     let mut store = testing::store()?;
     project(&mut store)?;
 
-    let runc = InstanceSpec {
+    let docker = InstanceSpec {
         runtime: Runtime::Docker,
-        isolation: Isolation::Standard,
-        ..testing::small_spec("runc")
+        ..testing::small_spec("docker")
     };
-    assert!(denied(create(&mut store, runc))?.contains("--runtimes "));
+    assert!(denied(create(&mut store, docker))?.contains("--runtimes "));
 
     let mut gpu = testing::small_spec("gpu");
     gpu.resources.gpus = 1;

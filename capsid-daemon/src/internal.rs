@@ -5,7 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_preparation as preparation;
 use capsid_proxy::ingress::Remotes;
 use capsid_publication as publication;
-use capsid_supervisor::host;
+use capsid_supervisor::{gvisor, host};
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
 
@@ -36,5 +36,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::HostUnpack { attempt } => host::run_unpack(state, attempt),
         Task::HostLaunch { attempt } => host::run_launch(state, attempt),
         Task::HostInit { attempt } => host::run_init(state, attempt),
+        Task::GvisorUnpack { attempt } => gvisor::run_unpack(state, attempt),
+        Task::GvisorLaunch { attempt } => gvisor::run_launch(state, attempt),
+        Task::GvisorInit { attempt } => gvisor::run_init(state, attempt),
     }
 }

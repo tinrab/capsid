@@ -7,8 +7,8 @@ use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, Valid, VolumeId,
+    DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
+    Runtime, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
     job::{self, Outcome, group},
@@ -565,7 +565,6 @@ fn candidate(cpu: usize) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
                     .unwrap_or_else(|error| panic!("invalid test labels: {error}")),
@@ -848,14 +847,10 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     );
     assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));
     let mut gvisor = spec.clone();
-    gvisor.isolation = Isolation::Gvisor;
-    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's isolation"));
+    gvisor.runtime = Runtime::Gvisor;
+    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's runtime"));
     let mut docker = spec.clone();
     docker.runtime = Runtime::Docker;
-    let mut strict = candidate(1);
-    strict.report.runtimes.insert(Runtime::Docker);
-    strict.report.minimum_isolation = Isolation::Gvisor;
-    assert!(blocked(&docker, &[strict])?.contains("instance's isolation"));
     let mut gpu = docker.clone();
     gpu.resources.gpus = 1;
     let docker_worker = || {
@@ -869,7 +864,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     with_gpu.report.capacity.vcpus = 0;
     assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
-    capable.report.capabilities.insert(Capability::Gvisor);
+    capable.report.runtimes.insert(Runtime::Gvisor);
     assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
     assert!(blocked(&spec, &[])?.contains("no worker is online"));
     Ok(())

@@ -42,7 +42,6 @@ fn append(data: Value) -> AppendRequest {
 fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
     InstanceSpec {
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

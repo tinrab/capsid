@@ -547,7 +547,6 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let mut instance = InstanceSpec {
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: Some(Attachment {

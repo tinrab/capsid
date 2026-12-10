@@ -14,8 +14,8 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Demand, EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, Validate,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     event,
     ledger::Binding,
@@ -188,9 +188,6 @@ pub struct Launch {
     pub runtime: Runtime,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub isolation: Isolation,
-
-    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
 
     // Which instances this one may displace when a worker has no room, and
@@ -205,7 +202,6 @@ pub struct Launch {
 impl Launch {
     pub fn demand(&self) -> Demand<'_> {
         Demand {
-            isolation: self.isolation,
             egress: self.egress,
             private_network: self.private_network.is_some(),
             volumes: !self.mounts.is_empty(),
@@ -249,7 +245,6 @@ impl Launch {
             identity: Delivery::default(),
             resources: Resources::default(),
             runtime: Runtime::default(),
-            isolation: Isolation::default(),
             placement: Rules::default(),
             priority: Priority::default(),
             preemptible: false,
@@ -422,7 +417,6 @@ impl RunSpec {
             identity: launch.identity.clone(),
             resources: launch.resources.clone(),
             runtime: launch.runtime,
-            isolation: launch.isolation,
             placement: launch.placement.clone(),
             priority: launch.priority,
             preemptible: launch.preemptible,
@@ -521,9 +515,6 @@ pub struct InstanceSpec {
     pub runtime: Runtime,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub isolation: Isolation,
-
-    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
 
     // Which instances this one may displace when a worker has no room, and
@@ -538,7 +529,6 @@ pub struct InstanceSpec {
 impl InstanceSpec {
     pub fn demand(&self) -> Demand<'_> {
         Demand {
-            isolation: self.isolation,
             egress: self.egress,
             private_network: self.private_network.is_some(),
             volumes: !self.mounts.is_empty(),
@@ -670,7 +660,6 @@ mod tests {
                 serde_json::json!({"published_ports": ["8080:80"]}),
                 "80 cannot become 8080",
             ),
-            (serde_json::json!({"isolation": "gvisor"}), "docker runtime"),
             (serde_json::json!({"resources": {"gpus": 1}}), "GPUs"),
             (
                 serde_json::json!({"mounts": [{"volume": "data", "target": "/data"}]}),

@@ -7,7 +7,7 @@ use std::{
 use capsid_core::{len_u64, testing::Result};
 use tar::{Builder, EntryType, Header};
 
-use super::{LayerFile, apply_layer, remove_root};
+use super::{LayerFile, Owners, apply_layer, remove_root};
 use crate::selection::LayerEncoding;
 
 enum Item<'a> {
@@ -71,6 +71,7 @@ fn test_layers_apply_in_order_with_whiteouts_and_opaque_directories() -> Result 
             Item::File("replaced", b"file", 0o644),
         ])?,
         root.path(),
+        Owners::Dropped,
     )?;
     apply_layer(
         layer(&[
@@ -80,6 +81,7 @@ fn test_layers_apply_in_order_with_whiteouts_and_opaque_directories() -> Result 
             Item::Directory("replaced", 0o755),
         ])?,
         root.path(),
+        Owners::Dropped,
     )?;
     assert_eq!(fs::read(root.path().join("etc/kept"))?, b"base");
     assert!(!root.path().join("etc/removed").exists());
@@ -99,8 +101,13 @@ fn test_set_id_bits_and_devices_are_dropped_and_links_replace_files() -> Result 
             Item::File("target", b"data", 0o644),
         ])?,
         root.path(),
+        Owners::Dropped,
     )?;
-    apply_layer(layer(&[Item::Symlink("target", "tool")])?, root.path())?;
+    apply_layer(
+        layer(&[Item::Symlink("target", "tool")])?,
+        root.path(),
+        Owners::Dropped,
+    )?;
     let mode = fs::metadata(root.path().join("tool"))?.permissions().mode();
     assert_eq!(mode & 0o7777, 0o755);
     assert!(!root.path().join("console").exists());

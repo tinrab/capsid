@@ -19,7 +19,6 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
 use capsid_model::{
-    Isolation,
     cluster::{Endpoint, Labels},
     project::parse_mib,
 };
@@ -38,14 +37,12 @@ pub(crate) struct RuntimeArgs {
     #[arg(long)]
     docker_socket: Option<PathBuf>,
 
-    #[arg(long, requires = "docker_socket")]
-    gvisor_runtime: Option<String>,
-
-    #[arg(long, requires = "docker_socket", default_value = "standard")]
-    require_isolation: Isolation,
-
-    #[arg(long, requires = "docker_socket")]
-    gvisor_gpu_runtime: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "The gVisor `runsc` to run sandboxes with; found on PATH by default"
+    )]
+    runsc: Option<PathBuf>,
 
     #[arg(
         long,
@@ -108,9 +105,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             diagnostic_unjailed: args.diagnostic_unjailed,
             guest_assets: args.guest_assets,
             docker_socket: args.docker_socket,
-            gvisor_runtime: args.gvisor_runtime,
-            require_isolation: args.require_isolation,
-            gvisor_gpu_runtime: args.gvisor_gpu_runtime,
+            runsc: args.runsc,
             allow_host_runtime: args.allow_host_runtime,
             dns_upstream: args.dns_upstream,
             egress_deny: args.egress_deny,

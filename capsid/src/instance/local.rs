@@ -14,7 +14,7 @@ use capsid_model::{
     EgressPolicy, Name, RequestId, Runtime,
     api::{Health, route},
     profile::{PolicyUpdate, Profile, ProfileUpdate},
-    project::{CreateRequest, Inspection, PortRange, Project, RuntimeChoice},
+    project::{CreateRequest, Inspection, PortRange, Project},
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::{
@@ -149,13 +149,7 @@ async fn prepare_project(client: &Client) -> Result<()> {
     let update = ProfileUpdate {
         limits: Default::default(),
         policy: PolicyUpdate {
-            runtimes: Some(
-                [RuntimeChoice {
-                    runtime: Runtime::Host,
-                    isolation: Default::default(),
-                }]
-                .into(),
-            ),
+            runtimes: Some([Runtime::Host].into()),
             host_ports: Some(Some(PortRange {
                 first: 1,
                 last: u16::MAX,

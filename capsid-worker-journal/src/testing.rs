@@ -20,7 +20,6 @@ use crate::WorkerJournal;
 pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
     Ok(InstanceSpec {
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

@@ -31,7 +31,6 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         attempt,
         spec: InstanceSpec {
             lifetime_ms: None,
-            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

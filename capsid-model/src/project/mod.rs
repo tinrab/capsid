@@ -17,7 +17,7 @@ use crate::{
 
 pub use self::{
     policy::{
-        ANY_DESTINATION, EgressMode, PUBLIC_DESTINATION, Policy, PortRange, RuntimeChoice,
+        ANY_DESTINATION, EgressMode, PUBLIC_DESTINATION, Policy, PortRange,
         validate_issuer_destinations,
     },
     quota::{

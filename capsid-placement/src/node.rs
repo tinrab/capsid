@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 
 use capsid_core::len_u64;
 use capsid_model::{
-    ARCHITECTURE, Error, Isolation, NodeId, OPERATING_SYSTEM, Result, Runtime,
+    ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime,
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
     time::BootId,
@@ -43,10 +43,6 @@ pub enum Capability {
     PrivateNetworks,
 
     RestrictedEgress,
-
-    Gvisor,
-
-    GvisorGpus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,9 +77,6 @@ pub struct Report {
     pub runtimes: BTreeSet<Runtime>,
 
     pub diagnostic_unjailed: bool,
-
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
-    pub minimum_isolation: Isolation,
 
     pub capacity: Capacity,
 }

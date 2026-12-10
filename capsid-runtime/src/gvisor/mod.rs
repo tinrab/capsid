@@ -1,0 +1,226 @@
+mod bundle;
+mod launcher;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use capsid_core::files;
+use capsid_host::StateRoot;
+use capsid_model::{InstanceId, RuntimeMode};
+use capsid_protocol::{
+    ContentDigest,
+    boot::{BOOT_FILE, Network, Platform},
+};
+use serde::{Deserialize, Serialize};
+
+pub use self::launcher::{init, launch};
+use crate::{Error, Host, LaunchSpec, Result, boot_config, docker::reset_channel};
+
+const PROGRAM: &str = "runsc";
+
+const CONTAINER: &str = "sandbox";
+
+// The gVisor runtime's settings: the `runsc` that starts sandboxes and the
+// guest agent that runs as their first process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gvisor {
+    pub runsc: PathBuf,
+
+    pub agent: PathBuf,
+}
+
+impl Gvisor {
+    pub fn locate() -> Option<PathBuf> {
+        capsid_host::find_executable(PROGRAM)
+    }
+
+    // Whether this host can start sandboxes, and the version it would use.
+    pub fn probe(runsc: &Path, mode: RuntimeMode) -> Result<String> {
+        if mode == RuntimeMode::DiagnosticUnjailed {
+            Host::probe()?;
+        }
+
+        let output = Command::new(runsc)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.lines()
+            .next()
+            .and_then(|line| line.strip_prefix("runsc version "))
+            .filter(|_| output.status.success())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                Error::unsupported(format!("{} does not report a version", runsc.display()))
+            })
+    }
+}
+
+// Where a sandbox's own files are kept between its attempts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Writable {
+    // An ext4 file that the host formatted, which bounds what the sandbox
+    // writes. Only this host mounts it, and no guest kernel ever wrote to it.
+    Disk(PathBuf),
+
+    // A directory, for a host without the privilege to mount a disk. Nothing
+    // bounds what the sandbox writes there.
+    Directory(PathBuf),
+}
+
+impl Writable {
+    pub fn of(state: &StateRoot, instance: InstanceId, mode: RuntimeMode) -> Self {
+        let directory = state.instance(instance);
+        match mode {
+            RuntimeMode::Jailed => Self::Disk(directory.private_disk()),
+            RuntimeMode::DiagnosticUnjailed => Self::Directory(directory.writable()),
+        }
+    }
+}
+
+// What one attempt's sandbox is made of. The paths below `directory` belong to
+// the attempt; the launcher mounts on them in a namespace of its own.
+pub struct Sandbox {
+    pub runsc: PathBuf,
+
+    pub agent: PathBuf,
+
+    // The unpacked image, which every sandbox of the image on this worker
+    // shares and none writes to.
+    pub image: PathBuf,
+
+    pub writable: Writable,
+
+    // Volume backing files in the order of the instance's mounts.
+    pub volumes: Vec<Volume>,
+
+    pub channel: PathBuf,
+
+    pub directory: PathBuf,
+
+    pub hostname: String,
+
+    pub network: Network,
+}
+
+pub struct Volume {
+    pub backing: PathBuf,
+
+    pub target: String,
+
+    pub read_only: bool,
+}
+
+impl Sandbox {
+    pub fn of(state: &StateRoot, launch: &LaunchSpec<'_>, gvisor: &Gvisor) -> Self {
+        Self {
+            runsc: gvisor.runsc.clone(),
+            agent: gvisor.agent.clone(),
+            image: image_root(state, &launch.spec.image),
+            writable: Writable::of(state, launch.instance, launch.mode),
+            volumes: launch
+                .spec
+                .mounts
+                .iter()
+                .map(|mount| Volume {
+                    backing: state.volume(mount.volume).data(),
+                    target: mount.target.clone(),
+                    read_only: mount.read_only,
+                })
+                .collect(),
+            channel: state.instance(launch.instance).channel(),
+            directory: state.attempt(launch.attempt).gvisor(),
+            hostname: launch.spec.name.to_string(),
+            network: launch.network,
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.directory.join("root")
+    }
+
+    fn bundle(&self) -> PathBuf {
+        self.directory.join("bundle")
+    }
+
+    fn runsc_state(&self) -> PathBuf {
+        self.directory.join("state")
+    }
+
+    fn volume(&self, index: usize) -> PathBuf {
+        self.directory.join(format!("volume-{index}"))
+    }
+
+    // The directory that holds the writable layer and the agent's state.
+    fn store(&self) -> PathBuf {
+        match &self.writable {
+            Writable::Disk(_) => self.directory.join("disk"),
+            Writable::Directory(directory) => directory.clone(),
+        }
+    }
+
+    fn upper(&self) -> PathBuf {
+        self.store().join("upper")
+    }
+
+    fn work(&self) -> PathBuf {
+        self.store().join("work")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.store().join("data")
+    }
+}
+
+// Where a worker keeps an image that it unpacked for gVisor. Removing it waits
+// until the prepared image and every instance of it are gone.
+pub fn image_root(state: &StateRoot, image: &ContentDigest) -> PathBuf {
+    state.gvisor_images().join(image.hex())
+}
+
+// Where an image is unpacked before it becomes a shared root.
+pub fn image_staging(state: &StateRoot, image: &ContentDigest) -> PathBuf {
+    state.gvisor_images().join(format!("{}.tmp", image.hex()))
+}
+
+// Held while an image is unpacked or removed.
+pub fn image_lock(state: &StateRoot, image: &ContentDigest) -> PathBuf {
+    state.gvisor_images().join(format!("{}.lock", image.hex()))
+}
+
+// Writes the agent's boot file and makes the attempt's directories. The image
+// is unpacked and the private disk formatted beforehand.
+pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>, gvisor: &Gvisor) -> Result<()> {
+    let channel = reset_channel(state, launch.instance)?;
+    capsid_host::atomic_json(
+        &channel.join(BOOT_FILE),
+        &boot_config(launch, Platform::Gvisor)?,
+    )?;
+    let sandbox = Sandbox::of(state, launch, gvisor);
+    files::private_directory(&sandbox.directory)?;
+    for directory in [
+        sandbox.root(),
+        sandbox.bundle(),
+        sandbox.runsc_state(),
+        sandbox.store(),
+    ] {
+        files::private_directory(&directory)?;
+    }
+
+    for index in 0..sandbox.volumes.len() {
+        files::private_directory(&sandbox.volume(index))?;
+    }
+
+    fs::write(
+        sandbox.bundle().join(bundle::CONFIG_FILE),
+        serde_json::to_vec(&bundle::config(&sandbox))?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

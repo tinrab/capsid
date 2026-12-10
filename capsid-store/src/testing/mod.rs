@@ -63,7 +63,6 @@ pub fn limited_project(
 pub fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -159,7 +158,6 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
         diagnostic_unjailed: true,
-        minimum_isolation: Default::default(),
         capacity: Capacity {
             logical_cpus: 1,
             vcpus: 1,

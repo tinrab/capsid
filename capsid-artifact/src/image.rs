@@ -142,8 +142,8 @@ impl PreparedImage {
 struct ContainerManifest {
     schema_version: u32,
     architecture: String,
-    // Docker loads the archive as it is; the host runtime unpacks it into a
-    // directory for each instance.
+    // Docker loads the archive as it is; gVisor unpacks it once for each
+    // worker, and the host runtime once for each instance.
     runtime: Runtime,
     manifest: ContentDigest,
     archive: Artifact,

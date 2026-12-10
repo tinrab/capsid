@@ -13,7 +13,7 @@ use std::{
     env::consts::{ARCH, OS},
     fs,
     num::NonZeroU8,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Child,
     sync::OnceLock,
     thread,
@@ -48,36 +48,12 @@ pub use crate::{
     retention::admit_metadata,
 };
 
-// Keeps only the Docker features this host's engine can run.
-fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
+fn find_gpus(docker: &mut DockerDriver) {
     let DockerDriver { settings, engine } = docker;
     settings.gpus = engine.gpus().unwrap_or_else(|error| {
         diagnostic::warning!("docker GPUs are unavailable: {}", error.report());
         Vec::new()
     });
-    if let Some(runtime) = settings.gvisor.clone()
-        && let Err(error) = engine.probe(probes, settings, &runtime, None)
-    {
-        diagnostic::warning!(
-            "gvisor runtime {runtime} is unavailable: {}",
-            error.report()
-        );
-        settings.gvisor = None;
-    }
-
-    if let Some(runtime) = settings.gvisor_gpu.clone() {
-        let probed = match settings.gpus.first() {
-            Some(gpu) => engine.probe(probes, settings, &runtime, Some(gpu)),
-            None => Err(capsid_runtime::Error::unsupported("docker has no GPUs")),
-        };
-        if let Err(error) = probed {
-            diagnostic::warning!(
-                "gvisor GPU runtime {runtime} is unavailable: {}",
-                error.report()
-            );
-            settings.gvisor_gpu = None;
-        }
-    }
 }
 
 // Where a node keeps its state and how it runs instances.
@@ -153,6 +129,7 @@ pub struct Worker {
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
     containers_collected: Option<Instant>,
+    images_collected: Option<Instant>,
     history_cursor: Option<InstanceId>,
     admission: Admission,
     network: NetworkOptions,
@@ -202,13 +179,6 @@ impl Worker {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
-        if self.drivers.gvisor() {
-            capabilities.insert(Capability::Gvisor);
-        }
-
-        if self.drivers.gvisor_gpu() {
-            capabilities.insert(Capability::GvisorGpus);
-        }
         capabilities
     }
 
@@ -267,7 +237,6 @@ impl Worker {
             operating_system: OS.to_owned(),
             runtimes: self.drivers.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
-            minimum_isolation: self.drivers.minimum_isolation(),
             capacity: self.capacity()?,
         })
     }
@@ -305,13 +274,14 @@ impl Worker {
             root.attempts(),
             root.instances(),
             root.jails(),
+            root.gvisor_images(),
         ] {
             files::private_directory(&directory)?;
         }
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
         if let Some(docker) = &mut drivers.docker {
-            probe_docker(&root.gvisor_probes(), docker);
+            find_gpus(docker);
         }
 
         let journal = WorkerJournal::open(&root.worker_db())?;
@@ -338,6 +308,7 @@ impl Worker {
             children: Vec::new(),
             bootstrap_retries: HashMap::new(),
             containers_collected: None,
+            images_collected: None,
             history_cursor: None,
             admission: Admission::default(),
             network,

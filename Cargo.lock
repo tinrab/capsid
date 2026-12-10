@@ -1790,6 +1790,7 @@ dependencies = [
  "capsid-error",
  "capsid-fault",
  "capsid-host",
+ "capsid-image",
  "capsid-model",
  "capsid-network",
  "capsid-protocol",

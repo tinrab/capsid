@@ -42,7 +42,6 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             operating_system: "linux".into(),
             runtimes: Default::default(),
             diagnostic_unjailed: true,
-            minimum_isolation: Default::default(),
             capacity: Capacity {
                 logical_cpus: 2,
                 vcpus: 2,

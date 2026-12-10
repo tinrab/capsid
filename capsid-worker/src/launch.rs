@@ -10,9 +10,9 @@ use capsid_core::files;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateRoot, secret::LaunchEnvironment};
+use capsid_host::{StateRoot, secret::LaunchEnvironment, systemd::UnitLimits};
 use capsid_model::{
-    AttemptId, EgressPolicy, Instance, InstanceSpec, Isolation, Runtime, RuntimeMode, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceSpec, Runtime, RuntimeMode, Validate,
     private_network::Network,
 };
 use capsid_network as network;
@@ -24,6 +24,11 @@ use capsid_volume as volume;
 use crate::{Worker, admission::reserved_memory_mib};
 
 const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+const SUPERVISOR_TASKS: u64 = 64;
+
+// gVisor backs the sandbox's threads with threads on the host.
+const GVISOR_TASKS: u64 = 8192;
 
 // Checks a spec against the prepared image it names and the limits of a
 // launch, which any host that holds the image can do.
@@ -70,12 +75,7 @@ impl Worker {
 
     pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
         validate_image(&self.root, spec)?;
-        if spec.isolation == Isolation::Gvisor && !self.drivers.gvisor() {
-            return Err(Error::unsupported(
-                "this worker has no working gvisor runtime",
-            ));
-        }
-
+        self.drivers.runtime(spec.runtime)?;
         if usize::from(spec.resources.gpus) > self.drivers.gpus().len() {
             return Err(Error::unsupported(format!(
                 "this worker has {} GPUs for docker instances",
@@ -83,20 +83,13 @@ impl Worker {
             )));
         }
 
-        if spec.isolation == Isolation::Gvisor
-            && spec.resources.gpus > 0
-            && !self.drivers.gvisor_gpu()
+        if spec.runtime == Runtime::Gvisor
+            && !spec.mounts.is_empty()
+            && self.mode == RuntimeMode::DiagnosticUnjailed
         {
             return Err(Error::unsupported(
-                "this worker has no working gvisor GPU runtime",
+                "an unjailed worker cannot mount volumes for gvisor instances, which takes root",
             ));
-        }
-
-        if spec.runtime == Runtime::Docker && spec.isolation < self.drivers.minimum_isolation() {
-            return Err(Error::denied(format!(
-                "this worker runs docker instances only with {} isolation",
-                self.drivers.minimum_isolation()
-            )));
         }
 
         for mount in &spec.mounts {
@@ -229,8 +222,14 @@ impl Worker {
         let placement = if self.mode == RuntimeMode::Jailed {
             Placement::Unit {
                 attempt,
-                memory_mib: reserved_memory_mib(spec)?,
-                vcpus: u64::from(spec.resources.vcpus),
+                limits: UnitLimits {
+                    memory_mib: reserved_memory_mib(spec)?,
+                    vcpus: u64::from(spec.resources.vcpus),
+                    tasks: match spec.runtime {
+                        Runtime::Gvisor => GVISOR_TASKS,
+                        Runtime::Firecracker | Runtime::Docker | Runtime::Host => SUPERVISOR_TASKS,
+                    },
+                },
             }
         } else {
             Placement::Child

@@ -115,7 +115,6 @@ fn uncreated_attempt(
         &mut worker,
         InstanceSpec {
             lifetime_ms: None,
-            isolation: Default::default(),
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

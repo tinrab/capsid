@@ -30,7 +30,6 @@ fn source() -> RunSource {
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

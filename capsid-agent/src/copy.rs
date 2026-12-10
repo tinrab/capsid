@@ -12,7 +12,6 @@ use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
-    boot::Platform,
     copy::{self, Ack, Action, Layer, Receipt, Request, Response},
     ports, read_bounded, read_frame, reason, write_frame,
 };
@@ -20,11 +19,7 @@ use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    layer::{self, UPPER},
-    pause::Pause,
-    platform,
-};
+use crate::{layer, pause::Pause, platform};
 
 const WIRE_POLL: Duration = Duration::from_millis(100);
 
@@ -394,26 +389,27 @@ fn download(
 // them: the two passes read the same files only while nothing changes them.
 // `Ready` goes out first, since measuring can outlast the host's handshake.
 fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
-    if platform::current() != Platform::Vm {
+    let Some(upper) = platform::upper_directory() else {
         return respond(
             wire,
             &rejected(
-                "commit takes a Firecracker sandbox; a container's agent cannot see its changes",
+                "commit takes a Firecracker or gVisor sandbox; this one's agent cannot see its changes",
             ),
         );
-    }
+    };
 
     respond(wire, &Response::Ready)?;
     let mut pause = Pause::default();
     let result = pause
         .stop_all()
-        .and_then(|()| stream_layer(wire, request_id));
+        .and_then(|()| stream_layer(wire, request_id, upper));
     let released = pause.release();
     result.and(released)
 }
 
-fn stream_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
-    let upper = Path::new(UPPER);
+fn stream_layer(wire: &mut Wire, request_id: RequestId, upper: &Path) -> Result<()> {
+    // gVisor may still hold writes that the upper directory doesn't show.
+    nix::unistd::sync();
     let mut measure = HashingWriter::new(io::sink());
     if let Err(error) = layer::write(upper, &mut measure, copy::MAX_LAYER_BYTES) {
         write_frame(

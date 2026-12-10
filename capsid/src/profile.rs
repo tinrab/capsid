@@ -3,11 +3,12 @@ use std::process::ExitCode;
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
+    Runtime,
     api::route,
     cluster::Labels,
     placement::Tolerations,
     profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
-    project::{Budget, EgressMode, Limit, PortRange, RuntimeChoice, parse_mib},
+    project::{Budget, EgressMode, Limit, PortRange, parse_mib},
 };
 use clap::{Args, Subcommand};
 
@@ -136,9 +137,9 @@ pub(crate) struct PolicyArgs {
     #[arg(
         long,
         value_delimiter = ',',
-        help = "Allowed runtimes, such as `firecracker` or `docker/gvisor`"
+        help = "Allowed runtimes, such as `firecracker` or `gvisor`"
     )]
-    runtimes: Option<Vec<RuntimeChoice>>,
+    runtimes: Option<Vec<Runtime>>,
 
     #[arg(long)]
     gpus_allowed: Option<bool>,

@@ -4,14 +4,14 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, Validate,
+    ProjectId, Runtime, Validate,
     cluster::Labels,
     error::{Error, Result},
     job,
     name::NameRule,
     placement::{Priority, Tolerations},
     project::{
-        Budget, EgressMode, Limit, Policy, PortRange, Quota, RuntimeChoice, Shortfall, present,
+        Budget, EgressMode, Limit, Policy, PortRange, Quota, Shortfall, present,
         validate_issuer_destinations,
     },
     runtime, script, workload,
@@ -352,7 +352,7 @@ impl LimitsUpdate {
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtimes: Option<BTreeSet<RuntimeChoice>>,
+    pub runtimes: Option<BTreeSet<Runtime>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus: Option<bool>,

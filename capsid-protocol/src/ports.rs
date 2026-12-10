@@ -15,5 +15,3 @@ pub const WORKSPACE_DATA: u32 = 1031;
 pub const WORKSPACE_CLIENT: u32 = 1032;
 
 pub const GUEST_API: u32 = 1033;
-
-pub const PROBE: u32 = 1037;

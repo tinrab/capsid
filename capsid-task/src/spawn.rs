@@ -3,7 +3,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use capsid_host::systemd;
+use capsid_host::systemd::{self, UnitLimits};
 use capsid_model::{AttemptId, WorkloadId};
 
 use crate::Invocation;
@@ -11,11 +11,10 @@ use crate::Invocation;
 // Where a helper task runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
-    // A transient systemd unit with the attempt's memory and CPU limits.
+    // A transient systemd unit with the attempt's limits.
     Unit {
         attempt: AttemptId,
-        memory_mib: u64,
-        vcpus: u64,
+        limits: UnitLimits,
     },
 
     // A transient systemd unit for the ports of a workload.
@@ -36,11 +35,7 @@ pub fn spawn_helper(
     placement: Placement,
 ) -> capsid_host::Result<Option<Child>> {
     let mut command = match placement {
-        Placement::Unit {
-            attempt,
-            memory_mib,
-            vcpus,
-        } => systemd::run_command(attempt, memory_mib, vcpus, executable),
+        Placement::Unit { attempt, limits } => systemd::run_command(attempt, limits, executable),
         Placement::Publisher { workload } => systemd::run_publisher(workload, executable),
         Placement::Child => Command::new(executable),
     };

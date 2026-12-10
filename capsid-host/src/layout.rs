@@ -82,6 +82,8 @@ directory! {
         images = "images";
         docker_images = "docker-images";
         docker_gpus_lock = "docker-gpus.lock";
+        // Images unpacked for gVisor, one directory for each prepared image.
+        gvisor_images = "gvisor-images";
         conversions = "conversions";
         preparations = "preparations";
         publishers = "publishers";
@@ -96,7 +98,6 @@ directory! {
         disk_leases = "disk-leases";
         management = "management";
         management_garbage = "management-gc";
-        gvisor_probes = "gvisor-probe";
         private_networks = "private-networks.json";
         // The private routes a worker's controller compiled for it.
         private_routes = "private-routes.json";
@@ -164,6 +165,8 @@ directory! {
         startup = "startup.json";
         // The VM root of an unjailed attempt; a jailed one lives in its jail.
         vm = "vm";
+        // The mount points and configuration of a gVisor attempt.
+        gvisor = "gvisor";
     }
 
     InstanceDir {
@@ -176,6 +179,9 @@ directory! {
         host_root_staging = "root.tmp";
         // The guest agent's own state on the host runtime, outside the root.
         host_data = "data";
+        // What an unjailed gVisor instance wrote, kept across attempts; a
+        // jailed one has a private disk.
+        writable = "writable";
     }
 
     ImageDir {

@@ -7,7 +7,9 @@ use std::{
 };
 
 use capsid_guest::{Error, Result, boot};
-use capsid_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
+use capsid_protocol::boot::{
+    BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Platform,
+};
 use nix::sys::reboot::{RebootMode, reboot};
 
 // Agent state on the private disk, outside the application's view.
@@ -55,21 +57,31 @@ pub(crate) fn application_root() -> &'static Path {
 pub(crate) fn data_root() -> &'static Path {
     match current() {
         Platform::Vm => Path::new("/run/data"),
-        Platform::Container | Platform::Host => Path::new(CONTAINER_DATA),
+        Platform::Container | Platform::Gvisor | Platform::Host => Path::new(CONTAINER_DATA),
+    }
+}
+
+// The overlay's upper directory: what the application changed on top of its
+// image. Docker and the host runtime show none to the agent.
+pub(crate) fn upper_directory() -> Option<&'static Path> {
+    match current() {
+        Platform::Vm => Some(Path::new("/run/data/upper")),
+        Platform::Gvisor => Some(Path::new(CONTAINER_UPPER)),
+        Platform::Container | Platform::Host => None,
     }
 }
 
 pub(crate) fn application_root_c() -> &'static CStr {
     match current() {
         Platform::Vm => VM_APPLICATION_ROOT,
-        Platform::Container | Platform::Host => CONTAINER_APPLICATION_ROOT,
+        Platform::Container | Platform::Gvisor | Platform::Host => CONTAINER_APPLICATION_ROOT,
     }
 }
 
 pub(crate) fn shutdown() -> Result<()> {
     match current() {
         Platform::Vm => reboot(RebootMode::RB_AUTOBOOT).map(|_| ())?,
-        Platform::Container | Platform::Host => {}
+        Platform::Container | Platform::Gvisor | Platform::Host => {}
     }
     Ok(())
 }

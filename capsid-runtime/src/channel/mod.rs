@@ -78,7 +78,9 @@ impl Channel {
         let directory = directory(state, launch);
         match launch.runtime {
             RuntimeConfig::Firecracker(_) => Self::in_directory(&directory),
-            RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Self::Unix { directory },
+            RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
+                Self::Unix { directory }
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "capsid-runtime"
-description = "Runs Capsid instances as Firecracker microVMs, as Docker containers under runc or gVisor, or as host processes in a user namespace."
+description = "Runs Capsid instances as Firecracker microVMs, as gVisor sandboxes, as Docker containers, or as host processes in a user namespace."
 version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
@@ -33,7 +33,7 @@ nix = { workspace = true, features = [
     "signal",
     "user",
 ] }
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["event", "fs"] }
 serde.workspace = true
 serde_json.workspace = true
 socket2 = { workspace = true, features = ["all"] }

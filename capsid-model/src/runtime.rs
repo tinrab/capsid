@@ -13,6 +13,7 @@ named_enum! {
     pub enum Runtime {
         #[default]
         Firecracker = "firecracker",
+        Gvisor = "gvisor",
         Docker = "docker",
         Host = "host",
     }
@@ -23,7 +24,6 @@ capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.
 pub struct Demand<'a> {
-    pub isolation: Isolation,
     pub egress: EgressPolicy,
     pub private_network: bool,
     pub volumes: bool,
@@ -34,17 +34,11 @@ pub struct Demand<'a> {
 
 impl Runtime {
     pub fn validate(self, demand: &Demand<'_>) -> Result<()> {
-        if demand.isolation == Isolation::Gvisor && self != Self::Docker {
-            return Err(Error::unsupported(
-                "gvisor isolation requires the docker runtime",
-            ));
-        }
-
         let missing = match self {
             Self::Host => return validate_host(demand),
-            Self::Firecracker if demand.gpus > 0 => Some("gpus"),
-            Self::Docker if demand.workspaces => Some("workspaces"),
-            Self::Firecracker | Self::Docker => None,
+            Self::Firecracker | Self::Gvisor if demand.gpus > 0 => Some("gpus"),
+            Self::Gvisor | Self::Docker if demand.workspaces => Some("workspaces"),
+            Self::Firecracker | Self::Gvisor | Self::Docker => None,
         };
         match missing {
             Some(feature) => Err(Error::unsupported(format!(
@@ -93,17 +87,6 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-named_enum! {
-    #[derive(
-        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-    )]
-    pub enum Isolation {
-        #[default]
-        Standard = "standard",
-        Gvisor = "gvisor",
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,16 +1,20 @@
-use std::{net::Ipv4Addr, num::NonZeroU8, path::PathBuf};
+use std::{
+    net::Ipv4Addr,
+    num::NonZeroU8,
+    path::{Path, PathBuf},
+};
 
 pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
 use capsid_attempt::network::NetworkOptions;
 use capsid_cluster::agent;
-use capsid_core::diagnostic;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
-use capsid_model::{Isolation, RuntimeMode};
+use capsid_model::RuntimeMode;
 pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
 use capsid_preparation as preparation;
-use capsid_runtime::{Drivers, Host as HostRuntime, docker::Docker};
+use capsid_runtime::{Drivers, Gvisor, Host as HostRuntime, docker::Docker};
 use capsid_worker::Host;
 
 // The instance runtimes a host offers, as its command line chose them.
@@ -21,11 +25,8 @@ pub struct RuntimeOptions {
 
     pub docker_socket: Option<PathBuf>,
 
-    pub gvisor_runtime: Option<String>,
-
-    pub require_isolation: Isolation,
-
-    pub gvisor_gpu_runtime: Option<String>,
+    // Where `runsc` is; `None` looks for it on PATH.
+    pub runsc: Option<PathBuf>,
 
     pub allow_host_runtime: bool,
 
@@ -66,13 +67,12 @@ impl RuntimeOptions {
                 Ok::<_, Error>(Docker {
                     socket,
                     agent: preparation::guest_agent(assets)?,
-                    gvisor: self.gvisor_runtime,
-                    minimum_isolation: self.require_isolation,
-                    gvisor_gpu: self.gvisor_gpu_runtime,
                     gpus: Vec::new(),
                 })
             })
             .transpose()?;
+        let mode = RuntimeMode::selected(self.diagnostic_unjailed);
+        let gvisor = gvisor(self.runsc, guest_assets.as_deref(), mode)?;
         let host_runtime = self
             .allow_host_runtime
             .then(|| {
@@ -87,8 +87,13 @@ impl RuntimeOptions {
         Ok(Runtime {
             host: Host {
                 root,
-                mode: RuntimeMode::selected(self.diagnostic_unjailed),
-                drivers: Drivers::discover(capsid_task::executable()?, docker, host_runtime)?,
+                mode,
+                drivers: Drivers::discover(
+                    capsid_task::executable()?,
+                    gvisor,
+                    docker,
+                    host_runtime,
+                )?,
                 network: NetworkOptions {
                     dns_upstream: self.dns_upstream,
                     protected_addresses: self.egress_deny,
@@ -98,6 +103,37 @@ impl RuntimeOptions {
             },
             guest_assets,
         })
+    }
+}
+
+// A host offers gVisor when it has a working `runsc`. One that the operator
+// named must work; one that was only found on PATH may be left out.
+fn gvisor(
+    named: Option<PathBuf>,
+    assets: Option<&Path>,
+    mode: RuntimeMode,
+) -> Result<Option<Gvisor>> {
+    let required = named.is_some();
+    let Some(runsc) = named.or_else(Gvisor::locate) else {
+        return Ok(None);
+    };
+    let Some(assets) = assets else {
+        return if required {
+            Err(Error::invalid("--runsc needs a guest asset bundle"))
+        } else {
+            Ok(None)
+        };
+    };
+    match Gvisor::probe(&runsc, mode) {
+        Ok(_) => Ok(Some(Gvisor {
+            runsc,
+            agent: preparation::guest_agent(assets)?,
+        })),
+        Err(error) if required => Err(error.into()),
+        Err(error) => {
+            diagnostic::warning!("the gvisor runtime is unavailable: {}", error.report());
+            Ok(None)
+        }
     }
 }
 

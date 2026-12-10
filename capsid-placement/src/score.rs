@@ -5,8 +5,8 @@ use std::{
 
 use capsid_core::{len_u64, units::mib};
 use capsid_model::{
-    EgressPolicy, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ProjectId, PublishedPort,
-    Resources, Runtime, WorkloadId,
+    EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
+    Runtime, WorkloadId,
     cluster::Labels,
     execution::ACTIVE_CAPACITY,
     placement::{Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
@@ -35,7 +35,6 @@ pub struct Demand {
     pub egress: EgressPolicy,
     pub private_network: bool,
     pub runtime: Runtime,
-    pub isolation: Isolation,
     pub workspaces: bool,
     // Bound on the worker's own host, unless the instance is a service's
     // replica, whose service listens for it.
@@ -60,7 +59,6 @@ impl From<&InstanceSpec> for Demand {
             egress: spec.egress,
             private_network: spec.private_network.is_some(),
             runtime: spec.runtime,
-            isolation: spec.isolation,
             workspaces: !spec.workspaces.is_empty(),
             published_ports: spec.published_ports.clone(),
             image: Some(spec.image.clone()),
@@ -78,7 +76,6 @@ impl From<&Launch> for Demand {
             egress: launch.egress,
             private_network: launch.private_network.is_some(),
             runtime: launch.runtime,
-            isolation: launch.isolation,
             workspaces: !launch.workspaces.is_empty(),
             published_ports: launch.published_ports.clone(),
             image: None,
@@ -580,16 +577,10 @@ fn missing_capability(
     capabilities: &Scheduling,
     demand: &Demand,
 ) -> Option<Rejection> {
-    let gvisor = demand.isolation == Isolation::Gvisor;
     if !report.has(Capability::Execution) || !report.native_platform() {
         Some(Rejection::Execution)
     } else if !report.runtimes.contains(&demand.runtime) {
         Some(Rejection::Runtime)
-    } else if (gvisor && !report.has(Capability::Gvisor))
-        || (gvisor && demand.resources.gpus > 0 && !report.has(Capability::GvisorGpus))
-        || (demand.runtime == Runtime::Docker && demand.isolation < report.minimum_isolation)
-    {
-        Some(Rejection::Isolation)
     } else if u64::from(demand.resources.gpus) > len_u64(report.capacity.gpus) {
         Some(Rejection::Gpus)
     } else if demand.workspaces && !report.has(Capability::WorkspaceData) {

@@ -73,8 +73,6 @@ pub enum Rejection {
 
     Runtime,
 
-    Isolation,
-
     Gpus,
 
     Taint,
@@ -102,7 +100,6 @@ impl fmt::Display for Rejection {
             Self::Storage => formatter.write_str("does not hold the mounted volumes"),
             Self::Execution => formatter.write_str("no compatible execution platform"),
             Self::Runtime => formatter.write_str("does not run the instance's runtime"),
-            Self::Isolation => formatter.write_str("does not provide the instance's isolation"),
             Self::Gpus => formatter.write_str("has fewer GPUs than the instance needs"),
             Self::Taint => formatter.write_str("has a taint the instance does not tolerate"),
             Self::Labels => formatter.write_str("lacks the required labels"),
@@ -179,10 +176,7 @@ impl fmt::Display for Refusal {
                 "placement blocked: no online worker advertises a compatible execution platform",
             ),
             Rejection::Runtime => formatter.write_str(
-                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers docker with --docker-socket, and host with --allow-host-runtime",
-            ),
-            Rejection::Isolation => formatter.write_str(
-                "placement blocked: no online worker provides the instance's isolation",
+                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers docker with --docker-socket, gvisor when it finds runsc, and host with --allow-host-runtime",
             ),
             Rejection::Gpus => {
                 formatter.write_str("placement blocked: no online worker has enough GPUs")

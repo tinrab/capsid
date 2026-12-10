@@ -1,5 +1,3 @@
-mod probe;
-
 use std::{
     collections::HashMap,
     fmt, fs,
@@ -25,7 +23,7 @@ use bollard::{
 };
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::mib};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
-use capsid_model::{InstanceId, Isolation, PendingReason, VolumeId};
+use capsid_model::{InstanceId, PendingReason, VolumeId};
 use capsid_protocol::{
     ContentDigest,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform},
@@ -53,6 +51,9 @@ const CPU_SHARES_PER_VCPU: i64 = 1024;
 const TIMEOUT: Duration = Duration::from_secs(120);
 const AGENT: &str = "/.capsid/agent";
 const RUN_DIRECTORY: &str = "/run/capsid";
+// Named outright: an engine whose default runtime is NVIDIA's would hand GPUs
+// to containers that asked for none.
+const RUNTIME: &str = "runc";
 const PIDS_LIMIT: i64 = 4096;
 const POLL: Duration = Duration::from_millis(50);
 const GPU_KIND: &str = "nvidia.com/gpu";
@@ -60,10 +61,6 @@ const MINIMUM_API: (u32, u32) = (1, 44);
 
 // How long closing an engine waits for its runtime's threads.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-
-// gVisor takes over the interfaces of the namespace it starts in, so the holder
-// always runs under runc, whatever the instance's isolation.
-const HOLDER_RUNTIME: &str = "runc";
 
 pub const HOLDER_MEMORY_MIB: u64 = 16;
 
@@ -86,15 +83,6 @@ pub struct Docker {
     pub socket: PathBuf,
 
     pub agent: PathBuf,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gvisor: Option<String>,
-
-    #[serde(default)]
-    pub minimum_isolation: Isolation,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gvisor_gpu: Option<String>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<String>,
@@ -302,19 +290,13 @@ impl Engine {
     pub fn gpus(&self) -> Result<Vec<String>> {
         self.call(|client| async move {
             let info = client.info().await?;
-            let mut gpus: Vec<_> = info
-                .discovered_devices
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|device| device.source.as_deref() == Some("cdi"))
-                .filter_map(|device| device.id)
-                .filter(|id| {
-                    id.split_once('=')
-                        .is_some_and(|(kind, name)| kind == GPU_KIND && name != "all")
-                })
-                .collect();
-            gpus.sort();
-            Ok(gpus)
+            Ok(distinct_gpus(
+                info.discovered_devices
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|device| device.source.as_deref() == Some("cdi"))
+                    .filter_map(|device| device.id),
+            ))
         })
     }
 
@@ -335,43 +317,6 @@ impl Engine {
                 .into_iter()
                 .filter_map(|container| container.labels?.get(INSTANCE_LABEL)?.parse().ok())
                 .collect())
-        })
-    }
-
-    pub fn gvisor_arguments(&self, runtime: &str, gpu: bool) -> Result<String> {
-        let runtime = runtime.to_owned();
-        let host_driver = if gpu { Some(nvidia_driver()?) } else { None };
-        self.call(move |client| async move {
-            let info = client.info().await?;
-            let registered = info
-                .runtimes
-                .unwrap_or_default()
-                .remove(&runtime)
-                .ok_or_else(|| Error::internal(format!("docker has no runtime named {runtime}")))?;
-            let arguments = registered.runtime_args.unwrap_or_default();
-            let missing: Vec<_> = ["--host-uds=all", "--overlay2=none"]
-                .into_iter()
-                .chain(host_driver.as_ref().map(|_| "--nvproxy"))
-                .filter(|wanted| !arguments.iter().any(|argument| argument == wanted))
-                .collect();
-            if !missing.is_empty() {
-                return Err(Error::internal(format!(
-                    "{runtime} lacks {}",
-                    missing.join(" and ")
-                )));
-            }
-
-            let pinned = arguments
-                .iter()
-                .find_map(|argument| argument.strip_prefix("--nvproxy-driver-version="));
-            if let (Some(host), Some(pinned)) = (&host_driver, pinned)
-                && host != pinned
-            {
-                return Err(Error::internal(format!(
-                    "{runtime} pins NVIDIA driver {pinned}, but the host runs {host}"
-                )));
-            }
-            Ok(format!("{runtime} runs with {}", arguments.join(" ")))
         })
     }
 
@@ -518,6 +463,27 @@ pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<P
     Ok(channel)
 }
 
+// CDI may name each GPU by its index, its UUID, or both. The indexes are used
+// when there are any, so that a GPU with two names counts once.
+pub(crate) fn distinct_gpus(devices: impl Iterator<Item = String>) -> Vec<String> {
+    let (mut indexes, mut others) = (Vec::new(), Vec::new());
+    for device in devices {
+        match device.split_once('=') {
+            Some((GPU_KIND, "all")) => {}
+            Some((GPU_KIND, name)) if name.bytes().all(|byte| byte.is_ascii_digit()) => {
+                indexes.push(device);
+            }
+            Some((GPU_KIND, _)) => others.push(device),
+            _ => {}
+        }
+    }
+
+    let mut gpus = if indexes.is_empty() { others } else { indexes };
+    gpus.sort();
+    gpus.dedup();
+    gpus
+}
+
 // The caller holds the GPU lock.
 async fn assign_gpus(
     client: &Client,
@@ -588,7 +554,7 @@ pub(crate) fn spec(
             cap_drop: Some(vec!["NET_RAW".to_owned()]),
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             init: Some(false),
-            runtime: container_runtime(launch, docker)?,
+            runtime: Some(RUNTIME.to_owned()),
             ..Default::default()
         }),
         ..Default::default()
@@ -622,23 +588,6 @@ fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount
     .into_iter()
     .chain(volumes)
     .collect()
-}
-
-// The OCI runtime Docker starts the container under; `None` is Docker's
-// default, runc.
-fn container_runtime(launch: &LaunchSpec<'_>, docker: &Docker) -> Result<Option<String>> {
-    let runtime = match (launch.spec.isolation, launch.spec.resources.gpus) {
-        (Isolation::Standard, _) => return Ok(None),
-        (Isolation::Gvisor, 0) => docker
-            .gvisor
-            .clone()
-            .ok_or_else(|| Error::unsupported("this worker has no working gvisor runtime"))?,
-        (Isolation::Gvisor, _) => docker
-            .gvisor_gpu
-            .clone()
-            .ok_or_else(|| Error::unsupported("this worker has no working gvisor GPU runtime"))?,
-    };
-    Ok(Some(runtime))
 }
 
 // The holder's image is the instance's, which is already loaded; it runs only
@@ -678,7 +627,7 @@ fn holder_spec(
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             readonly_rootfs: Some(true),
             init: Some(false),
-            runtime: Some(HOLDER_RUNTIME.to_owned()),
+            runtime: Some(RUNTIME.to_owned()),
             ..Default::default()
         }),
         ..Default::default()
@@ -741,24 +690,6 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
         ))
     })?;
     Ok(())
-}
-
-fn nvidia_driver() -> Result<String> {
-    let version = fs::read_to_string("/proc/driver/nvidia/version")
-        .map_err(|error| Error::internal(format!("no NVIDIA driver: {}", error.report())))?;
-    driver_version(&version).ok_or_else(|| Error::internal("unreadable NVIDIA driver version"))
-}
-
-fn driver_version(text: &str) -> Option<String> {
-    let line = text.lines().next()?;
-    line.split_whitespace()
-        .find(|word| {
-            word.split('.').count() >= 2
-                && word
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        })
-        .map(str::to_owned)
 }
 
 pub fn forget_image(state: &StateRoot, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {

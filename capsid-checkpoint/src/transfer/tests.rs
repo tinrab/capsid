@@ -21,7 +21,6 @@ use crate::transfer::{FILES, discard, fetch, present, read, receive, sweep, uplo
 fn spec() -> InstanceSpec {
     InstanceSpec {
         lifetime_ms: None,
-        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

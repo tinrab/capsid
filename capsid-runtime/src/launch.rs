@@ -8,7 +8,7 @@ use capsid_protocol::boot::{self, BootConfig, Network, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Artifact, Error, Firecracker, Host, ManagementRuntime, Result,
+    Artifact, Error, Firecracker, Gvisor, Host, ManagementRuntime, Result,
     docker::{self, Docker},
     firecracker,
 };
@@ -69,7 +69,7 @@ pub struct LaunchSpec<'a> {
 pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.runtime {
         RuntimeConfig::Firecracker(_) => firecracker::directory(state, launch),
-        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
+        RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
             docker::channel_directory(state, launch.instance)
         }
     }
@@ -80,6 +80,8 @@ pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
 pub enum RuntimeConfig {
     Firecracker(Firecracker),
 
+    Gvisor(Gvisor),
+
     Docker(Docker),
 
     Host(Host),
@@ -89,7 +91,7 @@ impl RuntimeConfig {
     pub fn firecracker(&self) -> Result<&Firecracker> {
         match self {
             Self::Firecracker(firecracker) => Ok(firecracker),
-            Self::Docker(_) | Self::Host(_) => Err(Error::unsupported(
+            Self::Gvisor(_) | Self::Docker(_) | Self::Host(_) => Err(Error::unsupported(
                 "this operation requires a Firecracker instance",
             )),
         }

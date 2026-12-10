@@ -35,7 +35,9 @@ impl Transport {
     pub fn for_platform(platform: Platform) -> Self {
         match platform {
             Platform::Vm => Self::Vsock,
-            Platform::Container | Platform::Host => Self::Unix(PathBuf::from(CONTAINER_CHANNEL)),
+            Platform::Container | Platform::Gvisor | Platform::Host => {
+                Self::Unix(PathBuf::from(CONTAINER_CHANNEL))
+            }
         }
     }
 

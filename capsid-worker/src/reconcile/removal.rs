@@ -50,10 +50,11 @@ impl Worker {
         }
 
         let private = self.root.instance(instance.id);
-        // An image unpacked for the host runtime may hold directories its
-        // owner cannot write.
+        // What an instance or its image wrote may hold directories their owner
+        // cannot write.
         host::remove_root(&private.host_root())?;
         host::remove_root(&private.host_root_staging())?;
+        host::remove_root(&private.writable())?;
         if private.exists() {
             fs::remove_dir_all(private)?;
         }

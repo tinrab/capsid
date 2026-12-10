@@ -6,9 +6,7 @@ use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_membership::MemberLink;
-use capsid_model::{
-    Isolation, Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
-};
+use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES};
 use capsid_protocol::ports;
 use capsid_worker::InstanceFeed;
 use capsid_workspace_host::{Attempt, AttemptGateway, Peer, listen};
@@ -41,6 +39,10 @@ const HOST_CONNECTIONS: usize = 256;
 const GUEST_CONNECTIONS: usize = 16;
 
 const MAX_LISTENERS: usize = 256;
+
+// The launcher, `runsc`, and the sandbox or gofer, with room for a process that
+// `runsc` puts between them.
+const GVISOR_PROCESS_DEPTH: usize = 5;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
@@ -104,12 +106,12 @@ impl AttemptGateway for Gateway {
     const ATTEMPT_CONNECTIONS: usize = GUEST_CONNECTIONS;
 
     // The host runtime's root is the socket's owner, as Firecracker's VMM
-    // is; Docker's process runs as the container's user, so only its pid is
-    // checked.
+    // is; a container's process runs as the container's user, and gVisor's as
+    // root or the daemon's user, so only their pids are checked.
     fn admits(&self, attempt: &Attempt, peer: Peer) -> Result<bool> {
         let uid = match attempt.instance.spec.runtime {
             Runtime::Firecracker | Runtime::Host => peer.uid == attempt.uid,
-            Runtime::Docker => true,
+            Runtime::Gvisor | Runtime::Docker => true,
         };
         Ok(uid && peer.pid.is_some_and(|pid| owned(attempt, pid)))
     }
@@ -136,18 +138,25 @@ impl AttemptGateway for Gateway {
     }
 }
 
+// Whether `peer` is the attempt's process or, on gVisor, one that its launcher
+// started: the sandbox or the gofer opens host sockets for the guest.
 fn owned(attempt: &Attempt, peer: u32) -> bool {
-    if peer == attempt.process.pid {
-        return true;
+    let depth = match attempt.instance.spec.runtime {
+        Runtime::Gvisor => GVISOR_PROCESS_DEPTH,
+        Runtime::Firecracker | Runtime::Docker | Runtime::Host => 0,
+    };
+    let mut process = peer;
+    for _ in 0..depth {
+        if process == attempt.process.pid {
+            return true;
+        }
+
+        match procfs::stat(process) {
+            Ok(stat) if stat.parent > 1 => process = stat.parent,
+            _ => return false,
+        }
     }
-    // Under gVisor the gofer, not the sandbox Docker reports, opens host
-    // sockets for the container. Both are children of the container's own
-    // shim, which runs nothing else.
-    attempt.instance.spec.isolation == Isolation::Gvisor
-        && matches!(
-            (procfs::stat(peer), procfs::stat(attempt.process.pid)),
-            (Ok(peer), Ok(container)) if peer.parent == container.parent && container.parent > 1
-        )
+    process == attempt.process.pid
 }
 
 async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {

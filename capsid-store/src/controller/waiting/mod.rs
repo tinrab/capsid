@@ -118,7 +118,6 @@ impl Entry {
             && own.resources.writable_mib >= others.resources.writable_mib
             && own.resources.gpus >= others.resources.gpus
             && own.runtime == others.runtime
-            && own.isolation == others.isolation
             && self.rules == other.rules
             && self.storage_node == other.storage_node
     }

@@ -558,7 +558,7 @@ fn stopped_copy_target(
     // Only a VM boots with a kernel and a guest runtime of its own.
     let runtime = match instance.spec.runtime {
         Runtime::Firecracker => context.images.management_runtime(),
-        Runtime::Docker | Runtime::Host => None,
+        Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
     };
     let prepared = staging::prepare(context.root, &instance.spec.image, runtime)?;
     let lease = context.store.begin_management(

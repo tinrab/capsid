@@ -1,13 +1,18 @@
 use std::{
     fmt,
-    process::{Child, ExitStatus},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus},
+    time::Duration,
 };
 
 use crate::{Result, docker};
 
+// How long a launcher may take to end its sandbox and unmount its disks.
+const LAUNCHER_EXIT: Duration = Duration::from_secs(20);
+
 #[derive(Debug)]
 pub enum Process {
     Child(Child),
+    Launcher(Launcher),
     Container(docker::Container),
 }
 
@@ -15,6 +20,7 @@ impl Process {
     pub fn id(&self) -> u32 {
         match self {
             Self::Child(child) => child.id(),
+            Self::Launcher(launcher) => launcher.child.id(),
             Self::Container(container) => container.id(),
         }
     }
@@ -22,6 +28,7 @@ impl Process {
     pub fn try_wait(&mut self) -> Result<Option<Exit>> {
         match self {
             Self::Child(child) => Ok(child.try_wait()?.map(Exit::from)),
+            Self::Launcher(launcher) => Ok(launcher.child.try_wait()?.map(Exit::from)),
             Self::Container(container) => container.try_wait(),
         }
     }
@@ -29,6 +36,10 @@ impl Process {
     pub fn kill(&mut self) -> Result<()> {
         match self {
             Self::Child(child) => Ok(child.kill()?),
+            Self::Launcher(launcher) => {
+                launcher.lifeline = None;
+                Ok(())
+            }
             Self::Container(container) => container.kill(),
         }
     }
@@ -36,8 +47,66 @@ impl Process {
     pub fn wait(&mut self) -> Result<Exit> {
         match self {
             Self::Child(child) => Ok(child.wait()?.into()),
+            Self::Launcher(launcher) => launcher.wait(),
             Self::Container(container) => container.wait(),
         }
+    }
+
+    // The output of a process that this one started.
+    pub fn take_output(&mut self) -> Option<(ChildStdout, ChildStderr)> {
+        let child = match self {
+            Self::Child(child) => child,
+            Self::Launcher(launcher) => &mut launcher.child,
+            Self::Container(_) => return None,
+        };
+        child.stdout.take().zip(child.stderr.take())
+    }
+}
+
+// A gVisor attempt's launcher, which ends its sandbox and unmounts its disks
+// once the pipe to its standard input closes.
+#[derive(Debug)]
+pub struct Launcher {
+    child: Child,
+    lifeline: Option<ChildStdin>,
+}
+
+impl Launcher {
+    pub fn new(mut child: Child) -> Self {
+        let lifeline = child.stdin.take();
+        Self { child, lifeline }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn exited(&mut self) -> Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
+
+    pub fn start(&mut self) -> Result<()> {
+        if let Some(lifeline) = &mut self.lifeline {
+            capsid_host::send_start_token(lifeline)?;
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<Exit> {
+        self.lifeline = None;
+        if let Some(status) = capsid_host::wait_bounded(&mut self.child, LAUNCHER_EXIT)? {
+            return Ok(status.into());
+        }
+
+        self.child.kill()?;
+        Ok(self.child.wait()?.into())
+    }
+}
+
+impl Drop for Launcher {
+    // A launch that fails halfway must not leave its launcher behind.
+    fn drop(&mut self) {
+        let _ = self.wait();
     }
 }
 

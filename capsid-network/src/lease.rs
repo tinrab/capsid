@@ -357,7 +357,8 @@ impl NetworkLease {
         let container = Namespace::Container(&namespace);
         let interface = CONTAINER_INTERFACE;
         for args in [
-            &["link", "set", CONTAINER_PEER, "name", interface][..],
+            &["link", "set", "lo", "up"][..],
+            &["link", "set", CONTAINER_PEER, "name", interface],
             &["link", "set", interface, "address", network::GUEST_MAC],
             &["addr", "add", network::GUEST_CIDR, "dev", interface],
             &["link", "set", interface, "up"],

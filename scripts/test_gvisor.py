@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Run hostile code in Capsid instances and check that the host stays out of reach.
 
-With `--isolation gvisor` (the default), every containment check must pass.
-With `--isolation standard`, the run documents what a plain `runc` container
-exposes and exits 0.
+With `--runtime gvisor` (the default), every containment check must pass.
+With `--runtime docker`, the run documents what a plain container exposes and
+exits 0. The suite runs jailed as root and unjailed otherwise; unjailed, nothing
+on the host bounds processes and memory, so those checks are left out.
 """
 
 import json
+import os
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
@@ -21,12 +23,12 @@ UNBOUNDED = 42
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
-    parser.add_argument("--isolation", choices=["standard", "gvisor"], default="gvisor")
-    parser.add_argument("--gvisor-runtime", default="runsc")
+    parser.add_argument("--runtime", choices=["docker", "gvisor"], default="gvisor")
     args = parser.parse_args()
-    gvisor = args.isolation == "gvisor"
+    gvisor = args.runtime == "gvisor"
+    jailed = os.geteuid() == 0
     with suite(
-        args, "capsid-gvisor-", requires=None, isolation=args.isolation
+        args, "capsid-gvisor-", requires=None, runtime=args.runtime, jailed=jailed
     ) as report:
         root = report.root / "state"
         root.mkdir(mode=0o700)
@@ -34,13 +36,9 @@ def main():
             args.capsid,
             root,
             report.directory,
-            diagnostic_unjailed=True,
+            diagnostic_unjailed=not jailed,
             guest_assets=args.assets,
-            daemon_args=[
-                "--docker-socket",
-                args.docker_socket,
-                *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
-            ],
+            daemon_args=[] if gvisor else ["--docker-socket", args.docker_socket],
         )
         report.defer(session.stop_daemon)
         program = CHECKS.read_text()
@@ -59,9 +57,7 @@ def main():
             return session.execute(
                 "run",
                 "--runtime",
-                "docker",
-                "--isolation",
-                args.isolation,
+                args.runtime,
                 "--egress",
                 "none",
                 "--memory-mib",
@@ -73,17 +69,18 @@ def main():
             )
 
         session.start()
-        session.command("pull", "--runtime", "docker", IMAGE, timeout=600)
+        session.command("pull", "--runtime", args.runtime, IMAGE, timeout=600)
         run("--name", "canary", IMAGE, "--", "sleep", "3600", detach=True)
         static = run(IMAGE, "--", "python", "-c", program, "static")
         assert static.returncode == 0, static
         for line in static.stdout.splitlines():
             if line.startswith("{"):
                 results.append(json.loads(line))
-        for mode, name in [
+        limits = [
             ("processes", "process_count_is_bounded"),
             ("memory", "memory_is_bounded"),
-        ]:
+        ]
+        for mode, name in limits if jailed or not gvisor else []:
             outcome = run(IMAGE, "--", "python", "-c", program, mode)
             results.append(
                 {

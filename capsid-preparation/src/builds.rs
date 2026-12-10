@@ -10,7 +10,10 @@ use capsid_core::{
     units::mib,
 };
 use capsid_error::{Error, Result};
-use capsid_host::{PreparationDir, StateRoot, systemd};
+use capsid_host::{
+    PreparationDir, StateRoot,
+    systemd::{self, UnitLimits},
+};
 use capsid_model::{
     AttemptId, PreparationId, RuntimeMode,
     image::{Preparation, Stage, State},
@@ -25,6 +28,8 @@ use crate::{
     executor::{self, Config, ExecutionState, Snapshot},
     guard::{self, Observation, Outcome},
 };
+
+const BUILDER_TASKS: u64 = 64;
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -261,8 +266,11 @@ impl Controller {
         let placement = if self.mode == RuntimeMode::Jailed {
             Placement::Unit {
                 attempt: job.attempt,
-                memory_mib: BUILDER_MEMORY_MIB,
-                vcpus: BUILDER_VCPUS,
+                limits: UnitLimits {
+                    memory_mib: BUILDER_MEMORY_MIB,
+                    vcpus: BUILDER_VCPUS,
+                    tasks: BUILDER_TASKS,
+                },
             }
         } else {
             Placement::Child

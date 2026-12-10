@@ -10,8 +10,8 @@ use std::{
 
 use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{effective_capabilities, find_executable};
-use capsid_model::versions;
-use capsid_runtime::{Host, docker::Engine, firecracker};
+use capsid_model::{RuntimeMode, versions};
+use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
 use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
     process,
@@ -27,9 +27,7 @@ pub struct DoctorOptions {
 
     pub docker_socket: Option<PathBuf>,
 
-    pub gvisor_runtime: Option<String>,
-
-    pub gvisor_gpu_runtime: Option<String>,
+    pub runsc: Option<PathBuf>,
 
     pub host_runtime: bool,
 }
@@ -150,8 +148,10 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
 
 fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     if let Some(socket) = &options.docker_socket {
-        inspect_docker(options, socket, report);
+        inspect_docker(socket, report);
     }
+
+    inspect_gvisor(options, report);
 
     if options.host_runtime {
         report.checks.push(Check::from_result(
@@ -208,8 +208,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     ));
 }
 
-// The gVisor checks run only against an engine the client could reach.
-fn inspect_docker(options: &DoctorOptions, socket: &Path, report: &mut DoctorReport) {
+fn inspect_docker(socket: &Path, report: &mut DoctorReport) {
     let engine = match Engine::connect(socket) {
         Ok(engine) => engine,
         Err(error) => {
@@ -226,25 +225,21 @@ fn inspect_docker(options: &DoctorOptions, socket: &Path, report: &mut DoctorRep
         engine.describe().map_err(failed("Docker Engine")),
         DOCKER_REMEDY,
     ));
-    if let Some(runtime) = &options.gvisor_runtime {
-        report.checks.push(Check::from_result(
-            "gvisor",
-            engine
-                .gvisor_arguments(runtime, false)
-                .map_err(failed(format!("gVisor runtime {runtime}"))),
-            "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
-        ));
-    }
+}
 
-    if let Some(runtime) = &options.gvisor_gpu_runtime {
-        report.checks.push(Check::from_result(
-            "gvisor_gpu",
-            engine
-                .gvisor_arguments(runtime, true)
-                .map_err(failed(format!("gVisor GPU runtime {runtime}"))),
-            "Register the runtime with --nvproxy, --host-uds=all, and --overlay2=none, and pin --nvproxy-driver-version to the host's NVIDIA driver or leave it out to detect it.",
-        ));
-    }
+// gVisor is optional, so a host without `runsc` passes.
+fn inspect_gvisor(options: &DoctorOptions, report: &mut DoctorReport) {
+    let Some(runsc) = options.runsc.clone().or_else(Gvisor::locate) else {
+        return;
+    };
+    let mode = RuntimeMode::selected(!process::geteuid().is_root());
+    report.checks.push(Check::from_result(
+        "gvisor",
+        Gvisor::probe(&runsc, mode)
+            .map(|version| format!("{version}; {}", runsc.display()))
+            .map_err(failed("gVisor")),
+        "Put a working runsc on PATH or name it with --runsc; without root it also needs unprivileged user namespaces.",
+    ));
 }
 
 fn probe_kvm() -> Result<String, ProbeError> {

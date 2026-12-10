@@ -1,10 +1,10 @@
-use std::{collections::BTreeSet, fmt, ops::RangeInclusive, str::FromStr};
+use std::{collections::BTreeSet, ops::RangeInclusive, str::FromStr};
 
 use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, Runtime,
+    EgressPolicy, Runtime,
     cluster::Labels,
     error::{Error, Result},
     placement::Tolerations,
@@ -26,33 +26,6 @@ impl EgressMode {
             EgressPolicy::Restricted(_) | EgressPolicy::Brokered(_) => self != Self::None,
             EgressPolicy::Public => self == Self::Public,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeChoice {
-    pub runtime: Runtime,
-
-    pub isolation: Isolation,
-}
-
-// `RUNTIME` or `RUNTIME/ISOLATION`, such as `docker/gvisor`.
-impl FromStr for RuntimeChoice {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let (runtime, isolation) = value.split_once('/').unwrap_or((value, "standard"));
-        Ok(Self {
-            runtime: runtime.parse()?,
-            isolation: isolation.parse()?,
-        })
-    }
-}
-
-impl fmt::Display for RuntimeChoice {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}/{}", self.runtime, self.isolation)
     }
 }
 
@@ -90,7 +63,7 @@ impl FromStr for PortRange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub runtimes: BTreeSet<RuntimeChoice>,
+    pub runtimes: BTreeSet<Runtime>,
 
     pub gpus: bool,
 
@@ -147,19 +120,10 @@ fn covers(destinations: &BTreeSet<String>, entry: &str) -> bool {
 }
 
 impl Default for Policy {
-    // New projects start closed on what tenants share: runc, host ports, and GPUs.
+    // New projects start closed on what tenants share: Docker, host ports, and GPUs.
     fn default() -> Self {
         Self {
-            runtimes: BTreeSet::from([
-                RuntimeChoice {
-                    runtime: Runtime::Firecracker,
-                    isolation: Isolation::Standard,
-                },
-                RuntimeChoice {
-                    runtime: Runtime::Docker,
-                    isolation: Isolation::Gvisor,
-                },
-            ]),
+            runtimes: BTreeSet::from([Runtime::Firecracker, Runtime::Gvisor]),
             gpus: false,
             host_ports: None,
             public_bind: false,
@@ -220,14 +184,7 @@ impl Policy {
 
     pub(crate) fn unrestricted() -> Self {
         Self {
-            runtimes: [Runtime::Firecracker, Runtime::Docker]
-                .into_iter()
-                .flat_map(|runtime| {
-                    [Isolation::Standard, Isolation::Gvisor]
-                        .into_iter()
-                        .map(move |isolation| RuntimeChoice { runtime, isolation })
-                })
-                .collect(),
+            runtimes: BTreeSet::from([Runtime::Firecracker, Runtime::Gvisor, Runtime::Docker]),
             gpus: true,
             host_ports: Some(PortRange {
                 first: 1,

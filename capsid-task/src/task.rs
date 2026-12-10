@@ -54,6 +54,9 @@ named_enum! {
         HostUnpack = "host-unpack",
         HostLaunch = "host-launch",
         HostInit = "host-init",
+        GvisorUnpack = "gvisor-unpack",
+        GvisorLaunch = "gvisor-launch",
+        GvisorInit = "gvisor-init",
     }
 }
 
@@ -121,6 +124,22 @@ pub enum Task {
     HostInit {
         attempt: AttemptId,
     },
+
+    // Unpacks a gVisor instance's image into the root its worker shares.
+    GvisorUnpack {
+        attempt: AttemptId,
+    },
+
+    // Creates a gVisor attempt's namespaces and mounts, and waits for its
+    // sandbox.
+    GvisorLaunch {
+        attempt: AttemptId,
+    },
+
+    // The first process of the sandbox's PID namespace, which becomes `runsc`.
+    GvisorInit {
+        attempt: AttemptId,
+    },
 }
 
 impl Task {
@@ -138,6 +157,9 @@ impl Task {
             Self::HostUnpack { .. } => TaskKind::HostUnpack,
             Self::HostLaunch { .. } => TaskKind::HostLaunch,
             Self::HostInit { .. } => TaskKind::HostInit,
+            Self::GvisorUnpack { .. } => TaskKind::GvisorUnpack,
+            Self::GvisorLaunch { .. } => TaskKind::GvisorLaunch,
+            Self::GvisorInit { .. } => TaskKind::GvisorInit,
         }
     }
 
@@ -177,7 +199,10 @@ impl Task {
             | Self::NetworkDns { attempt }
             | Self::HostUnpack { attempt }
             | Self::HostLaunch { attempt }
-            | Self::HostInit { attempt } => vec![(ATTEMPT, attempt.to_string())],
+            | Self::HostInit { attempt }
+            | Self::GvisorUnpack { attempt }
+            | Self::GvisorLaunch { attempt }
+            | Self::GvisorInit { attempt } => vec![(ATTEMPT, attempt.to_string())],
         }
     }
 
@@ -224,6 +249,15 @@ impl Task {
                 attempt: flags.take(ATTEMPT)?,
             },
             TaskKind::HostInit => Self::HostInit {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            TaskKind::GvisorUnpack => Self::GvisorUnpack {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            TaskKind::GvisorLaunch => Self::GvisorLaunch {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            TaskKind::GvisorInit => Self::GvisorInit {
                 attempt: flags.take(ATTEMPT)?,
             },
         })
@@ -372,6 +406,9 @@ mod tests {
             Task::HostUnpack { attempt },
             Task::HostLaunch { attempt },
             Task::HostInit { attempt },
+            Task::GvisorUnpack { attempt },
+            Task::GvisorLaunch { attempt },
+            Task::GvisorInit { attempt },
         ] {
             let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
             let args = invocation.args();

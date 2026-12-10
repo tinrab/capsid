@@ -3,7 +3,8 @@ mod removal;
 mod stop;
 
 use std::{
-    fs,
+    ffi::OsStr,
+    fs, thread,
     time::{Duration, Instant},
 };
 
@@ -16,16 +17,21 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, systemd};
 use capsid_model::{
-    DesiredState, Instance, ObservedState, PendingReason, RuntimeMode, StartupStage, Validate,
+    DesiredState, Instance, ObservedState, PendingReason, Runtime, RuntimeMode, StartupStage,
+    Validate,
     logs::{LogStream, RetainedLog},
     versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::reason;
+use capsid_runtime::host;
 
 use crate::Worker;
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
+
+// The extension of an unpacked image that is being deleted.
+const REMOVED: &str = "removed";
 
 impl Worker {
     pub fn reconcile(&mut self) -> Result<()> {
@@ -56,6 +62,10 @@ impl Worker {
         });
         if let Err(error) = self.collect_containers(&instances) {
             diagnostic::error!("docker container collection: {}", error.report());
+        }
+
+        if let Err(error) = self.collect_gvisor_images(&instances) {
+            diagnostic::error!("gvisor image collection: {}", error.report());
         }
 
         for instance in &instances {
@@ -90,6 +100,64 @@ impl Worker {
             }
         }
         Ok(engine.collect_images(&self.root)?)
+    }
+
+    // Removes unpacked images whose prepared image and instances are gone.
+    fn collect_gvisor_images(&mut self, instances: &[Instance]) -> Result<()> {
+        if self.drivers.gvisor.is_none()
+            || self
+                .images_collected
+                .is_some_and(|collected| collected.elapsed() < CONTAINER_COLLECTION)
+        {
+            return Ok(());
+        }
+
+        // Only the first pass finds removals that an earlier daemon left.
+        let resumed = self.images_collected.is_none();
+        self.images_collected = Some(Instant::now());
+        let mut unused = Vec::new();
+        for path in capsid_host::sorted_entries(&self.root.gvisor_images())? {
+            if path
+                .extension()
+                .is_some_and(|extension| extension == REMOVED)
+            {
+                if resumed {
+                    unused.push(path);
+                }
+
+                continue;
+            }
+
+            let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+            if path.extension().is_some()
+                || self.root.images().join(name).try_exists()?
+                || instances
+                    .iter()
+                    .any(|instance| instance.spec.image.hex() == name)
+            {
+                continue;
+            }
+
+            // A supervisor takes this lock before it looks for the image, so it
+            // finds the whole image or none.
+            if let Some(_lock) = capsid_host::try_lock_file(&path.with_extension("lock"))? {
+                let removed = path.with_extension(REMOVED);
+                fs::rename(&path, &removed)?;
+                unused.push(removed);
+            }
+        }
+
+        if !unused.is_empty() {
+            // A large image has hundreds of thousands of files.
+            thread::spawn(move || {
+                for path in unused {
+                    if let Err(error) = host::remove_root(&path) {
+                        diagnostic::error!("unpacked image removal: {}", error.report());
+                    }
+                }
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn reconcile_one(&mut self, instance: &Instance, all: &[Instance]) -> Result<()> {
@@ -529,6 +597,12 @@ impl Worker {
             || !unit.is_running()
         {
             return Ok(false);
+        }
+
+        // Docker runs a container in a cgroup of its own, outside the unit.
+        // The supervisor, which the unit does hold, ends the container.
+        if instance.spec.runtime == Runtime::Docker {
+            return Ok(true);
         }
 
         // A VMM that has exited cannot be outside the unit. A launch that fails

@@ -185,7 +185,7 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
-        Runtime::Docker | Runtime::Host => {
+        Runtime::Gvisor | Runtime::Docker | Runtime::Host => {
             prepare_container(root, &directory, &config, &mut snapshot)
         }
     };
