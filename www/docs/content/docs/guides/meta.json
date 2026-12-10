@@ -9,6 +9,7 @@
     "run-docker-image-in-microvm",
     "run-untrusted-code",
     "use-gpus",
+    "share-a-model",
     "run-image-locally",
     "checkpoint-and-fork",
     "keep-sandboxes-warm",

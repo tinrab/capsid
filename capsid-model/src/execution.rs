@@ -11,6 +11,7 @@ use crate::{
     logs::RetainedLog,
     management::{self, Intent},
     pool::{Arm, Lease},
+    usage::Span,
     worker::WorkerRecord,
 };
 
@@ -113,6 +114,10 @@ pub struct Observation {
     pub instance: Instance,
 
     pub ownership: Option<WorkerRecord>,
+
+    // When the attempt held the worker's resources; `None` before it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Span>,
 
     pub completion: Option<Completion>,
 }

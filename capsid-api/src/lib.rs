@@ -9,6 +9,7 @@ mod cluster;
 mod commits;
 mod control;
 mod conversion;
+mod datasets;
 mod delegations;
 mod durables;
 mod egress;
@@ -50,6 +51,7 @@ mod volumes;
 mod workloads;
 mod workspaces;
 
+pub use control::resume_project;
 pub use server::{Config, bind, serve};
 pub(crate) use state::{
     ApiState, OCTET_STREAM, PeerSocket, client_disconnected, octet_stream, proxy_session,

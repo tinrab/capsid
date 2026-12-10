@@ -119,6 +119,9 @@ pub(crate) async fn handle(
         }
         Route::Artifact => reply(transfers::artifact(request, peer, connection).await, BINARY),
         Route::Upload => json_reply(transfers::upload(request, peer, connection).await),
+        Route::DatasetUpload => {
+            json_reply(transfers::upload_dataset(request, peer, connection).await)
+        }
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => {
             worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")

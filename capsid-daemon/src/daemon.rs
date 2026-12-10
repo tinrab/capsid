@@ -16,6 +16,7 @@ use capsid_cluster::{
 };
 use capsid_controller::{Admission, Channel, Core};
 use capsid_core::{thread::JoinExt as _, throttle::Every};
+use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::{
     FileLock, ServiceTask, Shutdown, StateRoot,
@@ -85,6 +86,7 @@ pub async fn serve(config: Config) -> Result<()> {
         host,
         guest_assets,
         image_storage,
+        dataset_storage,
     } = runtime.resolve(state_dir)?;
     let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
@@ -112,6 +114,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let budget = HostBudget::open(&root)?;
     let admission = Admission::new(root.clone(), budget.clone(), host.network.dns_upstream);
     let cache = ArtifactCache::create(&root, image_storage)?;
+    dataset::limit(&root, dataset_storage)?;
     let controllers = Controllers::open(
         &root,
         mode,

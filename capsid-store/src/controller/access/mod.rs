@@ -92,6 +92,8 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
             OR (r.object_kind = 'ledger' AND NOT EXISTS (SELECT 1 FROM ledgers o
                 WHERE o.id = r.object_id AND o.name IS NOT NULL))
+            OR (r.object_kind = 'dataset' AND NOT EXISTS (SELECT 1 FROM datasets o
+                WHERE o.id = r.object_id))
             OR (r.object_kind = 'workspace' AND NOT EXISTS (SELECT 1 FROM workspaces o
                 WHERE o.id = r.object_id AND o.state <> 'removed'))
             OR (r.object_kind = 'secret' AND NOT EXISTS (SELECT 1 FROM managed_secrets o
@@ -279,6 +281,16 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
             Resource::Ledger,
             concat!(
                 "SELECT id, project, name FROM ledgers
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
+        ObjectKind::Dataset => (
+            Resource::Dataset,
+            concat!(
+                "SELECT id, project, name FROM datasets
             WHERE (id = ?1 OR name = ?1)
                 AND (",
                 in_scope!("?2"),

@@ -5,13 +5,17 @@ use std::{
 
 use capsid_cluster_protocol::Route;
 use capsid_core::sync;
+use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_identity::PeerDigest;
 use capsid_transfer::Step;
 use hyper::{body::Incoming, http::Request};
 
 use crate::{
-    dispatch::{Artifact, Progress, Subject, Upload, UploadCheck, UploadTarget},
+    dispatch::{
+        Artifact, DatasetCheck, DatasetStep, DatasetUpload, Progress, Subject, Upload, UploadCheck,
+        UploadTarget,
+    },
     transport::{
         Connection,
         routes::{body, parse, submit, worker},
@@ -111,4 +115,47 @@ pub(crate) async fn upload(
         check(Progress::Complete).await?;
     }
     Ok(complete)
+}
+
+pub(crate) async fn upload_dataset(
+    request: Request<Incoming>,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+) -> Result<u64> {
+    let peer = connection.admit(Route::DatasetUpload, peer).await?;
+    let DatasetUpload {
+        session,
+        output,
+        step,
+    } = parse(
+        &body(request, Route::DatasetUpload).await?,
+        "invalid dataset upload",
+    )?;
+    let check = |publish| {
+        let check = DatasetCheck {
+            session,
+            output: output.clone(),
+            publish,
+        };
+        submit(connection, peer.clone(), check)
+    };
+    check(None).await?;
+    let root = Arc::clone(&connection.root);
+    let key = output.key.clone();
+    match step {
+        DatasetStep::Piece { file, data } => {
+            connection
+                .operations
+                .transfer(move || dataset::receive(&root, key.project, &file, &data))
+                .await
+        }
+        DatasetStep::Publish => {
+            let manifest = connection
+                .operations
+                .transfer(move || dataset::complete(&root, &key))
+                .await?;
+            check(Some(manifest)).await?;
+            Ok(0)
+        }
+    }
 }

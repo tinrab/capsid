@@ -17,6 +17,7 @@ capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-bundle.workspace = true
+capsid-dataset.workspace = true
 capsid-checkpoint.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true

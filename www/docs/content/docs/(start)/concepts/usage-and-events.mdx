@@ -5,32 +5,93 @@ description: See what projects use, limit it with budgets, and follow what chang
 
 ## Usage
 
-Capsid adds up what each project uses, once a minute:
+Capsid adds up what each project uses:
 
 ```sh
-capsid usage --since 24h --by resource
+capsid usage --since 24h --by owner
 capsid --project acme usage --by child
 ```
 
 It counts what you asked for, not how busy it was.
 An idle instance with 2 vCPUs uses 2 vCPU seconds every second.
 
-The second command splits the numbers by the projects below, which is what you need to bill customers.
-For a billing system, `capsid usage export` returns every project's numbers hour by hour.
+`--by owner` shows which function, service, job, pool, or sandbox used it.
+`--by function` and `--by gpu` show only functions and only GPUs.
+`--by child` splits the numbers by the projects below, which is what you need to bill customers.
 
-Capsid keeps them for 35 days.
-If no controller was running for a while, at most 10 minutes of that gap are counted.
+### What is counted
+
+The worker writes down when a sandbox takes its CPUs, memory, and GPUs, and when it has given them back.
+That's the time you see, to the millisecond.
+
+| Counted                             | Not counted                               |
+| ----------------------------------- | ----------------------------------------- |
+| Starting up, once there's a worker  | Waiting for room in the cluster           |
+| Loading a model                     | Copying the image to the worker           |
+| Idle sandboxes that wait for calls  | CPUs and GPUs of a stopped sandbox        |
+| Stopping, until the process is gone | Time after the worker was last heard from |
+
+Disks, volumes, backups, and checkpoints count for as long as they exist.
+Capsid looks at them once a minute, so the disk of a sandbox that lived for a few seconds may not show up.
+
+A worker that loses its connection keeps its own record.
+When it comes back, the missing time is added.
+If you forget the worker instead, it isn't.
+After a power cut, the time ends up to 15 seconds early.
+
+### Tags
+
+Tags let you add up usage your own way, for example by team:
+
+```sh
+capsid run --tag team=search alpine:3.22 -- ./reindex
+capsid usage --by tag --tag team
+```
+
+In a [manifest](/docs/reference/manifest), they're a table called `tags`.
+
+Capsid keeps usage for 35 days.
+
+## Prices
+
+Give what you count a price, and Capsid tells you what it costs:
+
+```sh
+capsid price set vcpu_seconds=0.0000131 gpu_seconds=0.0006 gpu_seconds.h100-80gb=0.0011
+capsid usage --by function --cost
+```
+
+Capsid doesn't know any currencies.
+A price is a decimal with up to 12 places, for one unit of the meter.
+
+`--for acme` sets what one project pays, with everything below it.
+It pays the price above for anything you leave out.
+Only someone who can change a project can set its prices, so a project can't make itself cheaper.
+
+A new price applies from the current hour, or from a later one with `--from`.
+Hours that are over keep the price they had.
 
 ## Budgets
 
 A budget limits usage for a day or a month:
 
 ```sh
-capsid profile set team --budget vcpu_seconds=360000/month
+capsid profile set team --budget cost=500/month
+capsid profile set trial --budget gpu_seconds.h100-80gb=3600/month:stop
 ```
 
-When it's used up, the project can't start anything new.
-Add `:stop` to also stop what's running.
+When it's used up, the project can't start anything that would use more of it.
+Once the H100 seconds are gone, work without an H100 still starts.
+
+Add `:stop` to also suspend the project.
+It goes on by itself when the next day or month begins, or when you raise the budget.
+
+You get an event at 50, 80, and 100 percent, and when a project is suspended or goes on:
+
+```sh
+capsid events --follow --kind budget
+```
+
 The [profile reference](/docs/reference/profiles#budgets) lists what you can limit.
 
 ## Events

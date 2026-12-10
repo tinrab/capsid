@@ -17,7 +17,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, gpus::Observed},
+    controller::{ControllerStore, gpus::Observed, projects::Notice},
     conversion::to_u64,
     scope::{Scope, in_scope},
 };
@@ -350,6 +350,34 @@ impl Evented for Observed {
             });
         }
         details
+    }
+}
+
+impl Evented for Notice {
+    const KIND: Kind = Kind::Budget;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.project.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.clone()
+    }
+
+    fn details(_before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let reason = after.reason.clone();
+        reason
+            .into_iter()
+            .map(|reason| Detail::Reason { reason })
+            .collect()
     }
 }
 

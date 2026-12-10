@@ -20,6 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 capsid-core.workspace = true
+capsid-dataset.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-authority.workspace = true

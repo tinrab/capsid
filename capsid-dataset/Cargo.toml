@@ -1,0 +1,30 @@
+[package]
+name = "capsid-dataset"
+description = "Versioned datasets that Capsid keeps by content, copies between hosts, and mounts into sandboxes."
+version = "0.1.0-alpha.2"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-dataset"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "dataset", "content-addressed"]
+categories = ["filesystem"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+rustix.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

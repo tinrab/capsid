@@ -248,6 +248,9 @@ There can be at most 4.
 
 Each `[[workspaces]]` entry mounts a shared workspace: `workspace`, `target`, which is a path below `/workspaces`, and `access`, which is `read_only` unless you set `read_write`.
 
+Each `[[datasets]]` entry mounts a [dataset](/docs/concepts/datasets): `dataset`, its name, `target`, and `version`, which is a number, `"newest"`, which is the default, or `"new"` to write the next version.
+An instance takes at most 8, and `"new"` needs the `gvisor` runtime and `restart` set to `never`.
+
 Each `[[bundles]]` entry puts a code bundle into the guest: `bundle`, its digest, and `target`.
 There can be at most 4.
 
@@ -309,6 +312,11 @@ Two fields outside the table decide who gives way when the cluster is full:
 | ------------- | ------- | ---------------------------------------------------------- |
 | `priority`    | 50      | 0 to 100                                                   |
 | `preemptible` | `false` | Whether work with a higher priority may stop this workload |
+
+### `[tags]`
+
+Up to 32 names and values for your own accounting, such as `team = "search"`.
+`capsid usage --by tag --tag team` adds up what each value used.
 
 ### `[disruption]`
 

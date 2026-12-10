@@ -301,6 +301,11 @@ test-gpus *args:
 test-gpu-cluster *args:
     {{ python }} scripts/test_gpu_cluster.py "$@"
 
+# Publish datasets and read them from gVisor sandboxes on two workers; needs runsc.
+[positional-arguments]
+test-datasets *args:
+    {{ python }} scripts/test_datasets.py "$@"
+
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]
 test-registry-login *args:

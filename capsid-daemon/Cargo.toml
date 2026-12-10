@@ -22,6 +22,7 @@ capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-authority.workspace = true
 capsid-bundle.workspace = true
+capsid-dataset.workspace = true
 capsid-client.workspace = true
 capsid-cluster.workspace = true
 capsid-cluster-registry.workspace = true

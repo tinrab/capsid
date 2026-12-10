@@ -16,7 +16,9 @@ use capsid_model::{
     PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount, VolumeMountRequest,
     WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
-    bundle, event, gpu,
+    bundle,
+    cluster::Labels,
+    dataset, event, gpu,
     ledger::Binding,
     placement::{Priority, Rules},
     private_network::{Attachment, Caller, HttpRule, ServicePort},
@@ -165,6 +167,13 @@ pub(crate) struct RunArgs {
     #[arg(long = "bundle")]
     bundles: Vec<bundle::Mount>,
 
+    #[arg(
+        long = "dataset",
+        value_name = "NAME[:VERSION]=/TARGET",
+        help = "A dataset to read, the newest version unless one is named; NAME:new writes a new version, published if the program ends well"
+    )]
+    datasets: Vec<dataset::Mount>,
+
     #[arg(long = "workspace")]
     workspaces: Vec<WorkspaceMountRequest>,
 
@@ -299,6 +308,14 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     preemptible: bool,
 
+    #[arg(
+        long = "tag",
+        value_name = "KEY=VALUE",
+        value_parser = parse::label,
+        help = "A tag for your own accounting; `capsid usage --by tag --tag KEY` adds up each value"
+    )]
+    tags: Vec<(String, String)>,
+
     #[command(flatten)]
     placement: PlacementArgs,
 
@@ -336,6 +353,7 @@ struct Settings {
     workspaces: Vec<WorkspaceMountRequest>,
     mounts: Vec<VolumeMountRequest>,
     bundles: Vec<bundle::Mount>,
+    datasets: Vec<dataset::Mount>,
     published_ports: Vec<PublishedPort>,
     exposed_ports: Vec<NonZeroU16>,
     script_host: bool,
@@ -349,6 +367,7 @@ struct Settings {
     runtime: Runtime,
     priority: Priority,
     preemptible: bool,
+    tags: Labels,
     placement: Rules,
 }
 
@@ -508,6 +527,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,
+        datasets: args.datasets,
         published_ports: args.published_ports,
         exposed_ports: args.exposed_ports,
         script_host: args.script_host,
@@ -533,6 +553,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         runtime: args.runtime.unwrap_or_default(),
         priority: args.priority,
         preemptible: args.preemptible,
+        tags: Labels::from_pairs(args.tags)?,
         placement: args.placement.rules()?,
     })
 }
@@ -572,6 +593,7 @@ fn run_spec(
             workspaces: settings.workspaces,
             mounts: settings.mounts,
             bundles: settings.bundles,
+            datasets: settings.datasets,
             published_ports: settings.published_ports,
             exposed_ports: settings.exposed_ports,
             script_host: settings.script_host,
@@ -586,6 +608,7 @@ fn run_spec(
             runtime: settings.runtime,
             priority: settings.priority,
             preemptible: settings.preemptible,
+            tags: settings.tags,
         },
     }
 }
@@ -640,6 +663,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
         mounts: resolve_mounts(client, &settings.mounts).await?,
         bundles: settings.bundles,
+        datasets: settings.datasets,
         private_network: settings.private_network,
         secrets: settings.secrets,
         ledgers: settings.ledgers,
@@ -668,6 +692,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         placement: settings.placement,
         priority: settings.priority,
         preemptible: settings.preemptible,
+        tags: settings.tags,
     })
 }
 

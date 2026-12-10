@@ -84,6 +84,14 @@ pub(crate) struct RuntimeArgs {
         long,
         value_name = "SIZE",
         value_parser = size,
+        help = "What copies of datasets may take on this worker, such as 1TiB; a quarter of the filesystem by default. A controller keeps every dataset"
+    )]
+    dataset_storage: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
         help = "What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB"
     )]
     disk_headroom: Option<u64>,
@@ -142,6 +150,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             egress_deny: args.egress_deny,
             cpu_overcommit: args.cpu_overcommit,
             image_storage: args.image_storage,
+            dataset_storage: args.dataset_storage,
             gpu_driver_list: args.gpu_driver_list,
             accept_gpu_driver: args.accept_gpu_driver,
             gpu_headroom: args.gpu_headroom,

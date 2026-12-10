@@ -4,6 +4,7 @@ pub(crate) mod bundles;
 pub(crate) mod checkpoints;
 pub(crate) mod cluster;
 pub(crate) mod commits;
+pub(crate) mod datasets;
 pub(crate) mod durables;
 pub(crate) mod egress;
 pub(crate) mod events;
@@ -34,3 +35,5 @@ pub(crate) mod workspaces;
 
 #[cfg(test)]
 mod tests;
+
+pub use projects::resume as resume_project;

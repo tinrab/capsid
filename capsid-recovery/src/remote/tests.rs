@@ -58,6 +58,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
             instance: stopped,
             management: Vec::new(),
             collected: Vec::new(),
+            held: None,
             completion: None,
         },
     )?;

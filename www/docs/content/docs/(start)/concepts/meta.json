@@ -9,6 +9,7 @@
     "workloads",
     "functions",
     "storage",
+    "datasets",
     "networking",
     "durable-sandboxes",
     "scripts",

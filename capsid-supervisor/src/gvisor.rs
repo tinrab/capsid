@@ -9,7 +9,8 @@ use std::{
 
 use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{files, poll_until};
+use capsid_core::{ErrorReport, diagnostic, files, poll_until};
+use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::Owners;
@@ -145,13 +146,40 @@ pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let sandbox = Sandbox::of(state, &config.launch(), settings(&config)?);
     let init = Invocation::new(state, Task::GvisorInit { attempt }).reexec();
-    let status = gvisor::launch(&sandbox, init, io::stdin())?;
+    let status = gvisor::launch(&sandbox, init, io::stdin(), || {
+        keep_datasets(state, &config, &sandbox);
+    })?;
     if !status.success() {
         return Err(Error::internal(format!(
             "the gvisor sandbox ended: {status}"
         )));
     }
     Ok(())
+}
+
+// Keeps the new versions of datasets that the sandbox wrote. The worker
+// publishes them if the application ended well. What cannot be kept is only
+// reported: the application has ended and its result stands.
+fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox) {
+    for (index, mount) in config.spec.datasets.iter().enumerate() {
+        let Some(pinned) = mount.pinned.as_ref().filter(|_| mount.writes()) else {
+            continue;
+        };
+        if let Err(error) = dataset::collect(
+            state,
+            &sandbox.written_dataset(index),
+            config.instance,
+            config.attempt,
+            pinned.dataset,
+            pinned.project,
+        ) {
+            diagnostic::error!(
+                "the new version of dataset {} was not kept: {}",
+                mount.dataset,
+                error.report()
+            );
+        }
+    }
 }
 
 pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {

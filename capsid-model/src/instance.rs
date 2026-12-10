@@ -87,6 +87,9 @@ pub enum PendingReason {
     #[error("the worker is fetching a code bundle")]
     FetchingBundle,
 
+    #[error("the worker is fetching a dataset")]
+    FetchingDataset,
+
     #[error("instance preparation is temporarily unavailable")]
     PreparationUnavailable,
 }

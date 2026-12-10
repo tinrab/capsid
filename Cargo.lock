@@ -625,6 +625,7 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-core",
  "capsid-daemon",
+ "capsid-dataset",
  "capsid-egress",
  "capsid-error",
  "capsid-host",
@@ -690,6 +691,7 @@ dependencies = [
  "capsid-controller",
  "capsid-core",
  "capsid-database",
+ "capsid-dataset",
  "capsid-disk",
  "capsid-egress",
  "capsid-error",
@@ -902,6 +904,7 @@ dependencies = [
  "capsid-controller",
  "capsid-core",
  "capsid-database",
+ "capsid-dataset",
  "capsid-egress",
  "capsid-egress-authority",
  "capsid-error",
@@ -1048,6 +1051,7 @@ dependencies = [
  "capsid-controller",
  "capsid-core",
  "capsid-database",
+ "capsid-dataset",
  "capsid-disk",
  "capsid-egress",
  "capsid-error",
@@ -1103,6 +1107,21 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "capsid-dataset"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "rustix 1.1.5",
+ "serde",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1787,6 +1806,7 @@ dependencies = [
  "capsid-bundle",
  "capsid-checkpoint",
  "capsid-core",
+ "capsid-dataset",
  "capsid-disk",
  "capsid-egress",
  "capsid-error",
@@ -1870,6 +1890,7 @@ dependencies = [
  "capsid-checkpoint",
  "capsid-core",
  "capsid-database",
+ "capsid-dataset",
  "capsid-disk",
  "capsid-egress",
  "capsid-egress-authority",

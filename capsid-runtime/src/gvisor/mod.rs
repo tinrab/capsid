@@ -105,6 +105,8 @@ pub struct Sandbox {
     // Volume backing files in the order of the instance's mounts.
     pub volumes: Vec<Volume>,
 
+    pub datasets: Vec<Dataset>,
+
     pub channel: PathBuf,
 
     pub directory: PathBuf,
@@ -134,6 +136,14 @@ pub struct Volume {
     pub target: String,
 
     pub read_only: bool,
+}
+
+pub struct Dataset {
+    // The version to read; without one the sandbox writes a new one, which is
+    // kept with its own files.
+    pub source: Option<PathBuf>,
+
+    pub target: String,
 }
 
 impl Gpus {
@@ -177,6 +187,17 @@ impl Sandbox {
                     read_only: mount.read_only,
                 })
                 .collect(),
+            datasets: launch
+                .spec
+                .datasets
+                .iter()
+                .map(|mount| Dataset {
+                    source: mount
+                        .content()
+                        .map(|(project, content)| state.dataset_tree(project, &content.manifest)),
+                    target: mount.target.clone(),
+                })
+                .collect(),
             channel: state.instance(launch.instance).channel(),
             directory: state.attempt(launch.attempt).gvisor(),
             hostname: launch.spec.name.to_string(),
@@ -200,6 +221,11 @@ impl Sandbox {
 
     fn volume(&self, index: usize) -> PathBuf {
         self.directory.join(format!("volume-{index}"))
+    }
+
+    // Where the dataset at `index` of the instance's mounts is written.
+    pub fn written_dataset(&self, index: usize) -> PathBuf {
+        self.store().join(format!("dataset-{index}"))
     }
 
     // The directory that holds the writable layer and the agent's state.

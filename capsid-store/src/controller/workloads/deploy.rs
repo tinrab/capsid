@@ -16,8 +16,8 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, autoscale, autoscale_queue, bundles, egress, job_groups, jobs, ledgers,
-        private_network,
+        ControllerStore, autoscale, autoscale_queue, bundles, datasets, egress, job_groups, jobs,
+        ledgers, private_network,
         projects::{self, policy, quota},
         volumes::{resolve_mounts, validate_placed_mounts},
         workload_sources,
@@ -289,6 +289,10 @@ pub(crate) fn deploy(
     }
 
     admit_deployment(tx, by.home, project, &spec)?;
+    // The receipt keeps what was asked for, and the revision what it found.
+    let asked = spec.clone();
+    let mut spec = spec;
+    datasets::pin(tx, project, &mut spec.template.launch.datasets)?;
     let mut workload =
         match named::find_named::<Workload>(tx, Scope::Project(project), &spec.template.name) {
             Ok(old) => redeclare(tx, old, &spec)?,
@@ -309,7 +313,7 @@ pub(crate) fn deploy(
         RequestKind::Workload,
         id,
         &Request::Deploy {
-            spec: Box::new(spec),
+            spec: Box::new(asked),
             workload: workload.id,
             selection: desired(&workload),
             job: workload.job,

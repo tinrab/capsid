@@ -54,7 +54,7 @@ The layers, from the bottom:
 2. Guest programs: `capsid-guest`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
-5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
+5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, and `capsid-proxy`.
 7. The worker: `capsid-worker`.
 8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
@@ -119,6 +119,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it.
 - `capsid-bundle`: code bundles staged into guests before launch.
+- `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, what a worker removes to make room, and the new versions that sandboxes wrote.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
 - `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.

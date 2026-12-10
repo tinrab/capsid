@@ -90,6 +90,8 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        datasets: Vec::new(),
+        tags: Default::default(),
     }
 }
 
@@ -160,6 +162,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
         diagnostic_unjailed: true,
+        settled_at: Default::default(),
         capacity: Capacity {
             logical_cpus: 1,
             vcpus: 1,

@@ -95,6 +95,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(labels)?,
                 taints: Default::default(),

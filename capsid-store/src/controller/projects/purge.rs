@@ -2,9 +2,9 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, CheckpointId, DesiredState, DurableClassId, DurableId, FunctionId, Instance,
-    JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference, PoolId,
-    ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId, FunctionId,
+    Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference,
+    PoolId, ProjectId, RequestId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::UnixMillis,
@@ -59,6 +59,8 @@ const BACKUPS: &str = "SELECT id FROM volume_backups WHERE project = ?1";
 
 const VOLUMES: &str =
     "SELECT id FROM volumes WHERE project = ?1 AND state NOT IN ('deleting', 'removed')";
+
+const DATASETS: &str = "SELECT id FROM datasets WHERE project = ?1";
 
 const LEDGERS: &str = "SELECT id FROM ledgers WHERE project = ?1 AND name IS NOT NULL";
 
@@ -224,6 +226,13 @@ impl ControllerStore {
             refusals.note(
                 format_args!("volume {volume}"),
                 self.remove_volume(volume, request),
+            );
+        }
+
+        for dataset in ids::<DatasetId>(&self.connection, DATASETS, id)? {
+            refusals.note(
+                format_args!("dataset {dataset}"),
+                self.remove_dataset(dataset, None),
             );
         }
 

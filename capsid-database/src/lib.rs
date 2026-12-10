@@ -202,6 +202,7 @@ named_enum! {
         Workload = "workload",
         Action = "workload action",
         Ledger = "ledger",
+        Dataset = "dataset",
         Operation = "operation",
         Revision = "workload revision",
         JobRun = "job run",

@@ -1,4 +1,10 @@
-CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attempts (
+    id TEXT PRIMARY KEY,
+    record TEXT NOT NULL,
+    held_from INTEGER,
+    held_seen INTEGER,
+    held_to INTEGER
+);
 CREATE TABLE IF NOT EXISTS node_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     node TEXT NOT NULL

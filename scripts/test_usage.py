@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Usage metering, budgets, the usage export, and metrics against one daemon.
 
-An instance runs in its own project for a few minutes. The controller samples
-usage once a minute, so the instance seconds it reports trail the running time
-by at most a sample. A spent budget then refuses a second run, a budget that
-stops suspends the project, and resume starts the instance again.
+An instance runs in its own project for a few minutes. The controller moves
+usage forward once a minute, so the instance seconds it reports trail the
+running time by at most that. An instance that lives for seconds is billed for
+them, and prices turn usage into costs. A spent budget then refuses a second
+run, and one that stops suspends the project until the budget has room again.
 """
 
 import time
@@ -98,11 +99,45 @@ def main():
             for total in session.json("usage")
             if total["meter"] == "instance_seconds"
         ], "the default project accrued the metered project's usage"
-        by_resource = session.json(*metered, "usage", "--by", "resource")
+        by_resource = session.json(*metered, "usage", "--by", "owner")
         assert any(total.get("name") == "instance/app" for total in by_resource), (
             by_resource
         )
         report.check("a_running_instance_accrues_its_seconds_within_a_sample")
+
+        session.command("price", "set", "instance_seconds=0.5")
+        session.command("price", "set", "--for", "metered", "instance_seconds=2")
+        session.command(
+            *metered,
+            "run",
+            "--name",
+            "short",
+            "--tag",
+            "team=red",
+            "--prepared",
+            args.prepared,
+            "--memory-mib",
+            128,
+            "--",
+            "/bin/true",
+            expected=None,
+            timeout=300,
+        )
+
+        def tagged():
+            time.sleep(1)
+            totals = session.json(*metered, "usage", "--by", "tag", "--tag", "team")
+            return [
+                total
+                for total in totals
+                if total.get("name") == "red" and total["meter"] == "instance_seconds"
+            ]
+
+        session.wait(tagged, 30)
+        (short,) = tagged()
+        assert 0 < short["milli"] < 30_000, short
+        assert abs(float(short["cost"]) - 2 * short["milli"] / 1000) < 1e-6, short
+        report.check("a_short_instance_is_billed_by_its_tag_and_the_projects_price")
 
         export = session.json("usage", "export")
         assert {"buckets", "closed_before", "next"} <= export.keys(), export
@@ -151,12 +186,18 @@ def main():
         assert 'capsid_project_suspended{project="metered"} 1' in metrics(session)
         report.check("a_budget_that_stops_suspends_the_project")
 
+        assert suspension["until"] > suspension["at"], suspension
+        states = [
+            event["state"]
+            for event in session.json(*metered, "events", "--kind", "budget")
+        ]
+        assert {"100%", "suspended"} <= set(states), states
+
         session.command("profile", "set", "trial", "--clear-budgets")
         session.command(*metered, "project", "restrict", "--clear-budgets")
-        resumed = session.json("project", "resume", "metered")
-        assert resumed["changed"] == ["app"], resumed
-        session.wait(lambda: observed("running"), 120)
-        report.check("resume_starts_what_the_budget_stopped")
+        session.wait(lambda: observed("running"), 180)
+        assert not suspended()
+        report.check("a_project_goes_on_when_its_budget_has_room_again")
         report.succeed()
 
 

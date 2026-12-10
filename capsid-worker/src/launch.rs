@@ -7,6 +7,7 @@ use capsid_artifact::{ArtifactCache, image};
 use capsid_attempt::{SupervisorConfig, private_network};
 use capsid_bundle as bundle;
 use capsid_core::files;
+use capsid_dataset as dataset;
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -141,6 +142,10 @@ impl Worker {
         drop(validation);
         // The cache evicts the images that were unused for the longest first.
         ArtifactCache::open(&self.root).mark_used(&instance.spec.image)?;
+        for key in instance.spec.datasets.iter().filter_map(dataset::Key::of) {
+            dataset::check_out(&self.root, &key)?;
+        }
+
         let directory = self.root.attempt(instance.attempt);
         files::private_directory(&directory)?;
         let private_context = self.private_context(instance)?;

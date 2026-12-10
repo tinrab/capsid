@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    cluster::Labels,
+    dataset,
     error::{Error, Result},
     event,
     image::PreparedRecord,
@@ -198,6 +200,13 @@ pub struct Launch {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub preemptible: bool,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<dataset::Mount>,
+
+    // For the owner's accounting; usage can be read by tag.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub tags: Labels,
 }
 
 impl Launch {
@@ -207,6 +216,7 @@ impl Launch {
             private_network: self.private_network.is_some(),
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
+            datasets: &self.datasets,
             vcpus: self.resources.vcpus,
             gpus: self.resources.gpu.is_some(),
             shared_memory: self.resources.shm_mib.is_some(),
@@ -251,6 +261,8 @@ impl Launch {
             placement: Rules::default(),
             priority: Priority::default(),
             preemptible: false,
+            datasets: Vec::new(),
+            tags: Labels::default(),
         }
     }
 
@@ -329,6 +341,20 @@ impl Validate for Launch {
                 .map(|mount| mount.target.as_str())
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
+        dataset::Mount::validate_all(
+            &self.datasets,
+            self.workspaces
+                .iter()
+                .map(|mount| mount.target.as_str())
+                .chain(self.mounts.iter().map(|mount| mount.target.as_str()))
+                .chain(self.bundles.iter().map(|mount| mount.target.as_str())),
+        )?;
+        if self.datasets.iter().any(dataset::Mount::writes) && !self.restart.is_never() {
+            return Err(Error::invalid(
+                "a new version of a dataset is published when its sandbox ends; set restart to never",
+            ));
+        }
+
         PublishedPort::validate_all(&self.published_ports)?;
         tcp_ports(
             &self.published_ports,
@@ -421,6 +447,8 @@ impl RunSpec {
             placement: launch.placement.clone(),
             priority: launch.priority,
             preemptible: launch.preemptible,
+            datasets: launch.datasets.clone(),
+            tags: launch.tags.clone(),
         })
     }
 }
@@ -529,6 +557,13 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub preemptible: bool,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<dataset::Mount>,
+
+    // For the owner's accounting; usage can be read by tag.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub tags: Labels,
 }
 
 impl InstanceSpec {
@@ -538,6 +573,7 @@ impl InstanceSpec {
             private_network: self.private_network.is_some(),
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
+            datasets: &self.datasets,
             vcpus: self.resources.vcpus,
             gpus: self.resources.gpu.is_some(),
             shared_memory: self.resources.shm_mib.is_some(),
@@ -597,6 +633,14 @@ impl Validate for InstanceSpec {
                 .iter()
                 .map(|mount| mount.target.as_str())
                 .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
+        )?;
+        dataset::Mount::validate_all(
+            &self.datasets,
+            self.workspaces
+                .iter()
+                .map(|mount| mount.target.as_str())
+                .chain(self.mounts.iter().map(|mount| mount.target.as_str()))
+                .chain(self.bundles.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
         if let Some(attachment) = &self.private_network {

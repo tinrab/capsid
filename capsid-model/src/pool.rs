@@ -12,6 +12,7 @@ use crate::{
     PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
     access::Principal,
     cluster::Labels,
+    dataset,
     error::{Error, Result},
     placement::Rules,
     run::RunIntent,
@@ -129,6 +130,9 @@ pub struct Spec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<dataset::Mount>,
 }
 
 impl Validate for Spec {
@@ -148,6 +152,11 @@ impl Validate for Spec {
             return Err(Error::invalid(format!(
                 "pool requires ready <= ready_max <= max_total, max_total 1..{MAX_MEMBERS}, buffer_percent 0..{MAX_BUFFER_PERCENT}, 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}, and ready_timeout_ms 100..300000"
             )));
+        }
+        if self.datasets.iter().any(dataset::Mount::writes) {
+            return Err(Error::invalid(
+                "a pool only reads datasets; write a new version from a job or a run",
+            ));
         }
         self.run().validate()
     }
@@ -182,6 +191,7 @@ impl Spec {
                 runtime: self.runtime,
                 resources: self.resources.clone(),
                 placement: self.placement.clone(),
+                datasets: self.datasets.clone(),
                 ..Launch::new(self.image.clone())
             },
         }
@@ -573,6 +583,7 @@ mod tests {
 
     fn spec() -> Result<Spec> {
         Ok(Spec {
+            datasets: Vec::new(),
             name: Name::create("builders")?,
             image: "base".into(),
             placement: Rules::default(),

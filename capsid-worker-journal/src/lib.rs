@@ -1,6 +1,7 @@
 mod agent;
 mod execution;
 mod gpu;
+mod held;
 mod management;
 mod node;
 #[cfg(test)]
@@ -11,7 +12,11 @@ use std::{num::NonZeroU64, path::Path};
 
 use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, NodeId, worker::WorkerRecord};
+use capsid_model::{
+    AttemptId, InstanceId, NodeId,
+    time::UnixMillis,
+    worker::{CleanupState, WorkerRecord},
+};
 use rusqlite::{Connection, params};
 
 pub use agent::StartedAgent;
@@ -32,7 +37,7 @@ const LIST_ATTEMPTS: &str = "SELECT record FROM attempts ORDER BY id";
 const KEYED_ATTEMPTS: &str = "SELECT id, record FROM attempts";
 
 const PUT_ATTEMPT: &str = "
-    INSERT INTO attempts (id, record) VALUES (?1, ?2)
+    INSERT INTO attempts (id, record, held_from, held_seen) VALUES (?1, ?2, ?3, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
 const RETIRE_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)";
@@ -80,7 +85,16 @@ impl WorkerJournal {
             return Ok(());
         }
 
-        records::execute(&tx, PUT_ATTEMPT, params![record.attempt, bytes])?;
+        // An attempt holds its resources from its first record until its end is
+        // confirmed.
+        let now = UnixMillis::now();
+        let holds = record.cleanup == CleanupState::Pending;
+        let from = holds.then_some(now);
+        records::execute(&tx, PUT_ATTEMPT, params![record.attempt, bytes, from])?;
+        if !holds {
+            held::release(&tx, record.attempt, now)?;
+        }
+
         execution::ownership_changed(&tx, record)?;
         tx.commit()?;
         Ok(())

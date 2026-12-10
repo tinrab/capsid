@@ -11,8 +11,9 @@ use capsid_model::{
         Outcome, Place, Report, Revision, Runner, RunnerState, State, Stored, SubmitRequest,
         Submitted, Verdict, Work,
     },
-    project::{queue_refusal, queue_share},
+    project::{Measure, queue_refusal, queue_share},
     time::{Backoff, UnixMillis},
+    usage::{MILLI, Meter},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -21,7 +22,8 @@ use crate::{
     controller::{
         ControllerStore,
         functions::{find, find_callable, retire, revision, runners, update},
-        projects::quota,
+        metering::{Ledger, Owner},
+        projects::{quota, terms_for},
     },
     scope::{Scope, in_scope},
 };
@@ -379,6 +381,33 @@ fn admit(tx: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Resu
 }
 
 // Enough open calls to keep every sandbox busy.
+// Adds accepted calls to the usage of the function, whose project pays.
+pub(crate) fn meter_calls(
+    tx: &Connection,
+    function: &Function,
+    calls: u64,
+    now: UnixMillis,
+) -> Result<()> {
+    if calls == 0 {
+        return Ok(());
+    }
+
+    let tags = &revision(tx, function.id, function.revision)?
+        .spec
+        .launch
+        .tags;
+    let (project, name) = (function.project, &function.name);
+    let owner = Owner::new(project, "function", function.id, name, tags);
+    let mut ledger = Ledger::open(tx)?;
+    ledger.add(
+        &owner,
+        Meter::FunctionCalls.into(),
+        now,
+        calls.saturating_mul(MILLI),
+    )?;
+    ledger.write(tx)
+}
+
 fn window(revision: &Revision) -> usize {
     const PER_SLOT: usize = 4;
     const LEAST: usize = 16;
@@ -444,12 +473,15 @@ impl ControllerStore {
 
         if !new.is_empty() {
             quota::check_starts(&tx, function.project)?;
+            let terms = terms_for(&tx, function.project, self.home)?;
+            quota::check_budgets(&tx, &terms, Measure::drawn_by_calls)?;
             if from != function.project {
                 quota::check_starts(&tx, from)?;
             }
         }
 
         admit(&tx, function.project, from, len_u64(new.len()))?;
+        meter_calls(&tx, &function, len_u64(new.len()), now)?;
         for call in &new {
             insert(&tx, &function, call, request.keep_ms, &sender, now)?;
         }

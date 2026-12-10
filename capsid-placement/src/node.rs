@@ -6,7 +6,7 @@ use capsid_model::{
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
     gpu::Gpu,
-    time::BootId,
+    time::{BootId, UnixMillis},
     versions,
 };
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,10 @@ pub struct Report {
     pub diagnostic_unjailed: bool,
 
     pub capacity: Capacity,
+
+    // Up to when the worker has reported every attempt that ended, by its own
+    // clock; usage is billed up to then.
+    pub settled_at: UnixMillis,
 }
 
 impl Report {

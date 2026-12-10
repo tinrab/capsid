@@ -126,6 +126,12 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
             .enumerate()
             .map(|(index, volume)| bind(&sandbox.volume(index), &volume.target, volume.read_only)),
     );
+    mounts.extend(sandbox.datasets.iter().enumerate().map(
+        |(index, dataset)| match &dataset.source {
+            Some(source) => bind(source, &dataset.target, true),
+            None => bind(&sandbox.written_dataset(index), &dataset.target, false),
+        },
+    ));
     mounts
 }
 

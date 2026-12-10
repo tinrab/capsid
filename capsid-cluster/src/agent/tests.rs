@@ -80,6 +80,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
         diagnostic_unjailed: true,
+        settled_at: Default::default(),
         capacity: Capacity {
             logical_cpus: 2,
             vcpus: 2,

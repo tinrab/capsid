@@ -20,6 +20,7 @@ members = [
     "capsid-core",
     "capsid-daemon",
     "capsid-database",
+    "capsid-dataset",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
@@ -83,6 +84,7 @@ default-members = [
     "capsid-core",
     "capsid-daemon",
     "capsid-database",
+    "capsid-dataset",
     "capsid-disk",
     "capsid-egress",
     "capsid-egress-authority",
@@ -137,6 +139,7 @@ capsid-authority = { version = "0.1.0-alpha.2", path = "capsid-authority" }
 capsid-worker-journal = { version = "0.1.0-alpha.2", path = "capsid-worker-journal" }
 capsid-image-catalog = { version = "0.1.0-alpha.2", path = "capsid-image-catalog" }
 capsid-database = { version = "0.1.0-alpha.2", path = "capsid-database" }
+capsid-dataset = { version = "0.1.0-alpha.2", path = "capsid-dataset" }
 capsid-placement = { version = "0.1.0-alpha.2", path = "capsid-placement" }
 capsid-api = { version = "0.1.0-alpha.2", path = "capsid-api" }
 capsid-cluster = { version = "0.1.0-alpha.2", path = "capsid-cluster" }

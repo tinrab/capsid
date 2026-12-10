@@ -5,13 +5,14 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, ScriptId, Valid,
+    cluster::Labels,
     project::{Limit, Overrun},
     script::{
         self, CronClaim, HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS,
         MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
-    usage::{MILLI, Meter, RETENTION_MS, hour_of},
+    usage::{MILLI, Meter, RETENTION_MS},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -19,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, metering,
+        ControllerStore,
+        metering::{Ledger, Owner},
         projects::{self, quota},
     },
     named::{self, Named},
@@ -433,12 +435,12 @@ impl ControllerStore {
             });
         }
 
-        let refused = quota::spent(&self.connection, &terms, Overrun::Refuse, |_, meter| {
-            meter.is_script()
+        let spent = quota::spent(&self.connection, &terms, Overrun::Refuse, |_, measure| {
+            measure.drawn_by_scripts()
         })?;
         Ok(HostView {
             scripts: view,
-            refused,
+            refused: spent.map(|spent| spent.reason),
         })
     }
 
@@ -458,7 +460,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        let hour = hour_of(now);
+        let mut ledger = Ledger::open(&tx)?;
         for meter in &report.scripts {
             let target = Target::Name(meter.script.as_str().to_owned());
             // A script removed since its invocations ran is not billed.
@@ -466,26 +468,22 @@ impl ControllerStore {
             else {
                 continue;
             };
-            let resource = format!("script/{}", script.id);
-            let name = format!("script/{}", script.name);
+            let owner = Owner::new(
+                project,
+                "script",
+                script.id,
+                &script.name,
+                &Labels::default(),
+            );
             for (kind, amount) in [
                 (Meter::ScriptInvocations, meter.invocations),
                 (Meter::ScriptCpuMs, meter.cpu_ms),
             ] {
-                if amount > 0 {
-                    metering::add(
-                        &tx,
-                        hour,
-                        project,
-                        kind,
-                        &resource,
-                        &name,
-                        amount.saturating_mul(MILLI),
-                    )?;
-                }
+                ledger.add(&owner, kind.into(), now, amount.saturating_mul(MILLI))?;
             }
         }
 
+        ledger.write(&tx)?;
         records::execute(&tx, PUT_REPORTED, params![attempt, report.sequence, now])?;
         let expired = now.before(RETENTION_MS);
         records::execute(&tx, PRUNE_REPORTED, [expired])?;

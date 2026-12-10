@@ -7,8 +7,8 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DiskStagingId, InstanceId, PreparationId, VolumeId,
-    WorkloadId, image::ConversionKey, logs::LogStream,
+    AttemptId, BackupId, CheckpointId, DiskStagingId, InstanceId, PreparationId, ProjectId,
+    VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -78,6 +78,11 @@ directory! {
         artifacts = "artifacts";
         imports = "imports";
         bundles = "bundles";
+        // Versioned datasets, one directory for each project.
+        datasets = "datasets";
+        // New versions that sandboxes here wrote, until a controller has them.
+        dataset_outputs = "dataset-outputs";
+        dataset_options = "datasets.json";
         payloads = "payloads";
         images = "images";
         docker_images = "docker-images";
@@ -216,6 +221,15 @@ directory! {
         ingress = "ingress";
     }
 
+    DatasetsDir {
+        // The content of files, named by its digest.
+        objects = "objects";
+        // The versions whose files are all here.
+        manifests = "manifests";
+        // Versions laid out as directories, which sandboxes mount.
+        trees = "trees";
+    }
+
     VolumeDir {
         config = "config.json";
         data = VOLUME_DATA;
@@ -283,6 +297,15 @@ impl StateRoot {
 
     pub fn bundle(&self, digest: &ContentDigest) -> PathBuf {
         self.bundles().join(digest.hex())
+    }
+
+    pub fn datasets_of(&self, project: ProjectId) -> DatasetsDir {
+        DatasetsDir(self.datasets().join(project.to_string()))
+    }
+
+    // A version of a dataset as a directory, which sandboxes mount.
+    pub fn dataset_tree(&self, project: ProjectId, manifest: &ContentDigest) -> PathBuf {
+        self.datasets_of(project).trees().join(manifest.hex())
     }
 
     pub fn image(&self, id: &ContentDigest) -> ImageDir {

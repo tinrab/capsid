@@ -43,6 +43,7 @@ named_enum! {
         Bundle = "bundle",
         Network = "network",
         Ledger = "ledger",
+        Dataset = "dataset",
         Workspace = "workspace",
         Secret = "secret",
         Egress = "egress",
@@ -79,6 +80,7 @@ impl ObjectKind {
                 | Self::Checkpoint
                 | Self::Network
                 | Self::Ledger
+                | Self::Dataset
                 | Self::Workspace
                 | Self::Secret
         )
@@ -231,7 +233,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 18] = [
+const PROJECT_KINDS: [ObjectKind; 19] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -247,6 +249,7 @@ const PROJECT_KINDS: [ObjectKind; 18] = [
     ObjectKind::Bundle,
     ObjectKind::Network,
     ObjectKind::Ledger,
+    ObjectKind::Dataset,
     ObjectKind::Workspace,
     ObjectKind::Secret,
     ObjectKind::Egress,

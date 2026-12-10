@@ -149,6 +149,12 @@ pub enum ExitOutcome {
     Unhealthy,
 }
 
+impl ExitOutcome {
+    pub fn succeeded(self) -> bool {
+        self == Self::Code(0)
+    }
+}
+
 impl fmt::Display for ExitOutcome {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

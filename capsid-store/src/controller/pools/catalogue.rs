@@ -12,7 +12,7 @@ use rusqlite::params;
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, datasets,
         instances::{INSTANCE_BY_CREATION, get_intent},
         pools::{Receipt, budget, claims, find, members, previous, update_pool},
         projects::{policy, quota},
@@ -66,7 +66,7 @@ impl ControllerStore {
         &mut self,
         request: &pool::DeployRequest,
         manifest: ContentDigest,
-        sandbox: InstanceSpec,
+        mut sandbox: InstanceSpec,
     ) -> Result<Pool> {
         request.spec.validate()?;
         let project = self.project();
@@ -78,6 +78,7 @@ impl ControllerStore {
 
         budget(&tx, project)?;
         policy::check(&tx, self.home, project, &sandbox)?;
+        datasets::pin(&tx, project, &mut sandbox.datasets)?;
         let spec = request.spec.clone();
         let existing: Option<Pool> = records::get(&tx, NAMED_POOL, params![&spec.name, project])?;
         let record = if let Some(mut record) = existing {

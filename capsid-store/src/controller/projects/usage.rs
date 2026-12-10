@@ -14,7 +14,7 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::{
-    controller::{ControllerStore, instances, projects::quota, workloads::revision},
+    controller::{ControllerStore, datasets, instances, projects::quota, workloads::revision},
     scope::{Scope, in_projects, in_scope},
 };
 
@@ -83,6 +83,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
     Some(match limit {
         Limit::Networks => count_named!("private_networks"),
         Limit::Ledgers => count_named!("ledgers"),
+        Limit::Datasets => count_named!("datasets"),
         Limit::Pools => count_named!("sandbox_pools"),
         Limit::Functions => count_named!("functions"),
         Limit::DurableClasses => count_named!("durable_classes"),
@@ -103,6 +104,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         | Limit::Instances
         | Limit::DiskMib
         | Limit::SnapshotMib
+        | Limit::DatasetMib
         | Limit::Sessions => return None,
     })
 }
@@ -195,6 +197,8 @@ pub(crate) fn usage_except(
             }
         }
     }
+
+    usage.dataset_mib = datasets::stored_mib(connection, scope)?;
 
     for volume in records::list::<Volume>(connection, VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {

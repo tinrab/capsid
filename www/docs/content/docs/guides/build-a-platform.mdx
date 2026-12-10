@@ -4,7 +4,7 @@ description: Use Capsid projects, profiles, tokens, and the usage export to give
 ---
 
 Say you sell sandboxes, or a product that needs one for each customer.
-Capsid doesn't know about customers or prices, but it has what you need to build that.
+Capsid doesn't know about customers or credit cards, but it has what you need to build that.
 
 In this guide, you set up a backend that can create customers, give each one a plan, and read what they've used.
 
@@ -45,15 +45,32 @@ Create a new token before this one expires, and revoke the old one with `capsid 
 capsid profile set team \
   --vcpus 16 --memory 32GiB --instances 40 \
   --ceiling instance_vcpus=4 --ceiling instance_memory_mib=8192 \
-  --budget vcpu_seconds=20000000/month \
-  --budget instance_seconds=4000000/month:stop \
+  --budget gpu_seconds=360000/month \
+  --budget cost=500/month:stop \
   --requests-per-minute 600 --token-requests-per-minute 120
 ```
 
 A customer with this plan can have 16 vCPUs at a time, and 4 in one instance.
 
-When they've used the first budget, they can't start anything new this month.
-When they've used the second, `:stop` also stops what's running.
+When they've used the first budget, they can't start anything with a GPU this month.
+When they've spent 500, `:stop` also stops what's running.
+For that, Capsid needs to know your prices.
+
+## Set your prices
+
+```sh
+capsid price set vcpu_seconds=0.0000131 memory_mib_seconds=0.0000000022 \
+  gpu_seconds.l4-24gb=0.000222 gpu_seconds.h100-80gb=0.0011
+```
+
+A price is for one unit, in whatever currency you use.
+A customer with a discount gets prices of their own:
+
+```sh
+capsid price set --for acme --from 2027-01-01T00:00:00Z gpu_seconds.h100-80gb=0.0009
+```
+
+Hours that are over keep their prices, so a change never touches an old bill.
 
 If you change the plan later, it changes for everyone who has it.
 
@@ -96,24 +113,29 @@ capsid --project acme token create acme-support --role log-reader --on instance/
 
 ## Bill them
 
-Capsid adds up usage every minute, in buckets of one hour.
+Capsid adds up usage in buckets of one hour.
 Your backend reads the finished hours:
 
 ```sh
-capsid --json usage export
-capsid --json usage export --after 1767225600000
+capsid --json --all-projects usage export
+capsid --json --all-projects usage export --after 1767225600000
 ```
 
 A finished hour never changes.
 Store the buckets, then store `next` from the answer, and pass it as `--after` the next time.
 That way you count each hour exactly once, even if your backend crashes in between.
 
-Each bucket has the hour, the project, what was used, and how much, in thousandths.
-What it costs is up to you.
+Each bucket has the hour, the project, the function or sandbox that used it, its tags, what was used, and how much, in thousandths.
+
+If a worker was cut off for a while, its usage comes late.
+It's then in the bucket of the current hour, and `used` says in which hour it really happened.
+
+`cost` in this export is at the prices for the whole cluster.
+For what one customer pays, export their project with `--project acme`.
 
 Capsid keeps the data for 35 days, so don't wait longer than that.
 
-Customers can see their own usage with `capsid usage`.
+Customers can see their own usage with `capsid usage --cost`.
 
 ## Suspend a customer
 
@@ -126,8 +148,7 @@ Everything in the project stops, and nothing new can start.
 The customer can still read and copy their data.
 Resuming starts again what was running.
 
-If a budget with `:stop` did this, it doesn't end by itself in the next month.
-You have to resume the project.
+If a budget with `:stop` did this, the project goes on by itself when the next month begins, or when you raise the budget.
 
 ## Remove a customer
 
@@ -163,6 +184,7 @@ They see only their own project, not `x` or each other.
 If the limit of `x` is reached, they learn that a project above them is full, but not which one or how much it has.
 
 `x` can read the usage of each customer with `capsid usage --by child`.
+It can also set prices for them with `capsid price set --for x/acme`, and write their bills from `capsid --project x/acme usage export`.
 In your export, these projects are listed on their own.
 `capsid --json project ls` has each project's `parent`, which leads you to the one who pays.
 

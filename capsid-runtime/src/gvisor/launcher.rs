@@ -45,7 +45,14 @@ const BLOCK_DEVICES: &str = "/sys/block";
 // also when the supervisor dies, stops it. The launcher stays outside the
 // sandbox so that it can unmount the disks before it exits; another attempt may
 // mount them as soon as it did.
-pub fn launch(sandbox: &Sandbox, mut init: Command, mut lifeline: Stdin) -> Result<ExitStatus> {
+//
+// `ended` runs after the sandbox while its files are still mounted.
+pub fn launch(
+    sandbox: &Sandbox,
+    mut init: Command,
+    mut lifeline: Stdin,
+    ended: impl FnOnce(),
+) -> Result<ExitStatus> {
     let namespaces = CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_NEWNET;
     if Uid::effective().is_root() {
         unshare(namespaces)?;
@@ -71,6 +78,10 @@ pub fn launch(sandbox: &Sandbox, mut init: Command, mut lifeline: Stdin) -> Resu
         unshare(CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWIPC | CloneFlags::CLONE_NEWUTS)?;
         wait(init.stdin(Stdio::null()).spawn()?, &lifeline)
     });
+    if result.is_ok() {
+        ended();
+    }
+
     let released = mounted.release();
     let status = result?;
     released?;
@@ -166,6 +177,12 @@ impl Mounted {
 
         for directory in [sandbox.upper(), sandbox.work(), sandbox.data()] {
             layer_directory(&directory)?;
+        }
+
+        for (index, dataset) in sandbox.datasets.iter().enumerate() {
+            if dataset.source.is_none() {
+                layer_directory(&sandbox.written_dataset(index))?;
+            }
         }
 
         for (index, volume) in sandbox.volumes.iter().enumerate() {

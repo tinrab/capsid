@@ -52,6 +52,12 @@ struct QuotaArgs {
     ledgers: Option<u64>,
 
     #[arg(long)]
+    datasets: Option<u64>,
+
+    #[arg(long, value_parser = parse_mib, value_name = "SIZE", help = "What datasets hold together, such as 2TiB")]
+    dataset_size: Option<u64>,
+
+    #[arg(long)]
     pools: Option<u64>,
 
     #[arg(long)]
@@ -90,6 +96,8 @@ impl QuotaArgs {
             (Limit::Sessions, self.sessions),
             (Limit::Networks, self.networks),
             (Limit::Ledgers, self.ledgers),
+            (Limit::Datasets, self.datasets),
+            (Limit::DatasetMib, self.dataset_size),
             (Limit::Pools, self.pools),
             (Limit::Functions, self.functions),
             (Limit::DurableClasses, self.durable_classes),

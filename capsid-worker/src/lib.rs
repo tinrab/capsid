@@ -239,6 +239,7 @@ impl Worker {
             runtimes: self.drivers.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
             capacity: self.capacity()?,
+            settled_at: self.journal.settled_at()?,
         })
     }
 

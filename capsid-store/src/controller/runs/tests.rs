@@ -29,6 +29,8 @@ fn source() -> RunSource {
 
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
+        datasets: Vec::new(),
+        tags: Default::default(),
         image_mib: 0,
         lifetime_ms: None,
         runtime: Runtime::Firecracker,

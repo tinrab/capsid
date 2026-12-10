@@ -8,6 +8,7 @@ use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
     Runtime, WorkloadId,
     cluster::Labels,
+    dataset,
     execution::ACTIVE_CAPACITY,
     gpu::{Gpu, Kind, Kinds},
     placement::{GpuRoom, Priority, Refusal, Rejection, Resource, Rules, WorkerRejection},
@@ -48,6 +49,9 @@ pub struct Demand {
     pub image: Option<ContentDigest>,
     #[serde(default)]
     pub image_mib: u64,
+    // The versions of datasets that it reads, by their manifests, with sizes.
+    #[serde(default)]
+    pub datasets: BTreeMap<ContentDigest, u64>,
     // The kind of GPU that placement chose, once it has.
     #[serde(default)]
     pub gpu_kind: Option<Kind>,
@@ -74,6 +78,7 @@ impl From<&InstanceSpec> for Demand {
             published_ports: spec.published_ports.clone(),
             image: Some(spec.image.clone()),
             image_mib: spec.image_mib,
+            datasets: versions(&spec.datasets),
             gpu_kind: None,
             gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
@@ -94,6 +99,7 @@ impl From<&Launch> for Demand {
             published_ports: launch.published_ports.clone(),
             image: None,
             image_mib: 0,
+            datasets: versions(&launch.datasets),
             gpu_kind: None,
             gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
@@ -101,6 +107,14 @@ impl From<&Launch> for Demand {
             preemptible: launch.preemptible,
         }
     }
+}
+
+fn versions(mounts: &[dataset::Mount]) -> BTreeMap<ContentDigest, u64> {
+    mounts
+        .iter()
+        .filter_map(dataset::Mount::content)
+        .map(|(_, content)| (content.manifest.clone(), content.mib))
+        .collect()
 }
 
 impl Demand {
@@ -182,6 +196,9 @@ pub struct Inputs<'a> {
     // The images that instances of each worker ran of late, which it likely
     // still has.
     pub images: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
+    // The versions of datasets, by their manifests, that instances of each
+    // worker read of late.
+    pub datasets: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
 }
 
 // The worker for an instance, and the kind of GPU that it gets there.
@@ -203,7 +220,7 @@ type Rank = (usize, Reverse<u32>, usize, usize, u64, Load, Choice);
 
 // A worker whose CPUs would not be shared goes first, then one that has the
 // image, then the one that promised the smallest share of its CPUs.
-type Load = (bool, bool, u64);
+type Load = (bool, u64, bool, u64);
 
 // Queued work explains, worker by worker, whether it waits for capacity or
 // for a capable worker. The ranking is lexicographic: the kind of GPU the
@@ -439,6 +456,8 @@ fn evaluate(
         left,
         (
             cpu > len_u64(capacity.logical_cpus),
+            // A dataset is usually larger than an image.
+            missing_datasets_mib(inputs, node, request.demand),
             !cached,
             cpu.saturating_mul(PER_MILLE) / capacity.vcpus.max(1),
         ),
@@ -834,6 +853,17 @@ fn kept_for_gpus(
     (part(capacity.vcpus), part(capacity.memory_total_mib))
 }
 
+// What the worker must still copy of the datasets.
+fn missing_datasets_mib(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> u64 {
+    let held = inputs.datasets.get(&node.candidate.node);
+    demand
+        .datasets
+        .iter()
+        .filter(|(manifest, _)| !held.is_some_and(|held| held.contains(*manifest)))
+        .map(|(_, mib)| mib)
+        .sum()
+}
+
 fn has_image(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> bool {
     demand.image.as_ref().is_some_and(|image| {
         inputs
@@ -905,6 +935,7 @@ fn load(
             } else {
                 mib(demand.image_mib)
             })
+            .saturating_add(mib(missing_datasets_mib(inputs, node, demand)))
             .saturating_add(node.reserved.disk_bytes),
     };
     let mut held = Usage::default();

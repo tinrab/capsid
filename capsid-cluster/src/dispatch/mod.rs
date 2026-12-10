@@ -10,6 +10,7 @@ use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_core::Category;
+use capsid_dataset::{Key, Output};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
@@ -17,6 +18,7 @@ use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
+    dataset::{Manifest, Missing},
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
     private_network::Network,
@@ -170,6 +172,7 @@ pub(crate) struct Image {
 pub(crate) enum Artifact {
     Image(Asset),
     Bundle(BundleChunk),
+    Dataset(DatasetChunk),
     Checkpoint(CheckpointChunk),
     Volume(VolumeChunk),
 }
@@ -234,6 +237,46 @@ pub(crate) struct BundleChunk {
     pub instance: InstanceId,
     pub bundle: ContentDigest,
     pub offset: u64,
+}
+
+// A piece of a version that an instance reads: of its manifest, or of a file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatasetChunk {
+    pub session: WorkerSession,
+    pub instance: InstanceId,
+    pub version: Key,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ContentDigest>,
+    pub offset: u64,
+}
+
+// A step in sending a new version that an instance wrote.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatasetUpload {
+    pub session: WorkerSession,
+    pub output: Output,
+    pub step: DatasetStep,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DatasetStep {
+    Piece {
+        file: Missing,
+        #[serde(with = "capsid_core::encoding")]
+        data: Vec<u8>,
+    },
+    Publish,
+}
+
+// Checks that the instance writes the dataset and, with the files of the new
+// version, records it.
+pub(crate) struct DatasetCheck {
+    pub session: WorkerSession,
+    pub output: Output,
+    pub publish: Option<Manifest>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -304,6 +347,8 @@ worker_calls! {
     WorkerReport => Reported, Observations;
     ImageRequest => Option<Image>, Image;
     Upload => bool, Upload;
+    // How much of the file the controller has.
+    DatasetUpload => u64, DatasetUpload;
 }
 
 impl WorkerCall for WorkerPoll {
@@ -343,6 +388,14 @@ impl WorkerCall for UploadCheck {
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<UploadTarget> {
         chunks::upload(worker, &self)
+    }
+}
+
+impl WorkerCall for DatasetCheck {
+    type Reply = ();
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<()> {
+        chunks::dataset_output(worker, &self)
     }
 }
 

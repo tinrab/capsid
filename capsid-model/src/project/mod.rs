@@ -21,8 +21,8 @@ pub use self::{
         Policy, PortRange, validate_issuer_destinations,
     },
     quota::{
-        Budget, DEFAULT_SHARE, Limit, MAX_BUDGETS, Overrun, Period, Quota, Shortfall, Usage,
-        parse_mib, queue_refusal, queue_share,
+        Budget, DEFAULT_SHARE, Limit, MAX_BUDGETS, Measure, Overrun, Period, Quota, Shortfall,
+        Usage, parse_mib, queue_refusal, queue_share,
     },
 };
 
@@ -136,6 +136,10 @@ pub struct Suspension {
     // Why the controller suspended it; `None` when an operator did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+
+    // When the spent budget's period ends, and the suspension with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<UnixMillis>,
 
     pub stopped: Vec<InstanceId>,
 }

@@ -57,6 +57,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,
         }),
+        held: None,
         completion: Some(completion("old-output")?),
     };
     store.worker_observation(node, &observed)?;

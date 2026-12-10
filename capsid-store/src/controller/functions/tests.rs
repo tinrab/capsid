@@ -673,11 +673,13 @@ fn test_only_idle_sandboxes_beyond_the_warm_ones_give_way_to_all() -> Result {
         let owner = owning_runner(&fixture.store.connection, instance.id)?;
         idle.push(owner.ok_or("no sandbox")?);
     }
-    let warm: Vec<_> = idle
+    // Either of them may be the one that is kept.
+    let mut warm: Vec<_> = idle
         .iter()
         .map(|runner| warm(&fixture.store.connection, runner))
         .collect::<capsid_database::Result<_>>()?;
-    assert_eq!(warm, [true, false]);
+    warm.sort_unstable();
+    assert_eq!(warm, [false, true]);
     Ok(())
 }
 

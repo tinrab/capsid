@@ -53,6 +53,11 @@ const LIVE_INSTANCES: &str = "SELECT record FROM instances WHERE state <> 'remov
 
 const WORKER_IMAGES: &str = "SELECT DISTINCT worker, image FROM instances";
 
+const WORKER_DATASETS: &str = "
+    SELECT DISTINCT i.worker, json_extract(d.value, '$.pinned.content.manifest')
+    FROM instances i, json_each(i.record, '$.spec.datasets') d
+    WHERE json_extract(d.value, '$.pinned.content.manifest') IS NOT NULL";
+
 // Room on a worker kept for an instance that preempted others there, or that
 // waited long, so that no other placement takes it while instances stop.
 #[derive(Debug, Serialize, Deserialize)]
@@ -677,6 +682,13 @@ fn gather<'a>(
         images.entry(worker).or_default().insert(image);
     }
 
+    let mut datasets: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for (worker, manifest) in records::rows(connection, WORKER_DATASETS, [], |row| {
+        Ok((row.get::<_, NodeId>(0)?, row.get(1)?))
+    })? {
+        datasets.entry(worker).or_default().insert(manifest);
+    }
+
     let holds: Vec<Hold> = records::list(connection, HOLDS, [UnixMillis::now()])?;
     for hold in holds {
         if Some(hold.request) == subject.request || !on_candidate(hold.node) {
@@ -700,6 +712,7 @@ fn gather<'a>(
         siblings: None,
         spare,
         images,
+        datasets,
     })
 }
 

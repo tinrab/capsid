@@ -13,7 +13,7 @@ use capsid_model::{
 use capsid_placement::{Candidate, labels_match};
 use rusqlite::Connection;
 
-use crate::controller::projects::{terms, terms_for, usage};
+use crate::controller::projects::{quota, terms, terms_for, usage};
 
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
@@ -237,6 +237,14 @@ pub(crate) fn gpu_kinds(
     let terms = terms(connection, project)?;
     let mut full = BTreeSet::new();
     let mut reason = None;
+    for (kind, spent) in quota::spent_kinds(connection, &terms)? {
+        // Other kinds that the request names may still do.
+        if request.kinds.is_empty() || request.kinds.contains(&kind) {
+            reason = Some(spent);
+        }
+        full.insert(kind);
+    }
+
     for (level, at) in terms.levels.iter().enumerate() {
         let limits = terms.level_gpu_kinds(level);
         if limits.is_empty() {

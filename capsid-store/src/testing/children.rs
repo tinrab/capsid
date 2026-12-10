@@ -58,6 +58,8 @@ pub fn parent_on(
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        datasets: Vec::new(),
+        tags: Default::default(),
     };
     Ok(store
         .create_instance(new_instance(RequestId::new(), spec))?

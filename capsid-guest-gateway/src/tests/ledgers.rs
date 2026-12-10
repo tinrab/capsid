@@ -41,6 +41,8 @@ fn append(data: Value) -> AppendRequest {
 
 fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
     InstanceSpec {
+        datasets: Vec::new(),
+        tags: Default::default(),
         image_mib: 0,
         lifetime_ms: None,
         runtime: Runtime::Firecracker,

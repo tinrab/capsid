@@ -3,12 +3,13 @@ title: Storage
 description: What an instance keeps, when to use a volume, how backups work, and what a checkpoint saves.
 ---
 
-| You want to keep                      | Use                    |
-| ------------------------------------- | ---------------------- |
-| Files while the instance exists       | Nothing, it just works |
-| Files after the instance is gone      | A volume               |
-| Files for new instances to start from | `capsid commit`        |
-| A running program, for a short time   | A checkpoint           |
+| You want to keep                      | Use                                  |
+| ------------------------------------- | ------------------------------------ |
+| Files while the instance exists       | Nothing, it just works               |
+| Files after the instance is gone      | A volume                             |
+| Files for new instances to start from | `capsid commit`                      |
+| A running program, for a short time   | A checkpoint                         |
+| Files that many instances read        | A [dataset](/docs/concepts/datasets) |
 
 ## The writable disk
 

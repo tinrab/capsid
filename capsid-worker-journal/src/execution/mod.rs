@@ -20,7 +20,8 @@ use rusqlite::{Connection, params};
 
 use self::lease::HeldLease;
 use crate::{
-    WorkerJournal, agent, forget_removed, get_attempt, management, next, retire_attempt, volumes,
+    WorkerJournal, agent, forget_removed, get_attempt, held, management, next, retire_attempt,
+    volumes,
 };
 
 const PROJECTION_TABLES: &str = "
@@ -161,6 +162,7 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<()> {
         command_sequence: value.command,
         instance: value.instance.clone(),
         ownership: value.ownership.clone(),
+        held: held::span(connection, value.instance.attempt)?,
         completion: value.completion.clone(),
     };
     records::execute(

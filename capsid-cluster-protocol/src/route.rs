@@ -44,6 +44,7 @@ pub enum Route {
     Image,
     Artifact,
     Upload,
+    DatasetUpload,
     Egress,
     EgressCredential,
     Guest,
@@ -107,7 +108,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 34] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -130,6 +131,7 @@ impl Route {
         Self::Image,
         Self::Artifact,
         Self::Upload,
+        Self::DatasetUpload,
         Self::Egress,
         Self::EgressCredential,
         Self::Guest,
@@ -186,6 +188,10 @@ impl Route {
             Self::Upload => Attributes {
                 request_limit: UPLOAD_BODY_LIMIT,
                 ..post("/worker/v1/upload", Leader, Bulk, BODY_LIMIT)
+            },
+            Self::DatasetUpload => Attributes {
+                request_limit: UPLOAD_BODY_LIMIT,
+                ..post("/worker/v1/dataset-upload", Leader, Bulk, BODY_LIMIT)
             },
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,

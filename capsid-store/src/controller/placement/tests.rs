@@ -567,6 +567,7 @@ fn candidate(cpu: usize) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
                     .unwrap_or_else(|error| panic!("invalid test labels: {error}")),

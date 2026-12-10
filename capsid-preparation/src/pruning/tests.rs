@@ -56,6 +56,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let created = store.create_instance(new_instance(
         RequestId::new(),
         InstanceSpec {
+            datasets: Vec::new(),
+            tags: Default::default(),
             image_mib: 0,
             lifetime_ms: None,
             runtime: Runtime::Firecracker,

@@ -83,6 +83,7 @@ impl Fixture {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),
                 taints: Default::default(),

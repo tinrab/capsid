@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, egress,
+        ControllerStore, bundles, datasets, egress,
         functions::{
             calls::{self, Sender},
             find, find_callable, retire, revision, runners, update,
@@ -170,7 +170,7 @@ impl ControllerStore {
         &mut self,
         request: &DeployRequest,
         manifest: ContentDigest,
-        sandbox: InstanceSpec,
+        mut sandbox: InstanceSpec,
         now: UnixMillis,
     ) -> Result<Function> {
         request.validate()?;
@@ -180,6 +180,7 @@ impl ControllerStore {
         policy::check(&tx, self.home, project, &sandbox)?;
         terms_for(&tx, project, self.home)?.check_function(spec)?;
         bundles::check(&tx, project, &spec.launch.bundles)?;
+        datasets::pin(&tx, project, &mut sandbox.datasets)?;
         egress::validate_selection(&tx, project, spec.launch.egress)?;
         let lease = request.lease_ms.map(|length_ms| Lease {
             length_ms,
@@ -361,6 +362,7 @@ impl ControllerStore {
                 },
             };
             calls::insert(&tx, &function, &call, None, &Sender::Schedule, now)?;
+            calls::meter_calls(&tx, &function, 1, now)?;
             state.pending = false;
             state.started += 1;
         }

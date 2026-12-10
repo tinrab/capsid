@@ -47,6 +47,7 @@ fn object_kind(kind: Kind) -> ObjectKind {
         Kind::Durable => ObjectKind::Durable,
         Kind::JobGroup => ObjectKind::JobGroup,
         Kind::Gpu => ObjectKind::Cluster,
+        Kind::Budget => ObjectKind::Usage,
         Kind::Admission => ObjectKind::Hook,
     }
 }

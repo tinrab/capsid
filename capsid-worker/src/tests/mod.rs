@@ -114,6 +114,8 @@ fn uncreated_attempt(
     let instance = controller.create(
         &mut worker,
         InstanceSpec {
+            datasets: Vec::new(),
+            tags: Default::default(),
             image_mib: 0,
             lifetime_ms: None,
             runtime: InstanceRuntime::Firecracker,

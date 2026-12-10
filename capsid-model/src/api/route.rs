@@ -75,6 +75,7 @@ routes! {
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
         LEDGERS = "/v1/ledgers";
+        DATASETS = "/v1/datasets";
         EGRESS = "/v1/egress";
         EGRESS_REMOVE = "/v1/egress/remove";
         CLUSTER = "/v1/cluster";
@@ -111,6 +112,7 @@ routes! {
         // The selected project's restriction.
         RESTRICTION = "/v1/restriction";
         USAGE = "/v1/usage";
+        PRICES = "/v1/prices";
         USAGE_EXPORT = "/v1/usage/export";
         METRICS = "/v1/metrics";
         ACTIVITY = "/v1/activity";
@@ -248,6 +250,12 @@ routes! {
         HOOK, hook = "/v1/hooks/{name}" (name);
         HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
 
+        DATASET, dataset = "/v1/datasets/{target}" (target);
+        DATASET_SHARE, dataset_share = "/v1/datasets/{target}/share" (target);
+        DATASET_REMOVE, dataset_remove = "/v1/datasets/{target}/remove" (target);
+        DATASET_MISSING, dataset_missing = "/v1/datasets/{target}/missing" (target);
+        DATASET_FILES, dataset_files = "/v1/datasets/{target}/files" (target);
+        DATASET_VERSIONS, dataset_versions = "/v1/datasets/{target}/versions" (target);
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
         LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);

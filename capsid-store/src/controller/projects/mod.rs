@@ -4,12 +4,16 @@ use capsid_model::{
     api::Dependents,
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, Overrun, PROJECT_KIND, Project, Removal,
-        Skipped, Suspension, Transition, UpdateRequest, Usage, path_names,
+        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, PROJECT_KIND, Project, Removal, Skipped,
+        Suspension, Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
+
+pub use budgets::Enforced;
+pub(crate) use budgets::Notice;
+pub use quota::Spent;
 
 use crate::{
     controller::{ControllerStore, access, profiles, tokens},
@@ -49,7 +53,7 @@ const RUNNING: &str = concat!(
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 19] = [
+const CONTENTS: [(&str, &str); 20] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -115,6 +119,10 @@ const CONTENTS: [(&str, &str); 19] = [
         WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
     ),
     (
+        "datasets",
+        "SELECT name FROM datasets WHERE project = ?1 ORDER BY 1 LIMIT 10",
+    ),
+    (
         "ledgers",
         "SELECT name FROM ledgers
         WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
@@ -147,7 +155,9 @@ const CONTENTS: [(&str, &str); 19] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 7] = [
+const LEFTOVERS: [&str; 9] = [
+    "DELETE FROM prices WHERE project = ?1",
+    "DELETE FROM budget_marks WHERE project = ?1",
     "DELETE FROM registry_logins WHERE project = ?1",
     "DELETE FROM admission_hooks WHERE project = ?1",
     "DELETE FROM credentials WHERE project = ?1",
@@ -215,7 +225,7 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
 }
 
 // The IDs from the top down to the project, each followed by `/`.
-fn ancestry(connection: &Connection, project: ProjectId) -> Result<String> {
+pub(crate) fn ancestry(connection: &Connection, project: ProjectId) -> Result<String> {
     records::value(connection, ANCESTRY, [project])?
         .ok_or_else(|| StoreError::missing(Resource::Project, project.to_string()))
 }
@@ -230,6 +240,15 @@ pub(crate) fn path_ids(connection: &Connection, project: ProjectId) -> Result<Ve
                 .map_err(|_| StoreError::corrupt("stored project ancestry does not parse"))
         })
         .collect()
+}
+
+// Whether no project above this one is suspended or being purged.
+fn parents_open(connection: &Connection, project: ProjectId) -> Result<bool> {
+    let path = path_to(connection, project)?;
+    Ok(path
+        .iter()
+        .filter(|above| above.id != project)
+        .all(|above| above.suspension.is_none() && above.removal.is_none()))
 }
 
 // The project's ancestors from the top down, then the project.
@@ -375,25 +394,6 @@ impl ControllerStore {
     pub fn project_terms(&self, target: impl Into<Target<ProjectId>>) -> Result<Terms> {
         let project = self.lookup(target.into())?;
         terms_for(&self.connection, project.id, self.home)
-    }
-
-    // The project on the way down to `project` that is a child of the scope's
-    // project, or a top-level one for every project; the scope's project
-    // stands for itself.
-    pub(crate) fn child_within(&self, scope: Scope, project: ProjectId) -> Result<ProjectId> {
-        let path = path_ids(&self.connection, project)?;
-        let below = match scope.project() {
-            Some(root) => path
-                .iter()
-                .position(|on| *on == root)
-                .map_or(0, |index| index + 1),
-            None => 0,
-        };
-        Ok(path
-            .get(below)
-            .or_else(|| path.last())
-            .copied()
-            .unwrap_or(project))
     }
 
     // The projects the caller can name: its own project and everything below,
@@ -574,7 +574,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<ProjectId>>,
         at: UnixMillis,
-        reason: Option<String>,
+        spent: Option<Spent>,
     ) -> Result<Transition> {
         let project = self.lookup(target.into())?;
         if project.suspension.is_some() {
@@ -583,7 +583,7 @@ impl ControllerStore {
 
         let scope = self.scope;
         self.scope = Scope::Subtree(project.id);
-        let suspended = self.stop_subtree(&project, at, reason);
+        let suspended = self.stop_subtree(&project, at, spent);
         self.scope = scope;
         suspended
     }
@@ -592,11 +592,12 @@ impl ControllerStore {
         &mut self,
         project: &Project,
         at: UnixMillis,
-        reason: Option<String>,
+        spent: Option<Spent>,
     ) -> Result<Transition> {
         let suspension = |stopped| Suspension {
             at,
-            reason: reason.clone(),
+            reason: spent.as_ref().map(|spent| spent.reason.clone()),
+            until: spent.as_ref().map(|spent| spent.until),
             stopped,
         };
         self.set_suspension(project.id, Some(suspension(Vec::new())))?;
@@ -626,28 +627,6 @@ impl ControllerStore {
             changed,
             skipped,
         })
-    }
-
-    // Suspends each project past a budget of its own that stops it, which
-    // suspends its subtree too.
-    pub fn enforce_budgets(&mut self, now: UnixMillis) -> Result<Vec<Transition>> {
-        let mut suspended = Vec::new();
-        for project in self.list_projects()? {
-            if project.suspension.is_some() || project.removal.is_some() {
-                continue;
-            }
-
-            let terms = terms(&self.connection, project.id)?;
-            let own = terms.levels.len() - 1;
-            if let Some(reason) =
-                quota::spent(&self.connection, &terms, Overrun::Stop, |level, _| {
-                    level == own
-                })?
-            {
-                suspended.push(self.suspend_project(project.id, now, Some(reason))?);
-            }
-        }
-        Ok(suspended)
     }
 
     // Sets or clears a project's suspension and returns the project as it was.
@@ -785,6 +764,7 @@ fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Dependen
     Ok(found)
 }
 
+mod budgets;
 pub(crate) mod policy;
 mod purge;
 pub(crate) mod quota;

@@ -7,6 +7,7 @@ use super::{Gpus, Sandbox, Volume, Writable, bundle, launcher};
 
 fn sandbox(network: Network) -> Sandbox {
     Sandbox {
+        datasets: Vec::new(),
         runsc: "/bin/runsc".into(),
         agent: "/assets/capsid-agent".into(),
         image: "/state/gvisor-images/abc".into(),

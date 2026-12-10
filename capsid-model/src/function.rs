@@ -11,6 +11,7 @@ use crate::{
     AttemptId, CallId, FunctionId, InstanceId, InstanceSpec, Launch, Name, ProjectId, RequestId,
     RunSpec, Validate,
     access::Principal,
+    dataset,
     error::{Error, Result},
     job::schedule::{self, Concurrency},
     restart::Policy,
@@ -180,6 +181,12 @@ impl Validate for Spec {
         {
             return Err(Error::invalid(
                 "a function takes no volumes, workspaces, published ports, readiness check, restart policy, or lifetime",
+            ));
+        }
+
+        if launch.datasets.iter().any(dataset::Mount::writes) {
+            return Err(Error::invalid(
+                "a function only reads datasets; write a new version from a job or a run",
             ));
         }
 

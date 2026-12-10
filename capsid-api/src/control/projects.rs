@@ -24,7 +24,11 @@ const WRITE: Action = Action::new(ObjectKind::Project, Verb::Write);
 
 // A project is changed from its parent, or for a top-level project from the
 // cluster: a project cannot raise its own terms.
-fn require_parent(context: &Context<'_>, caller: &Caller, parent: Option<ProjectId>) -> Result<()> {
+pub(crate) fn require_parent(
+    context: &Context<'_>,
+    caller: &Caller,
+    parent: Option<ProjectId>,
+) -> Result<()> {
     caller.require(
         context.store,
         WRITE,
@@ -35,7 +39,7 @@ fn require_parent(context: &Context<'_>, caller: &Caller, parent: Option<Project
 }
 
 // The project a request changes, after checking the caller may change it.
-fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
+pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
     let project = context.store.find_project(target)?;
     if !readable(context, caller, &project)? {
         return Err(hidden(target));
@@ -271,8 +275,6 @@ impl Request for RotateKey {
     }
 }
 
-// Admits compute in the project again and starts the instances suspension
-// stopped, unless someone changed them since.
 pub(crate) struct Resume {
     pub caller: Caller,
 
@@ -284,50 +286,56 @@ impl Request for Resume {
 
     fn run(self, mut context: Context<'_>) -> Result<Transition> {
         let project = changed(&context, &self.caller, &self.target)?;
-        let Some(suspension) = project.suspension.clone() else {
-            return Ok(Transition::unchanged(project));
-        };
+        resume(&mut context, project)
+    }
+}
 
-        context.store.set_suspension(project.id, None)?;
-        context.store.set_scope(Scope::Subtree(project.id));
-        let (mut changed, mut skipped) = (Vec::new(), Vec::new());
-        for id in suspension.stopped {
-            // An instance removed since needs nothing.
-            let instance = match context.store.find_instance(id) {
-                Ok(instance) => instance,
-                Err(error) if error.is_not_found() => continue,
-                Err(error) => return Err(error.into()),
-            };
-            if instance.desired != DesiredState::Stopped {
+// Admits compute in the project again and starts the instances suspension
+// stopped, unless someone changed them since.
+pub fn resume(context: &mut Context<'_>, project: Project) -> Result<Transition> {
+    let Some(suspension) = project.suspension.clone() else {
+        return Ok(Transition::unchanged(project));
+    };
+
+    context.store.set_suspension(project.id, None)?;
+    context.store.set_scope(Scope::Subtree(project.id));
+    let (mut changed, mut skipped) = (Vec::new(), Vec::new());
+    for id in suspension.stopped {
+        // An instance removed since needs nothing.
+        let instance = match context.store.find_instance(id) {
+            Ok(instance) => instance,
+            Err(error) if error.is_not_found() => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if instance.desired != DesiredState::Stopped {
+            continue;
+        }
+
+        let name = instance.spec.name.to_string();
+        let request = InstanceRequest {
+            request_id: RequestId::new(),
+            expected_attempt: None,
+        };
+        let reason = match instances::start(context, &instance.id.to_string(), &request) {
+            Ok(StartReply::Accepted { .. }) => {
+                changed.push(name);
                 continue;
             }
-
-            let name = instance.spec.name.to_string();
-            let request = InstanceRequest {
-                request_id: RequestId::new(),
-                expected_attempt: None,
-            };
-            let reason = match instances::start(&mut context, &instance.id.to_string(), &request) {
-                Ok(StartReply::Accepted { .. }) => {
-                    changed.push(name);
-                    continue;
-                }
-                Ok(StartReply::Waiting { .. }) => {
-                    "its previous attempt has not stopped yet; start it again".to_owned()
-                }
-                Err(error) => error.to_string(),
-            };
-            skipped.push(Skipped {
-                instance: name,
-                reason,
-            });
-        }
-        Ok(Transition {
-            project: context.store.find_project(project.id)?,
-            changed,
-            skipped,
-        })
+            Ok(StartReply::Waiting { .. }) => {
+                "its previous attempt has not stopped yet; start it again".to_owned()
+            }
+            Err(error) => error.to_string(),
+        };
+        skipped.push(Skipped {
+            instance: name,
+            reason,
+        });
     }
+    Ok(Transition {
+        project: context.store.find_project(project.id)?,
+        changed,
+        skipped,
+    })
 }
 
 pub(crate) struct Identify {

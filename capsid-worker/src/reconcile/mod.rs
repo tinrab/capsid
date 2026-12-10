@@ -11,6 +11,7 @@ use std::{
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_dataset as dataset;
 use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
@@ -20,6 +21,7 @@ use capsid_model::{
     DesiredState, Instance, ObservedState, PendingReason, Runtime, RuntimeMode, StartupStage,
     Validate,
     logs::{LogStream, RetainedLog},
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -46,6 +48,7 @@ impl Worker {
         self.journal.expire_leases(&capsid_host::boot_time()?)?;
         self.arm_claims()?;
         self.journal.release_gpus()?;
+        self.journal.see_held(&self.boot, UnixMillis::now())?;
         let instances = self.journal.list_execution_instances()?;
         let node = self.journal.node_id()?;
         if let Some(gateway) = &self.workspace_gateway {
@@ -266,6 +269,7 @@ impl Worker {
     ) -> Result<bool> {
         // Processes from a previous host boot cannot still execute. Keep
         // this proof even if their supervisor metadata was never published.
+        self.journal.release_when_seen(record.attempt)?;
         record.cleanup = CleanupState::TerminationConfirmed;
         self.journal.put(record)?;
         let observation = ObservedState::Stopped { outcome: None };
@@ -379,6 +383,11 @@ impl Worker {
                 log.validate()?;
                 Ok(log)
             };
+            let succeeded = matches!(
+                &current.observed,
+                ObservedState::Stopped { outcome: Some(outcome) } if outcome.succeeded()
+            );
+            dataset::settle(&self.root, instance.attempt, succeeded)?;
             let application = read(LogStream::Application)?;
             let serial = read(LogStream::Serial)?;
             self.journal.complete_execution(
@@ -457,6 +466,16 @@ impl Worker {
             .any(|mount| !self.root.bundle(&mount.bundle).is_file())
         {
             return self.wait(instance, PendingReason::FetchingBundle);
+        }
+
+        if instance
+            .spec
+            .datasets
+            .iter()
+            .filter_map(dataset::Key::of)
+            .any(|key| !dataset::holds(&self.root, &key))
+        {
+            return self.wait(instance, PendingReason::FetchingDataset);
         }
 
         // And a checkpoint that another worker captured, once the controllers

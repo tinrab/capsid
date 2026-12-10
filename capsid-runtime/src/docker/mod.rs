@@ -505,7 +505,7 @@ pub(crate) fn spec(
             (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
         ])),
         host_config: Some(HostConfig {
-            mounts: Some(mounts(launch, docker, channel)),
+            mounts: Some(mounts(state, launch, docker, channel)),
             // Sockets, identity files, and up to 16 secret files of 64 KiB, as
             // the guest agent mounts it in a VM.
             tmpfs: Some(HashMap::from([(
@@ -544,7 +544,12 @@ pub(crate) fn spec(
     })
 }
 
-fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount> {
+fn mounts(
+    state: &StateRoot,
+    launch: &LaunchSpec<'_>,
+    docker: &Docker,
+    channel: &Path,
+) -> Vec<Mount> {
     let bind = |source: &Path, target: &str, read_only: bool| Mount {
         target: Some(target.to_owned()),
         source: Some(source.to_string_lossy().into_owned()),
@@ -559,6 +564,11 @@ fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount
         read_only: Some(mount.read_only),
         ..Default::default()
     });
+    let datasets = launch.spec.datasets.iter().filter_map(|mount| {
+        let (project, content) = mount.content()?;
+        let source = state.dataset_tree(project, &content.manifest);
+        Some(bind(&source, &mount.target, true))
+    });
     [
         bind(&docker.agent, AGENT, true),
         bind(channel, CONTAINER_CHANNEL, false),
@@ -570,6 +580,7 @@ fn mounts(launch: &LaunchSpec<'_>, docker: &Docker, channel: &Path) -> Vec<Mount
     ]
     .into_iter()
     .chain(volumes)
+    .chain(datasets)
     .collect()
 }
 

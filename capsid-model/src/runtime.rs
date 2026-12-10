@@ -2,7 +2,7 @@ use capsid_core::{named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, PublishedPort, Validate,
+    EgressPolicy, PublishedPort, Validate, dataset,
     error::{Error, Result},
     gpu,
 };
@@ -29,6 +29,7 @@ pub struct Demand<'a> {
     pub private_network: bool,
     pub volumes: bool,
     pub workspaces: bool,
+    pub datasets: &'a [dataset::Mount],
     pub vcpus: u8,
     pub gpus: bool,
     pub shared_memory: bool,
@@ -40,6 +41,16 @@ impl Runtime {
         let missing = match self {
             Self::Host => return validate_host(demand),
             Self::Firecracker if demand.gpus => Some("gpus"),
+            Self::Firecracker if !demand.datasets.is_empty() => {
+                return Err(Error::unsupported(
+                    "a VM cannot mount datasets yet; use the gvisor or docker runtime, or a volume",
+                ));
+            }
+            Self::Docker if demand.datasets.iter().any(dataset::Mount::writes) => {
+                return Err(Error::unsupported(
+                    "only the gvisor runtime writes new versions of datasets",
+                ));
+            }
             Self::Firecracker if demand.vcpus > MAX_VM_VCPUS => {
                 return Err(Error::unsupported(format!(
                     "a VM has at most {MAX_VM_VCPUS} vCPUs; the gvisor runtime takes more"
@@ -82,6 +93,10 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
 
     if demand.workspaces {
         return refused("does not mount workspaces");
+    }
+
+    if !demand.datasets.is_empty() {
+        return refused("does not mount datasets");
     }
 
     if demand.gpus {

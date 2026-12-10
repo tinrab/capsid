@@ -9,6 +9,7 @@ pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
 use capsid_attempt::network::NetworkOptions;
 use capsid_cluster::agent;
 use capsid_core::{ErrorReport, diagnostic};
+use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
@@ -45,6 +46,9 @@ pub struct RuntimeOptions {
     // The limit of the image cache in bytes.
     pub image_storage: Option<u64>,
 
+    // The limit of the copies of datasets in bytes.
+    pub dataset_storage: Option<u64>,
+
     pub storage: StorageOptions,
 
     // A list of driver versions to use instead of the one in this program.
@@ -61,6 +65,8 @@ pub(crate) struct Runtime {
     pub(crate) guest_assets: Option<PathBuf>,
 
     pub(crate) image_storage: Option<u64>,
+
+    pub(crate) dataset_storage: Option<u64>,
 }
 
 impl RuntimeOptions {
@@ -125,6 +131,7 @@ impl RuntimeOptions {
             },
             guest_assets,
             image_storage: self.image_storage,
+            dataset_storage: self.dataset_storage,
         })
     }
 }
@@ -194,6 +201,7 @@ pub async fn serve_worker(config: WorkerConfig) -> Result<()> {
     };
     let runtime = config.runtime.resolve(config.state_dir)?;
     ArtifactCache::create(&runtime.host.root, runtime.image_storage)?;
+    dataset::limit(&runtime.host.root, runtime.dataset_storage)?;
     agent::serve(runtime.host, config.settings, connectivity).await?;
     Ok(())
 }

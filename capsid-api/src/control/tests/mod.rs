@@ -1,4 +1,5 @@
 mod checkpoints_cases;
+mod datasets_cases;
 mod durables_cases;
 mod functions_cases;
 mod groups_cases;
@@ -42,6 +43,7 @@ use capsid_model::{
     },
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
+    dataset::{Dataset, Entry, Manifest},
     durable::{ClassRequest, ClassSpec},
     function,
     image::{ImportRequest, Preparation, pull::PullRequest},
@@ -77,9 +79,10 @@ use serde_json::json;
 use crate::{
     access::Rule,
     control::{
-        access, bundles, checkpoints, commits, durables, egress, events, functions, groups, hooks,
-        images, instances, issuers, ledgers, networks, pools, profiles, projects, registry_logins,
-        relocations, scripts, secrets, tokens, top, usage, volumes, workloads, workspaces,
+        access, bundles, checkpoints, commits, datasets, durables, egress, events, functions,
+        groups, hooks, images, instances, issuers, ledgers, networks, pools, profiles, projects,
+        registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes, workloads,
+        workspaces,
     },
     server,
     testing::{caller, root},
@@ -240,6 +243,7 @@ struct World {
     backup: backup::Backup,
     network: Network,
     ledger: ledger::Ledger,
+    dataset: Dataset,
     entry: EgressEntry,
     hello_version: script::Version,
     deploy_request: RequestId,
@@ -323,6 +327,11 @@ impl World {
                 services: vec!["db:5432".parse()?],
                 ordinals: Default::default(),
             })?,
+        )?;
+        let dataset = core.store.create_dataset(
+            RequestId::new(),
+            &valid_name("weights"),
+            UnixMillis::now(),
         )?;
         let ledger = core.store.create_ledger(
             RequestId::new(),
@@ -576,6 +585,7 @@ impl World {
             backup,
             network,
             ledger,
+            dataset,
             entry,
             hello_version,
             deploy_request,
@@ -614,6 +624,8 @@ impl World {
         assert!(self.core.store.find_backup(self.backup.id).is_ok());
         assert!(self.core.store.find_private_network("app").is_ok());
         assert!(self.core.store.find_ledger("tasks").is_ok());
+        let weights = self.core.store.inspect_dataset("weights")?;
+        assert!(!weights.dataset.shared && weights.versions.is_empty());
         assert_eq!(
             self.core.store.find_script("hello")?.next_version,
             self.hello_version.number + 1
@@ -662,6 +674,7 @@ const DOMAINS: &[Cases] = &[
     groups_cases::cases,
     workspaces_cases::cases,
     secrets_cases::cases,
+    datasets_cases::cases,
     projects_cases::cases,
     usage_cases::cases,
     relationships_cases::cases,

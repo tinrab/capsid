@@ -54,6 +54,8 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        datasets: Vec::new(),
+        tags: Default::default(),
     })
 }
 

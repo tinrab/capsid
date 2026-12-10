@@ -161,6 +161,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
+            settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),
                 taints: Default::default(),
@@ -245,6 +246,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
                 observed: failed,
                 cleanup: CleanupState::TerminationConfirmed,
             }),
+            held: None,
             completion: None,
         },
     )?;

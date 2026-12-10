@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
 mod conversion;
+pub mod dataset;
 pub mod drain;
 pub mod durable;
 mod egress;
@@ -33,6 +34,7 @@ mod operation;
 pub mod placement;
 pub mod pool;
 mod ports;
+pub mod price;
 pub mod private_network;
 pub mod profile;
 pub mod project;
@@ -68,11 +70,11 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, BackupId, CallId, ClusterId, CredentialId, DiskStagingId, DurableClassId,
-    DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, LeaseId,
-    LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ProjectId,
-    RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId, TicketId,
-    TokenId, TransferId, VolumeId, WorkloadId,
+    AgentId, AgentTag, BackupId, CallId, ClusterId, CredentialId, DatasetId, DiskStagingId,
+    DurableClassId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId,
+    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId,
+    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, ScriptId, ServiceId,
+    TicketId, TokenId, TransferId, VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,

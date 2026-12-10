@@ -14,6 +14,7 @@ use capsid_fault as fault;
 use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
     ObservedState, StartupStage,
+    dataset::Mount,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
@@ -45,6 +46,9 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(2);
 const STOP_MARGIN: Duration = Duration::from_secs(1);
 
 const TERMINAL_GRACE: Duration = Duration::from_secs(5);
+
+// How long the launcher may take to keep the datasets that a sandbox wrote.
+const DATASET_GRACE: Duration = Duration::from_secs(60 * 60);
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -478,9 +482,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 self.observe(ObservedState::Stopped {
                     outcome: Some(outcome),
                 });
+                let writes = self.attempt.config.spec.datasets.iter().any(Mount::writes);
+                let grace = if writes && outcome.succeeded() {
+                    DATASET_GRACE
+                } else {
+                    TERMINAL_GRACE
+                };
                 self.deadlines
                     .terminal
-                    .get_or_insert_with(|| Instant::now() + TERMINAL_GRACE);
+                    .get_or_insert_with(|| Instant::now() + grace);
             }
             GuestState::LaunchFailed { message } => {
                 return self.kill(ObservedState::Failed {

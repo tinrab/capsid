@@ -540,6 +540,30 @@ CREATE TABLE IF NOT EXISTS egress_terminated (
     instance TEXT NOT NULL REFERENCES instances(id),
     record TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS datasets (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
+CREATE TABLE IF NOT EXISTS dataset_versions (
+    dataset TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(dataset, number)
+);
+CREATE TABLE IF NOT EXISTS dataset_files (
+    dataset TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY(dataset, number, digest)
+);
+CREATE INDEX IF NOT EXISTS dataset_files_project ON dataset_files(project, digest);
 CREATE TABLE IF NOT EXISTS ledgers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -644,14 +668,38 @@ CREATE TABLE IF NOT EXISTS script_meter_reports (
 );
 CREATE TABLE IF NOT EXISTS usage_buckets (
     hour INTEGER NOT NULL,
+    used INTEGER NOT NULL,
     project TEXT NOT NULL,
+    ancestry TEXT NOT NULL,
     meter TEXT NOT NULL,
-    resource TEXT NOT NULL,
+    gpu TEXT NOT NULL,
+    owner TEXT NOT NULL,
     name TEXT NOT NULL,
+    tags TEXT NOT NULL,
     milli INTEGER NOT NULL,
-    PRIMARY KEY(hour, project, meter, resource)
+    PRIMARY KEY(hour, project, owner, meter, gpu, tags, used)
 );
-CREATE INDEX IF NOT EXISTS usage_buckets_project ON usage_buckets(project, meter, hour);
+CREATE TABLE IF NOT EXISTS usage_intervals (
+    attempt TEXT PRIMARY KEY,
+    node TEXT NOT NULL,
+    closed INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_intervals_node ON usage_intervals(node);
+CREATE TABLE IF NOT EXISTS prices (
+    project TEXT NOT NULL,
+    item TEXT NOT NULL,
+    from_hour INTEGER NOT NULL,
+    price TEXT,
+    PRIMARY KEY(project, item, from_hour)
+);
+CREATE TABLE IF NOT EXISTS budget_marks (
+    project TEXT NOT NULL,
+    budget TEXT NOT NULL,
+    period INTEGER NOT NULL,
+    percent INTEGER NOT NULL,
+    PRIMARY KEY(project, budget)
+);
 CREATE TABLE IF NOT EXISTS usage_clock (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     sampled_at INTEGER NOT NULL

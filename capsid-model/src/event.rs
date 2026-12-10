@@ -29,6 +29,9 @@ named_enum! {
         Durable = "durable",
         JobGroup = "job_group",
         Gpu = "gpu",
+        // A project passed a mark of one of its budgets, or a budget suspended
+        // it, or the suspension ended.
+        Budget = "budget",
         // A request that admission hooks refused or changed, or that met a
         // hook that could not answer.
         Admission = "admission",

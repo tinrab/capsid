@@ -1,12 +1,12 @@
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
-use capsid_core::{is_default, len_u64, named_enum};
+use capsid_core::{is_default, len_u64, named_enum, units::DAY_MS};
 use capsid_protocol::{session, workspace};
 use jiff::{civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, access, durable,
+    ProjectId, access, dataset, durable,
     error::{Error, Result},
     function,
     gpu::Kind,
@@ -15,7 +15,7 @@ use crate::{
     profile::Terms,
     script,
     time::UnixMillis,
-    usage::Meter,
+    usage::{Item, Meter},
     workload,
 };
 
@@ -56,6 +56,13 @@ pub struct Quota {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub datasets: Option<u32>,
+
+    // What datasets hold together, equal files of one project once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset_mib: Option<u64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pools: Option<u32>,
@@ -108,6 +115,16 @@ named_enum! {
 }
 
 impl Period {
+    // When the period after the one that holds `now` begins, in UTC.
+    pub fn end(self, now: UnixMillis) -> UnixMillis {
+        // Longer than any period and shorter than any two.
+        let into_next = match self {
+            Self::Day => DAY_MS,
+            Self::Month => 31 * DAY_MS,
+        };
+        self.start(self.start(now).after(into_next))
+    }
+
     // When the period that holds `now` began, in UTC.
     pub fn start(self, now: UnixMillis) -> UnixMillis {
         let started = now
@@ -138,12 +155,101 @@ named_enum! {
     }
 }
 
-// How much of a meter a project may use in each period, written
-// `METER=AMOUNT/PERIOD[:stop]`, such as `vcpu_seconds=36000/day:stop`.
+// What a budget counts: one item, or what everything costs at the prices that
+// apply to the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Measure {
+    Cost,
+
+    Item(Item),
+}
+
+const COST: &str = "cost";
+
+impl Measure {
+    // Whether work that needs this much adds to what the budget counts. The
+    // kind of a GPU is known only once a worker is chosen.
+    pub fn drawn_by(&self, needed: &Usage) -> bool {
+        let compute = needed.vcpus > 0 || needed.memory_mib > 0;
+        match self {
+            Self::Cost => {
+                compute
+                    || needed.gpus > 0
+                    || needed.disk_mib > 0
+                    || needed.snapshot_mib > 0
+                    || needed.dataset_mib > 0
+            }
+            Self::Item(Item { gpu: Some(_), .. }) => false,
+            Self::Item(Item { meter, gpu: None }) => match meter {
+                Meter::VcpuSeconds => needed.vcpus > 0,
+                Meter::MemoryMibSeconds => needed.memory_mib > 0,
+                Meter::GpuSeconds => needed.gpus > 0,
+                Meter::InstanceSeconds => compute,
+                Meter::DiskMibSeconds => needed.disk_mib > 0,
+                Meter::SnapshotMibSeconds => needed.snapshot_mib > 0,
+                Meter::DatasetMibSeconds => needed.dataset_mib > 0,
+                Meter::ScriptInvocations | Meter::ScriptCpuMs | Meter::FunctionCalls => false,
+            },
+        }
+    }
+
+    pub fn drawn_by_scripts(&self) -> bool {
+        match self {
+            Self::Cost => true,
+            Self::Item(item) => item.meter.is_script(),
+        }
+    }
+
+    pub fn drawn_by_calls(&self) -> bool {
+        match self {
+            Self::Cost => true,
+            Self::Item(item) => item.meter == Meter::FunctionCalls,
+        }
+    }
+}
+
+impl FromStr for Measure {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value == COST {
+            return Ok(Self::Cost);
+        }
+        value.parse().map(Self::Item)
+    }
+}
+
+impl TryFrom<String> for Measure {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+impl From<Measure> for String {
+    fn from(value: Measure) -> Self {
+        value.to_string()
+    }
+}
+
+impl fmt::Display for Measure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cost => formatter.write_str(COST),
+            Self::Item(item) => item.fmt(formatter),
+        }
+    }
+}
+
+// How much a project may use in each period, written
+// `MEASURE=AMOUNT/PERIOD[:stop]`, such as `vcpu_seconds=36000/day:stop` or
+// `cost=500/month`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
-    pub meter: Meter,
+    pub measure: Measure,
 
     pub amount: u64,
 
@@ -157,7 +263,7 @@ impl Budget {
     pub fn describe(&self, project: &str) -> String {
         format!(
             "project {project} used its budget of {} {} this {}",
-            self.amount, self.meter, self.period
+            self.amount, self.measure, self.period
         )
     }
 }
@@ -167,16 +273,18 @@ impl FromStr for Budget {
 
     fn from_str(value: &str) -> Result<Self> {
         let invalid = || {
-            Error::invalid("a budget is METER=AMOUNT/PERIOD[:stop], such as vcpu_seconds=3600/day")
+            Error::invalid(
+                "a budget is MEASURE=AMOUNT/PERIOD[:stop], such as vcpu_seconds=3600/day or cost=500/month",
+            )
         };
-        let (meter, rest) = value.split_once('=').ok_or_else(invalid)?;
+        let (measure, rest) = value.split_once('=').ok_or_else(invalid)?;
         let (amount, rest) = rest.split_once('/').ok_or_else(invalid)?;
         let (period, overrun) = match rest.split_once(':') {
             Some((period, overrun)) => (period, Some(overrun)),
             None => (rest, None),
         };
         Ok(Self {
-            meter: meter.parse()?,
+            measure: measure.parse()?,
             amount: amount.parse().map_err(|_| invalid())?,
             period: Period::from_name(period).ok_or_else(invalid)?,
             overrun: overrun
@@ -189,7 +297,11 @@ impl FromStr for Budget {
 
 impl fmt::Display for Budget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}={}/{}", self.meter, self.amount, self.period)?;
+        write!(
+            formatter,
+            "{}={}/{}",
+            self.measure, self.amount, self.period
+        )?;
         if self.overrun == Overrun::Stop {
             formatter.write_str(":stop")?;
         }
@@ -209,6 +321,8 @@ named_enum! {
         Sessions = "sessions",
         Networks = "networks",
         Ledgers = "ledgers",
+        Datasets = "datasets",
+        DatasetMib = "dataset_mib",
         Pools = "pools",
         Functions = "functions",
         DurableClasses = "durable_classes",
@@ -256,12 +370,13 @@ impl Limit {
     pub fn unit(self) -> &'static str {
         match self {
             Self::Vcpus => "vCPUs",
-            Self::MemoryMib | Self::DiskMib | Self::SnapshotMib => "MiB",
+            Self::MemoryMib | Self::DiskMib | Self::SnapshotMib | Self::DatasetMib => "MiB",
             Self::Gpus => "GPUs",
             Self::Instances => "instances",
             Self::Sessions => "sessions",
             Self::Networks => "private networks",
             Self::Ledgers => "ledgers",
+            Self::Datasets => "datasets",
             Self::Pools => "pools",
             Self::Functions => "functions",
             Self::DurableClasses => "durable classes",
@@ -286,6 +401,8 @@ impl Limit {
             Self::Sessions => "sessions",
             Self::Networks => "networks",
             Self::Ledgers => "ledgers",
+            Self::Datasets => "datasets",
+            Self::DatasetMib => "dataset-size",
             Self::Pools => "pools",
             Self::Functions => "functions",
             Self::DurableClasses => "durable-classes",
@@ -303,6 +420,7 @@ impl Limit {
         match self {
             Self::Networks => Some(private_network::MAX_NETWORKS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS),
+            Self::Datasets => Some(dataset::MAX_DATASETS),
             Self::Pools => Some(pool::MAX_POOLS),
             Self::Functions => Some(function::MAX_FUNCTIONS),
             Self::DurableClasses => Some(durable::MAX_CLASSES),
@@ -318,6 +436,7 @@ impl Limit {
             | Self::Instances
             | Self::DiskMib
             | Self::SnapshotMib
+            | Self::DatasetMib
             | Self::Sessions => None,
         }
     }
@@ -344,6 +463,8 @@ impl Quota {
             Limit::Sessions => self.sessions.map(u64::from),
             Limit::Networks => self.networks.map(u64::from),
             Limit::Ledgers => self.ledgers.map(u64::from),
+            Limit::Datasets => self.datasets.map(u64::from),
+            Limit::DatasetMib => self.dataset_mib,
             Limit::Pools => self.pools.map(u64::from),
             Limit::Functions => self.functions.map(u64::from),
             Limit::DurableClasses => self.durable_classes.map(u64::from),
@@ -391,6 +512,8 @@ impl Quota {
             Limit::Sessions => self.sessions = narrow(value)?,
             Limit::Networks => self.networks = narrow(value)?,
             Limit::Ledgers => self.ledgers = narrow(value)?,
+            Limit::Datasets => self.datasets = narrow(value)?,
+            Limit::DatasetMib => self.dataset_mib = value,
             Limit::Pools => self.pools = narrow(value)?,
             Limit::Functions => self.functions = narrow(value)?,
             Limit::DurableClasses => self.durable_classes = narrow(value)?,
@@ -426,6 +549,10 @@ pub struct Usage {
 
     pub ledgers: u64,
 
+    pub datasets: u64,
+
+    pub dataset_mib: u64,
+
     pub pools: u64,
 
     pub functions: u64,
@@ -457,6 +584,8 @@ impl Usage {
             Limit::Sessions => &mut self.sessions,
             Limit::Networks => &mut self.networks,
             Limit::Ledgers => &mut self.ledgers,
+            Limit::Datasets => &mut self.datasets,
+            Limit::DatasetMib => &mut self.dataset_mib,
             Limit::Pools => &mut self.pools,
             Limit::Functions => &mut self.functions,
             Limit::DurableClasses => &mut self.durable_classes,
@@ -484,6 +613,8 @@ impl Usage {
             Limit::Sessions => self.sessions,
             Limit::Networks => self.networks,
             Limit::Ledgers => self.ledgers,
+            Limit::Datasets => self.datasets,
+            Limit::DatasetMib => self.dataset_mib,
             Limit::Pools => self.pools,
             Limit::Functions => self.functions,
             Limit::DurableClasses => self.durable_classes,
@@ -665,7 +796,7 @@ mod tests {
     #[test]
     fn test_budgets_parse_and_periods_start_at_utc_boundaries() -> Result {
         let budget: Budget = "vcpu_seconds=3600/day:stop".parse()?;
-        assert_eq!(budget.meter, Meter::VcpuSeconds);
+        assert_eq!(budget.measure, Measure::Item(Meter::VcpuSeconds.into()));
         assert_eq!(budget.amount, 3600);
         assert_eq!(budget.overrun, Overrun::Stop);
         assert_eq!(budget.to_string(), "vcpu_seconds=3600/day:stop");

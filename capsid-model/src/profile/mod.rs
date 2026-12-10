@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_core::{is_default, named_enum, units::KIB};
+use capsid_core::{
+    is_default, named_enum,
+    units::{KIB, MIB},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,6 +35,9 @@ pub const MAX_PROFILES: u64 = 256;
 // The largest image that any runtime unpacks.
 const MAX_IMAGE_MIB: u64 = 64 * KIB;
 
+// The largest version of a dataset, 16 TiB.
+const MAX_DATASET_MIB: u64 = 16 * MIB;
+
 pub const PROFILE_NAME: NameRule = NameRule::dns_label(
     "profile names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
 );
@@ -46,6 +52,8 @@ named_enum! {
         InstanceGpus = "instance_gpus",
         InstancePriority = "instance_priority",
         ImageMib = "image_mib",
+        // One version of a dataset.
+        DatasetMib = "dataset_mib",
         WorkloadReplicas = "workload_replicas",
         FunctionSandboxes = "function_sandboxes",
         FunctionWarm = "function_warm",
@@ -71,6 +79,7 @@ impl Ceiling {
             Self::InstanceGpus => u64::from(gpu::MAX_COUNT),
             Self::InstancePriority => u64::from(Priority::MAXIMUM),
             Self::ImageMib => MAX_IMAGE_MIB,
+            Self::DatasetMib => MAX_DATASET_MIB,
             Self::WorkloadReplicas => u64::from(workload::MAX_REPLICAS),
             Self::FunctionSandboxes | Self::FunctionWarm => u64::from(function::MAX_SANDBOXES),
             Self::FunctionTimeoutMs => function::MAX_TIMEOUT_MS,
@@ -99,6 +108,7 @@ impl Ceiling {
             | Self::ScriptWaitUntilMs => 0,
             Self::InstanceVcpus
             | Self::ImageMib
+            | Self::DatasetMib
             | Self::WorkloadReplicas
             | Self::FunctionSandboxes
             | Self::JobAttempts
@@ -860,6 +870,10 @@ impl Terms {
         Ok(())
     }
 
+    pub fn check_dataset(&self, mib: u64) -> Result<()> {
+        self.check(Ceiling::DatasetMib, mib)
+    }
+
     pub fn check_function(&self, spec: &function::Spec) -> Result<()> {
         self.check(Ceiling::FunctionSandboxes, u64::from(spec.max_sandboxes))?;
         self.check(Ceiling::FunctionWarm, u64::from(spec.warm))?;
@@ -908,7 +922,7 @@ impl Terms {
         let Some(path) = self.levels.get(level).and_then(|at| at.path.as_ref()) else {
             return format!(
                 "a parent project used its budget of {} {} this {}",
-                budget.amount, budget.meter, budget.period
+                budget.amount, budget.measure, budget.period
             );
         };
 

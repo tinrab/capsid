@@ -4,10 +4,11 @@ use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_cluster_registry::Worker;
+use capsid_dataset::{self as dataset, Key};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, VolumeId,
+    AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, RequestId, VolumeId,
     checkpoint::{Checkpoint, Export, State},
     time::UnixMillis,
     volume::{self, Volume, backup::Backup},
@@ -21,8 +22,8 @@ use capsid_volume::{backup as volume_backup, transfer as volumes};
 use crate::{
     artifacts::read_object_chunk,
     dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, Image, ImageRequest, Progress, Subject,
-        UploadCheck, VolumeChunk,
+        Artifact, Asset, BundleChunk, CheckpointChunk, DatasetCheck, DatasetChunk, Image,
+        ImageRequest, Progress, Subject, UploadCheck, VolumeChunk,
     },
 };
 
@@ -36,6 +37,11 @@ pub(crate) enum ArtifactSource {
     },
     Bundle {
         id: ContentDigest,
+        offset: u64,
+    },
+    Dataset {
+        version: Key,
+        file: Option<ContentDigest>,
         offset: u64,
     },
     Checkpoint {
@@ -64,6 +70,11 @@ impl ArtifactSource {
                 offset,
             } => read_object_chunk(root, image, digest, *offset),
             Self::Bundle { id, offset } => bundle::read_chunk(root, id, *offset, CHUNK_BYTES),
+            Self::Dataset {
+                version,
+                file,
+                offset,
+            } => dataset::read(root, version, file.as_ref(), *offset, CHUNK_BYTES),
             Self::Checkpoint { id, part, offset } => checkpoints::read(root, *id, part, *offset),
             Self::Volume { id, part, offset } => volumes::read(root, *id, part, *offset),
             Self::Backup { id, part, offset } => volume_backup::read(root, *id, part, *offset),
@@ -110,6 +121,7 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
     let session = match &request {
         Artifact::Image(request) => request.session,
         Artifact::Bundle(request) => request.session,
+        Artifact::Dataset(request) => request.session,
         Artifact::Checkpoint(request) => request.session,
         Artifact::Volume(request) => request.session,
     };
@@ -117,6 +129,7 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
     registry.with_execution(peer, session, epoch, now, |report| match request {
         Artifact::Image(request) => image_object(store, node, report, request, now.wall),
         Artifact::Bundle(request) => bundle_chunk(store, node, request),
+        Artifact::Dataset(request) => dataset_chunk(store, node, request),
         Artifact::Checkpoint(request) => checkpoint_chunk(root, store, node, request),
         Artifact::Volume(request) => volume_chunk(store, node, request),
     })
@@ -180,6 +193,78 @@ fn bundle_chunk(
     Ok(ArtifactSource::Bundle {
         id: request.bundle,
         offset: request.offset,
+    })
+}
+
+fn dataset_chunk(
+    store: &ControllerStore,
+    node: NodeId,
+    request: DatasetChunk,
+) -> Result<ArtifactSource> {
+    let DatasetChunk {
+        version,
+        file,
+        offset,
+        ..
+    } = request;
+    let instance = store.find_instance(request.instance)?;
+    let reads = instance
+        .spec
+        .datasets
+        .iter()
+        .filter_map(Key::of)
+        .any(|key| key == version);
+    if instance.worker != node || !reads {
+        return Err(Error::denied(
+            "dataset does not belong to an assigned worker instance",
+        ));
+    }
+
+    if let Some(file) = &file
+        && !store.dataset_has_file(version.project, &version.manifest, file)?
+    {
+        return Err(Error::denied("the file is not in this version"));
+    }
+    Ok(ArtifactSource::Dataset {
+        version,
+        file,
+        offset,
+    })
+}
+
+pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Result<()> {
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+        ..
+    } = worker;
+    let node = request.session.node;
+    let output = &request.output;
+    registry.with_execution(peer, request.session, epoch, now, |_| {
+        let instance = store.find_instance(output.instance)?;
+        if instance.worker != node {
+            return Err(Error::denied(
+                "the dataset was written by an instance of another worker",
+            ));
+        }
+
+        let dataset = store.written_dataset(&instance, output.dataset)?;
+        if dataset.project != output.key.project {
+            return Err(Error::denied("the dataset belongs to another project"));
+        }
+
+        if let Some(manifest) = &request.publish {
+            // Sent again, it finds the version that it made before.
+            let id = RequestId::derived(
+                RequestId::from_uuid(output.attempt.as_uuid()),
+                &format!("dataset/{}", output.dataset),
+            );
+            store.publish_dataset(id, dataset.id, manifest, now.wall)?;
+        }
+        Ok(())
     })
 }
 

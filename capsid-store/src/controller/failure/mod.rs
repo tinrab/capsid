@@ -7,7 +7,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{ControllerStore, instances, volumes::update_volume};
+use crate::controller::{ControllerStore, instances, metering, volumes::update_volume};
 
 const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
@@ -145,6 +145,7 @@ impl ControllerStore {
         // A lost worker is not merely unavailable; nothing waits for it to
         // come back.
         records::execute(&tx, DELETE_WORKER_LOSS_BY_NODE, [node])?;
+        metering::forget_worker(&tx, node)?;
         for mut volume in volumes {
             volume.state = match volume.state {
                 volume::State::Deleting => volume::State::Removed,
