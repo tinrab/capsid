@@ -68,13 +68,13 @@ async fn scale(
     state.reply(control::Scale { target, request }).await
 }
 
-async fn roll_back(
+async fn rollback(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Function>> {
     state
-        .reply(control::RollBack {
+        .reply(control::Rollback {
             target,
             revision: request.revision,
         })
@@ -216,7 +216,7 @@ pub(crate) fn routes() -> Routes {
         .route(route::FUNCTION, function(), get(inspect))
         .route(route::FUNCTION_RENEW, function(), post(renew))
         .route(route::FUNCTION_SCALE, function(), post(scale))
-        .route(route::FUNCTION_ROLLBACK, function(), post(roll_back))
+        .route(route::FUNCTION_ROLLBACK, function(), post(rollback))
         .route(route::FUNCTION_REMOVE, function(), post(remove))
         .route(
             route::FUNCTION_CALLS,

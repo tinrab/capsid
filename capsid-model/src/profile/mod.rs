@@ -438,7 +438,7 @@ pub struct PolicyUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerations: Option<Tolerations>,
 
-    // Replaces every issuer destination.
+    // Replaces every destination.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destinations: Option<BTreeSet<String>>,
 }

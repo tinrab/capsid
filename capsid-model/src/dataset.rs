@@ -37,6 +37,10 @@ const MAX_PATH_BYTES: usize = 1_024;
 
 const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
 
+const NEWEST: &str = "newest";
+
+const NEW: &str = "new";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Entry {
@@ -106,26 +110,6 @@ impl Manifest {
     }
 }
 
-// Where a link leads, or `None` outside the dataset.
-fn resolve(link: &str, target: &str) -> Option<String> {
-    if target.is_empty() || target.starts_with('/') {
-        return None;
-    }
-
-    let mut path: Vec<&str> = link.split('/').collect();
-    path.pop();
-    for component in target.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                path.pop()?;
-            }
-            component => path.push(component),
-        }
-    }
-    Some(path.join("/"))
-}
-
 impl Validate for Manifest {
     fn validate(&self) -> Result<()> {
         if self.entries.is_empty() || self.entries.len() > MAX_ENTRIES {
@@ -176,6 +160,26 @@ impl Validate for Manifest {
         }
         Ok(())
     }
+}
+
+// Where a link leads, or `None` outside the dataset.
+fn resolve(link: &str, target: &str) -> Option<String> {
+    if target.is_empty() || target.starts_with('/') {
+        return None;
+    }
+
+    let mut path: Vec<&str> = link.split('/').collect();
+    path.pop();
+    for component in target.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            component => path.push(component),
+        }
+    }
+    Some(path.join("/"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,10 +289,6 @@ pub enum Selected {
     // well.
     New,
 }
-
-const NEWEST: &str = "newest";
-
-const NEW: &str = "new";
 
 // `version = 3` or `version = "new"` in a manifest.
 #[derive(Serialize, Deserialize)]
@@ -422,9 +422,9 @@ impl FromStr for Mount {
             None => (source, Selected::Newest),
             Some((name, NEW)) => (name, Selected::New),
             Some((name, number)) => {
-                let number = number
-                    .parse()
-                    .map_err(|_| Error::invalid("a dataset's version is a number or `new`"))?;
+                let number = number.parse().map_err(|error| {
+                    Error::invalid("a dataset's version is a number or `new`").with_source(error)
+                })?;
                 (name, Selected::Version(number))
             }
         };
@@ -440,6 +440,8 @@ impl FromStr for Mount {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
 
     fn manifest(entries: &[(&str, Entry)]) -> Manifest {
@@ -506,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mounts_name_a_version_and_do_not_overlap() -> Result<()> {
+    fn test_mounts_name_a_version_and_do_not_overlap() -> Result {
         let mount: Mount = "weights:3=/models/llama".parse()?;
         assert_eq!(mount.version, Selected::Version(3));
         assert_eq!("weights=/m".parse::<Mount>()?.version, Selected::Newest);

@@ -6,7 +6,12 @@ use capsid_host::StateRoot;
 use capsid_model::{AttemptId, DatasetId, InstanceId, ProjectId, dataset::Manifest};
 use serde::{Deserialize, Serialize};
 
-use crate::{Key, adopt, cache::limit, files::read_manifest, scan};
+use crate::{
+    Key,
+    cache::limit,
+    files::{adopt, read_manifest},
+    scan,
+};
 
 // How long a project may refuse a version, such as because it is full.
 const PUBLISH_GRACE: Duration = Duration::from_millis(DAY_MS);

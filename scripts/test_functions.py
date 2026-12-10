@@ -4,8 +4,10 @@
 A project script deploys an app for as long as it runs, makes calls through a
 disposable daemon, and prints what it saw as JSON. Then the suite deploys an app
 to stay, calls it by name from other programs, changes its code while a call
-runs, and removes it. `--packages` also commits an image with pip packages
-installed, which needs public egress and so root; run it in the test VM.
+runs, and removes it. Last, classes hold state between calls, stream what
+they yield, and answer over a route. `--packages` also commits an image with pip
+packages installed, which needs public egress and so root; run it in the test VM.
+`--models` checks only the classes, and `--runtime` picks their runtime.
 
 `--cluster` starts three controllers and two workers instead, and maps over
 1,000 inputs while one worker and the leading controller are lost.
@@ -681,7 +683,7 @@ def holder(session, function, call):
     return None
 
 
-def check_route(report, session):
+def check_route(report, session, edge):
     """Call a class over HTTP, as a client without an SDK does."""
     route = ["--function", "served-model", "--host", "model.example", "--path", "/m"]
     session.command("route", "put", "model", *route)
@@ -689,7 +691,7 @@ def check_route(report, session):
     other = session.json("key", "create", "other")["secret"]
 
     def send(method, path, body=None, secret=key, **headers):
-        client = http.client.HTTPConnection("127.0.0.1", session.edge, timeout=90)
+        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=90)
         sent = {"Host": "model.example", "Authorization": f"Bearer {secret}"}
         sent |= {name.replace("_", "-"): value for name, value in headers.items()}
         data = None if body is None else json.dumps(body)
@@ -807,7 +809,7 @@ def check_route(report, session):
         session.command("key", "rm", name)
 
 
-def check_models(report, session, args):
+def check_models(report, session, args, edge):
     """Classes that hold state between calls."""
     project = report.root / "project"
     (project / "model.py").write_text(MODEL)
@@ -854,29 +856,26 @@ def check_models(report, session, args):
             seen["trained"] == [4, "bad"] and len(versions) == 1,
         )
 
-    check_route(report, session)
+    check_route(report, session, edge)
 
     # A stopped sandbox gives back what it can't finish.
     name = "served-model"
-    call = session.json("function", "call", name, "3", "--method", "where", "--detach")[
-        "call"
-    ]
+    called = session.json(
+        "function", "call", name, "3", "--method", "where", "--detach"
+    )
+    call = called["call"]
     held = session.wait(lambda: holder(session, name, call), 60)
     session.command("stop", held, timeout=60)
     result = session.json("function", "result", call, timeout=120)
     report["stopped"] = {"held": held, "result": result}
     report.check("a sandbox that stops finishes its call first", result == ["7b", held])
     # One that can't be finished in time goes to another sandbox.
-    call = session.json("function", "call", name, "--method", "stuck", "--detach")[
-        "call"
-    ]
+    called = session.json("function", "call", name, "--method", "stuck", "--detach")
+    call = called["call"]
     held = session.wait(lambda: holder(session, name, call), 60)
     stopped = time.monotonic()
     session.command("stop", held, timeout=60)
-    session.wait(
-        lambda: holder(session, name, call) not in (None, held),
-        60,
-    )
+    session.wait(lambda: holder(session, name, call) not in (None, held), 60)
     record = session.json("function", "inspect", name)["calls"]
     report["handed_back"] = {
         "seconds": time.monotonic() - stopped,
@@ -965,7 +964,6 @@ def single(args, report):
         args.assets.resolve(),
         daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
-    session.edge = edge
     # After the daemon, which would start them again.
     report.defer(lambda: stop_attempts(root))
     report.defer(session.stop_daemon)
@@ -979,7 +977,7 @@ def single(args, report):
     (project / "main.py").write_text(MAIN)
     (project / "data.txt").write_text("one")
     if args.models:
-        check_models(report, session, args)
+        check_models(report, session, args, edge)
     elif args.packages:
         seen = run(report, session, args, "main.py", TEST_PACKAGES="1")
         report["seen"] = seen
@@ -997,7 +995,7 @@ def single(args, report):
         session.wait(lambda: session.json("function", "ls") == [], 120)
         report.check("the functions go when app.run() ends")
         check_deployed(report, session, args)
-        check_models(report, session, args)
+        check_models(report, session, args, edge)
     session.wait(lambda: session.json("ps") == [], 120)
     session.wait(lambda: terminal(root), 60)
     report.check("no sandbox outlives its function")

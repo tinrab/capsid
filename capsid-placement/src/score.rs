@@ -218,8 +218,9 @@ pub struct Preemption {
 // How a worker ranks once the hard rules accept it; lower is better.
 type Rank = (usize, Reverse<u32>, usize, usize, u64, Load, Choice);
 
-// A worker whose CPUs would not be shared goes first, then one that has the
-// image, then the one that promised the smallest share of its CPUs.
+// A worker whose CPUs would not be shared goes first, then the one with the
+// least of the datasets left to copy, then one that has the image, then the
+// one that promised the smallest share of its CPUs.
 type Load = (bool, u64, bool, u64);
 
 // Queued work explains, worker by worker, whether it waits for capacity or
@@ -234,28 +235,26 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<Choice, Refus
     for node in inputs.nodes.iter().filter(|node| request.allows(node)) {
         match evaluate(inputs, node, request, &[]) {
             Ok(rank) => choices.push(rank),
-            Err(rejection) => rejected.push(WorkerRejection {
-                node: node.candidate.node,
-                rejection,
-                gpus: if matches!(
-                    rejection,
+            Err(rejection) => {
+                let gpus = match rejection {
                     Rejection::Gpus
-                        | Rejection::Capacity {
-                            resource: Resource::Gpus
-                        }
-                ) {
-                    gpu_rooms(inputs, node, request)
-                } else {
-                    Vec::new()
-                },
-            }),
+                    | Rejection::Capacity {
+                        resource: Resource::Gpus,
+                    } => gpu_rooms(inputs, node, request),
+                    _ => Vec::new(),
+                };
+                rejected.push(WorkerRejection {
+                    node: node.candidate.node,
+                    rejection,
+                    gpus,
+                });
+            }
         }
     }
 
-    choices.sort_unstable();
     choices
         .into_iter()
-        .next()
+        .min()
         .map(|(.., choice)| choice)
         .ok_or_else(|| Refusal::new(rejected))
 }

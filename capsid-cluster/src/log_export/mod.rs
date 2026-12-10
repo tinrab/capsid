@@ -27,18 +27,18 @@ use reqwest::{Client, StatusCode, Url, redirect};
 use serde::{Deserialize, Serialize};
 use tokio::{net, sync::watch, task::JoinSet, time};
 
-pub(crate) use self::otlp::Source;
+pub(crate) use otlp::Source;
 
 const INTERVAL: Duration = Duration::from_secs(1);
 
 // How soon a worker hears of a sink that changed.
-const REFRESH: Duration = Duration::from_secs(15);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 
-const FIRST_RETRY: Duration = Duration::from_secs(2);
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-const LAST_RETRY: Duration = Duration::from_secs(60);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 const MAX_BATCH_BYTES: usize = 512 * 1024;
 
@@ -269,7 +269,9 @@ impl Exporter {
             open.insert(attempt, record);
         }
 
-        let due = self.asked_at.is_none_or(|at| at.elapsed() >= REFRESH);
+        let due = self
+            .asked_at
+            .is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL);
         if open.is_empty() || !unknown && !due {
             return Ok(());
         }
@@ -319,7 +321,7 @@ impl Exporter {
                     let destination = Destination {
                         access,
                         retry_at: None,
-                        delay: FIRST_RETRY,
+                        delay: FIRST_RETRY_DELAY,
                         failing: false,
                     };
                     self.sinks.insert(project, destination);
@@ -369,6 +371,7 @@ impl Exporter {
             let access = destination.access.clone();
             self.sending.spawn(async move {
                 let sending = post(&access, batch.encode());
+                // Busy rather than timed out, so that `settle` keeps the lines.
                 let result = match time::timeout(SEND_TIMEOUT, sending).await {
                     Ok(result) => result,
                     Err(_) => Err(Error::busy("the log sink did not answer in time")),
@@ -405,7 +408,7 @@ impl Exporter {
         match sent.result {
             Ok(()) => {
                 destination.retry_at = None;
-                destination.delay = FIRST_RETRY;
+                destination.delay = FIRST_RETRY_DELAY;
                 destination.failing = false;
             }
             Err(error) => {
@@ -414,7 +417,7 @@ impl Exporter {
                 }
 
                 destination.retry_at = Some(Instant::now() + destination.delay);
-                destination.delay = (destination.delay * 2).min(LAST_RETRY);
+                destination.delay = (destination.delay * 2).min(MAX_RETRY_DELAY);
             }
         }
     }

@@ -2,7 +2,7 @@ pub mod calls;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::{self, Display, Formatter},
+    fmt,
     num::{NonZeroU16, NonZeroU32},
     str::FromStr,
     time::Duration,
@@ -76,8 +76,8 @@ pub enum Target {
     Function { function: Name },
 }
 
-impl Display for Target {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Target {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Service { service, port } => write!(formatter, "service/{service}:{port}"),
             Self::Function { function } => write!(formatter, "function/{function}"),
@@ -156,7 +156,7 @@ pub struct RouteSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 
-    #[serde(default = "root_path")]
+    #[serde(default = "default_path")]
     pub path: String,
 
     pub target: Target,
@@ -173,7 +173,7 @@ pub struct RouteSpec {
     pub limits: Limits,
 }
 
-fn root_path() -> String {
+fn default_path() -> String {
     "/".to_owned()
 }
 
@@ -240,7 +240,7 @@ fn validate_path(path: &str) -> Result<()> {
 
 // The host names that a project may give to its routes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
+#[serde(try_from = "String", into = "String")]
 pub enum Hosts {
     #[default]
     None,
@@ -273,8 +273,8 @@ impl Hosts {
     }
 }
 
-impl Display for Hosts {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Hosts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::None => "none",
             Self::Any => "any",
@@ -513,6 +513,17 @@ pub struct Table {
     pub identity: Jwks,
 }
 
+impl Table {
+    // The route with the longest path for a request. `host` is in lowercase and
+    // has no port.
+    pub fn find(&self, host: &str, path: &str) -> Option<&TableRoute> {
+        self.routes
+            .iter()
+            .filter(|route| route.host == host && covers(&route.path, path))
+            .max_by_key(|route| route.path.len())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableRoute {
@@ -586,17 +597,6 @@ pub struct Exposed {
     pub port: NonZeroU16,
 
     pub max_concurrency: u32,
-}
-
-impl Table {
-    // The route with the longest path for a request. `host` is in lowercase and
-    // has no port.
-    pub fn find(&self, host: &str, path: &str) -> Option<&TableRoute> {
-        self.routes
-            .iter()
-            .filter(|route| route.host == host && covers(&route.path, path))
-            .max_by_key(|route| route.path.len())
-    }
 }
 
 #[cfg(test)]

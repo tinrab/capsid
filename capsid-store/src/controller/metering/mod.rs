@@ -32,6 +32,8 @@ use crate::{
 // How often the leader adds to the buckets.
 const SAMPLE_MS: u64 = MINUTE_MS;
 
+const PERCENT: u128 = 100;
+
 // The latest time SQLite stores.
 const LATEST: UnixMillis = UnixMillis::from_ms(i64::MAX.unsigned_abs());
 
@@ -345,7 +347,6 @@ impl ControllerStore {
     }
 }
 
-// When the leader last sampled; budgets count usage as of then.
 // Whether a numbered report of a source is new. One that arrives twice, since
 // its sender heard no answer, is counted once.
 pub(crate) fn first(tx: &Connection, source: &str, sequence: u64, now: UnixMillis) -> Result<bool> {
@@ -359,11 +360,10 @@ pub(crate) fn first(tx: &Connection, source: &str, sequence: u64, now: UnixMilli
     Ok(true)
 }
 
+// When the leader last sampled; budgets count usage as of then.
 pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> {
     records::value(connection, CLOCK, [])
 }
-
-const PERCENT: u128 = 100;
 
 // What a project and everything below it used of a budget since `from`, in
 // hundredths of the budget.

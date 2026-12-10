@@ -653,12 +653,12 @@ CREATE TABLE IF NOT EXISTS events (
     top TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_top ON events(top, sequence);
+CREATE INDEX IF NOT EXISTS events_at ON events(at);
+CREATE INDEX IF NOT EXISTS events_project ON events(project, sequence);
 CREATE TABLE IF NOT EXISTS event_trims (
     top TEXT PRIMARY KEY,
     sequence INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS events_at ON events(at);
-CREATE INDEX IF NOT EXISTS events_project ON events(project, sequence);
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     parent TEXT NOT NULL,

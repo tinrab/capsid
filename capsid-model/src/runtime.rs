@@ -46,11 +46,6 @@ impl Runtime {
                     "a VM cannot mount datasets yet; use the gvisor or docker runtime, or a volume",
                 ));
             }
-            Self::Docker if demand.datasets.iter().any(dataset::Mount::writes) => {
-                return Err(Error::unsupported(
-                    "only the gvisor runtime writes new versions of datasets",
-                ));
-            }
             Self::Firecracker if demand.vcpus > MAX_VM_VCPUS => {
                 return Err(Error::unsupported(format!(
                     "a VM has at most {MAX_VM_VCPUS} vCPUs; the gvisor runtime takes more"
@@ -59,6 +54,11 @@ impl Runtime {
             Self::Firecracker if demand.shared_memory => {
                 return Err(Error::unsupported(
                     "a VM's /dev/shm takes up to half of its memory; shm_mib is for containers",
+                ));
+            }
+            Self::Docker if demand.datasets.iter().any(dataset::Mount::writes) => {
+                return Err(Error::unsupported(
+                    "only the gvisor runtime writes new versions of datasets",
                 ));
             }
             Self::Gvisor | Self::Docker if demand.workspaces => Some("workspaces"),

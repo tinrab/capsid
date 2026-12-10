@@ -22,8 +22,8 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit pool bundle
-  Resources            volume dataset network route key secret issuer keyring identity egress workspace
-                       ledger hook
+  Resources            volume dataset network route key secret issuer keyring identity
+                       egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version";
 

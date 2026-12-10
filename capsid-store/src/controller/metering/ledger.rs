@@ -9,6 +9,7 @@ use capsid_model::{
     usage::{Item, hour_of},
 };
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use super::sampled_at;
 use crate::controller::{
@@ -26,7 +27,7 @@ const ADD: &str = "
 
 // Who uses something: the function, service, job, or pool that an instance
 // belongs to, or the record itself.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
     pub project: ProjectId,

@@ -1,7 +1,7 @@
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use capsid_core::len_u64;
+use capsid_core::{len_u64, units::KIB};
 use capsid_image::Limit;
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
@@ -37,7 +37,7 @@ const MAX_DEADLINE: Duration = Duration::from_secs(180);
 
 // A blob may take this much longer for its size, so that a registry that sends
 // a byte now and then cannot hold a transfer open.
-const MIN_BLOB_BYTES_PER_SECOND: u64 = 256 * 1024;
+const MIN_BLOB_BYTES_PER_SECOND: u64 = 256 * KIB;
 
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 

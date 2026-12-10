@@ -17,8 +17,8 @@ use crate::{
     control::edge as control,
 };
 
-// Adds where clients find the routes, as an edge that is online says. Without
-// one, they have no address yet.
+// Where clients reach the routes, as an online edge reports it; without one,
+// the routes have no address yet.
 async fn entrance(state: &ApiState) -> Option<Entrance> {
     let nodes = state.cluster.nodes().await.ok()?;
     nodes

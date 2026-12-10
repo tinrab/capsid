@@ -28,7 +28,7 @@ type Stamp = Vec<(PathBuf, SystemTime)>;
 
 // The certificates in a directory, each a `NAME.crt` with its chain and a
 // `NAME.key`, both in PEM. A certificate says itself which hosts it is for.
-pub struct Certificates {
+pub(crate) struct Certificates {
     directory: PathBuf,
     loaded: RwLock<Loaded>,
 }
@@ -50,7 +50,7 @@ impl fmt::Debug for Certificates {
 }
 
 impl Certificates {
-    pub fn open(directory: &Path) -> Result<Arc<Self>> {
+    pub(crate) fn open(directory: &Path) -> Result<Arc<Self>> {
         let loaded = load(directory, stamp(directory)?)?;
         Ok(Arc::new(Self {
             directory: directory.to_owned(),

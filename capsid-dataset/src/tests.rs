@@ -18,6 +18,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use super::*;
+use crate::files::adopt;
 
 // Small pieces, so that a file takes several.
 const PIECE: usize = 4;

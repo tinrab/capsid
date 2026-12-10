@@ -11,9 +11,10 @@ use crate::WorkerJournal;
 
 // How often the journal notes that attempts still hold their resources, for
 // when the host goes down.
-const SEEN_MS: u64 = 15 * SECOND_MS;
+const SEE_INTERVAL_MS: u64 = 15 * SECOND_MS;
 
-const HELD: &str = "SELECT held_from, held_to FROM attempts WHERE id = ?1 AND held_from NOT NULL";
+const HELD_BY_ATTEMPT: &str =
+    "SELECT held_from, held_to FROM attempts WHERE id = ?1 AND held_from NOT NULL";
 
 // The clock may have been set back since.
 const RELEASE: &str = "
@@ -40,7 +41,7 @@ const UNREPORTED: &str = "
     JOIN attempts ON attempts.id = json_extract(execution_outbox.record, '$.instance.attempt')";
 
 pub(crate) fn span(connection: &Connection, attempt: AttemptId) -> Result<Option<Span>> {
-    records::row(connection, HELD, [attempt], |row| {
+    records::row(connection, HELD_BY_ATTEMPT, [attempt], |row| {
         Ok(Span {
             from: row.get(0)?,
             to: row.get(1)?,
@@ -67,7 +68,7 @@ impl WorkerJournal {
         if !records::exists(
             &self.connection,
             UNSEEN,
-            params![boot.as_str(), now.before(SEEN_MS)],
+            params![boot.as_str(), now.before(SEE_INTERVAL_MS)],
         )? {
             return Ok(());
         }

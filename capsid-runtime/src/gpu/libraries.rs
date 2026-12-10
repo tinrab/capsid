@@ -5,13 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::{IgnoreNotFound as _, files};
+use capsid_core::{IgnoreNotFound as _, Scratch, files};
 use capsid_host::StateRoot;
 
 use crate::{Error, Result};
 
 // Where a sandbox finds the driver's libraries.
-pub const GUEST_LIBRARIES: &str = "/.capsid/nvidia";
+pub(crate) const GUEST_LIBRARIES: &str = "/.capsid/nvidia";
 
 // Where distributions put them.
 const PLACES: [&str; 8] = [
@@ -42,14 +42,14 @@ const NAMES: [&str; 13] = [
     "libnvidia-tileiras",
 ];
 
-// Copies the driver's libraries to a directory that sandboxes mount, and answers
-// with its path. They belong to one version of the driver and are copied once.
-pub fn install(state: &StateRoot, driver: &str) -> Result<PathBuf> {
+// Copies the driver's libraries to the directory that sandboxes mount. They
+// belong to one version of the driver and are copied once.
+pub(crate) fn install(state: &StateRoot, driver: &str) -> Result<()> {
     let directory = state.gpu_drivers().join(driver);
     files::private_directory(&state.gpu_drivers())?;
     let _lock = capsid_host::lock_file(&directory.with_added_extension("lock"))?;
     if directory.try_exists()? {
-        return Ok(directory);
+        return Ok(());
     }
 
     let source = PLACES
@@ -63,9 +63,9 @@ pub fn install(state: &StateRoot, driver: &str) -> Result<PathBuf> {
         })?;
     let staging = directory.with_added_extension("tmp");
     fs::remove_dir_all(&staging).ignore_not_found()?;
-    copy(source, &staging)?;
-    fs::rename(&staging, &directory)?;
-    Ok(directory)
+    let staging = Scratch::new(staging);
+    copy(source, staging.path())?;
+    Ok(staging.persist(&directory)?)
 }
 
 // Keeps the links by which programs find a library, such as `libcuda.so.1`.

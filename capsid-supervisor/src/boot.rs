@@ -448,8 +448,8 @@ impl Attempt<'_> {
                 let private = self.state.instance(self.config.instance);
                 files::private_directory(&private)?;
                 let root = capsid_runtime::directory(self.state, &self.config.launch());
-                let programs = snapshot::gvisor::programs(settings)?;
-                let programs = Programs::gvisor(self.config, &programs);
+                let digest = snapshot::gvisor::programs(settings)?;
+                let programs = Programs::gvisor(self.config, &digest);
                 // What an instance keeps between its attempts.
                 let kept = match Writable::of(self.state, self.config.instance, self.config.mode) {
                     Writable::Disk(path) | Writable::Directory(path) => path,

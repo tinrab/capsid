@@ -116,7 +116,7 @@ pub(crate) struct RuntimeArgs {
         value_name = "PERCENT",
         default_value_t = DEFAULT_HEADROOM_PERCENT,
         value_parser = value_parser!(u8).range(0..=100),
-        help = "How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are"
+        help = "How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are free"
     )]
     gpu_headroom: u8,
 }

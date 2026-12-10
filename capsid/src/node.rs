@@ -60,6 +60,9 @@ pub(crate) enum Command {
         reason: String,
     },
 
+    #[command(about = "Put a GPU back into service")]
+    ReturnGpu { uuid: String },
+
     #[command(
         about = "Let a worker that runs with --edge have the routes and API keys of every project"
     )]
@@ -67,9 +70,6 @@ pub(crate) enum Command {
 
     #[command(about = "Take the routes and API keys of every project from a worker")]
     DenyEdge { node: NodeId },
-
-    #[command(about = "Put a GPU back into service")]
-    ReturnGpu { uuid: String },
 
     #[command(flatten)]
     Host(HostCommand),
@@ -199,6 +199,9 @@ pub(crate) async fn run(
             let reason = Some(reason);
             withdraw(target, Withdrawal { uuid, reason }, output).await
         }
+        Command::ReturnGpu { uuid } => {
+            withdraw(target, Withdrawal { uuid, reason: None }, output).await
+        }
         Command::AllowEdge { node } => {
             let request = AllowEdge {
                 node,
@@ -213,9 +216,6 @@ pub(crate) async fn run(
             };
             allow_edge(target, request, output).await
         }
-        Command::ReturnGpu { uuid } => {
-            withdraw(target, Withdrawal { uuid, reason: None }, output).await
-        }
         Command::Host(command) => host(command, output).await,
     }
 }
@@ -227,6 +227,19 @@ async fn withdraw(
 ) -> Result<ExitCode> {
     session::run(target, async |client| {
         let applied: Withdrawal = client.post(route::CLUSTER_GPUS, &withdrawal).await?;
+        output.describe(&applied)?;
+        Ok(ExitCode::SUCCESS)
+    })
+    .await
+}
+
+async fn allow_edge(
+    target: session::Target<'_>,
+    request: AllowEdge,
+    output: Output,
+) -> Result<ExitCode> {
+    session::run(target, async |client| {
+        let applied: AllowEdge = client.post(route::CLUSTER_EDGES, &request).await?;
         output.describe(&applied)?;
         Ok(ExitCode::SUCCESS)
     })
@@ -261,7 +274,7 @@ fn list_gpus(out: &mut impl Write, gpus: &[HostedGpu]) -> io::Result<()> {
         "NODE\tGPU\tKIND\tMEMORY\tBUSY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER"
     )?;
     for HostedGpu { node, gpu } in gpus {
-        let state = gpu.state.name();
+        let state = gpu.state.kind();
         let runtimes: Vec<_> = gpu.runtimes.iter().map(ToString::to_string).collect();
         writeln!(
             out,
@@ -372,17 +385,4 @@ async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-async fn allow_edge(
-    target: session::Target<'_>,
-    request: AllowEdge,
-    output: Output,
-) -> Result<ExitCode> {
-    session::run(target, async |client| {
-        let applied: AllowEdge = client.post(route::CLUSTER_EDGES, &request).await?;
-        output.describe(&applied)?;
-        Ok(ExitCode::SUCCESS)
-    })
-    .await
 }

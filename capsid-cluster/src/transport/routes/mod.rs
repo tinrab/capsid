@@ -22,7 +22,7 @@ use capsid_model::{
     AttemptId, NodeId,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
     cluster::Role,
-    edge::calls as edge,
+    edge::calls::Reply as EdgeReply,
     time::UnixMillis,
     versions,
 };
@@ -310,7 +310,7 @@ async fn edge_call(
     request: Request<Incoming>,
     peer: Option<PeerDigest>,
     connection: &Connection,
-) -> Result<edge::Reply> {
+) -> Result<EdgeReply> {
     let peer = require_peer(peer)?;
     let request: RouteCallRequest = parse(
         &body(request, Route::Edge).await?,

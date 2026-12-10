@@ -16,9 +16,11 @@ pub const LOG_CAPACITY: usize = capsid_protocol::LOG_RETENTION_BYTES;
 pub const MAX_KEPT_MIB: u64 = 512;
 
 // What keeping a log takes besides its text.
-pub const KEPT_OVERHEAD: u64 = KIB;
+pub const KEPT_OVERHEAD_BYTES: u64 = KIB;
 
 const MAX_HEADERS: usize = 16;
+
+const MAX_HEADER_NAME_BYTES: usize = 64;
 
 const MAX_URL_BYTES: usize = 2048;
 
@@ -58,11 +60,11 @@ impl Validate for Sink {
     fn validate(&self) -> Result<()> {
         Self::parse(&self.url)?;
         let token = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+        let header = |name: &String| {
+            !name.is_empty() && name.len() <= MAX_HEADER_NAME_BYTES && name.bytes().all(token)
+        };
         if self.headers.len() > MAX_HEADERS
-            || !self
-                .headers
-                .keys()
-                .all(|name| !name.is_empty() && name.len() <= 64 && name.bytes().all(token))
+            || !self.headers.keys().all(header)
             || self.headers.contains_key("host")
             || self.headers.contains_key("content-length")
         {

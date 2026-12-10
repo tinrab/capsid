@@ -6,7 +6,7 @@ use std::{
 
 use capsid_client::Client;
 use capsid_core::millis;
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     Name, RequestId, Validate as _,
     api::route,
@@ -78,22 +78,46 @@ pub(crate) struct PutArgs {
     )]
     sticky_header: Option<String>,
 
-    #[arg(long, default_value_t = Limits::default().max_concurrency, help = "The most requests that one replica gets at once")]
+    #[arg(
+        long,
+        default_value_t = Limits::default().max_concurrency,
+        help = "The most requests that one replica gets at once"
+    )]
     concurrency: u32,
 
-    #[arg(long, default_value_t = Limits::default().max_waiting, help = "The most requests that wait at each edge")]
+    #[arg(
+        long,
+        default_value_t = Limits::default().max_waiting,
+        help = "The most requests that wait at each edge"
+    )]
     waiting: u32,
 
-    #[arg(long, value_parser = parse::duration, help = "How long a request may wait for a replica, such as 5m")]
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "How long a request may wait for a replica, such as 5m"
+    )]
     wait_timeout: Option<Duration>,
 
-    #[arg(long, value_parser = parse::duration, help = "How long a request or its response may be silent, such as 5m")]
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "How long a request or its response may be silent, such as 5m"
+    )]
     idle_timeout: Option<Duration>,
 
-    #[arg(long, value_parser = parse::duration, help = "How long a whole request may take; there's no limit by default")]
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "How long a whole request may take; there's no limit by default"
+    )]
     request_timeout: Option<Duration>,
 
-    #[arg(long, default_value_t = Limits::default().body_mib, help = "The largest request body, in MiB")]
+    #[arg(
+        long,
+        default_value_t = Limits::default().body_mib,
+        help = "The largest request body, in MiB"
+    )]
     body: u32,
 }
 
@@ -104,7 +128,7 @@ impl PutArgs {
             (Some(service), Some(port), None) => Target::Service { service, port },
             (None, None, Some(function)) => Target::Function { function },
             _ => {
-                return Err(capsid_error::Error::invalid(
+                return Err(Error::invalid(
                     "a route leads to --service and --port, or to --function",
                 ));
             }
@@ -187,7 +211,11 @@ pub(crate) enum KeyCommand {
         )]
         routes: Vec<Name>,
 
-        #[arg(long, value_parser = parse::duration, help = "How long the key works, such as 90d")]
+        #[arg(
+            long,
+            value_parser = parse::duration,
+            help = "How long the key works, such as 90d"
+        )]
         ttl: Option<Duration>,
 
         #[arg(long, help = "The most requests a minute at each edge")]

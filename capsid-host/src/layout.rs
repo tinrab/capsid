@@ -175,6 +175,8 @@ directory! {
         isolated = "isolated.json";
         result = "result";
         startup = "startup.json";
+        // How far the attempt's output was sent to a log sink.
+        log_export = "log-export.json";
         // The VM root of an unjailed attempt; a jailed one lives in its jail.
         vm = "vm";
         // The mount points and configuration of a gVisor attempt.
@@ -380,10 +382,6 @@ impl AttemptDir {
 
     pub fn log(&self, stream: LogStream) -> PathBuf {
         self.0.join(stream.file_name())
-    }
-
-    pub fn log_export(&self) -> PathBuf {
-        self.0.join("log-export.json")
     }
 }
 

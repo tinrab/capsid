@@ -10,7 +10,6 @@ Requires `runsc`.
 
 import hashlib
 import os
-import shutil
 from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import suite_parser
@@ -18,19 +17,15 @@ from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from host_prerequisites import runsc
 
 LARGE_MIB = 256
-
 READERS = 20
 
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-
-    def missing(_unjailed):
-        return None if shutil.which("runsc") else "this host has no runsc"
-
-    with suite(args, "capsid-ds-", requires=missing) as report:
+    with suite(args, "capsid-ds-", requires=runsc) as report:
         root = report.root
         os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
         state = root / "s"

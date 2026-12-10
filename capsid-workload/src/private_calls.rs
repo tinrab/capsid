@@ -4,8 +4,9 @@ use capsid_authority::FRESH;
 use capsid_model::Instance;
 use capsid_store::ControllerStore;
 
-// Whether no private call or request of an edge is open to an instance that has lost its routes, and
-// none can come. Its worker says so only once it knows that they are gone.
+// Whether no private call or request of an edge is open to an instance that has
+// lost its routes, and none can come. Its worker says so only once it knows that
+// they are gone.
 pub(crate) fn finished(store: &ControllerStore, instance: &Instance) -> bool {
     let provides = instance
         .spec

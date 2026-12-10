@@ -637,8 +637,8 @@ impl Leader {
             // as that of a stale session or a full project, but not forever.
             Err(error)
                 if error.category() == Category::NotFound
-                    || error.category() == Category::QuotaExceeded
-                        && dataset::expired(&self.root, output)? =>
+                    || (error.category() == Category::QuotaExceeded
+                        && dataset::expired(&self.root, output)?) =>
             {
                 dataset::discard(&self.root, output)?;
                 Err(error)

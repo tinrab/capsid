@@ -499,7 +499,7 @@ impl Evented for Observed {
     }
 
     fn state(&self) -> String {
-        self.state.name().to_owned()
+        self.state.kind().to_string()
     }
 
     fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
@@ -539,10 +539,12 @@ impl Evented for Notice {
     }
 
     fn details(_before: Option<&Self>, after: &Self) -> Vec<Detail> {
-        let reason = after.reason.clone();
-        reason
-            .into_iter()
-            .map(|reason| Detail::Reason { reason })
+        after
+            .reason
+            .iter()
+            .map(|reason| Detail::Reason {
+                reason: reason.clone(),
+            })
             .collect()
     }
 }

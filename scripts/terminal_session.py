@@ -13,12 +13,7 @@ def interactive(session, *argv):
     primary, secondary = pty.openpty()
     fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     process = subprocess.Popen(
-        [
-            str(session.capsid),
-            "--socket",
-            str(session.socket_path),
-            *argv,
-        ],
+        [str(session.capsid), "--socket", str(session.socket_path), *argv],
         stdin=secondary,
         stdout=secondary,
         stderr=secondary,
@@ -39,7 +34,3 @@ def interactive(session, *argv):
         os.close(primary)
         process.wait(timeout=30)
     return process.returncode, output.decode(errors="replace")
-
-
-def interactive_exec(session, name, command):
-    return interactive(session, "exec", "-it", name, "--", "/bin/sh", "-c", command)

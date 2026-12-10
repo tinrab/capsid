@@ -144,25 +144,26 @@ pub(crate) fn call_stream(
     request: &StreamRequest,
     now: UnixMillis,
 ) -> Result<GuestReply> {
-    // The function may belong to a project above the caller's.
-    let scope = store.scope();
-    store.set_scope(Scope::All);
-    let selected = stream_target(root, store, place, now);
-    store.set_scope(scope);
     Ok(GuestReply::Attach(Box::new(Attachment::Stream {
-        target: selected?,
+        target: stream_target(root, store, place, now)?,
         request: request.clone(),
     })))
 }
 
+// The function may belong to a project above the caller's, so this looks in
+// every project.
 pub fn stream_target(
     root: &StateRoot,
-    store: &ControllerStore,
+    store: &mut ControllerStore,
     place: Place,
     now: UnixMillis,
 ) -> Result<Target> {
+    let scope = store.scope();
+    store.set_scope(Scope::All);
     let attempt = Some(place.attempt);
-    match select(root, store, place.instance, attempt, Purpose::Result, now)? {
+    let selected = select(root, store, place.instance, attempt, Purpose::Result, now);
+    store.set_scope(scope);
+    match selected? {
         Selection::Worker { target } => Ok(target),
         Selection::Complete { .. } => Err(Error::internal("a stream selection is never complete")),
     }

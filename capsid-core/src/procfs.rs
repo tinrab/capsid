@@ -81,14 +81,6 @@ pub fn stat(pid: u32) -> io::Result<Stat> {
     parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat"))?)
 }
 
-// What a process and all below it have used.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TreeUsage {
-    cpu_ticks: u64,
-
-    memory: u64,
-}
-
 // How to count the memory of a tree of processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Memory {
@@ -100,6 +92,14 @@ pub enum Memory {
     Proportional,
 }
 
+// What a process and all below it have used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreeUsage {
+    cpu_ticks: u64,
+
+    memory_bytes: u64,
+}
+
 impl TreeUsage {
     pub fn cpu_time(&self) -> Duration {
         let hertz = param::clock_ticks_per_second().max(1);
@@ -107,7 +107,7 @@ impl TreeUsage {
     }
 
     pub fn memory_bytes(&self) -> u64 {
-        self.memory
+        self.memory_bytes
     }
 }
 
@@ -152,8 +152,8 @@ impl Processes {
                     Memory::Proportional => proportional(pid).ok(),
                     Memory::Resident => None,
                 };
-                usage.memory = usage
-                    .memory
+                usage.memory_bytes = usage
+                    .memory_bytes
                     .saturating_add(share.unwrap_or_else(|| stat.resident_bytes()));
             }
 

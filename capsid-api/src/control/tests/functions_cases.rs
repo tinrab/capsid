@@ -46,7 +46,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::FUNCTION_ROLLBACK],
         dispatch(
-            functions::RollBack {
+            functions::Rollback {
                 target: target(),
                 revision: None,
             },
@@ -61,14 +61,14 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     target: target.clone(),
                     request: function::SubmitRequest {
                         calls: vec![function::NewCall {
-                            stream: false,
-                            parameters: Default::default(),
                             id: CallId::new(),
                             input: function::Payload {
-                                parts: Vec::new(),
                                 format: function::Format::Json,
                                 data: b"{}".to_vec(),
+                                parts: Vec::new(),
                             },
+                            parameters: Default::default(),
+                            stream: false,
                         }],
                         keep_ms: None,
                         batch: false,

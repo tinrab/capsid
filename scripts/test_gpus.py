@@ -12,6 +12,7 @@ from pathlib import Path
 from acceptance_arguments import suite_parser
 from acceptance_suite import Blocked, suite
 from cli_session import CliSession
+from host_prerequisites import runsc
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -64,12 +65,10 @@ def main():
     gvisor = args.runtime == "gvisor"
     version = driver()
 
-    def missing(_unjailed):
+    def missing(unjailed):
         if version is None:
             return "this host has no NVIDIA GPU"
-        if gvisor and shutil.which("runsc") is None:
-            return "this host has no runsc"
-        return None
+        return runsc(unjailed) if gvisor else None
 
     with suite(
         args, "capsid-gpu-", requires=missing, runtime=args.runtime, jailed=False

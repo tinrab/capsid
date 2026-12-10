@@ -2,7 +2,7 @@ use capsid_core::{len_u64, units::MIB};
 use capsid_database::{Result, records};
 use capsid_model::{
     ProjectId,
-    logs::{KEPT_OVERHEAD, MAX_KEPT_MIB, RetainedLog},
+    logs::{KEPT_OVERHEAD_BYTES, MAX_KEPT_MIB, RetainedLog},
     project::Limit,
 };
 use rusqlite::{Connection, params};
@@ -74,7 +74,7 @@ pub(crate) fn entry(connection: &Connection, logs: [&RetainedLog; 2]) -> Result<
     let text: u64 = logs.iter().map(|log| len_u64(log.bytes.len())).sum();
     Ok(Entry {
         position: last + 1,
-        bytes: text + KEPT_OVERHEAD,
+        bytes: text + KEPT_OVERHEAD_BYTES,
     })
 }
 

@@ -445,11 +445,9 @@ class Runner:
             self.waiting = True
             if self.hand_back_at is not None:
                 return "stop"
-            answer = _request(
+            return _request(
                 "/calls/next", {"holding": holding, "wait_ms": WAIT_MS}, None
             )
-            self.waiting = False
-            return answer
         except _Stopped:
             return "stop"
         except guest.CapsidError as error:

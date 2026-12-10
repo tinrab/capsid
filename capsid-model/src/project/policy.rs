@@ -96,8 +96,8 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "is_default")]
     pub tolerations: Tolerations,
 
-    // Where the project's issuers may connect: `any`, `public` for any
-    // address outside the blocked ranges, or an exact `HOST:PORT`.
+    // Where the project's issuers and log sink may connect: `any`, `public` for
+    // any address outside the blocked ranges, or an exact `HOST:PORT`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub destinations: BTreeSet<String>,
 }
@@ -131,7 +131,7 @@ pub fn validate_destinations(destinations: &BTreeSet<String>) -> Result<()> {
     Ok(())
 }
 
-// Whether `destinations` allows an issuer `entry` too.
+// Whether `destinations` allows `entry` too.
 fn covers(destinations: &BTreeSet<String>, entry: &str) -> bool {
     destinations.contains(ANY_DESTINATION) || destinations.contains(entry)
 }
@@ -198,8 +198,8 @@ impl Policy {
         }
     }
 
-    // Whether an issuer may connect to `host`:`port`, which resolved to
-    // `public` when the address is outside the blocked ranges.
+    // Whether an issuer or the log sink may connect to `host`:`port`, which
+    // resolved to `public` when the address is outside the blocked ranges.
     pub fn allows_destination(&self, host: &str, port: u16, public: bool) -> bool {
         let destinations = &self.destinations;
         destinations.contains(ANY_DESTINATION)

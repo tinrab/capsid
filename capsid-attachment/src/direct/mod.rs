@@ -37,6 +37,7 @@ pub const ALPN: &[u8] = b"capsid-attachment-v3";
 // What a worker serves to others. A controller and a relay pass these on to it
 // without reading them.
 pub const WORKER_PROTOCOLS: [&[u8]; 4] = [ALPN, PRIVATE_SERVICE_ALPN, EDGE_ALPN, INGRESS_ALPN];
+
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
 const DRAIN: Duration = Duration::from_secs(3);

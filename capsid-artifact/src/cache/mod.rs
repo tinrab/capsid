@@ -9,7 +9,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{Category, IgnoreNotFound, files, units::MINUTE_MS};
+use capsid_core::{
+    Category, IgnoreNotFound, files,
+    units::{GIB, MINUTE_MS},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, IMAGE_MANIFEST, StateRoot};
 use capsid_model::{
@@ -26,12 +29,12 @@ use uuid::Uuid;
 use crate::image::{self, MAX_MANIFEST_BYTES};
 
 // The default limit is half of the filesystem, and at least this.
-const MIN_DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+const MIN_DEFAULT_LIMIT_BYTES: u64 = 8 * GIB;
 
-const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024 * 1024;
+const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * GIB;
 
 // An unpacked image of a VM or the archive of a container image.
-const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const MAX_OBJECT_BYTES: u64 = 64 * GIB;
 
 // How long an interrupted copy waits to be resumed.
 const PARTIAL_RETENTION: Duration = Duration::from_hours(24);
@@ -300,6 +303,37 @@ impl ArtifactCache {
             return Ok(());
         }
 
+        let mut images = self.cached_images()?;
+        images.sort_by_key(|image| image.used);
+        let (kept, unused): (Vec<_>, Vec<_>) = images
+            .into_iter()
+            .partition(|image| roots.images.contains(&image.id));
+        roots
+            .objects
+            .extend(objects.iter().map(|object| object.digest.clone()));
+        roots.objects.extend(
+            kept.into_iter()
+                .flat_map(|image| image.objects)
+                .map(|object| object.digest),
+        );
+        let mut unused = VecDeque::from(unused);
+        while let Some(image) = unused.pop_front() {
+            fs::remove_dir_all(image.path)?;
+            for object in image.objects {
+                let shared = unused.iter().any(|other| other.objects.contains(&object));
+                if !shared && !roots.objects.contains(&object.digest) {
+                    fs::remove_file(self.root.artifact(&object.digest)).ignore_not_found()?;
+                }
+            }
+
+            if !full(&guard)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn cached_images(&self) -> Result<Vec<CachedImage>> {
         let mut images = Vec::new();
         for entry in fs::read_dir(self.root.images())? {
             let path = entry?.path();
@@ -311,39 +345,14 @@ impl ArtifactCache {
                 continue;
             };
             let manifest = image::read_manifest(&path.join(IMAGE_MANIFEST))?;
-            let used = fs::metadata(path.join(IMAGE_MANIFEST))?.modified()?;
-            images.push((used, image::transfer_objects(&id, &manifest)?, id, path));
+            images.push(CachedImage {
+                used: fs::metadata(path.join(IMAGE_MANIFEST))?.modified()?,
+                objects: image::transfer_objects(&id, &manifest)?,
+                id,
+                path,
+            });
         }
-
-        images.sort_by_key(|(used, ..)| *used);
-        let (kept, unused): (Vec<_>, Vec<_>) = images
-            .into_iter()
-            .partition(|(_, _, id, _)| roots.images.contains(id));
-        roots
-            .objects
-            .extend(objects.iter().map(|object| object.digest.clone()));
-        roots.objects.extend(
-            kept.into_iter()
-                .flat_map(|(_, objects, ..)| objects)
-                .map(|object| object.digest),
-        );
-        let mut unused = VecDeque::from(unused);
-        while let Some((_, objects, _, path)) = unused.pop_front() {
-            fs::remove_dir_all(path)?;
-            for object in objects {
-                let shared = unused
-                    .iter()
-                    .any(|(_, others, ..)| others.contains(&object));
-                if !shared && !roots.objects.contains(&object.digest) {
-                    fs::remove_file(self.root.artifact(&object.digest)).ignore_not_found()?;
-                }
-            }
-
-            if !full(&guard)? {
-                break;
-            }
-        }
-        Ok(())
+        Ok(images)
     }
 
     pub fn reserve(
@@ -652,7 +661,15 @@ impl CacheLock {
 fn default_limit(root: &StateRoot) -> Result<u64> {
     let space = statvfs(&**root)?;
     let half = space.f_blocks.saturating_mul(space.f_frsize) / 2;
-    Ok(half.clamp(MIN_DEFAULT_LIMIT, MAX_LIMIT_BYTES))
+    Ok(half.clamp(MIN_DEFAULT_LIMIT_BYTES, MAX_LIMIT_BYTES))
+}
+
+// A prepared image, with when an instance last used it and the objects it holds.
+struct CachedImage {
+    id: ContentDigest,
+    path: PathBuf,
+    used: SystemTime,
+    objects: Vec<ObjectSpec>,
 }
 
 // An object that is being copied, which a later copy resumes after a failure.

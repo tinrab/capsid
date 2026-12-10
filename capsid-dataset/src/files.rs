@@ -107,12 +107,12 @@ pub fn receive(
         return Ok(held);
     }
 
-    let now = held + len_u64(piece.len());
+    let added = len_u64(piece.len());
+    let now = held + added;
     if now > file.bytes {
         return Err(Error::invalid("a piece runs past the end of its file"));
     }
 
-    let added = len_u64(piece.len());
     let objects = root.datasets_of(project).objects();
     if added > 0 {
         if let Some(most) = most
@@ -142,9 +142,14 @@ pub fn receive(
         ));
     }
 
-    fs::set_permissions(&path, fs::Permissions::from_mode(READ_ONLY))?;
-    capsid_host::rename_durable(&path, &published)?;
+    publish(&path, &published)?;
     Ok(file.bytes)
+}
+
+// Moves a complete copy of a file into place, read-only, where nothing changes it again.
+fn publish(path: &Path, stored: &Path) -> Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(READ_ONLY))?;
+    Ok(capsid_host::rename_durable(path, stored)?)
 }
 
 fn read_piece(path: &Path, offset: u64, limit: usize) -> Result<Vec<u8>> {
@@ -214,7 +219,7 @@ pub fn store_manifest(root: &StateRoot, project: ProjectId, manifest: &Manifest)
 
 // Takes copies of scanned files, so that what wrote them can go on changing its
 // own.
-pub fn adopt(root: &StateRoot, project: ProjectId, scanned: &Scanned) -> Result<Key> {
+pub(crate) fn adopt(root: &StateRoot, project: ProjectId, scanned: &Scanned) -> Result<Key> {
     files::private_directory(&root.datasets_of(project).objects())?;
     for file in missing(root, project, &scanned.manifest)? {
         let source = scanned
@@ -234,8 +239,7 @@ pub fn adopt(root: &StateRoot, project: ProjectId, scanned: &Scanned) -> Result<
             return Err(Error::conflict("a file changed while it was read"));
         }
 
-        fs::set_permissions(&path, fs::Permissions::from_mode(READ_ONLY))?;
-        capsid_host::rename_durable(&path, &object(root, project, &file.digest))?;
+        publish(&path, &object(root, project, &file.digest))?;
     }
     store_manifest(root, project, &scanned.manifest)
 }
@@ -339,7 +343,7 @@ pub fn complete(root: &StateRoot, key: &Key) -> Result<Manifest> {
 }
 
 // The directory that sandboxes mount, whether or not it exists.
-pub fn checked_out(root: &StateRoot, key: &Key) -> PathBuf {
+pub(crate) fn checked_out(root: &StateRoot, key: &Key) -> PathBuf {
     root.dataset_tree(key.project, &key.manifest)
 }
 
@@ -365,7 +369,7 @@ pub fn check_out(root: &StateRoot, key: &Key) -> Result<PathBuf> {
 
     readable(staging.path(), &manifest)?;
     staging.persist(&tree)?;
-    File::open(key.directory(root).trees())?.sync_all()?;
+    capsid_host::sync_directory(key.directory(root).trees())?;
     Ok(tree)
 }
 

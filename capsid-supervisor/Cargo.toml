@@ -13,12 +13,12 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-bundle.workspace = true
-capsid-dataset.workspace = true
 capsid-checkpoint.workspace = true
+capsid-core.workspace = true
+capsid-dataset.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
@@ -32,7 +32,7 @@ capsid-publication.workspace = true
 capsid-runtime.workspace = true
 capsid-task.workspace = true
 capsid-transfer.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 

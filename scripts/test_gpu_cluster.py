@@ -10,7 +10,6 @@ Requires a fault-injection build and `runsc`.
 """
 
 import os
-import shutil
 import signal
 import subprocess
 from collections import Counter
@@ -20,31 +19,16 @@ from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
-
-DRIVER = "580.196.11"
-H100, A100 = ("NVIDIA H100 80GB HBM3", 81559), ("NVIDIA A100 80GB PCIe", 81920)
+from host_prerequisites import runsc
+from pretended_gpus import A100, H100, listing, pretend
 
 # The worker believes an answer for 90 seconds.
 SILENCE = 150
 
 
-def listing(worker, product, count, recovery=None):
-    """What `nvidia-smi` prints for `count` GPUs; `recovery` maps indexes to actions."""
-    name, memory = product
-    return "".join(
-        f"{index}, GPU-{worker}-{index}, 00000000:0{index + 1}:00.0, {name}, {memory}, "
-        f"{DRIVER}, Disabled, 50, 2048, 300.5, 60, {(recovery or {}).get(index, 'None')}\n"
-        for index in range(count)
-    )
-
-
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-
-    def missing(_unjailed):
-        return None if shutil.which("runsc") else "this host has no runsc"
-
-    with suite(args, "capsid-gpc-", requires=missing) as report:
+    with suite(args, "capsid-gpc-", requires=runsc) as report:
         root = report.root
         os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
         state = root / "s"
@@ -55,13 +39,8 @@ def main():
         )
         cluster = Cluster(report, session, 3, cpus=4, shared=True)
 
-        def pretend(index, answer):
-            """Replace the driver's answer at once, so that none is half written."""
-            flag = cluster.workers[index].root / "faults" / "gpus"
-            flag.parent.mkdir(mode=0o700, exist_ok=True)
-            fresh = flag.with_suffix(".new")
-            fresh.write_text(answer)
-            fresh.replace(flag)
+        def pretend_on(index, text):
+            pretend(cluster.workers[index].root, text)
 
         def start(index):
             arguments = ["--guest-assets", assets, "--gpu-headroom", "0"]
@@ -129,9 +108,9 @@ def main():
         session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
         for index in range(3):
             cluster.join(index)
-        pretend(0, listing(0, H100, 4))
-        pretend(1, listing(1, H100, 2))
-        pretend(2, "")
+        pretend_on(0, listing(0, [H100] * 4))
+        pretend_on(1, listing(1, [H100] * 2))
+        pretend_on(2, "")
         for index in range(3):
             start(index)
         big, small, plain = cluster.nodes
@@ -182,7 +161,7 @@ def main():
         assert "a100-80gb: none" in reason and "h100-80gb: 0 of 6 free" in reason, (
             reason
         )
-        pretend(2, listing(2, A100, 1))
+        pretend_on(2, listing(2, [A100]))
         assert session.wait(lambda: running("patient"), timeout=90)["worker"] == plain
         assert child.wait(timeout=30) == 0
         report.check("a_refusal_names_the_kinds_and_a_new_gpu_ends_the_wait")
@@ -218,7 +197,7 @@ def main():
             timeout=60,
         )[0]
         index = int(broken.rsplit("-", 1)[1])
-        pretend(1, listing(1, H100, 2, {index: "Reset"}))
+        pretend_on(1, listing(1, [H100] * 2, {index: "Reset"}))
 
         def replaced():
             found = replica()
@@ -245,19 +224,19 @@ def main():
         session.command("workload", "rm", "model", timeout=120)
         session.wait(lambda: not held(), timeout=60)
 
-        pretend(1, listing(1, H100, 1))
+        pretend_on(1, listing(1, [H100]))
         session.wait(lambda: states()["GPU-1-1"] == "unhealthy", timeout=60)
         assert "no longer" in gpus()["GPU-1-1"]["state"]["reason"]
         report.check("a_gpu_that_disappears_takes_no_work")
 
-        pretend(1, listing(1, H100, 2))
+        pretend_on(1, listing(1, [H100] * 2))
         session.wait(lambda: states()["GPU-1-1"] == "ready", timeout=60)
         assert run("steady", "--gpu", "h100-80gb") == small
-        pretend(1, "hang")
+        pretend_on(1, "hang")
         session.wait(lambda: states()["GPU-1-0"] == "unknown", timeout=SILENCE)
         assert running("steady"), "a silent driver stopped what ran"
         assert run("elsewhere", "--gpu", "h100-80gb") == big
-        pretend(1, listing(1, H100, 2))
+        pretend_on(1, listing(1, [H100] * 2))
         session.wait(lambda: states()["GPU-1-0"] == "ready", timeout=60)
         report.check("a_driver_that_hangs_stops_new_work_only")
         remove("steady", "elsewhere")

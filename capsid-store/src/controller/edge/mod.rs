@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use capsid_core::{Category, units::MIB};
+use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
 use capsid_model::{
     ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
@@ -55,9 +55,6 @@ const STORED_BYTES: &str = concat!(
     )"
 );
 
-// A quarter of what an edge holds.
-const MAX_PROJECT_BYTES: u64 = MIB / 2;
-
 const ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
 
 const PUT_ROUTE: &str = "
@@ -99,6 +96,9 @@ const KEY_NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM api_keys WHERE project = ?1 AND name = ?2)";
 
 const DELETE_KEY: &str = "DELETE FROM api_keys WHERE id = ?1";
+
+// A quarter of what an edge holds.
+const MAX_PROJECT_BYTES: u64 = MIB / 2;
 
 impl Named for Route {
     type Id = RouteId;
@@ -618,19 +618,6 @@ impl ControllerStore {
         Ok(ports.into_values().collect())
     }
 
-    // Whether a route leads to the service.
-    pub fn routed(&self, workload: &Workload) -> Result<bool> {
-        Ok(records::list::<Route>(
-            &self.connection,
-            LIST_ROUTES,
-            [Scope::Project(workload.project).glob()],
-        )?
-        .iter()
-        .any(|route| {
-            matches!(&route.spec.target, Target::Service { service, .. } if service.as_str() == workload.name)
-        }))
-    }
-
     // The function that a route leads to now, and the project that calls it.
     pub fn routed_function(&self, id: RouteId) -> Result<(ProjectId, Function)> {
         let route: Route = named::get_id(&self.connection, &id)?
@@ -656,9 +643,7 @@ impl ControllerStore {
                     Ok(function) => Ok(Destination::Function {
                         function: function.id,
                     }),
-                    Err(error) if error.category() == Category::NotFound => {
-                        Ok(Destination::Missing)
-                    }
+                    Err(error) if error.is_not_found() => Ok(Destination::Missing),
                     Err(error) => Err(error),
                 }
             }

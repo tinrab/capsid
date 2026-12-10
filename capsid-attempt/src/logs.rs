@@ -10,6 +10,9 @@ use capsid_model::{
 use capsid_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
+// How long the files of an ended attempt wait for a sink that is slow or away.
+const EXPORT_GRACE: Duration = Duration::from_secs(30);
+
 pub fn local(
     root: &StateRoot,
     attempt: AttemptId,
@@ -21,9 +24,6 @@ pub fn local(
     log.validate()?;
     Ok(log.chunk(offset))
 }
-
-// How long the files of an ended attempt wait for a sink that is slow or away.
-const EXPORT_GRACE: Duration = Duration::from_secs(30);
 
 // How far an attempt's output was sent to a log sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

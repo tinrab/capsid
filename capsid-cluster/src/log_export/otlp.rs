@@ -1,3 +1,4 @@
+use capsid_core::units::{SECOND_MS, SECOND_NANOS};
 use capsid_model::{
     AttemptId, ProjectId, function::marked, time::UnixMillis, worker::WorkerRecord,
 };
@@ -6,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::log_export::Taken;
 
-const NANOS_PER_MILLI: u128 = 1_000_000;
+const MILLI_NANOS: u64 = SECOND_NANOS / SECOND_MS;
 
 // Of the severities that OTLP numbers.
 const WARNING: u8 = 13;
@@ -42,7 +43,7 @@ pub(crate) struct Batch {
 impl Batch {
     pub(crate) fn new(now: UnixMillis) -> Self {
         Self {
-            time: (u128::from(now.as_ms()) * NANOS_PER_MILLI).to_string(),
+            time: (u128::from(now.as_ms()) * u128::from(MILLI_NANOS)).to_string(),
             resources: Vec::new(),
             bytes: 0,
         }

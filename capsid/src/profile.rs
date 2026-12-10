@@ -16,6 +16,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::parse::{self, Rate},
+    conversion::to_u32,
     output::Output,
 };
 
@@ -55,7 +56,12 @@ struct QuotaArgs {
     #[arg(long)]
     datasets: Option<u64>,
 
-    #[arg(long, value_parser = parse_mib, value_name = "SIZE", help = "What datasets hold together, such as 2TiB")]
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        value_name = "SIZE",
+        help = "What datasets hold together, such as 2TiB"
+    )]
     dataset_size: Option<u64>,
 
     #[arg(long)]
@@ -64,7 +70,12 @@ struct QuotaArgs {
     #[arg(long)]
     api_keys: Option<u64>,
 
-    #[arg(long, value_parser = parse_mib, value_name = "SIZE", help = "What the logs of ended instances hold together, such as 64MiB; the oldest go first")]
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        value_name = "SIZE",
+        help = "What the logs of ended instances hold together, such as 64MiB; the oldest go first"
+    )]
     logs: Option<u64>,
 
     #[arg(long)]
@@ -256,7 +267,10 @@ impl PolicyArgs {
             hosts: self.hosts,
             public_routes: self.public_routes,
             egress: self.egress,
-            network_mib: self.network_speed.map(u32::try_from).transpose()?,
+            network_mib: self
+                .network_speed
+                .map(|mib| to_u32(mib, "--network-speed"))
+                .transpose()?,
             placement,
             tolerations: self.tolerations,
             destinations,

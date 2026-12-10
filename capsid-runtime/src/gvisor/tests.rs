@@ -7,7 +7,6 @@ use super::{Gpus, Sandbox, Volume, Writable, bundle, launcher};
 
 fn sandbox(network: Network) -> Sandbox {
     Sandbox {
-        datasets: Vec::new(),
         runsc: "/bin/runsc".into(),
         agent: "/assets/capsid-agent".into(),
         image: "/state/gvisor-images/abc".into(),
@@ -17,6 +16,7 @@ fn sandbox(network: Network) -> Sandbox {
             target: "/models".to_owned(),
             read_only: true,
         }],
+        datasets: Vec::new(),
         channel: "/state/instances/one/channel".into(),
         directory: "/state/attempts/one/gvisor".into(),
         hostname: "web".to_owned(),

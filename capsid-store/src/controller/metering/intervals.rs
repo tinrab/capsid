@@ -20,6 +20,9 @@ const PUT: &str = "
 
 const OPEN: &str = "SELECT record FROM usage_intervals WHERE closed = 0";
 
+const CLOSED: &str =
+    "SELECT EXISTS(SELECT 1 FROM usage_intervals WHERE attempt = ?1 AND closed = 1)";
+
 // A closed interval stays while its attempt is the instance's current one, since
 // the worker may report its end again.
 const DROP_SUPERSEDED: &str = "
@@ -92,9 +95,6 @@ impl Interval {
         Ok(())
     }
 }
-
-const CLOSED: &str =
-    "SELECT EXISTS(SELECT 1 FROM usage_intervals WHERE attempt = ?1 AND closed = 1)";
 
 // Records what a worker says about the instance's current attempt. The caller
 // commits it together with the worker's report, so a report that arrives again

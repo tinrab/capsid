@@ -90,6 +90,56 @@ impl Writable {
     }
 }
 
+// The GPUs of a sandbox: their device nodes, the driver's libraries, and the
+// version of the driver's interface to use.
+pub struct Gpus {
+    pub nodes: Vec<PathBuf>,
+
+    pub libraries: PathBuf,
+
+    pub abi: String,
+}
+
+impl Gpus {
+    fn of(state: &StateRoot, gpus: &Assignment) -> Option<Self> {
+        let minors: Vec<u32> = gpus
+            .devices
+            .iter()
+            .filter_map(|device| device.minor)
+            .collect();
+        let abi = gpus.abi.clone().filter(|_| !minors.is_empty())?;
+        Some(Self {
+            nodes: CONTROL_NODES
+                .iter()
+                .map(PathBuf::from)
+                .chain(
+                    minors
+                        .iter()
+                        .map(|minor| format!("/dev/nvidia{minor}").into()),
+                )
+                .collect(),
+            libraries: state.gpu_drivers().join(&gpus.driver),
+            abi,
+        })
+    }
+}
+
+pub struct Volume {
+    pub backing: PathBuf,
+
+    pub target: String,
+
+    pub read_only: bool,
+}
+
+pub struct Dataset {
+    // The version to read; without one the sandbox writes a new one, which is
+    // kept with its own files.
+    pub source: Option<PathBuf>,
+
+    pub target: String,
+}
+
 // What one attempt's sandbox is made of. The paths below `directory` belong to
 // the attempt; the launcher mounts on them in a namespace of its own.
 pub struct Sandbox {
@@ -119,56 +169,6 @@ pub struct Sandbox {
     pub shared_memory_mib: u32,
 
     pub gpus: Option<Gpus>,
-}
-
-// The GPUs of a sandbox: their device nodes, the driver's libraries, and the
-// version of the driver's interface to use.
-pub struct Gpus {
-    pub nodes: Vec<PathBuf>,
-
-    pub libraries: PathBuf,
-
-    pub abi: String,
-}
-
-pub struct Volume {
-    pub backing: PathBuf,
-
-    pub target: String,
-
-    pub read_only: bool,
-}
-
-pub struct Dataset {
-    // The version to read; without one the sandbox writes a new one, which is
-    // kept with its own files.
-    pub source: Option<PathBuf>,
-
-    pub target: String,
-}
-
-impl Gpus {
-    fn of(state: &StateRoot, gpus: &Assignment) -> Option<Self> {
-        let minors: Vec<u32> = gpus
-            .devices
-            .iter()
-            .filter_map(|device| device.minor)
-            .collect();
-        let abi = gpus.abi.clone().filter(|_| !minors.is_empty())?;
-        Some(Self {
-            nodes: CONTROL_NODES
-                .iter()
-                .map(PathBuf::from)
-                .chain(
-                    minors
-                        .iter()
-                        .map(|minor| format!("/dev/nvidia{minor}").into()),
-                )
-                .collect(),
-            libraries: state.gpu_drivers().join(&gpus.driver),
-            abi,
-        })
-    }
 }
 
 impl Sandbox {

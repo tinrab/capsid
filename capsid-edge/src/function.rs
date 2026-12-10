@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, millis, units::MIB};
+use capsid_core::{Category, len_u64, millis, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     CallId, FunctionId, RouteId,
@@ -36,7 +36,7 @@ use crate::{
     refusal::Refusal, request::Context, upstream::Upstream,
 };
 
-const POLL_WAIT: Duration = Duration::from_secs(5);
+const POLL_TIMEOUT: Duration = Duration::from_secs(5);
 
 // How long an edge tries to reach a leader, which may be a new one.
 const LEADER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -251,7 +251,7 @@ pub(crate) async fn answer(
         }
     };
     let mode = Mode::of(request.headers());
-    let most = u64::from(route.limits.body_mib).min(MAX_PARTS as u64) * MIB;
+    let most = u64::from(route.limits.body_mib).min(len_u64(MAX_PARTS)) * MIB;
     let sending = async {
         let mut held = context.memory.hold(route.project);
         let body = read(request.into_body(), most, &mut held, &clock).await?;
@@ -311,7 +311,7 @@ async fn read(
             continue;
         };
         clock.touch();
-        let length = capsid_core::len_u64(body.len() + data.len());
+        let length = len_u64(body.len() + data.len());
         if length > most {
             return Err(Refusal::TooLarge);
         }
@@ -382,7 +382,7 @@ fn refused(error: &Error) -> Refusal {
 
 async fn wait(open: Open, clock: Clock) -> Result<Response<ResponseBody>, Refusal> {
     loop {
-        let answer = open.line.answer(open.call, POLL_WAIT).await;
+        let answer = open.line.answer(open.call, POLL_TIMEOUT).await;
         if let Some(answer) = answer.map_err(|error| refused(&error))? {
             let call = open.call;
             let value = ended(answer)?;
@@ -574,7 +574,7 @@ async fn stream(
         call: open.call,
         attempt: None,
         offset: 0,
-        wait_ms: millis(POLL_WAIT),
+        wait_ms: millis(POLL_TIMEOUT),
     };
     let first = loop {
         let page = open.line.follow(request.clone()).await;

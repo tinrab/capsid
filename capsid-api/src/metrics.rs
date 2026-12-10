@@ -12,9 +12,10 @@ use axum::{
 use capsid_core::sync;
 use capsid_error::Result;
 use capsid_model::{
+    NodeId,
     access::ObjectKind,
     api::route,
-    gpu::State,
+    gpu::{Gpu, State, Use},
     metrics::{BOUNDS_MS, Times},
     time::UnixMillis,
     usage::MILLI,
@@ -290,6 +291,62 @@ fn render(text: &mut Text, measures: &Measures, now: UnixMillis) {
     route_families(text, &measures.routes);
 }
 
+fn gpu_families(text: &mut Text, gpus: &[(NodeId, Gpu)]) {
+    let mut counts: BTreeMap<(String, String, &str), u64> = BTreeMap::new();
+    for (node, gpu) in gpus {
+        let state = match gpu.state {
+            State::Ready if gpu.holder.is_some() => "held",
+            State::Ready => "free",
+            _ => gpu.state.kind().as_str(),
+        };
+        *counts
+            .entry((node.to_string(), gpu.kind.to_string(), state))
+            .or_default() += 1;
+    }
+
+    text.family("capsid_gpus", "gauge", "GPUs by worker, kind, and state.");
+    for ((node, kind, state), count) in counts {
+        let labels = vec![("node", node), ("kind", kind), ("state", state.to_owned())];
+        text.sample("capsid_gpus", &labels, count);
+    }
+
+    let measured: Vec<_> = gpus
+        .iter()
+        .filter_map(|(node, gpu)| Some((node, gpu, gpu.used?)))
+        .collect();
+    let mut gauge = |name: &str, help: &str, value: fn(&Use) -> Option<u64>| {
+        text.family(name, "gauge", help);
+        for (node, gpu, used) in &measured {
+            if let Some(value) = value(used) {
+                let labels = vec![
+                    ("node", node.to_string()),
+                    ("gpu", gpu.uuid.clone()),
+                    ("kind", gpu.kind.to_string()),
+                ];
+                text.sample(name, &labels, value);
+            }
+        }
+    };
+    gauge(
+        "capsid_gpu_busy_percent",
+        "How much of the time a GPU ran something.",
+        |used| Some(used.busy_percent.into()),
+    );
+    gauge(
+        "capsid_gpu_memory_used_mib",
+        "Memory in use on a GPU.",
+        |used| Some(used.memory_mib),
+    );
+    gauge("capsid_gpu_power_watts", "What a GPU draws.", |used| {
+        used.watts.map(u64::from)
+    });
+    gauge(
+        "capsid_gpu_temperature_celsius",
+        "How hot a GPU is.",
+        |used| used.celsius.map(u64::from),
+    );
+}
+
 fn render_cluster(
     text: &mut Text,
     gauges: &Gauges,
@@ -306,68 +363,7 @@ fn render_cluster(
         text.sample("capsid_worker_online", &labels, u8::from(*online));
     }
 
-    let mut counts: BTreeMap<(String, String, &str), u64> = BTreeMap::new();
-    for (node, gpu) in &gauges.gpus {
-        let state = match gpu.state {
-            State::Ready if gpu.holder.is_some() => "held",
-            State::Ready => "free",
-            _ => gpu.state.name(),
-        };
-        *counts
-            .entry((node.to_string(), gpu.kind.to_string(), state))
-            .or_default() += 1;
-    }
-
-    text.family("capsid_gpus", "gauge", "GPUs by worker, kind, and state.");
-    for ((node, kind, state), count) in counts {
-        let labels = vec![("node", node), ("kind", kind), ("state", state.to_owned())];
-        text.sample("capsid_gpus", &labels, count);
-    }
-
-    let measured: Vec<_> = gauges
-        .gpus
-        .iter()
-        .filter_map(|(node, gpu)| Some((node, gpu, gpu.used?)))
-        .collect();
-    let gauge = |text: &mut Text, name: &str, help: &str, value: &dyn Fn(usize) -> Option<u64>| {
-        text.family(name, "gauge", help);
-        for (index, (node, gpu, _)) in measured.iter().enumerate() {
-            if let Some(value) = value(index) {
-                let labels = vec![
-                    ("node", node.to_string()),
-                    ("gpu", gpu.uuid.clone()),
-                    ("kind", gpu.kind.to_string()),
-                ];
-                text.sample(name, &labels, value);
-            }
-        }
-    };
-    let used = |index: usize| measured.get(index).map(|(_, _, used)| *used);
-    gauge(
-        text,
-        "capsid_gpu_busy_percent",
-        "How much of the time a GPU ran something.",
-        &|index| used(index).map(|used| used.busy_percent.into()),
-    );
-    gauge(
-        text,
-        "capsid_gpu_memory_used_mib",
-        "Memory in use on a GPU.",
-        &|index| used(index).map(|used| used.memory_mib),
-    );
-    gauge(
-        text,
-        "capsid_gpu_power_watts",
-        "What a GPU draws.",
-        &|index| used(index)?.watts.map(u64::from),
-    );
-    gauge(
-        text,
-        "capsid_gpu_temperature_celsius",
-        "How hot a GPU is.",
-        &|index| used(index)?.celsius.map(u64::from),
-    );
-
+    gpu_families(text, &gauges.gpus);
     text.family(
         "capsid_gpu_waiting",
         "gauge",
@@ -442,7 +438,7 @@ pub(crate) fn routes() -> Routes {
 mod tests {
     use std::time::Duration;
 
-    use capsid_model::{NodeId, gpu::Use, testing, usage::Meter};
+    use capsid_model::{testing, usage::Meter};
 
     use super::*;
 

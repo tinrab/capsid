@@ -192,7 +192,7 @@ fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
         UPDATE,
         params![
             call.id,
-            call.state.name(),
+            call.state.kind().as_str(),
             due,
             runner,
             call.input.as_ref().and_then(files),
@@ -476,7 +476,6 @@ fn admit(tx: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Resu
     }
 }
 
-// Enough open calls to keep every sandbox busy.
 // Adds accepted calls to the usage of the function, whose project pays.
 pub(crate) fn meter_calls(
     tx: &Connection,
@@ -504,6 +503,7 @@ pub(crate) fn meter_calls(
     ledger.write(tx)
 }
 
+// Enough open calls to keep every sandbox busy.
 fn window(function: &Function, revision: &Revision) -> usize {
     const PER_SLOT: usize = 4;
     const LEAST: usize = 16;

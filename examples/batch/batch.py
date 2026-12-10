@@ -69,8 +69,10 @@ def main():
             nearest(vector, topics) == names[i % len(names)]
             for i, vector in enumerate(vectors)
         )
-        print(f"{model}: {len(vectors)} texts, {len(vectors[0])} numbers each,", end="")
-        print(f" {right} next to their topic")
+        print(
+            f"{model}: {len(vectors)} texts, {len(vectors[0])} numbers each, "
+            f"{right} next to their topic"
+        )
 
 
 if __name__ == "__main__":

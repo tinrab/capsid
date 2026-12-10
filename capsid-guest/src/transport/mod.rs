@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::IgnoreNotFound;
 use capsid_protocol::boot::{
     CONTAINER_CHANNEL, Platform, RELISTEN_FILE, guest_socket, host_socket,
 };
@@ -25,9 +26,7 @@ use rustix::{
 use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
-use capsid_core::IgnoreNotFound;
-
-const RELISTEN_POLL: Duration = Duration::from_millis(5);
+const RELISTEN_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone)]
 pub enum Transport {
@@ -78,7 +77,7 @@ impl Transport {
         drop(listener);
         fs::remove_file(guest_socket(directory, port)).ignore_not_found()?;
         while !ready.try_exists()? {
-            thread::sleep(RELISTEN_POLL);
+            thread::sleep(RELISTEN_POLL_INTERVAL);
         }
 
         fs::remove_file(&ready)?;

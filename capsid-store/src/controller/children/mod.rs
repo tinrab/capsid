@@ -58,8 +58,8 @@ impl ChildDefinition {
         let name = spec.template.name.clone();
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
-        // Children follow their parent: onto its runtime, no
-        // higher than its priority, and onto workers that carry its labels.
+        // Children follow their parent: onto its runtime, no higher than its
+        // priority, and onto workers that carry its labels.
         spec.template.launch.runtime = parent.spec.runtime;
         spec.template.launch.priority = spec.template.launch.priority.min(parent.spec.priority);
         spec.template.launch.preemptible |= parent.spec.preemptible;

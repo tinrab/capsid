@@ -229,7 +229,7 @@ impl Admission {
     }
 }
 
-fn destination(table: &Arc<Table>, route: RouteId) -> Option<Destination> {
+fn destination(table: &Table, route: RouteId) -> Option<Destination> {
     table
         .routes
         .iter()

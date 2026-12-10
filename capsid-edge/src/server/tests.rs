@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use capsid_core::{sync::lock, testing::Result};
+use capsid_core::{len_u64, sync::lock, testing::Result};
 use capsid_host::net::Framed;
 use capsid_identity::workload::{generate_token_key, jwk, sign_token};
 use capsid_model::{
@@ -100,7 +100,7 @@ impl Fake {
                 let ended = data.is_empty() && !hangs(request.call);
                 Reply::Stream(StreamPage {
                     attempt: None,
-                    offset: request.offset + data.len() as u64,
+                    offset: request.offset + len_u64(data.len()),
                     data: data.to_vec(),
                     ended: ended.then(|| answer(request.call)),
                 })
@@ -750,7 +750,7 @@ async fn test_requests_are_counted_until_the_budget_is_used_up() -> Result {
     let refused = world.get("web.example", "/", "").await?;
     assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
     let carried: Vec<Used> = lock(&world.fake.used).values().copied().collect();
-    let bytes = 3 + body.len() as u64;
+    let bytes = 3 + len_u64(body.len());
     assert_eq!(carried, [Used { requests: 1, bytes }]);
 
     world.change(|table| {

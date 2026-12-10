@@ -119,13 +119,13 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
     }
 
     let policy = terms.policy();
-    let choice = shape.runtime;
-    if !policy.runtimes.contains(&choice) {
+    let runtime = shape.runtime;
+    if !policy.runtimes.contains(&runtime) {
         let mut allowed: Vec<String> = policy.runtimes.iter().map(ToString::to_string).collect();
-        allowed.push(choice.to_string());
+        allowed.push(runtime.to_string());
         return Err(refuse(
             terms,
-            &format!("does not allow the {choice} runtime"),
+            &format!("does not allow the {runtime} runtime"),
             &format!("--runtimes {}", allowed.join(",")),
         ));
     }
@@ -147,11 +147,11 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
             ));
         }
 
-        if !policy.gpu_runtimes.contains(&choice) {
+        if !policy.gpu_runtimes.contains(&runtime) {
             return Err(refuse(
                 terms,
-                &format!("does not allow GPUs in the {choice} runtime"),
-                &format!("--gpu-runtimes {choice}"),
+                &format!("does not allow GPUs in the {runtime} runtime"),
+                &format!("--gpu-runtimes {runtime}"),
             ));
         }
     }

@@ -1,6 +1,5 @@
 use std::{
-    fs,
-    io::{self, Error as IoError},
+    fs, io,
     os::unix::fs::MetadataExt,
     path::Path,
     process::{Command, Stdio},
@@ -27,7 +26,7 @@ use crate::host::read_config;
 
 const NAMESPACE_TIMEOUT: Duration = Duration::from_secs(10);
 
-const NAMESPACE_POLL: Duration = Duration::from_millis(5);
+const NAMESPACE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 // Makes sure the worker has the image unpacked and the attempt its files. The
 // supervisor formats a private disk itself.
@@ -107,7 +106,7 @@ pub(crate) fn start(
     if let Some(network) = network {
         let own = namespace(Path::new("/proc/thread-self/ns/net"))?;
         let theirs = format!("/proc/{}/ns/net", launcher.id());
-        poll_until(NAMESPACE_TIMEOUT, NAMESPACE_POLL, || {
+        poll_until(NAMESPACE_TIMEOUT, NAMESPACE_POLL_INTERVAL, || {
             if launcher.exited()? {
                 return Err(Error::internal(
                     "the gvisor launcher ended before its sandbox started",
@@ -123,7 +122,7 @@ pub(crate) fn start(
     Ok(launcher)
 }
 
-fn namespace(path: &Path) -> Result<u64, IoError> {
+fn namespace(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.ino())
 }
 

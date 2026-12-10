@@ -37,10 +37,6 @@ impl Default for Uncounted {
     }
 }
 
-fn empty(traffic: &Traffic) -> bool {
-    traffic.routes.is_empty() && traffic.answers.is_empty()
-}
-
 impl Uncounted {
     pub(crate) fn add(&self, route: RouteId, used: Used) {
         let mut state = lock(&self.0);
@@ -73,4 +69,8 @@ impl Uncounted {
             state.sent.answers.clear();
         }
     }
+}
+
+fn empty(traffic: &Traffic) -> bool {
+    traffic.routes.is_empty() && traffic.answers.is_empty()
 }

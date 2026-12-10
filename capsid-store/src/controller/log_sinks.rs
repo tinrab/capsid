@@ -147,13 +147,13 @@ impl ControllerStore {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result as Tested;
+    use capsid_core::testing::Result;
     use capsid_model::{RequestId, project::CreateRequest, time::UnixMillis};
 
     use super::*;
     use crate::testing::{self, keyring, new_instance, small_spec};
 
-    fn project(store: &mut ControllerStore, path: &str) -> Tested<ProjectId> {
+    fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
         let request = CreateRequest {
             request_id: RequestId::new(),
             path: path.into(),
@@ -165,7 +165,7 @@ mod tests {
         Ok(store.create_project(&request, UnixMillis::from_ms(1))?.id)
     }
 
-    fn sink(headers: &[(&str, &str)]) -> Tested<Valid<Sink>> {
+    fn sink(headers: &[(&str, &str)]) -> Result<Valid<Sink>> {
         let headers = headers
             .iter()
             .map(|(name, secret)| ((*name).to_owned(), (*secret).to_owned()));
@@ -176,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn test_logs_go_to_the_nearest_sink_with_the_secrets_of_its_project() -> Tested {
+    fn test_logs_go_to_the_nearest_sink_with_the_secrets_of_its_project() -> Result {
         let mut store = testing::store()?;
         let key = keyring(&mut store)?;
         let acme = project(&mut store, "acme")?;
