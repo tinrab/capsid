@@ -46,6 +46,11 @@ enum ProbeError {
 const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
 
+const MAX_MAP_COUNT: &str = "/proc/sys/vm/max_map_count";
+
+// The kernel's old default, 65530, is too low for sandboxes with large models.
+const MINIMUM_MAP_COUNT: u64 = 262_144;
+
 const KVM_API_VERSION: i32 = 12;
 
 // These fixed host utilities produce small outputs. Bound their execution time
@@ -240,6 +245,26 @@ fn inspect_gvisor(options: &DoctorOptions, report: &mut DoctorReport) {
             .map_err(failed("gVisor")),
         "Put a working runsc on PATH or name it with --runsc; without root it also needs unprivileged user namespaces.",
     ));
+    report.checks.push(Check::from_result(
+        "memory_maps",
+        memory_maps(),
+        "Set vm.max_map_count to 1048576, for example in /etc/sysctl.d; gVisor maps the memory of a large model in many pieces.",
+    ));
+}
+
+fn memory_maps() -> Result<String, ProbeError> {
+    let value =
+        fs::read_to_string(MAX_MAP_COUNT).map_err(failed(format!("read {MAX_MAP_COUNT}")))?;
+    let count: u64 = value
+        .trim()
+        .parse()
+        .map_err(failed(format!("parse {MAX_MAP_COUNT}")))?;
+    if count < MINIMUM_MAP_COUNT {
+        return Err(ProbeError::Unmet(format!(
+            "vm.max_map_count is {count}, below {MINIMUM_MAP_COUNT}"
+        )));
+    }
+    Ok(format!("vm.max_map_count is {count}"))
 }
 
 fn probe_kvm() -> Result<String, ProbeError> {

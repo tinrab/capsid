@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-runtime/badge.svg)](https://docs.rs/capsid-runtime)
 ![License](https://img.shields.io/crates/l/capsid-runtime.svg)
 
-Runs Capsid instances as Firecracker microVMs, as Docker containers under runc or gVisor, or as host processes in a user namespace.
+Runs Capsid instances as Firecracker microVMs, as gVisor sandboxes, as Docker containers, or as host processes in a user namespace.

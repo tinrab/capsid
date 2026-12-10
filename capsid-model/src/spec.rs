@@ -207,6 +207,7 @@ impl Launch {
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
             gpus: self.resources.gpus,
+            shared_memory: self.resources.shm_mib.is_some(),
             published_ports: &self.published_ports,
         }
     }
@@ -534,6 +535,7 @@ impl InstanceSpec {
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
             gpus: self.resources.gpus,
+            shared_memory: self.resources.shm_mib.is_some(),
             published_ports: &self.published_ports,
         }
     }

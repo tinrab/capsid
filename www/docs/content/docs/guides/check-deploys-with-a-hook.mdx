@@ -35,7 +35,7 @@ The request has these fields:
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |
-| `operation`  | `deploy`, `create`, or `run`                                         |
+| `operation`  | `deploy`, `create`, `run`, `function`, or `pool`                     |
 | `project`    | The project it's for, such as `platform/team`                        |
 | `principal`  | Who's asking                                                         |
 | `request_id` | The request's ID                                                     |
@@ -50,8 +50,11 @@ Then deploy the script and make it a hook:
 
 ```sh
 capsid --project platform script deploy policy
-capsid --project platform hook set image-policy --script image-policy --on deploy,create,run
+capsid --project platform hook set image-policy --script image-policy
 ```
+
+It now sees every deploy, create, and run, and every [function](/docs/reference/function) and [pool](/docs/reference/pool) that someone deploys.
+To ask it about some of them only, list them, such as `--on deploy,run`.
 
 ## Try it
 

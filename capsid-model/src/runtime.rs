@@ -29,6 +29,7 @@ pub struct Demand<'a> {
     pub volumes: bool,
     pub workspaces: bool,
     pub gpus: u8,
+    pub shared_memory: bool,
     pub published_ports: &'a [PublishedPort],
 }
 
@@ -37,6 +38,11 @@ impl Runtime {
         let missing = match self {
             Self::Host => return validate_host(demand),
             Self::Firecracker | Self::Gvisor if demand.gpus > 0 => Some("gpus"),
+            Self::Firecracker if demand.shared_memory => {
+                return Err(Error::unsupported(
+                    "a VM's /dev/shm takes up to half of its memory; shm_mib is for containers",
+                ));
+            }
             Self::Gvisor | Self::Docker if demand.workspaces => Some("workspaces"),
             Self::Firecracker | Self::Gvisor | Self::Docker => None,
         };
@@ -73,6 +79,10 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
 
     if demand.gpus > 0 {
         return refused("does not assign GPUs");
+    }
+
+    if demand.shared_memory {
+        return refused("does not limit /dev/shm");
     }
 
     if let Some(port) = demand
@@ -121,6 +131,10 @@ pub(crate) const MIN_WRITABLE_MIB: u32 = 32;
 
 pub(crate) const MAX_WRITABLE_MIB: u32 = 256 * 1024;
 
+const DEFAULT_SHM_MIB: u32 = 64;
+
+const GPU_SHM_MIB: u32 = 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Resources {
@@ -132,6 +146,21 @@ pub struct Resources {
 
     #[serde(skip_serializing_if = "is_default")]
     pub gpus: u8,
+
+    // The size of a container's /dev/shm. What it holds counts as memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shm_mib: Option<u32>,
+}
+
+impl Resources {
+    // Programs that use a GPU pass tensors between processes in shared memory.
+    pub fn shared_memory_mib(&self) -> u32 {
+        self.shm_mib.unwrap_or(if self.gpus > 0 {
+            GPU_SHM_MIB.min(self.memory_mib)
+        } else {
+            DEFAULT_SHM_MIB
+        })
+    }
 }
 
 impl Default for Resources {
@@ -141,6 +170,7 @@ impl Default for Resources {
             memory_mib: 512,
             writable_mib: 2048,
             gpus: 0,
+            shm_mib: None,
         }
     }
 }
@@ -158,6 +188,9 @@ impl Validate for Resources {
             self.writable_mib,
             MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB,
         )?;
+        if let Some(shm) = self.shm_mib {
+            range::check("shm_mib", shm, 1..=self.memory_mib)?;
+        }
         Ok(())
     }
 }

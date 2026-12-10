@@ -11,7 +11,7 @@ On a single host, there's only one worker to pick, but the decision is made in t
 First, Capsid crosses out the workers that can't take the instance:
 
 - no room for its CPU, memory, disk, or GPUs;
-- a missing feature, such as the runtime, gVisor, or private networks;
+- a missing feature, such as the runtime or private networks;
 - a label the instance requires and the worker doesn't have;
 - a taint on the worker that the instance doesn't tolerate;
 - a published port that another instance on the worker already has;

@@ -75,9 +75,9 @@ A worker fetches the ones it needs from a controller, in pieces, and checks the 
 
 `capsid commit` saves a sandbox's changes as a new image.
 
-Your changes are all on the private disk, since the image's disk is read-only.
-The guest agent pauses the sandbox's processes, reads that disk, and sends the changes to the host as one more layer.
-The daemon adds the layer to the original image's archive and prepares the result like any other image, in a builder VM.
+Your changes are all in the instance's writable files, since the image's files are read-only.
+The guest agent pauses the sandbox's processes, reads those files, and sends the changes to the host as one more layer.
+The daemon adds the layer to the original image's archive and prepares the result like any other image.
 
 That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned, or if another controller prepared it.
 

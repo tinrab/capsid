@@ -31,6 +31,7 @@ max_total = 50
 | `argv`             | the image's      | The command                                                                              |
 | `environment`      | empty            | A table of variables                                                                     |
 | `egress`           | `none`           | As in a [manifest](/docs/reference/manifest#network)                                     |
+| `runtime`          | `firecracker`    | `firecracker`, `gvisor`, or `docker`                                                     |
 | `[resources]`      | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                |
 | `[readiness]`      | none             | A [check](/docs/reference/manifest#checks)                                               |
 | `[placement]`      | any worker       | As in a [manifest](/docs/reference/manifest#placement)                                   |

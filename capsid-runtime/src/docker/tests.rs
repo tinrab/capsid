@@ -41,6 +41,7 @@ fn instance_spec() -> InstanceSpec {
             memory_mib: 256,
             writable_mib: 64,
             gpus: 0,
+            shm_mib: None,
         },
         identity: Default::default(),
         placement: Default::default(),

@@ -20,6 +20,7 @@ fn sandbox(network: Network) -> Sandbox {
         directory: "/state/attempts/one/gvisor".into(),
         hostname: "web".to_owned(),
         network,
+        shared_memory_mib: 64,
     }
 }
 

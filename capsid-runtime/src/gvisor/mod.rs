@@ -105,6 +105,8 @@ pub struct Sandbox {
     pub hostname: String,
 
     pub network: Network,
+
+    pub shared_memory_mib: u32,
 }
 
 pub struct Volume {
@@ -136,6 +138,7 @@ impl Sandbox {
             directory: state.attempt(launch.attempt).gvisor(),
             hostname: launch.spec.name.to_string(),
             network: launch.network,
+            shared_memory_mib: launch.spec.resources.shared_memory_mib(),
         }
     }
 

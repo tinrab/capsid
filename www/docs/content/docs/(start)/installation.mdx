@@ -113,13 +113,20 @@ Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
 Only root can use the daemon, so run `capsid` with `sudo`, or in a root shell.
 The other pages leave out the `sudo`.
 
-### Docker and gVisor
+### gVisor
 
-To run containers as well as VMs, let the daemon use Docker.
-Add these options to `ExecStart` in the service, the second one only if you've installed gVisor as a Docker runtime:
+With [gVisor](https://gvisor.dev/docs/user_guide/install/), Capsid can run untrusted code on a server without KVM.
+Install its `runsc` program on the daemon's `PATH`, or name it with `--runsc PATH`.
+Docker isn't needed.
+`capsid doctor` starts a small sandbox to check that it works.
+
+### Docker
+
+To run trusted images in plain containers, let the daemon use Docker.
+Add this option to `ExecStart` in the service:
 
 ```txt
---docker-socket /var/run/docker.sock --gvisor-runtime runsc
+--docker-socket /var/run/docker.sock
 ```
 
 ### The host runtime

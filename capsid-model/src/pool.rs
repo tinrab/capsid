@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId,
-    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Validate,
+    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
     access::Principal,
     cluster::Labels,
     error::{Error, Result},
@@ -109,6 +109,9 @@ pub struct Spec {
     #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub runtime: Runtime,
+
     #[serde(default)]
     pub resources: Resources,
 
@@ -176,6 +179,7 @@ impl Spec {
                 environment: self.environment.clone(),
                 readiness: self.readiness.clone(),
                 egress: self.egress,
+                runtime: self.runtime,
                 resources: self.resources.clone(),
                 placement: self.placement.clone(),
                 ..Launch::new(self.image.clone())
@@ -580,6 +584,7 @@ mod tests {
             lease_ms: default_lease_ms(),
             max_lease_ms: default_max_lease_ms(),
             ready_timeout_ms: default_ready_timeout_ms(),
+            runtime: Runtime::default(),
             resources: Resources::default(),
             egress: EgressPolicy::default(),
             argv: Vec::new(),

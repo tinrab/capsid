@@ -13,7 +13,7 @@ use bollard::{
     API_DEFAULT_VERSION, Docker as Client,
     errors::Error as DockerError,
     models::{
-        ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType,
+        ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType, ResourcesUlimits,
         SystemInfoCgroupVersionEnum, VolumeCreateRequest,
     },
     query_parameters::{
@@ -551,6 +551,16 @@ pub(crate) fn spec(
             memory: Some(memory),
             memory_swap: Some(memory),
             pids_limit: Some(PIDS_LIMIT),
+            shm_size: Some(to_i64(
+                mib(resources.shared_memory_mib().into()),
+                "shared memory size",
+            )?),
+            // The memory limit counts locked memory.
+            ulimits: Some(vec![ResourcesUlimits {
+                name: Some("memlock".to_owned()),
+                soft: Some(-1),
+                hard: Some(-1),
+            }]),
             cap_drop: Some(vec!["NET_RAW".to_owned()]),
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             init: Some(false),

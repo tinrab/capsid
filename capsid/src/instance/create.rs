@@ -266,6 +266,12 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value_t = 0)]
     gpus: u8,
 
+    #[arg(
+        long,
+        help = "The size of a container's /dev/shm, within its memory; 64 by default, and 1024 with a GPU"
+    )]
+    shm_mib: Option<u32>,
+
     #[arg(long, help = "`firecracker` unless --local, which runs `host`")]
     pub(crate) runtime: Option<Runtime>,
 
@@ -505,6 +511,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             memory_mib: args.memory_mib,
             writable_mib: args.writable_mib,
             gpus: args.gpus,
+            shm_mib: args.shm_mib,
         },
         runtime: args.runtime.unwrap_or_default(),
         priority: args.priority,

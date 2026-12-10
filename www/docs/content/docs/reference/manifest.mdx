@@ -62,21 +62,24 @@ Each replica also gets `CAPSID_WORKLOAD`, `CAPSID_REPLICA`, and `CAPSID_REPLICA_
 
 ### `[resources]`
 
-| Field          | Default | Range                      |
-| -------------- | ------- | -------------------------- |
-| `vcpus`        | 1       | 1 to 32                    |
-| `memory_mib`   | 512     | 128 to 32,768              |
-| `writable_mib` | 2,048   | 32 to 262,144              |
-| `gpus`         | 0       | Needs the `docker` runtime |
+| Field          | Default                 | Range                      |
+| -------------- | ----------------------- | -------------------------- |
+| `vcpus`        | 1                       | 1 to 32                    |
+| `memory_mib`   | 512                     | 128 to 32,768              |
+| `writable_mib` | 2,048                   | 32 to 262,144              |
+| `gpus`         | 0                       | Needs the `docker` runtime |
+| `shm_mib`      | 64, or 1,024 with a GPU | 1 to `memory_mib`          |
+
+`shm_mib` is the size of `/dev/shm` in a `gvisor` or `docker` container.
+What's in it counts as memory.
+In a VM, `/dev/shm` can take up to half of the memory, and you can't set it.
 
 ### Runtime
 
-| Field       | Default       | Meaning                                       |
-| ----------- | ------------- | --------------------------------------------- |
-| `runtime`   | `firecracker` | `firecracker`, `docker`, or `host`            |
-| `isolation` | `standard`    | `gvisor` runs a Docker container under gVisor |
+`runtime` is `firecracker` (the default), `gvisor`, `docker`, or `host`.
 
-The `docker` runtime has no workspaces.
+The `gvisor` and `docker` runtimes have no workspaces.
+With `gvisor`, volumes need a worker that runs as root.
 The `host` runtime needs `egress = "public"`, and has no volumes, workspaces, private networks, or GPUs.
 Its published ports must have the same number on both sides.
 

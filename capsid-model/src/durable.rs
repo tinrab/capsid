@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
-    InstanceSpec, Launch, Name, ProjectId, PullPolicy, RequestId, Resources, RunSpec, SELECTOR,
-    Validate, VolumeId, VolumeMountRequest,
+    InstanceSpec, Launch, Name, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime,
+    SELECTOR, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     error::{Error, Result},
     placement::Rules,
@@ -75,6 +75,9 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub placement: Rules,
 
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub runtime: Runtime,
+
     #[serde(default)]
     pub resources: Resources,
 
@@ -120,6 +123,13 @@ impl Validate for ClassSpec {
             MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
         )?;
 
+        if self.idle == Idle::Checkpoint && self.runtime != Runtime::Firecracker {
+            return Err(Error::unsupported(format!(
+                "only the firecracker runtime keeps an idle sandbox's memory; with {}, use idle = \"stop\", which keeps its files",
+                self.runtime
+            )));
+        }
+
         if let Some(volume) = &self.volume {
             volume.validate()?;
         }
@@ -148,6 +158,7 @@ impl ClassSpec {
                 environment: self.environment.clone(),
                 readiness: self.readiness.clone(),
                 egress: self.egress,
+                runtime: self.runtime,
                 resources: self.resources.clone(),
                 exposed_ports: vec![self.port],
                 mounts,

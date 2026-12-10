@@ -81,16 +81,16 @@ It works for `job_timeout_ms` and the `script_` names above.
 
 What a project may do.
 
-| Option                 | Values                                                                  | `default` profile              | `unrestricted` profile |
-| ---------------------- | ----------------------------------------------------------------------- | ------------------------------ | ---------------------- |
-| `--runtimes`           | `firecracker`, `docker`, `docker/gvisor`, `host`                        | `firecracker`, `docker/gvisor` | All but `host`         |
-| `--gpus-allowed`       | `true`, `false`                                                         | `false`                        | `true`                 |
-| `--host-ports`         | A range such as `20000-20999`, or `none`                                | `none`                         | All                    |
-| `--public-bind`        | Whether ports can be published on addresses other than loopback         | `false`                        | `true`                 |
-| `--egress`             | `none`, `policies`, or `public`                                         | `public`                       | `public`               |
-| `--placement`          | Labels that workers must have                                           | None                           | None                   |
-| `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                 | `none`                         | `any`                  |
-| `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT` | Nowhere                        | `any`                  |
+| Option                 | Values                                                                  | `default` profile       | `unrestricted` profile |
+| ---------------------- | ----------------------------------------------------------------------- | ----------------------- | ---------------------- |
+| `--runtimes`           | `firecracker`, `gvisor`, `docker`, `host`                               | `firecracker`, `gvisor` | All but `host`         |
+| `--gpus-allowed`       | `true`, `false`                                                         | `false`                 | `true`                 |
+| `--host-ports`         | A range such as `20000-20999`, or `none`                                | `none`                  | All                    |
+| `--public-bind`        | Whether ports can be published on addresses other than loopback         | `false`                 | `true`                 |
+| `--egress`             | `none`, `policies`, or `public`                                         | `public`                | `public`               |
+| `--placement`          | Labels that workers must have                                           | None                    | None                   |
+| `--tolerations`        | Taints its instances tolerate: a list, `any`, or `none`                 | `none`                  | `any`                  |
+| `--issuer-destination` | Where its database issuers may connect: `any`, `public`, or `HOST:PORT` | Nowhere                 | `any`                  |
 
 With a list of tolerations, all instances of the project tolerate those taints without asking.
 

@@ -68,7 +68,9 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
         json!({"destination": "/dev/pts", "type": "devpts", "source": "devpts"}),
         json!({
             "destination": "/dev/shm", "type": "tmpfs", "source": "shm",
-            "options": ["mode=1777", "nosuid", "nodev"],
+            "options": [
+                "mode=1777", "nosuid", "nodev", format!("size={}m", sandbox.shared_memory_mib),
+            ],
         }),
         // Sockets, identity files, and up to 16 secret files of 64 KiB, as in a
         // VM or a container.

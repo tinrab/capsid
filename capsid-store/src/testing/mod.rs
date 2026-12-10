@@ -101,6 +101,7 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
             memory_mib: 128,
             writable_mib: 32,
             gpus: 0,
+            shm_mib: None,
         },
         ..spec(name)
     }

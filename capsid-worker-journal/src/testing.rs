@@ -46,6 +46,7 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
             memory_mib: 128,
             writable_mib: 32,
             gpus: 0,
+            shm_mib: None,
         },
         identity: Default::default(),
         placement: Default::default(),

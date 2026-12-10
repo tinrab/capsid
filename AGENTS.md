@@ -1,4 +1,4 @@
-Capsid runs ordinary Linux applications in Firecracker microVMs, in Docker containers under `runc` or gVisor, or, for trusted images, as host processes in a user namespace, through one CLI.
+Capsid runs ordinary Linux applications in Firecracker microVMs, in gVisor sandboxes, in Docker containers, or, for trusted images, as host processes in a user namespace, through one CLI.
 
 This is a greenfield project with no users to keep compatible with:
 
@@ -92,7 +92,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
-- `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
+- `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
