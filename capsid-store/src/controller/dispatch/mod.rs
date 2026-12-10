@@ -343,7 +343,13 @@ impl ControllerStore {
     // Records the commands a worker accepted, which its reports refer to.
     pub fn worker_receipt(&mut self, node: NodeId, received: Option<&Receipt>) -> Result<()> {
         let mut current = channel(&self.connection, node)?.unwrap_or_default();
-        if current.adopt || !current.receive(received)? {
+        // A poll with a newer receipt can overtake the report that carries this
+        // one. A worker that lost its journal is refused at its next poll.
+        let sequence = |receipt: Option<&Receipt>| receipt.map(|receipt| receipt.sequence);
+        if current.adopt
+            || sequence(received) < sequence(current.accepted.as_ref())
+            || !current.receive(received)?
+        {
             return Ok(());
         }
 

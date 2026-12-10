@@ -593,3 +593,27 @@ fn test_after_a_restore_a_worker_channel_adopts_its_receipt_and_names_strays() -
     assert_eq!(store.worker_strays(node)?, []);
     Ok(())
 }
+
+#[test]
+fn test_a_report_that_a_newer_poll_overtook_is_accepted() -> Result {
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    for name in ["first", "second"] {
+        store.create_instance(new_instance(RequestId::new(), small_spec(name)).on(node))?;
+    }
+    let commands = store.worker_commands(node, None)?;
+    let [first, second] = commands.as_slice() else {
+        return Err("expected two commands".into());
+    };
+    let (first, second) = (first.receipt()?, second.receipt()?);
+    store.worker_commands(node, Some(&second))?;
+
+    store.worker_receipt(node, Some(&first))?;
+    store.worker_receipt(node, None)?;
+    assert!(store.worker_commands(node, Some(&second)).is_ok());
+    assert!(
+        store.worker_commands(node, Some(&first)).is_err(),
+        "a worker that forgot a command was accepted"
+    );
+    Ok(())
+}
