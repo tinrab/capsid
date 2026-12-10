@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt, fs,
     future::Future,
     io::Write as _,
@@ -26,7 +26,7 @@ use capsid_core::{
     units::{MIB, mib},
 };
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
-use capsid_model::{InstanceId, PendingReason, VolumeId};
+use capsid_model::{InstanceId, VolumeId};
 use capsid_protocol::{
     ContentDigest,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform},
@@ -43,6 +43,7 @@ use tokio_util::io::ReaderStream;
 use crate::{
     DiskSource, Error, Exit, LaunchSpec, Result, boot_config,
     conversion::{to_i32, to_i64, to_u32},
+    gpu::Assignment,
 };
 
 // Docker limits a container's CPU in billionths of a CPU.
@@ -62,7 +63,7 @@ const RUN_DIRECTORY: &str = "/run/capsid";
 const RUNTIME: &str = "runc";
 const PIDS_LIMIT: i64 = 4096;
 const POLL: Duration = Duration::from_millis(50);
-const GPU_KIND: &str = "nvidia.com/gpu";
+pub const GPU_KIND: &str = "nvidia.com/gpu";
 const MINIMUM_API: (u32, u32) = (1, 44);
 
 // How long closing an engine waits for its runtime's threads.
@@ -89,9 +90,6 @@ pub struct Docker {
     pub socket: PathBuf,
 
     pub agent: PathBuf,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gpus: Vec<String>,
 }
 
 pub struct ContainerImage {
@@ -169,12 +167,11 @@ impl Engine {
         let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
         let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
-        // Other launches wait for the GPU lock below, but not for this image.
         if !require_existing {
             self.load_image(image)?;
         }
 
-        let mut body = spec(state, launch, docker, &reference, &channel)?;
+        let body = spec(state, launch, docker, &reference, &channel)?;
         let holder = if launch.network == Network::Isolated {
             None
         } else {
@@ -182,16 +179,6 @@ impl Engine {
                 holder_name(launch.instance),
                 holder_spec(state, launch, docker, &reference)?,
             ))
-        };
-        let gpus = usize::from(launch.spec.resources.gpus);
-        let available = docker.gpus.clone();
-        let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
-        // Concurrent supervisors must not hand one GPU to two containers, so the
-        // lock stays held until the container that names the devices exists.
-        let _gpu_lock = if gpus > 0 {
-            Some(capsid_host::lock_file(&state.docker_gpus_lock())?)
-        } else {
-            None
         };
         self.call(move |client| async move {
             if let Some(existing) = inspect(&client, &name).await? {
@@ -205,10 +192,6 @@ impl Engine {
 
             if require_existing {
                 return Err(Error::internal(MISSING_CONTAINER));
-            }
-
-            if gpus > 0 {
-                assign_gpus(&client, &owner, available, gpus, &mut body).await?;
             }
 
             if let Some((holder, holder_body)) = holder {
@@ -306,16 +289,19 @@ impl Engine {
         })
     }
 
-    pub fn gpus(&self) -> Result<Vec<String>> {
+    // The GPUs that the engine can pass on, by the names CDI gives them: an
+    // index, a UUID, or both.
+    pub fn gpus(&self) -> Result<BTreeSet<String>> {
         self.call(|client| async move {
             let info = client.info().await?;
-            Ok(distinct_gpus(
-                info.discovered_devices
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|device| device.source.as_deref() == Some("cdi"))
-                    .filter_map(|device| device.id),
-            ))
+            Ok(info
+                .discovered_devices
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|device| device.source.as_deref() == Some("cdi"))
+                .filter_map(|device| device.id)
+                .filter_map(|id| Some(id.strip_prefix(GPU_KIND)?.strip_prefix('=')?.to_owned()))
+                .collect())
         })
     }
 
@@ -482,53 +468,20 @@ pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<P
     Ok(channel)
 }
 
-// CDI may name each GPU by its index, its UUID, or both. The indexes are used
-// when there are any, so that a GPU with two names counts once.
-pub(crate) fn distinct_gpus(devices: impl Iterator<Item = String>) -> Vec<String> {
-    let (mut indexes, mut others) = (Vec::new(), Vec::new());
-    for device in devices {
-        match device.split_once('=') {
-            Some((GPU_KIND, "all")) => {}
-            Some((GPU_KIND, name)) if name.bytes().all(|byte| byte.is_ascii_digit()) => {
-                indexes.push(device);
-            }
-            Some((GPU_KIND, _)) => others.push(device),
-            _ => {}
-        }
-    }
-
-    let mut gpus = if indexes.is_empty() { others } else { indexes };
-    gpus.sort();
-    gpus.dedup();
-    gpus
-}
-
-// The caller holds the GPU lock.
-async fn assign_gpus(
-    client: &Client,
-    owner: &str,
-    available: Vec<String>,
-    gpus: usize,
-    body: &mut ContainerCreateBody,
-) -> Result<()> {
-    let assigned = assigned_gpus(client, owner).await?;
-    let free: Vec<_> = available
-        .into_iter()
-        .filter(|device| !assigned.contains(device))
-        .take(gpus)
+// The GPUs as a container asks for them. They never change while it exists.
+fn device_requests(gpus: &Assignment) -> Option<Vec<DeviceRequest>> {
+    let names: Vec<String> = gpus
+        .devices
+        .iter()
+        .filter_map(|device| device.cdi.clone())
         .collect();
-    if free.len() < gpus {
-        return Err(Error::from(PendingReason::GpuCapacity));
-    }
-
-    if let Some(host) = &mut body.host_config {
-        host.device_requests = Some(vec![DeviceRequest {
+    (!names.is_empty()).then(|| {
+        vec![DeviceRequest {
             driver: Some("cdi".to_owned()),
-            device_ids: Some(free),
+            device_ids: Some(names),
             ..Default::default()
-        }]);
-    }
-    Ok(())
+        }]
+    })
 }
 
 pub(crate) fn spec(
@@ -584,6 +537,7 @@ pub(crate) fn spec(
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             init: Some(false),
             runtime: Some(RUNTIME.to_owned()),
+            device_requests: launch.gpus.and_then(device_requests),
             ..Default::default()
         }),
         ..Default::default()
@@ -661,41 +615,6 @@ fn holder_spec(
         }),
         ..Default::default()
     })
-}
-
-async fn assigned_gpus(client: &Client, owner: &str) -> Result<Vec<String>> {
-    let containers = client
-        .list_containers(Some(ListContainersOptions {
-            all: true,
-            filters: Some(HashMap::from([(
-                "label".to_owned(),
-                vec![owner.to_owned()],
-            )])),
-            ..Default::default()
-        }))
-        .await?;
-    let mut assigned = Vec::new();
-    for container in containers {
-        let Some(id) = container.id else { continue };
-        let Some(details) = client
-            .inspect_container(&id, None)
-            .await
-            .map_err(Error::from)
-            .ignore_not_found()?
-        else {
-            continue;
-        };
-        assigned.extend(
-            details
-                .host_config
-                .and_then(|host| host.device_requests)
-                .into_iter()
-                .flatten()
-                .filter(|request| request.driver.as_deref() == Some("cdi"))
-                .flat_map(|request| request.device_ids.unwrap_or_default()),
-        );
-    }
-    Ok(assigned)
 }
 
 async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {

@@ -123,6 +123,8 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
     usage.disk_mib += u64::from(instance.spec.resources.writable_mib);
     if quota::counts_running(instance) {
         usage.add(&quota::running(&instance.spec));
+    } else {
+        usage.add(&quota::kept(&instance.spec));
     }
 }
 

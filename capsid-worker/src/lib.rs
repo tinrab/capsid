@@ -1,6 +1,7 @@
 mod admission;
 mod budget;
 mod feed;
+mod gpu;
 mod launch;
 pub mod management;
 mod reconcile;
@@ -22,7 +23,7 @@ use std::{
 
 use capsid_attempt::network::NetworkOptions;
 use capsid_checkpoint::{self as checkpoint, ledger};
-use capsid_core::{ErrorReport, diagnostic, files, len_u64, procfs, units::GIB};
+use capsid_core::{files, len_u64, procfs, units::GIB};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -35,11 +36,11 @@ use capsid_placement::{
     node::{Capability, Capacity, DEFAULT_CPU_OVERCOMMIT, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
 };
-use capsid_runtime::{DockerDriver, Drivers};
+use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
 use rustix::{fs::statvfs, process};
 
-use crate::admission::Admission;
+use crate::{admission::Admission, gpu::Monitor};
 pub use crate::{
     admission::reserved_memory_mib,
     budget::{HostBudget, Share, UploadAllocation},
@@ -47,14 +48,6 @@ pub use crate::{
     launch::validate_image,
     retention::admit_metadata,
 };
-
-fn find_gpus(docker: &mut DockerDriver) {
-    let DockerDriver { settings, engine } = docker;
-    settings.gpus = engine.gpus().unwrap_or_else(|error| {
-        diagnostic::warning!("docker GPUs are unavailable: {}", error.report());
-        Vec::new()
-    });
-}
 
 // Where a node keeps its state and how it runs instances.
 pub struct Host {
@@ -70,6 +63,8 @@ pub struct Host {
     pub cpu_overcommit: NonZeroU8,
 
     pub storage: StorageOptions,
+
+    pub gpus: Options,
 }
 
 impl Host {
@@ -81,6 +76,7 @@ impl Host {
             network: NetworkOptions::default(),
             cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
             storage: StorageOptions::default(),
+            gpus: Options::default(),
         }
     }
 }
@@ -137,6 +133,7 @@ pub struct Worker {
     // it per poll.
     compatibility: OnceLock<Option<Compatibility>>,
     cpu_overcommit: NonZeroU8,
+    gpus: Monitor,
 }
 
 // What a worker that only pretends to run its sandboxes has room for.
@@ -149,7 +146,7 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
     storage_available_bytes: 16 * 1024 * GIB,
     checkpoint_total_bytes: 4 * 1024 * GIB,
     checkpoint_free_bytes: 4 * 1024 * GIB,
-    gpus: 0,
+    gpus: Vec::new(),
 };
 
 impl Worker {
@@ -198,7 +195,10 @@ impl Worker {
 
     fn capacity(&self) -> Result<Capacity> {
         if fault::simulated(&self.root) {
-            return Ok(SIMULATED_CAPACITY);
+            return Ok(Capacity {
+                gpus: self.gpus()?,
+                ..SIMULATED_CAPACITY
+            });
         }
 
         let memory = procfs::meminfo()?;
@@ -213,7 +213,7 @@ impl Worker {
             storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
             checkpoint_total_bytes: checkpoints.total,
             checkpoint_free_bytes: checkpoints.free,
-            gpus: self.drivers.gpus().len(),
+            gpus: self.gpus()?,
         })
     }
 
@@ -247,10 +247,11 @@ impl Worker {
                 Host {
                     root,
                     mode,
-                    mut drivers,
+                    drivers,
                     network,
                     cpu_overcommit,
                     storage,
+                    gpus,
                 },
             workspace_gateway,
             guest_gateway,
@@ -281,10 +282,6 @@ impl Worker {
         }
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
-        if let Some(docker) = &mut drivers.docker {
-            find_gpus(docker);
-        }
-
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,
@@ -295,7 +292,9 @@ impl Worker {
             network.protected_addresses.iter().copied(),
             Some(network.dns_upstream),
         )?;
+        let gpus = Monitor::start(&root, &drivers, gpus);
         let worker = Self {
+            gpus,
             private_socket,
             egress,
             budget,

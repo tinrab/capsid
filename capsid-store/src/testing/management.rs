@@ -99,7 +99,7 @@ impl Fixture {
                 storage_available_bytes: 8 * 1024 * 1024 * 1024,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         };
         let mut fixture = Self {

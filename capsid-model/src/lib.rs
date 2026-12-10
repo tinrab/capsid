@@ -15,6 +15,7 @@ pub mod event;
 pub mod execution;
 pub mod failure;
 pub mod function;
+pub mod gpu;
 pub mod identity;
 mod ids;
 pub mod image;

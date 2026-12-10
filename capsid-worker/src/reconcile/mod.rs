@@ -45,6 +45,7 @@ impl Worker {
         });
         self.journal.expire_leases(&capsid_host::boot_time()?)?;
         self.arm_claims()?;
+        self.journal.release_gpus()?;
         let instances = self.journal.list_execution_instances()?;
         let node = self.journal.node_id()?;
         if let Some(gateway) = &self.workspace_gateway {
@@ -476,19 +477,24 @@ impl Worker {
         }
 
         if fault::simulated(&self.root) {
-            return self.simulate(instance);
+            return match self.assign_gpus(instance) {
+                Ok(_) => self.simulate(instance),
+                Err(error) => self.admission_failed(instance, &error),
+            };
         }
 
-        if let Err(error) = fault::admit(&self.root, instance.attempt)
+        let gpus = match fault::admit(&self.root, instance.attempt)
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
+            .and_then(|()| self.assign_gpus(instance))
         {
-            return self.admission_failed(instance, &error);
-        }
+            Ok(gpus) => gpus,
+            Err(error) => return self.admission_failed(instance, &error),
+        };
 
         self.reserve_attempt(instance)?;
         fault::point(&self.root, "worker_reserved", instance.attempt)?;
-        if let Err(error) = self.prepare_and_launch(instance) {
+        if let Err(error) = self.prepare_and_launch(instance, gpus) {
             return self.launch_failed(instance, directory, &error);
         }
         Ok(())

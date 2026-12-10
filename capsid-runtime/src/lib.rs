@@ -5,6 +5,7 @@ pub mod docker;
 mod drivers;
 mod error;
 pub mod firecracker;
+pub mod gpu;
 pub mod gvisor;
 pub mod host;
 mod launch;

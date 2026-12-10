@@ -18,7 +18,14 @@ const ENDED: &str = "
         SELECT 1 FROM instances WHERE id = ?1 AND state IN ('stopped', 'failed', 'removed')
     )";
 
-const VOLUME_WORKER: &str = "SELECT worker FROM volumes WHERE id = ?1";
+// The tables whose rows belong to a worker, with the worker of one row.
+const HOSTED: [(&str, &str); 2] = [
+    ("volumes", "SELECT worker FROM volumes WHERE id = ?1"),
+    (
+        "gpu_withdrawals",
+        "SELECT node FROM gpu_withdrawals WHERE uuid = ?1",
+    ),
+];
 
 // The tables whose rows belong to an instance and decide the next command its
 // worker gets, with the instance and worker of one row.
@@ -204,9 +211,9 @@ pub(crate) fn publish(connection: &Connection, commits: &Commits, changeset: &[u
             if table == "instances" && records::exists(connection, ENDED, [&key])? {
                 commits.room_made();
             }
-        } else if table == "volumes"
+        } else if let Some((_, worker)) = HOSTED.iter().find(|(name, _)| *name == table)
             && let Some(key) = key(change)?
-            && let Some(node) = records::value::<NodeId>(connection, VOLUME_WORKER, [key])?
+            && let Some(node) = records::value::<NodeId>(connection, worker, [key])?
         {
             commits.worker_changed(node);
         }

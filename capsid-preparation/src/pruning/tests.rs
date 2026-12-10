@@ -141,6 +141,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     capsid_host::atomic_json(
         &directory.supervisor(),
         &SupervisorConfig {
+            gpus: None,
             restricted_context: None,
             restore: None,
             startup_workspaces: Vec::new(),

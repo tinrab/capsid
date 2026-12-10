@@ -1,9 +1,10 @@
-use capsid_core::{is_default, named_enum, range};
+use capsid_core::{named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     EgressPolicy, PublishedPort, Validate,
     error::{Error, Result},
+    gpu,
 };
 
 named_enum! {
@@ -29,7 +30,7 @@ pub struct Demand<'a> {
     pub volumes: bool,
     pub workspaces: bool,
     pub vcpus: u8,
-    pub gpus: u8,
+    pub gpus: bool,
     pub shared_memory: bool,
     pub published_ports: &'a [PublishedPort],
 }
@@ -38,7 +39,7 @@ impl Runtime {
     pub fn validate(self, demand: &Demand<'_>) -> Result<()> {
         let missing = match self {
             Self::Host => return validate_host(demand),
-            Self::Firecracker | Self::Gvisor if demand.gpus > 0 => Some("gpus"),
+            Self::Firecracker if demand.gpus => Some("gpus"),
             Self::Firecracker if demand.vcpus > MAX_VM_VCPUS => {
                 return Err(Error::unsupported(format!(
                     "a VM has at most {MAX_VM_VCPUS} vCPUs; the gvisor runtime takes more"
@@ -83,7 +84,7 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
         return refused("does not mount workspaces");
     }
 
-    if demand.gpus > 0 {
+    if demand.gpus {
         return refused("does not assign GPUs");
     }
 
@@ -153,8 +154,8 @@ pub struct Resources {
 
     pub writable_mib: u32,
 
-    #[serde(skip_serializing_if = "is_default")]
-    pub gpus: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<gpu::Request>,
 
     // The size of a container's /dev/shm. What it holds counts as memory.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,9 +163,13 @@ pub struct Resources {
 }
 
 impl Resources {
+    pub fn gpu_count(&self) -> u8 {
+        self.gpu.as_ref().map_or(0, |request| request.count)
+    }
+
     // Programs that use a GPU pass tensors between processes in shared memory.
     pub fn shared_memory_mib(&self) -> u32 {
-        self.shm_mib.unwrap_or(if self.gpus > 0 {
+        self.shm_mib.unwrap_or(if self.gpu.is_some() {
             GPU_SHM_MIB.min(self.memory_mib)
         } else {
             DEFAULT_SHM_MIB
@@ -178,7 +183,7 @@ impl Default for Resources {
             vcpus: 1,
             memory_mib: 512,
             writable_mib: 2048,
-            gpus: 0,
+            gpu: None,
             shm_mib: None,
         }
     }
@@ -197,6 +202,10 @@ impl Validate for Resources {
             self.writable_mib,
             MIN_WRITABLE_MIB..=MAX_WRITABLE_MIB,
         )?;
+        if let Some(gpu) = &self.gpu {
+            gpu.validate()?;
+        }
+
         if let Some(shm) = self.shm_mib {
             range::check("shm_mib", shm, 1..=self.memory_mib)?;
         }

@@ -1,15 +1,21 @@
-use std::path::Path;
+use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
 
 use capsid_protocol::boot::{CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Network};
+use rustix::fs::{major, minor};
 use serde_json::{Value, json};
 
-use crate::gvisor::Sandbox;
+use crate::{Result, gpu::GUEST_LIBRARIES, gvisor::Sandbox};
 
 pub(crate) const CONFIG_FILE: &str = "config.json";
 
 const OCI_VERSION: &str = "1.1.0";
 
 const AGENT: &str = "/.capsid/agent";
+
+// `runsc` forwards the driver's calls for these uses only.
+const GPU_ENVIRONMENT: [&str; 1] = ["NVIDIA_DRIVER_CAPABILITIES=compute,utility"];
+
+const DEVICE_MODE: u32 = 0o666;
 
 const OPEN_FILES: u64 = 1024 * 1024;
 
@@ -30,13 +36,13 @@ const CAPABILITIES: [&str; 13] = [
     "CAP_SYS_CHROOT",
 ];
 
-pub(crate) fn config(sandbox: &Sandbox) -> Value {
-    json!({
+pub(crate) fn config(sandbox: &Sandbox) -> Result<Value> {
+    Ok(json!({
         "ociVersion": OCI_VERSION,
         "process": {
             "user": {"uid": 0, "gid": 0},
             "args": [AGENT],
-            "env": [],
+            "env": if sandbox.gpus.is_some() { &GPU_ENVIRONMENT[..] } else { &[] },
             "cwd": "/",
             "capabilities": {
                 "bounding": CAPABILITIES,
@@ -53,8 +59,31 @@ pub(crate) fn config(sandbox: &Sandbox) -> Value {
         "root": {"path": sandbox.root(), "readonly": false},
         "hostname": sandbox.hostname,
         "mounts": mounts(sandbox),
-        "linux": {"namespaces": namespaces(sandbox.network)},
-    })
+        "linux": {
+            "namespaces": namespaces(sandbox.network),
+            "devices": devices(sandbox)?,
+        },
+    }))
+}
+
+fn devices(sandbox: &Sandbox) -> Result<Vec<Value>> {
+    sandbox
+        .gpus
+        .iter()
+        .flat_map(|gpus| &gpus.nodes)
+        .map(|node| {
+            let device = fs::metadata(node)?.rdev();
+            Ok(json!({
+                "path": node,
+                "type": "c",
+                "major": major(device),
+                "minor": minor(device),
+                "fileMode": DEVICE_MODE,
+                "uid": 0,
+                "gid": 0,
+            }))
+        })
+        .collect()
 }
 
 fn mounts(sandbox: &Sandbox) -> Vec<Value> {
@@ -84,6 +113,12 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
         // What the sandbox changed, which `capsid commit` reads.
         bind(&sandbox.upper(), CONTAINER_UPPER, true),
     ];
+    mounts.extend(
+        sandbox
+            .gpus
+            .iter()
+            .map(|gpus| bind(&gpus.libraries, GUEST_LIBRARIES, true)),
+    );
     mounts.extend(
         sandbox
             .volumes

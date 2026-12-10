@@ -291,6 +291,11 @@ test-gvisor *args:
 test-containers *args:
     {{ python }} scripts/test_containers.py "$@"
 
+# Compute on this host's GPUs; --runtime is gvisor or docker.
+[positional-arguments]
+test-gpus *args:
+    {{ python }} scripts/test_gpus.py "$@"
+
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]
 test-registry-login *args:

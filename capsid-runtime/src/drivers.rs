@@ -96,12 +96,6 @@ impl Drivers {
         Ok(&self.docker()?.engine)
     }
 
-    pub fn gpus(&self) -> &[String] {
-        self.docker
-            .as_ref()
-            .map_or(&[][..], |docker| docker.settings.gpus.as_slice())
-    }
-
     pub fn runtimes(&self) -> BTreeSet<Runtime> {
         let mut runtimes = BTreeSet::new();
         if self.firecracker.is_some() {

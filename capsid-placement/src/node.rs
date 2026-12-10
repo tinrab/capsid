@@ -5,6 +5,7 @@ use capsid_model::{
     ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime,
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
+    gpu::Gpu,
     time::BootId,
     versions,
 };
@@ -281,7 +282,7 @@ pub struct Capacity {
     pub checkpoint_free_bytes: u64,
 
     #[serde(default)]
-    pub gpus: usize,
+    pub gpus: Vec<Gpu>,
 }
 
 #[cfg(test)]

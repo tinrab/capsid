@@ -13,6 +13,7 @@ mod egress;
 mod events;
 mod failure;
 mod functions;
+mod gpus;
 mod identity;
 mod image_names;
 mod instances;

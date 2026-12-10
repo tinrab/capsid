@@ -130,6 +130,10 @@ fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>>
     records::get(connection, INTENT_BY_INSTANCE, [id])
 }
 
+pub(crate) fn get_instance(connection: &Connection, id: InstanceId) -> Result<Option<Instance>> {
+    Ok(get_intent(connection, id)?.map(|intent| intent.instance))
+}
+
 pub(crate) fn find_intent(connection: &Connection, id: InstanceId) -> Result<Intent> {
     let value = get_intent(connection, id)?
         .ok_or_else(|| StoreError::missing(Resource::Instance, id.to_string()))?;

@@ -50,6 +50,9 @@ pub(crate) struct WorkerPoll {
     pub volumes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<ContentDigest>,
+    // The GPUs that the worker knows to be out of service, and why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub withdrawn_gpus: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<ContentDigest>,
 }
@@ -64,6 +67,8 @@ pub(crate) struct Polled {
     pub volumes: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_gpus: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<RouteTable>,
     // Why the worker keeps the routes it has.
@@ -83,6 +88,7 @@ impl Polled {
         self.commands.is_empty()
             && self.volumes.is_none()
             && self.private_networks.is_none()
+            && self.withdrawn_gpus.is_none()
             && self.private_routes.is_none()
             && self.strays.is_empty()
             && !self.resend
@@ -519,6 +525,8 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             commands: store.worker_commands(node, request.receipt.as_ref())?,
             volumes: None,
             private_networks: None,
+            withdrawn_gpus: Some(store.withdrawn_gpus(node)?)
+                .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             private_routes: None,
             private_routes_error: None,
             strays: store.worker_strays(node)?,

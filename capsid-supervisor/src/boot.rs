@@ -30,6 +30,7 @@ use capsid_runtime::{
     BootFiles, Channel, DiskSource, Launcher, Process, Purpose, RuntimeConfig,
     docker::Engine,
     firecracker::{self, VmmFiles},
+    gpu,
 };
 use capsid_task::{Invocation, Task};
 use rustix::process::geteuid;
@@ -312,7 +313,7 @@ impl Attempt<'_> {
             capsid_host::detach_supervisor_session()?;
         }
 
-        let environment = proxy_environment(self.config)?;
+        let environment = launch_environment(self.config)?;
         let mut disk = match self.claim_resources() {
             Ok(disk) => disk,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
@@ -728,18 +729,25 @@ impl Attempt<'_> {
     }
 }
 
-fn proxy_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
+// What the host adds to the application's environment.
+fn launch_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
     let proxied = gateway::proxied(config.spec.egress);
-    if proxied == Proxied::Nothing {
+    if proxied == Proxied::Nothing && config.gpus.is_none() {
         return Ok(None);
     }
 
     let mut launch = LaunchEnvironment::new(&config.spec.environment);
     let address = PROXY_ADDRESS;
-    if proxied == Proxied::Brokers {
-        launch.configure_broker(address);
-    } else {
-        launch.configure_proxy(address, config.spec.private_network.as_ref());
+    match proxied {
+        Proxied::Everything => {
+            launch.configure_proxy(address, config.spec.private_network.as_ref());
+        }
+        Proxied::Brokers => launch.configure_broker(address),
+        Proxied::Nothing => {}
+    }
+
+    if let Some(gpus) = &config.gpus {
+        launch.configure_gpus(&gpus.uuids(), gpu::library_path(config.spec.runtime));
     }
 
     launch.validate_launch(

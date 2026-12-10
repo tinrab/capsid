@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
-    ProjectId, RequestId, Resources,
+    ProjectId, RequestId, Resources, Runtime,
     profile::Terms,
     project::{Limit, Overrun, Project, Shortfall, Usage, queue_refusal},
     usage::{MILLI, Meter},
@@ -35,7 +35,7 @@ fn compute(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
     Usage {
         vcpus: u64::from(resources.vcpus) + u64::from(vcpus),
         memory_mib: u64::from(resources.memory_mib) + u64::from(memory_mib),
-        gpus: u64::from(resources.gpus),
+        gpus: u64::from(resources.gpu_count()),
         ..Usage::default()
     }
 }
@@ -76,6 +76,25 @@ pub(crate) fn capture_estimate(spec: &InstanceSpec) -> Usage {
         snapshot_mib: u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
         ..Usage::default()
     }
+}
+
+// What an instance still holds once it stopped: a container keeps its GPUs until
+// it is removed.
+pub(crate) fn kept(spec: &InstanceSpec) -> Usage {
+    Usage {
+        gpus: match spec.runtime {
+            Runtime::Docker => u64::from(spec.resources.gpu_count()),
+            Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
+        },
+        ..Usage::default()
+    }
+}
+
+// What a stopped instance takes when it starts.
+pub(crate) fn started(spec: &InstanceSpec) -> Usage {
+    let mut usage = running(spec);
+    usage.gpus -= kept(spec).gpus;
+    usage
 }
 
 pub(crate) fn counts_running(instance: &Instance) -> bool {

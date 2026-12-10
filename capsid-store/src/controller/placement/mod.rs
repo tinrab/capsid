@@ -14,8 +14,8 @@ use capsid_model::{
     workload::{Lifecycle, State},
 };
 use capsid_placement::{
-    self as placement, Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing,
-    node::Report,
+    self as placement, Candidate, Choice, Demand, Inputs, Node, Preemption, Request, Resident,
+    Standing, node::Report,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -67,7 +67,7 @@ struct Hold {
 
 // The outcome of scheduling a new instance: its worker, or why none takes it
 // and the instances whose stop would make room.
-pub(crate) enum Placed<T = NodeId> {
+pub(crate) enum Placed<T = Choice> {
     Worker(T),
     Refused(Box<Refused>),
 }
@@ -78,13 +78,13 @@ pub(crate) struct Refused {
     pub(crate) refusal: Refusal,
     pub(crate) preemption: Option<Preemption>,
     // A worker to keep free for the instance, which waited long.
-    pub(crate) reservation: Option<NodeId>,
+    pub(crate) reservation: Option<Choice>,
 }
 
 // Where a plan puts one replica, or why it cannot, with the instances it
 // would preempt to make room.
 pub(crate) struct Planned {
-    pub(crate) choice: Result<NodeId, Refusal>,
+    pub(crate) choice: Result<Choice, Refusal>,
     pub(crate) preemption: Option<Preemption>,
 }
 
@@ -236,7 +236,7 @@ pub(crate) fn select(
 
     let placing = entry.request();
     let refusal = match placement::score(&inputs, &placing) {
-        Ok(worker) => return Ok(Placed::Worker(worker)),
+        Ok(choice) => return Ok(Placed::Worker(choice)),
         Err(refusal) => refusal,
     };
     let (mut preemption, mut reservation) = (None, None);
@@ -300,7 +300,7 @@ pub(crate) fn select_worker(
         candidates,
         nodes,
     )? {
-        Placed::Worker(worker) => Ok(worker),
+        Placed::Worker(choice) => Ok(choice.node),
         Placed::Refused(refused) => Err(StoreError::unplaced(refused.refusal)),
     }
 }
@@ -325,21 +325,24 @@ pub(crate) fn hold(
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
-    node: NodeId,
+    choice: &Choice,
 ) -> Result<()> {
     let now = UnixMillis::now();
     let hold = Hold {
         request,
-        node,
+        node: choice.node,
         project,
-        demand: Demand::from(spec),
+        demand: Demand {
+            gpu_kind: choice.gpu.clone(),
+            ..Demand::from(spec)
+        },
         expires_at: now.after(HOLD_MS),
     };
     records::execute(tx, RELEASE, params![request, now])?;
     records::execute(
         tx,
         INSERT_HOLD,
-        params![request, node, hold.expires_at, records::encode(&hold)?],
+        params![request, hold.node, hold.expires_at, records::encode(&hold)?],
     )?;
     Ok(())
 }
@@ -354,7 +357,7 @@ pub(crate) fn preempt(
     preemption: &Preemption,
 ) -> Result<()> {
     let now = UnixMillis::now();
-    hold(tx, project, request, spec, preemption.node)?;
+    hold(tx, project, request, spec, &preemption.choice)?;
     let reason = format!(
         "preempted for {} of priority {}",
         spec.name,
@@ -449,7 +452,9 @@ pub(crate) fn select_with_volumes<'a>(
     let mut demand = Demand::from(spec);
     demand.volumes_mib = volumes.size_mib;
     let request = subject.request(&demand, &tolerate, &avoid);
-    placement::score(&inputs, &request).map_err(StoreError::unplaced)
+    placement::score(&inputs, &request)
+        .map(|choice| choice.node)
+        .map_err(StoreError::unplaced)
 }
 
 // The worker a restart runs on: the instance's own, or, when that worker was
@@ -460,7 +465,7 @@ pub(crate) fn admit_restart(
     connection: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
-) -> Result<NodeId> {
+) -> Result<Choice> {
     let lost = failure::lost(connection, instance.worker)?;
     if lost && !instance.spec.mounts.is_empty() {
         return Err(StoreError::conflict(
@@ -533,19 +538,21 @@ pub(crate) fn preview(
             }
         }
 
-        let worker = choice
+        let taken = choice
             .as_ref()
             .ok()
-            .copied()
-            .or_else(|| preemption.as_ref().map(|preemption| preemption.node));
-        if let Some(worker) = worker {
+            .or_else(|| preemption.as_ref().map(|preemption| &preemption.choice));
+        if let Some(taken) = taken {
             inputs.residents.push(Resident {
                 id: None,
-                worker,
+                worker: taken.node,
                 project,
                 workload: Some(workload),
                 budget: None,
-                demand: demand.clone(),
+                demand: Demand {
+                    gpu_kind: taken.gpu.clone(),
+                    ..demand.clone()
+                },
                 standing: Standing::Fixed,
             });
         }
@@ -624,7 +631,10 @@ fn gather<'a>(
             workload: instance.publisher,
             budget,
             standing,
-            demand: Demand::from(&instance.spec),
+            demand: Demand {
+                gpu_kind: instance.gpu_kind.clone(),
+                ..Demand::from(&instance.spec)
+            },
         });
     }
 

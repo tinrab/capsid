@@ -12,7 +12,7 @@ use capsid_daemon::{
     BuilderConcurrency, daemon,
     host::{
         self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, MAX_CPU_OVERCOMMIT, RuntimeOptions,
-        WorkerConfig,
+        Version, WorkerConfig,
     },
 };
 use capsid_error::{Error, Result};
@@ -87,6 +87,20 @@ pub(crate) struct RuntimeArgs {
         help = "What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB"
     )]
     disk_headroom: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "The NVIDIA driver versions that gVisor sandboxes may use, as JSON; replaces the list in this program"
+    )]
+    gpu_driver_list: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "VERSION",
+        help = "Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again"
+    )]
+    accept_gpu_driver: Option<Version>,
 }
 
 fn size(value: &str) -> Result<u64> {
@@ -119,6 +133,8 @@ impl From<RuntimeArgs> for RuntimeOptions {
             egress_deny: args.egress_deny,
             cpu_overcommit: args.cpu_overcommit,
             image_storage: args.image_storage,
+            gpu_driver_list: args.gpu_driver_list,
+            accept_gpu_driver: args.accept_gpu_driver,
             storage: StorageOptions {
                 checkpoint_bytes: args.checkpoint_storage,
                 headroom_bytes: args.disk_headroom,

@@ -177,7 +177,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
                 storage_available_bytes: 8 << 30,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         },
     }

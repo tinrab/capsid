@@ -54,6 +54,8 @@ impl Commands {
             receipt: journal.get_execution_receipt()?,
             volumes: journal.volume_report()?.digest,
             private_networks: self.networks()?,
+            withdrawn_gpus: capsid_host::read_json_optional(&self.root.withdrawn_gpus())?
+                .unwrap_or_default(),
             private_routes: RouteTable::load(&self.root)?
                 .map(|routes| routes.digest())
                 .transpose()?,
@@ -90,6 +92,10 @@ impl Commands {
 
         if let Some(networks) = &polled.private_networks {
             capsid_host::atomic_json(&self.root.private_networks(), networks)?;
+        }
+
+        if let Some(withdrawn) = &polled.withdrawn_gpus {
+            capsid_host::atomic_json(&self.root.withdrawn_gpus(), withdrawn)?;
         }
 
         if let Some(routes) = &polled.private_routes {

@@ -11,6 +11,7 @@ use crate::{
     Artifact, Error, Firecracker, Gvisor, Host, ManagementRuntime, Result,
     docker::{self, Docker},
     firecracker,
+    gpu::Assignment,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -64,6 +65,8 @@ pub struct LaunchSpec<'a> {
     pub network: Network,
 
     pub disk: DiskSource,
+
+    pub gpus: Option<&'a Assignment>,
 }
 
 pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {

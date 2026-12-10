@@ -372,7 +372,7 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
     let mut gpu = child("gpu")?;
-    gpu.template.launch.resources.gpus = 1;
+    gpu.template.launch.resources.gpu = Some("any".parse()?);
     assert!(matches!(
         spawn(&mut store, &parent, RequestId::new(), gpu),
         Err(ref error) if error.category() == Category::PermissionDenied

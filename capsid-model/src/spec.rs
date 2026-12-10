@@ -208,7 +208,7 @@ impl Launch {
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
             vcpus: self.resources.vcpus,
-            gpus: self.resources.gpus,
+            gpus: self.resources.gpu.is_some(),
             shared_memory: self.resources.shm_mib.is_some(),
             published_ports: &self.published_ports,
         }
@@ -539,7 +539,7 @@ impl InstanceSpec {
             volumes: !self.mounts.is_empty(),
             workspaces: !self.workspaces.is_empty(),
             vcpus: self.resources.vcpus,
-            gpus: self.resources.gpus,
+            gpus: self.resources.gpu.is_some(),
             shared_memory: self.resources.shm_mib.is_some(),
             published_ports: &self.published_ports,
         }
@@ -667,7 +667,7 @@ mod tests {
                 serde_json::json!({"published_ports": ["8080:80"]}),
                 "80 cannot become 8080",
             ),
-            (serde_json::json!({"resources": {"gpus": 1}}), "GPUs"),
+            (serde_json::json!({"resources": {"gpu": {}}}), "GPUs"),
             (
                 serde_json::json!({"mounts": [{"volume": "data", "target": "/data"}]}),
                 "volumes",

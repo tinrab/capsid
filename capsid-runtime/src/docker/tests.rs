@@ -6,7 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode};
 use capsid_protocol::boot::Network;
 
-use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, distinct_gpus, holder_spec, spec};
+use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, holder_spec, spec};
 use crate::{
     DiskSource, LaunchSpec, Purpose, RuntimeConfig,
     testing::{self, valid_name},
@@ -41,7 +41,7 @@ fn instance_spec() -> InstanceSpec {
             vcpus: 2,
             memory_mib: 256,
             writable_mib: 64,
-            gpus: 0,
+            gpu: None,
             shm_mib: None,
         },
         identity: Default::default(),
@@ -65,6 +65,7 @@ fn launch<'a>(
         purpose,
         network: Network::Isolated,
         disk: DiskSource::Empty,
+        gpus: None,
     }
 }
 
@@ -73,7 +74,6 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
     let docker = Docker {
         socket: "/run/docker.sock".into(),
         agent: "/assets/capsid-agent".into(),
-        gpus: Vec::new(),
     };
     let instance = instance_spec();
     let runtime = RuntimeConfig::Docker(docker.clone());
@@ -141,7 +141,6 @@ fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Re
     let docker = Docker {
         socket: "/run/docker.sock".into(),
         agent: "/assets/capsid-agent".into(),
-        gpus: Vec::new(),
     };
     let instance = instance_spec();
     let runtime = RuntimeConfig::Docker(docker.clone());
@@ -175,24 +174,4 @@ fn test_networked_containers_join_a_runc_holder_that_has_no_capabilities() -> Re
         assert_eq!(host.readonly_rootfs, Some(true));
     }
     Ok(())
-}
-
-#[test]
-fn test_a_gpu_that_cdi_names_twice_counts_once() {
-    let gpus = |names: &[&str]| distinct_gpus(names.iter().map(|name| (*name).to_owned()));
-    assert_eq!(
-        gpus(&[
-            "nvidia.com/gpu=all",
-            "nvidia.com/gpu=GPU-one",
-            "nvidia.com/gpu=0",
-            "nvidia.com/gpu=1",
-            "nvidia.com/gpu=GPU-two",
-            "vendor.example/nic=0",
-        ]),
-        ["nvidia.com/gpu=0", "nvidia.com/gpu=1"]
-    );
-    assert_eq!(
-        gpus(&["nvidia.com/gpu=GPU-one", "nvidia.com/gpu=all"]),
-        ["nvidia.com/gpu=GPU-one"]
-    );
 }

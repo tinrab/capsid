@@ -11,10 +11,12 @@ use capsid_model::{
     Runtime, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
+    gpu,
     job::{self, Outcome, group},
     placement::{Preference, Refusal, Rejection, Resource as Shortage, WorkerRejection},
     private_network::Attachment,
     run::RunSource,
+    testing::gpu,
     time::UnixMillis,
     versions,
     workload::{Spec, Workload},
@@ -582,7 +584,7 @@ fn candidate(cpu: usize) -> Candidate {
                 storage_available_bytes: 8 << 30,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         },
     }
@@ -851,18 +853,18 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
     assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's runtime"));
     let mut docker = spec.clone();
     docker.runtime = Runtime::Docker;
-    let mut gpu = docker.clone();
-    gpu.resources.gpus = 1;
+    let mut with_request = docker.clone();
+    with_request.resources.gpu = Some("any".parse()?);
     let docker_worker = || {
         let mut worker = candidate(1);
         worker.report.runtimes.insert(Runtime::Docker);
         worker
     };
-    assert!(blocked(&gpu, &[docker_worker()])?.contains("enough GPUs"));
+    assert!(blocked(&with_request, &[docker_worker()])?.contains("enough GPUs"));
     let mut with_gpu = docker_worker();
-    with_gpu.report.capacity.gpus = 1;
+    with_gpu.report.capacity.gpus = vec![gpu("one", "l4-23gb")];
     with_gpu.report.capacity.vcpus = 0;
-    assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
+    assert!(blocked(&with_request, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
     capable.report.runtimes.insert(Runtime::Gvisor);
     assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
@@ -1384,5 +1386,116 @@ fn test_preemption_stops_a_bare_instance_only_when_it_is_preemptible() -> Result
         DesiredState::Running
     );
     assert_eq!(store.find_instance("spare")?.desired, DesiredState::Stopped);
+    Ok(())
+}
+
+fn gpu_worker(gpus: &[(&str, &str)]) -> Candidate {
+    let mut worker = candidate(8);
+    worker.report.runtimes = BTreeSet::from([Runtime::Gvisor, Runtime::Docker]);
+    worker.report.capacity.gpus = gpus.iter().map(|(uuid, kind)| gpu(uuid, kind)).collect();
+    worker
+}
+
+fn place_gpu(
+    store: &mut ControllerStore,
+    name: &str,
+    runtime: Runtime,
+    request: &str,
+    priority: u8,
+    workers: &[Candidate],
+) -> Result<Option<Instance>> {
+    let (mut run, mut spec) = input(name)?;
+    spec.runtime = runtime;
+    spec.resources.gpu = Some(request.parse()?);
+    spec.priority = priority.try_into()?;
+    spec.preemptible = true;
+    run.run.launch.runtime = runtime;
+    run.run.launch.resources = spec.resources.clone();
+    match store.create_instance(
+        new_instance(RequestId::new(), spec)
+            .run(run)
+            .scheduled(workers),
+    ) {
+        Ok(creation) => Ok(Some(creation.instance)),
+        Err(StoreError::Unplaced(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[test]
+fn test_gpus_go_by_the_order_of_kinds_and_fill_hosts_that_are_in_use() -> Result {
+    let mut store = testing::store()?;
+    let workers = [
+        gpu_worker(&[("a1", "a100-80gb"), ("a2", "a100-80gb")]),
+        gpu_worker(&[
+            ("h1", "h100-80gb"),
+            ("h2", "h100-80gb"),
+            ("h3", "h100-80gb"),
+            ("h4", "h100-80gb"),
+        ]),
+        gpu_worker(&[("h5", "h100-80gb"), ("h6", "h100-80gb")]),
+    ];
+    let mut place = |name: &str, request: &str| {
+        place_gpu(&mut store, name, Runtime::Gvisor, request, 50, &workers)
+    };
+    let kind = |instance: &Instance| instance.gpu_kind.as_ref().map(ToString::to_string);
+
+    // The smaller host is left with fewer, so the four stay together.
+    let first = place("first", "h100-80gb,a100-80gb")?.ok_or("no place for the first")?;
+    assert_eq!(first.worker, workers[2].node);
+    assert_eq!(kind(&first).as_deref(), Some("h100-80gb"));
+    let four = place("four", "h100-80gb:4")?.ok_or("no place for four")?;
+    assert_eq!(four.worker, workers[1].node);
+    let second = place("second", "h100-80gb,a100-80gb")?.ok_or("no place for the second")?;
+    assert_eq!(second.worker, workers[2].node);
+    // The kind named first is gone, and both GPUs of a request are alike.
+    let pair = place("pair", "h100-80gb,a100-80gb:2")?.ok_or("no place for the pair")?;
+    assert_eq!(kind(&pair).as_deref(), Some("a100-80gb"));
+    assert!(place("late", "any")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn test_preemption_stops_only_what_gives_its_gpu_back() -> Result {
+    for (runtime, gives_back) in [(Runtime::Gvisor, true), (Runtime::Docker, false)] {
+        let mut store = testing::store()?;
+        let mut workers = [gpu_worker(&[("one", "h100-80gb")])];
+        let holder = place_gpu(&mut store, "holder", runtime, "any", 10, &workers)?
+            .ok_or("no place for the holder")?;
+        // This one has no GPU, so stopping it would help nobody.
+        let (run, mut bystander) = input("bystander")?;
+        bystander.runtime = Runtime::Gvisor;
+        bystander.preemptible = true;
+        bystander.priority = 5.try_into()?;
+        store.create_instance(
+            new_instance(RequestId::new(), bystander)
+                .run(run)
+                .scheduled(&workers),
+        )?;
+        workers[0].report.capacity.gpus[0].holder = Some(holder.id);
+        assert!(place_gpu(&mut store, "urgent", Runtime::Gvisor, "any", 90, &workers)?.is_none());
+        assert_eq!(
+            store.find_instance("holder")?.desired == DesiredState::Stopped,
+            gives_back
+        );
+        assert_eq!(
+            store.find_instance("bystander")?.desired,
+            DesiredState::Running
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_gpu_that_failed_or_that_a_stopped_container_holds_is_not_free() -> Result {
+    let mut store = testing::store()?;
+    let mut workers = [gpu_worker(&[("one", "h100-80gb"), ("two", "h100-80gb")])];
+    workers[0].report.capacity.gpus[0].holder = Some(InstanceId::new());
+    workers[0].report.capacity.gpus[1].state = gpu::State::Unhealthy {
+        reason: "Reset".to_owned(),
+    };
+    assert!(place_gpu(&mut store, "first", Runtime::Gvisor, "any", 50, &workers)?.is_none());
+    workers[0].report.capacity.gpus[1].state = gpu::State::Ready;
+    assert!(place_gpu(&mut store, "first", Runtime::Gvisor, "any", 50, &workers)?.is_some());
     Ok(())
 }

@@ -4,7 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::units::{MINUTE_MS, SECOND_MS};
+use capsid_core::{
+    len_u64,
+    units::{MINUTE_MS, SECOND_MS},
+};
 use capsid_database::{Result, records};
 use capsid_model::{
     Instance, Name, NodeId, ProjectId, RequestId, WorkloadId,
@@ -116,7 +119,7 @@ impl Entry {
             && own.resources.vcpus >= others.resources.vcpus
             && own.resources.memory_mib >= others.resources.memory_mib
             && own.resources.writable_mib >= others.resources.writable_mib
-            && own.resources.gpus >= others.resources.gpus
+            && own.resources.gpu == others.resources.gpu
             && own.runtime == others.runtime
             && self.rules == other.rules
             && self.storage_node == other.storage_node
@@ -133,35 +136,38 @@ impl Entry {
     }
 }
 
-// The part of the cluster that each project uses, in thousandths: of its CPUs
-// or of its memory, whichever is larger.
+// The part of the cluster that each project uses, in thousandths: of its CPUs,
+// its memory, or its GPUs, whichever is largest.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shares(BTreeMap<ProjectId, u64>);
 
 impl Shares {
     pub(crate) fn of_inputs(inputs: &Inputs<'_>) -> Self {
         const WHOLE: u64 = 1000;
-        let (mut vcpus, mut memory_mib) = (0_u64, 0_u64);
+        let (mut vcpus, mut memory_mib, mut gpus) = (0_u64, 0_u64, 0_u64);
         for node in &inputs.nodes {
             let capacity = &node.candidate.report.capacity;
             vcpus += capacity.vcpus;
             memory_mib += capacity.memory_total_mib;
+            gpus += len_u64(capacity.gpus.len());
         }
 
-        let mut used: BTreeMap<ProjectId, (u64, u64)> = BTreeMap::new();
+        let mut used: BTreeMap<ProjectId, (u64, u64, u64)> = BTreeMap::new();
         for resident in &inputs.residents {
             if matches!(resident.standing, Standing::Fixed | Standing::Displaceable) {
                 let resources = &resident.demand.resources;
                 let used = used.entry(resident.project).or_default();
                 used.0 += u64::from(resources.vcpus);
                 used.1 += u64::from(resources.memory_mib);
+                used.2 += u64::from(resources.gpu_count());
             }
         }
         Self(
             used.into_iter()
-                .map(|(project, (cpus, memory))| {
-                    let share =
-                        (cpus * WHOLE / vcpus.max(1)).max(memory * WHOLE / memory_mib.max(1));
+                .map(|(project, (cpus, memory, devices))| {
+                    let share = (cpus * WHOLE / vcpus.max(1))
+                        .max(memory * WHOLE / memory_mib.max(1))
+                        .max(devices * WHOLE / gpus.max(1));
                     (project, share)
                 })
                 .collect(),
@@ -279,13 +285,16 @@ impl Queue {
 
             inputs.storage_node = ahead.storage_node;
             match placement::score(inputs, &ahead.request()) {
-                Ok(worker) => inputs.residents.push(Resident {
+                Ok(choice) => inputs.residents.push(Resident {
                     id: None,
-                    worker,
+                    worker: choice.node,
                     project: ahead.project,
                     workload: ahead.workload,
                     budget: None,
-                    demand: ahead.demand.clone(),
+                    demand: Demand {
+                        gpu_kind: choice.gpu,
+                        ..ahead.demand.clone()
+                    },
                     standing: Standing::Held,
                 }),
                 Err(_) => refused.push(ahead),

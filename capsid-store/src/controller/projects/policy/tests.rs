@@ -109,7 +109,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
                 storage_available_bytes: 8 << 30,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         },
     })
@@ -127,7 +127,7 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
     assert!(denied(create(&mut store, docker))?.contains("--runtimes "));
 
     let mut gpu = testing::small_spec("gpu");
-    gpu.resources.gpus = 1;
+    gpu.resources.gpu = Some("any".parse()?);
     assert!(denied(create(&mut store, gpu.clone()))?.contains("--gpus-allowed true"));
     update(
         &mut store,

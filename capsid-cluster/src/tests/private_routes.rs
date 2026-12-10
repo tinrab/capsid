@@ -51,7 +51,7 @@ fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
                 storage_available_bytes: 2048,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
-                gpus: Default::default(),
+                gpus: Vec::new(),
             },
         }),
     }

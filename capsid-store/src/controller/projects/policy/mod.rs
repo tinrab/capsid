@@ -103,7 +103,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
             Ceiling::InstanceWritableMib,
             u64::from(resources.writable_mib),
         ),
-        (Ceiling::InstanceGpus, u64::from(resources.gpus)),
+        (Ceiling::InstanceGpus, u64::from(resources.gpu_count())),
         (Ceiling::InstancePriority, u64::from(shape.priority.get())),
     ] {
         terms.check(ceiling, value)?;
@@ -121,7 +121,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
         ));
     }
 
-    if resources.gpus > 0 && !policy.gpus {
+    if resources.gpu.is_some() && !policy.gpus {
         return Err(refuse(terms, "does not allow GPUs", "--gpus-allowed true"));
     }
 

@@ -872,7 +872,7 @@ fn admit_execution(
         && !quota::counts_running(instance)
         && !quota::is_child_instance(tx, instance.id)?
     {
-        quota::admit(tx, home, instance.project, &quota::running(&instance.spec))?;
+        quota::admit(tx, home, instance.project, &quota::started(&instance.spec))?;
     }
     Ok(())
 }

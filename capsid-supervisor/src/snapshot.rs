@@ -136,7 +136,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         || !config.startup_workspaces.is_empty()
         || spec.private_network.is_some()
         || config.private_context.is_some()
-        || spec.resources.gpus != 0
+        || spec.resources.gpu.is_some()
     {
         return Ok(None);
     }

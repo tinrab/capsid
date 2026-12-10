@@ -17,7 +17,10 @@ use capsid_model::{
 };
 use capsid_network as network;
 use capsid_protocol::network::PROXY_ADDRESS;
-use capsid_runtime::{Channel, Purpose};
+use capsid_runtime::{
+    Channel, Purpose,
+    gpu::{self, Assignment},
+};
 use capsid_task::{Invocation, Placement, Task, spawn_helper};
 use capsid_volume as volume;
 
@@ -76,13 +79,6 @@ impl Worker {
     pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
         validate_image(&self.root, spec)?;
         self.drivers.runtime(spec.runtime)?;
-        if usize::from(spec.resources.gpus) > self.drivers.gpus().len() {
-            return Err(Error::unsupported(format!(
-                "this worker has {} GPUs for docker instances",
-                self.drivers.gpus().len()
-            )));
-        }
-
         if spec.runtime == Runtime::Gvisor
             && !spec.mounts.is_empty()
             && self.mode == RuntimeMode::DiagnosticUnjailed
@@ -118,7 +114,11 @@ impl Worker {
         self.validate_egress(spec.egress, spec.runtime)
     }
 
-    pub(crate) fn prepare_and_launch(&mut self, instance: &Instance) -> Result<()> {
+    pub(crate) fn prepare_and_launch(
+        &mut self,
+        instance: &Instance,
+        gpus: Option<Assignment>,
+    ) -> Result<()> {
         let mut validation = LaunchEnvironment::new(&instance.spec.environment);
         let address = PROXY_ADDRESS;
         match gateway::proxied(instance.spec.egress) {
@@ -127,6 +127,10 @@ impl Worker {
             }
             Proxied::Brokers => validation.configure_broker(address),
             Proxied::Nothing => {}
+        }
+
+        if let Some(gpus) = &gpus {
+            validation.configure_gpus(&gpus.uuids(), gpu::library_path(instance.spec.runtime));
         }
 
         validation.validate_launch(
@@ -166,6 +170,7 @@ impl Worker {
             spec: instance.spec.clone(),
             mode: self.mode,
             runtime: self.drivers.runtime(instance.spec.runtime)?,
+            gpus,
         };
         Channel::of(&self.root, &config.launch()).check()?;
         capsid_host::atomic_json(&directory.supervisor(), &config)?;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId, ProjectId,
-    WorkloadId, access::Principal, restart::Control,
+    WorkloadId, access::Principal, gpu, restart::Control,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +65,9 @@ pub enum PendingReason {
 
     #[error("worker GPU capacity is unavailable")]
     GpuCapacity,
+
+    #[error("the GPU that the instance's container is tied to takes no work")]
+    GpuUnusable,
 
     #[error("worker writable disk capacity is unavailable")]
     DiskCapacity,
@@ -233,6 +236,10 @@ pub struct Instance {
     pub job_group: Option<JobGroupId>,
 
     pub worker: NodeId,
+
+    // The kind of GPU that placement chose for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_kind: Option<gpu::Kind>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<WorkloadId>,

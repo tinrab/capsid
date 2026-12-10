@@ -187,12 +187,12 @@ impl Preview<'_> {
         )?;
         for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
             match choice {
-                Ok(worker) => replica.worker = Some(worker),
+                Ok(choice) => replica.worker = Some(choice.node),
                 Err(refusal) => replica.blocked = Some(Blocked::from(&refusal)),
             }
 
             if let Some(preemption) = preemption {
-                replica.worker = Some(preemption.node);
+                replica.worker = Some(preemption.choice.node);
                 replica.preempts = preemption.victims;
             }
         }

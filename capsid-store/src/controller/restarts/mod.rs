@@ -4,7 +4,7 @@ use capsid_model::{
     restart::{Control, Decision, Origin, Phase, Plan, decision},
     time::UnixMillis,
 };
-use capsid_placement::Candidate;
+use capsid_placement::{Candidate, Choice};
 use rusqlite::Connection;
 
 use crate::controller::{
@@ -114,9 +114,16 @@ pub(crate) fn start_again(
     request: RequestId,
     origin: Origin<'_>,
 ) -> Result<()> {
-    let target = placement::admit_restart(tx, instance, candidates)?;
+    let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates)?;
     placement::admit_node(tx, target)?;
     request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
+    // It may get another kind of GPU than the last time.
+    if gpu != instance.gpu_kind {
+        let mut started = instances::find(tx, instance.id)?;
+        started.gpu_kind = gpu;
+        update_instance(tx, &started)?;
+    }
+
     if target != instance.worker {
         dispatch::rehome(tx, instance.id, target)?;
     }

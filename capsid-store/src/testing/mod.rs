@@ -101,7 +101,7 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
             vcpus: 1,
             memory_mib: 128,
             writable_mib: 32,
-            gpus: 0,
+            gpu: None,
             shm_mib: None,
         },
         ..spec(name)
@@ -169,7 +169,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
             storage_available_bytes: 1 << 30,
             checkpoint_total_bytes: 1 << 40,
             checkpoint_free_bytes: 1 << 40,
-            gpus: Default::default(),
+            gpus: Vec::new(),
         },
     }
 }
@@ -187,7 +187,7 @@ pub fn candidate(node: NodeId) -> Candidate {
         storage_available_bytes: 64 << 30,
         checkpoint_total_bytes: 1 << 40,
         checkpoint_free_bytes: 1 << 40,
-        gpus: 0,
+        gpus: Vec::new(),
     };
     report.scheduling = Some(Scheduling {
         labels: Labels::default(),

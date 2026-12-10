@@ -15,7 +15,12 @@ use capsid_identity::Connectivity;
 use capsid_model::RuntimeMode;
 pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
 use capsid_preparation as preparation;
-use capsid_runtime::{Drivers, Gvisor, Host as HostRuntime, docker::Docker};
+pub use capsid_runtime::gpu::Version;
+use capsid_runtime::{
+    Drivers, Gvisor, Host as HostRuntime,
+    docker::Docker,
+    gpu::{DriverList, Options},
+};
 use capsid_worker::Host;
 
 // The instance runtimes a host offers, as its command line chose them.
@@ -41,6 +46,11 @@ pub struct RuntimeOptions {
     pub image_storage: Option<u64>,
 
     pub storage: StorageOptions,
+
+    // A list of driver versions to use instead of the one in this program.
+    pub gpu_driver_list: Option<PathBuf>,
+
+    pub accept_gpu_driver: Option<Version>,
 }
 
 pub(crate) struct Runtime {
@@ -73,7 +83,6 @@ impl RuntimeOptions {
                 Ok::<_, Error>(Docker {
                     socket,
                     agent: preparation::guest_agent(assets)?,
-                    gpus: Vec::new(),
                 })
             })
             .transpose()?;
@@ -106,11 +115,25 @@ impl RuntimeOptions {
                 },
                 cpu_overcommit: self.cpu_overcommit,
                 storage: self.storage,
+                gpus: gpus(self.gpu_driver_list.as_deref(), self.accept_gpu_driver)?,
             },
             guest_assets,
             image_storage: self.image_storage,
         })
     }
+}
+
+fn gpus(list: Option<&Path>, accepted: Option<Version>) -> Result<Options> {
+    if let Some(version) = &accepted {
+        diagnostic::warning!(
+            "GPU DRIVER: sandboxes may use driver {version} without a check for known holes"
+        );
+    }
+
+    Ok(Options {
+        drivers: list.map(DriverList::read).transpose()?.unwrap_or_default(),
+        accepted,
+    })
 }
 
 // A host offers gVisor when it has a working `runsc`. One that the operator

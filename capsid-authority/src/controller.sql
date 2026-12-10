@@ -335,6 +335,11 @@ CREATE TABLE IF NOT EXISTS image_names (
     PRIMARY KEY(project, name, runtime)
 );
 CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS gpu_withdrawals (
+    uuid TEXT PRIMARY KEY,
+    node TEXT NOT NULL,
+    reason TEXT
+);
 CREATE TABLE IF NOT EXISTS placement_holds (
     request TEXT PRIMARY KEY,
     node TEXT NOT NULL,

@@ -124,7 +124,7 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
         argument.push(path);
         argument
     };
-    vec![
+    let mut arguments = vec![
         path("--root=", &sandbox.runsc_state()),
         match sandbox.network {
             Network::Isolated => "--network=none",
@@ -138,10 +138,18 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
         "--overlay2=none".into(),
         // The attempt's unit already limits every process of the sandbox.
         "--ignore-cgroups".into(),
+    ];
+    if let Some(gpus) = &sandbox.gpus {
+        arguments.push("--nvproxy".into());
+        arguments.push(format!("--nvproxy-driver-version={}", gpus.abi).into());
+    }
+
+    arguments.extend([
         "run".into(),
         path("--bundle=", &sandbox.bundle()),
         CONTAINER.into(),
-    ]
+    ]);
+    arguments
 }
 
 #[derive(Default)]

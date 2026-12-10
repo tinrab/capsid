@@ -1,5 +1,6 @@
 mod agent;
 mod execution;
+mod gpu;
 mod management;
 mod node;
 #[cfg(test)]
@@ -14,6 +15,7 @@ use capsid_model::{AttemptId, InstanceId, NodeId, worker::WorkerRecord};
 use rusqlite::{Connection, params};
 
 pub use agent::StartedAgent;
+pub use gpu::{Assigning, Holding};
 pub use node::{check_enrollment_state, check_worker_cluster};
 pub use volumes::compatible;
 

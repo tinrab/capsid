@@ -18,6 +18,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     let directory = state.attempt(attempt);
     private_directory(&directory)?;
     let config = SupervisorConfig {
+        gpus: None,
         restricted_context: None,
         restore: None,
         startup_workspaces: Vec::new(),

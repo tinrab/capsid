@@ -17,11 +17,18 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use self::launcher::{init, launch};
-use crate::{Error, Host, LaunchSpec, Result, boot_config, docker::reset_channel};
+use crate::{
+    Error, Host, LaunchSpec, Result, boot_config,
+    docker::reset_channel,
+    gpu::{self, Assignment},
+};
 
 const PROGRAM: &str = "runsc";
 
 const CONTAINER: &str = "sandbox";
+
+// What every program that uses a GPU opens besides the GPU itself.
+pub const CONTROL_NODES: [&str; 3] = ["/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools"];
 
 // The gVisor runtime's settings: the `runsc` that starts sandboxes and the
 // guest agent that runs as their first process.
@@ -107,6 +114,18 @@ pub struct Sandbox {
     pub network: Network,
 
     pub shared_memory_mib: u32,
+
+    pub gpus: Option<Gpus>,
+}
+
+// The GPUs of a sandbox: their device nodes, the driver's libraries, and the
+// version of the driver's interface to use.
+pub struct Gpus {
+    pub nodes: Vec<PathBuf>,
+
+    pub libraries: PathBuf,
+
+    pub abi: String,
 }
 
 pub struct Volume {
@@ -115,6 +134,30 @@ pub struct Volume {
     pub target: String,
 
     pub read_only: bool,
+}
+
+impl Gpus {
+    fn of(state: &StateRoot, gpus: &Assignment) -> Option<Self> {
+        let minors: Vec<u32> = gpus
+            .devices
+            .iter()
+            .filter_map(|device| device.minor)
+            .collect();
+        let abi = gpus.abi.clone().filter(|_| !minors.is_empty())?;
+        Some(Self {
+            nodes: CONTROL_NODES
+                .iter()
+                .map(PathBuf::from)
+                .chain(
+                    minors
+                        .iter()
+                        .map(|minor| format!("/dev/nvidia{minor}").into()),
+                )
+                .collect(),
+            libraries: state.gpu_drivers().join(&gpus.driver),
+            abi,
+        })
+    }
 }
 
 impl Sandbox {
@@ -139,6 +182,7 @@ impl Sandbox {
             hostname: launch.spec.name.to_string(),
             network: launch.network,
             shared_memory_mib: launch.spec.resources.shared_memory_mib(),
+            gpus: launch.gpus.and_then(|gpus| Gpus::of(state, gpus)),
         }
     }
 
@@ -204,6 +248,12 @@ pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>, gvisor: &Gvisor) -> R
         &boot_config(launch, Platform::Gvisor)?,
     )?;
     let sandbox = Sandbox::of(state, launch, gvisor);
+    if sandbox.gpus.is_some()
+        && let Some(gpus) = launch.gpus
+    {
+        gpu::install(state, &gpus.driver)?;
+    }
+
     files::private_directory(&sandbox.directory)?;
     for directory in [
         sandbox.root(),
@@ -220,7 +270,7 @@ pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>, gvisor: &Gvisor) -> R
 
     fs::write(
         sandbox.bundle().join(bundle::CONFIG_FILE),
-        serde_json::to_vec(&bundle::config(&sandbox))?,
+        serde_json::to_vec(&bundle::config(&sandbox)?)?,
     )?;
     Ok(())
 }

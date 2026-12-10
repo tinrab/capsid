@@ -16,10 +16,11 @@ use capsid_model::{
     PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount, VolumeMountRequest,
     WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
-    bundle, event,
+    bundle, event, gpu,
     ledger::Binding,
     placement::{Priority, Rules},
     private_network::{Attachment, Caller, HttpRule, ServicePort},
+    project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
     validate_secrets, volume, workspace,
@@ -263,8 +264,21 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value_t = 1)]
     cpus: u8,
 
-    #[arg(long, default_value_t = 0)]
-    gpus: u8,
+    #[arg(
+        long,
+        value_name = "KINDS[:COUNT]",
+        help = "A GPU of one of these kinds, the first preferred, such as h100-80gb,a100-80gb:2, or any; `capsid node gpus` lists the kinds"
+    )]
+    gpu: Option<gpu::Request>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = parse_mib,
+        requires = "gpu",
+        help = "The least memory of each GPU, such as 24GiB"
+    )]
+    gpu_memory: Option<u64>,
 
     #[arg(
         long,
@@ -510,7 +524,10 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             vcpus: args.cpus,
             memory_mib: args.memory_mib,
             writable_mib: args.writable_mib,
-            gpus: args.gpus,
+            gpu: args.gpu.map(|request| gpu::Request {
+                memory_mib: args.gpu_memory.unwrap_or_default(),
+                ..request
+            }),
             shm_mib: args.shm_mib,
         },
         runtime: args.runtime.unwrap_or_default(),

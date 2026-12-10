@@ -1,11 +1,22 @@
-use std::{io::Write, net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    io::{self, Write},
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
 
 use capsid_cluster::{self as cluster, agent};
 use capsid_cluster_protocol::sessions::Node;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::peers;
-use capsid_model::{NodeId, api::route, cluster::Role};
+use capsid_model::{
+    NodeId,
+    api::route,
+    cluster::Role,
+    gpu::{Gpu, State, Withdrawal},
+};
 use capsid_p2p::PeerId;
 use capsid_placement::node::Report;
 use clap::Subcommand;
@@ -28,6 +39,28 @@ pub(crate) enum Command {
         #[arg(help = "The worker; the only one by default")]
         node: Option<NodeId>,
     },
+
+    #[command(
+        about = "List the GPUs of every worker: their kinds, who holds them, and why one takes no work"
+    )]
+    Gpus {
+        #[arg(help = "The worker; all of them by default")]
+        node: Option<NodeId>,
+    },
+
+    #[command(
+        about = "Take a GPU out of service: what runs on it goes on, and nothing else starts there"
+    )]
+    WithdrawGpu {
+        #[arg(help = "The UUID that capsid node gpus lists")]
+        uuid: String,
+
+        #[arg(long, default_value = "withdrawn by an operator")]
+        reason: String,
+    },
+
+    #[command(about = "Put a GPU back into service")]
+    ReturnGpu { uuid: String },
 
     #[command(flatten)]
     Host(HostCommand),
@@ -115,7 +148,10 @@ struct Joined {
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Inspect { .. } => Scope::Daemon,
+            Self::Inspect { .. }
+            | Self::Gpus { .. }
+            | Self::WithdrawGpu { .. }
+            | Self::ReturnGpu { .. } => Scope::Daemon,
             Self::Host(_) => Scope::Host,
         }
     }
@@ -139,8 +175,101 @@ pub(crate) async fn run(
             })
             .await
         }
+        Command::Gpus { node } => {
+            session::run(target, async |client| {
+                let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
+                let gpus = reported_gpus(nodes, node);
+                output.show(&gpus, |out| list_gpus(out, &gpus))?;
+                Ok(ExitCode::SUCCESS)
+            })
+            .await
+        }
+        Command::WithdrawGpu { uuid, reason } => {
+            let reason = Some(reason);
+            withdraw(target, Withdrawal { uuid, reason }, output).await
+        }
+        Command::ReturnGpu { uuid } => {
+            withdraw(target, Withdrawal { uuid, reason: None }, output).await
+        }
         Command::Host(command) => host(command, output).await,
     }
+}
+
+async fn withdraw(
+    target: session::Target<'_>,
+    withdrawal: Withdrawal,
+    output: Output,
+) -> Result<ExitCode> {
+    session::run(target, async |client| {
+        let applied: Withdrawal = client.post(route::CLUSTER_GPUS, &withdrawal).await?;
+        output.describe(&applied)?;
+        Ok(ExitCode::SUCCESS)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct HostedGpu {
+    node: NodeId,
+
+    #[serde(flatten)]
+    gpu: Gpu,
+}
+
+fn reported_gpus(nodes: Vec<Node>, wanted: Option<NodeId>) -> Vec<HostedGpu> {
+    nodes
+        .into_iter()
+        .filter(|node| wanted.is_none_or(|wanted| node.id == wanted))
+        .flat_map(|node| {
+            let id = node.id;
+            node.report
+                .into_iter()
+                .flat_map(|report| report.capacity.gpus)
+                .map(move |gpu| HostedGpu { node: id, gpu })
+        })
+        .collect()
+}
+
+fn list_gpus(out: &mut impl Write, gpus: &[HostedGpu]) -> io::Result<()> {
+    writeln!(
+        out,
+        "NODE\tGPU\tKIND\tMEMORY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER"
+    )?;
+    for HostedGpu { node, gpu } in gpus {
+        let state = match &gpu.state {
+            State::Ready => "ready",
+            State::Unhealthy { .. } => "unhealthy",
+            State::Withdrawn { .. } => "withdrawn",
+            State::Unknown { .. } => "unknown",
+        };
+        let runtimes: Vec<_> = gpu.runtimes.iter().map(ToString::to_string).collect();
+        writeln!(
+            out,
+            "{node}\t{}\t{}\t{}MiB\t{}\t{state}\t{}\t{}",
+            gpu.uuid,
+            gpu.kind,
+            gpu.memory_mib,
+            gpu.driver,
+            if runtimes.is_empty() {
+                "-".to_owned()
+            } else {
+                runtimes.join(",")
+            },
+            gpu.holder
+                .map_or_else(|| "-".to_owned(), |holder| holder.to_string()),
+        )?;
+    }
+
+    for HostedGpu { gpu, .. } in gpus {
+        if let Some(reason) = gpu.state.reason() {
+            writeln!(out, "{}: {reason}", gpu.uuid)?;
+        }
+
+        for (runtime, refusal) in &gpu.refusals {
+            writeln!(out, "{}: not under {runtime}: {refusal}", gpu.uuid)?;
+        }
+    }
+    Ok(())
 }
 
 // `None` while the worker, such as one whose daemon has just started, has yet to

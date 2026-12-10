@@ -84,6 +84,7 @@ routes! {
         CLUSTER_PEER_REPLACE = "/v1/cluster/peers/replace";
         CLUSTER_RELAYS = "/v1/cluster/relays";
         CLUSTER_NODES = "/v1/cluster/nodes";
+        CLUSTER_GPUS = "/v1/cluster/gpus";
         CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
         CLUSTER_TOKENS = "/v1/cluster/tokens";
         CLUSTER_RECOVER = "/v1/cluster/recover";

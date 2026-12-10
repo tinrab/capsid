@@ -173,33 +173,9 @@ impl Worker {
         Ok(())
     }
 
-    pub fn admit_gpus(
-        &self,
-        resources: &Resources,
-        all: &[Instance],
-        exclude: Option<InstanceId>,
-    ) -> Result<()> {
-        if resources.gpus == 0 {
-            return Ok(());
-        }
-
-        let held: usize = all
-            .iter()
-            .filter(|instance| {
-                Some(instance.id) != exclude && instance.observed != ObservedState::Removed
-            })
-            .map(|instance| usize::from(instance.spec.resources.gpus))
-            .sum();
-        if held + usize::from(resources.gpus) > self.drivers.gpus().len() {
-            return Err(Error::from(PendingReason::GpuCapacity));
-        }
-        Ok(())
-    }
-
     pub fn admit(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
         admit_metadata(&self.root.worker_db())?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
-        self.admit_gpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
         self.admit_resources(
             &instance.spec,

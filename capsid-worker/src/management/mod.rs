@@ -325,6 +325,7 @@ impl Controller {
                 spec,
                 mode: self.mode,
                 runtime: self.drivers.runtime(instance.spec.runtime)?,
+                gpus: None,
             },
             phase: Phase::Open,
             disposal: Disposal::Retain,

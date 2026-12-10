@@ -1,0 +1,316 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    str::FromStr,
+};
+
+use capsid_core::{is_default, named_enum, one, range, string_newtype, units::KIB};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    InstanceId, Runtime, Validate,
+    error::{Error, Result},
+};
+
+pub const MAX_COUNT: u8 = 64;
+
+const MAX_KINDS: usize = 8;
+
+const ANY: &str = "any";
+
+const MAX_REASON_LEN: usize = 256;
+
+const MAX_KIND_LEN: usize = 48;
+
+// Words of a product name that say nothing about which GPU it is.
+const FILLER: [&str; 7] = [
+    "nvidia",
+    "geforce",
+    "tesla",
+    "graphics",
+    "generation",
+    "gpu",
+    "device",
+];
+
+string_newtype! {
+    // A short name for GPUs that are alike, such as `h100-80gb`.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Kind(String);
+    error = Error;
+}
+
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(Kind);
+
+impl Kind {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        let edge = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+        if value.len() > MAX_KIND_LEN
+            || !edge(value.as_bytes().first())
+            || !edge(value.as_bytes().last())
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(Error::invalid(format!(
+                "a GPU kind has 1 to {MAX_KIND_LEN} lowercase letters, digits, and dashes, such as h100-80gb"
+            )));
+        }
+        Ok(Self(value))
+    }
+
+    // For a product whose name makes no kind.
+    pub fn unnamed(memory_mib: u64) -> Self {
+        Self(format!("gpu-{}gb", memory_mib.div_ceil(KIB)))
+    }
+
+    // Names the kind of a product, whose name may already say its memory.
+    pub fn of(product: &str, memory_mib: u64) -> Result<Self> {
+        let mut words: Vec<String> = product
+            .to_ascii_lowercase()
+            .split(|symbol: char| !symbol.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty() && !FILLER.contains(word))
+            .map(str::to_owned)
+            .collect();
+        let sized = words.iter().any(|word| {
+            word.strip_suffix("gb")
+                .is_some_and(|size| !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if !sized {
+            // Drivers report a little less than the size a product is sold with.
+            words.push(format!("{}gb", memory_mib.div_ceil(KIB)));
+        }
+        Self::create(words.join("-"))
+    }
+}
+
+// The GPUs that an instance asks for. They are all of one kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    // In the order of preference; any kind when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<Kind>,
+
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub count: u8,
+
+    // The least memory that each GPU has.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub memory_mib: u64,
+}
+
+fn is_one(count: &u8) -> bool {
+    *count == 1
+}
+
+impl Request {
+    // Where a device stands in the order of preference; `None` if it won't do.
+    pub fn preference(&self, kind: &Kind, memory_mib: u64) -> Option<usize> {
+        if memory_mib < self.memory_mib {
+            return None;
+        }
+
+        if self.kinds.is_empty() {
+            return Some(0);
+        }
+        self.kinds.iter().position(|wanted| wanted == kind)
+    }
+}
+
+// `any`, or kinds such as `h100-80gb,a100-80gb`, with `:2` for two GPUs.
+impl FromStr for Request {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let (kinds, count) = match text.split_once(':') {
+            Some((kinds, count)) => (
+                kinds,
+                count.parse().map_err(|error| {
+                    Error::invalid(format!("{count} is not a number of GPUs")).with_source(error)
+                })?,
+            ),
+            None => (text, 1),
+        };
+        let request = Self {
+            kinds: if kinds == ANY {
+                Vec::new()
+            } else {
+                kinds.split(',').map(Kind::create).collect::<Result<_>>()?
+            },
+            count,
+            memory_mib: 0,
+        };
+        request.validate()?;
+        Ok(request)
+    }
+}
+
+impl Validate for Request {
+    fn validate(&self) -> Result<()> {
+        range::check("gpu count", self.count, 1..=MAX_COUNT)?;
+        if self.kinds.len() > MAX_KINDS
+            || self.kinds.iter().collect::<BTreeSet<_>>().len() != self.kinds.len()
+        {
+            return Err(Error::invalid(format!(
+                "a GPU request names at most {MAX_KINDS} different kinds"
+            )));
+        }
+        Ok(())
+    }
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Vendor {
+        Nvidia = "nvidia",
+    }
+}
+
+// Whether a GPU takes new work, as its worker last saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum State {
+    Ready,
+
+    // The driver asks for a reset, a drain, or a reboot.
+    Unhealthy { reason: String },
+
+    // An operator took it out, or a reset between two customers failed.
+    Withdrawn { reason: String },
+
+    // The driver did not answer.
+    Unknown { reason: String },
+}
+
+impl State {
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::Unhealthy { reason } | Self::Withdrawn { reason } | Self::Unknown { reason } => {
+                Some(reason)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gpu {
+    pub uuid: String,
+
+    pub vendor: Vendor,
+
+    pub product: String,
+
+    pub kind: Kind,
+
+    pub memory_mib: u64,
+
+    pub driver: String,
+
+    pub state: State,
+
+    // The runtimes that can use it.
+    pub runtimes: BTreeSet<Runtime>,
+
+    // The instance it is assigned to, which may be a stopped container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<InstanceId>,
+
+    // Why a runtime that the worker has cannot use it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refusals: BTreeMap<Runtime, String>,
+}
+
+impl Gpu {
+    pub fn offered(&self, runtime: Runtime) -> bool {
+        self.state == State::Ready && self.runtimes.contains(&runtime)
+    }
+}
+
+// Takes a GPU out of service for a reason, or puts it back without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Withdrawal {
+    pub uuid: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Validate for Withdrawal {
+    fn validate(&self) -> Result<()> {
+        if self
+            .reason
+            .as_ref()
+            .is_some_and(|reason| reason.trim().is_empty() || reason.len() > MAX_REASON_LEN)
+        {
+            return Err(Error::invalid(format!(
+                "a reason has 1 to {MAX_REASON_LEN} bytes"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_kinds_come_from_the_product_and_its_memory() -> Result {
+        for (product, memory_mib, kind) in [
+            ("NVIDIA H100 80GB HBM3", 81_559, "h100-80gb-hbm3"),
+            ("NVIDIA A100-SXM4-80GB", 81_920, "a100-sxm4-80gb"),
+            ("Tesla T4", 15_360, "t4-15gb"),
+            ("NVIDIA L4", 23_034, "l4-23gb"),
+            ("NVIDIA GeForce RTX 4090", 24_564, "rtx-4090-24gb"),
+        ] {
+            assert_eq!(Kind::of(product, memory_mib)?.as_str(), kind, "{product}");
+        }
+        for invalid in ["", "H100", "-h100", "h100-", "h100 80gb"] {
+            assert!(Kind::create(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_request_prefers_its_kinds_in_order_and_needs_the_memory() -> Result {
+        let (h100, a100) = (Kind::create("h100-80gb")?, Kind::create("a100-40gb")?);
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "kinds": ["h100-80gb", "a100-40gb"], "memory_mib": 40_000
+        }))?;
+        request.validate()?;
+        assert_eq!(request.count, 1);
+        assert_eq!(request.preference(&h100, 81_559), Some(0));
+        assert_eq!(request.preference(&a100, 40_960), Some(1));
+        assert_eq!(request.preference(&a100, 39_000), None);
+        assert_eq!(request.preference(&Kind::create("l4-23gb")?, 81_559), None);
+        let any: Request = serde_json::from_value(serde_json::json!({}))?;
+        assert_eq!(any.preference(&a100, 1), Some(0));
+        assert_eq!("any".parse::<Request>()?, any);
+        assert_eq!(
+            "h100-80gb,a100-40gb:2".parse::<Request>()?,
+            Request {
+                count: 2,
+                memory_mib: 0,
+                ..request
+            }
+        );
+        for invalid in ["", "any:0", "any:x", "h100-80gb,"] {
+            assert!(invalid.parse::<Request>().is_err(), "{invalid}");
+        }
+
+        let twice = Request {
+            kinds: vec![h100.clone(), h100],
+            ..any.clone()
+        };
+        assert!(twice.validate().is_err());
+        assert!(Request { count: 0, ..any }.validate().is_err());
+        Ok(())
+    }
+}

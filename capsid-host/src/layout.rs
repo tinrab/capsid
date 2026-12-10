@@ -81,7 +81,9 @@ directory! {
         payloads = "payloads";
         images = "images";
         docker_images = "docker-images";
-        docker_gpus_lock = "docker-gpus.lock";
+        // The NVIDIA driver's libraries, one directory for each version.
+        gpu_drivers = "gpu-drivers";
+        withdrawn_gpus = "withdrawn-gpus.json";
         // Images unpacked for gVisor, one directory for each prepared image.
         gvisor_images = "gvisor-images";
         // A mark for each instance whose files were made, kept apart from them.

@@ -73,6 +73,25 @@ impl LaunchEnvironment {
         self.configure_broker(endpoint);
     }
 
+    // What an image says about GPUs never counts. The libraries come last, so
+    // that those of the image go first.
+    pub fn configure_gpus(&mut self, devices: &str, libraries: Option<&str>) {
+        self.values
+            .insert("NVIDIA_VISIBLE_DEVICES".to_owned(), devices.to_owned());
+        self.values.insert(
+            "NVIDIA_DRIVER_CAPABILITIES".to_owned(),
+            "compute,utility".to_owned(),
+        );
+        if let Some(libraries) = libraries {
+            let path = self.values.entry("LD_LIBRARY_PATH".to_owned()).or_default();
+            if !path.is_empty() {
+                path.push(':');
+            }
+
+            path.push_str(libraries);
+        }
+    }
+
     pub fn configure_broker(&mut self, endpoint: &str) {
         if let Some(mut old) = self.values.remove(BROKER_URL) {
             old.zeroize();

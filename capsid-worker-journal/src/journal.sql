@@ -56,3 +56,8 @@ CREATE INDEX IF NOT EXISTS execution_management_instance ON execution_management
 CREATE TABLE IF NOT EXISTS volume_head (id INTEGER PRIMARY KEY CHECK(id = 1), record TEXT);
 INSERT OR IGNORE INTO volume_head (id, record) VALUES (1, NULL);
 CREATE TABLE IF NOT EXISTS worker_volumes (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS gpu_holdings (
+    uuid TEXT PRIMARY KEY,
+    instance TEXT NOT NULL,
+    record TEXT NOT NULL
+);

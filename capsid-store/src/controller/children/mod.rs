@@ -163,7 +163,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
     }
 
     // A parent's budget counts no GPUs, so its children could take every one.
-    if spec.template.launch.resources.gpus > 0 {
+    if spec.template.launch.resources.gpu.is_some() {
         return Err(StoreError::denied("children cannot have GPUs"));
     }
 
