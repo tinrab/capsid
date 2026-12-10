@@ -26,6 +26,7 @@ mod instances;
 mod issuers;
 mod keyring;
 mod ledgers;
+mod log_sinks;
 mod metrics;
 mod networks;
 mod pages;

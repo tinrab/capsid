@@ -119,6 +119,11 @@ test-web *args:
 test-schedules *args:
     {{ python }} scripts/test_schedules.py "$@"
 
+# Send logs to an OTLP address, and read those of a function and of its calls.
+[positional-arguments]
+test-logs *args:
+    {{ python }} scripts/test_logs.py "$@"
+
 # Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
 [positional-arguments]
 test-snapshots *args:

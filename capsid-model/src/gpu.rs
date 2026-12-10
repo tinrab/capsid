@@ -137,6 +137,15 @@ fn is_one(count: &u8) -> bool {
 }
 
 impl Request {
+    // The kinds as they are written.
+    pub fn wanted(&self) -> String {
+        if self.kinds.is_empty() {
+            return ANY.to_owned();
+        }
+        let kinds: Vec<&str> = self.kinds.iter().map(Kind::as_str).collect();
+        kinds.join(",")
+    }
+
     // Where a device stands in the order of preference; `None` if it won't do.
     pub fn preference(&self, kind: &Kind, memory_mib: u64) -> Option<usize> {
         if memory_mib < self.memory_mib {
@@ -330,6 +339,22 @@ impl State {
     }
 }
 
+// What a GPU did when the driver was last asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Use {
+    // How much of the time it ran something.
+    pub busy_percent: u32,
+
+    pub memory_mib: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watts: Option<u32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub celsius: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gpu {
@@ -353,6 +378,9 @@ pub struct Gpu {
     // The instance it is assigned to, which may be a stopped container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<InstanceId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Use>,
 
     // Why a runtime that the worker has cannot use it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -9,9 +9,9 @@ use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    NodeId,
+    InstanceId, NodeId,
     cluster::Role,
-    top::{Held, Top, Worker},
+    top::{Gpus, Held, Top, Worker},
 };
 
 pub(crate) struct Get;
@@ -20,9 +20,24 @@ impl Request for Get {
     type Reply = Top;
 
     fn run(self, context: Context<'_>) -> Result<Top> {
+        let nodes = worker_inventory(context.root, context.store)?
+            .map_or_else(Vec::new, |(_, nodes)| nodes);
+        let mut gpus: BTreeMap<InstanceId, Gpus> = BTreeMap::new();
+        let reported = nodes.iter().filter_map(|node| node.report.as_ref());
+        for gpu in reported.flat_map(|report| &report.capacity.gpus) {
+            if let Some(holder) = gpu.holder {
+                let used = gpu.used.unwrap_or_default();
+                gpus.entry(holder).or_default().add(&Gpus {
+                    count: 1,
+                    busy_percent: used.busy_percent,
+                    memory_mib: used.memory_mib,
+                });
+            }
+        }
+
         let mut groups = context
             .store
-            .resident_groups(Instant::now(), context.wall)?;
+            .resident_groups(&gpus, Instant::now(), context.wall)?;
         let mut held: BTreeMap<NodeId, Held> = BTreeMap::new();
         for group in &groups {
             for (node, part) in &group.workers {
@@ -32,8 +47,6 @@ impl Request for Get {
 
         // A project's token sees the workers that its sandboxes are on.
         let every = context.store.home().is_none();
-        let nodes = worker_inventory(context.root, context.store)?
-            .map_or_else(Vec::new, |(_, nodes)| nodes);
         let online: BTreeSet<NodeId> = nodes
             .iter()
             .filter(|node| node.availability == Availability::Online)
@@ -54,6 +67,7 @@ impl Request for Get {
                     cores: capacity.logical_cpus,
                     vcpus: capacity.vcpus,
                     memory_mib: capacity.memory_total_mib,
+                    gpus: capacity.gpus.len(),
                     held: held.get(&node.id).copied().unwrap_or_default(),
                 })
             })

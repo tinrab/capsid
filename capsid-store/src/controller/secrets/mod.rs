@@ -68,7 +68,13 @@ macro_rules! binds {
 // What still binds a secret, by kind: a query for up to ten records of the
 // project ?1 that bind the secret named ?2. Every revision of a live workload
 // counts, since a rollback can return to it.
-const USERS: [(&str, &str); 8] = [
+const USERS: [(&str, &str); 9] = [
+    (
+        "log sinks",
+        "SELECT json_extract(record, '$.url') FROM log_sinks
+        WHERE project = ?1 AND EXISTS (
+            SELECT 1 FROM json_each(record, '$.headers') WHERE value = ?2)",
+    ),
     (
         "instances",
         concat!(

@@ -145,6 +145,7 @@ const KINDS: [Kind; 19] = [
                 AND NOT EXISTS (SELECT 1 FROM function_calls c WHERE c.function = f.id)
             LIMIT ?2",
         children: &[
+            "DELETE FROM counters WHERE object = ?1",
             "DELETE FROM function_runners WHERE function = ?1",
             "DELETE FROM function_revisions WHERE function = ?1",
         ],

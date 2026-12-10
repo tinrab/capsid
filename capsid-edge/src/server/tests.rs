@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     num::NonZeroU16,
     sync::{
         Mutex,
@@ -47,6 +47,7 @@ struct Fake {
     full: Mutex<Vec<AttemptId>>,
     steps: Mutex<Vec<RouteCall>>,
     used: Mutex<HashMap<RouteId, Used>>,
+    answers: Mutex<BTreeMap<(RouteId, u16), u64>>,
 }
 
 impl Fake {
@@ -165,6 +166,10 @@ impl Upstream for Fake {
         total.bytes += used.bytes;
     }
 
+    fn answered(&self, route: RouteId, status: u16, _: Duration) {
+        *lock(&self.answers).entry((route, status)).or_default() += 1;
+    }
+
     fn call(&self, call: RouteCall) -> Calling<'_> {
         Box::pin(async move {
             time::sleep(Duration::from_millis(1)).await;
@@ -260,6 +265,7 @@ impl World {
             full: Mutex::default(),
             steps: Mutex::default(),
             used: Mutex::default(),
+            answers: Mutex::default(),
         });
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
@@ -639,6 +645,11 @@ async fn test_a_request_calls_a_function_and_gets_what_it_returns() -> Result {
     let carried: Vec<Used> = lock(&world.fake.used).values().copied().collect();
     let bytes = (13 + 38) + 29;
     assert_eq!(carried, [Used { requests: 2, bytes }]);
+    let answers: Vec<_> = lock(&world.fake.answers)
+        .iter()
+        .map(|((_, status), count)| (*status, *count))
+        .collect();
+    assert_eq!(answers, [(200, 2)]);
 
     let failed = world
         .send(&post("/say", "", r#"{"raise":"a secret"}"#))

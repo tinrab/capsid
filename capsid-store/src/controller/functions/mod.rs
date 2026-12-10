@@ -6,16 +6,20 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     FunctionId,
     function::{Function, Revision, State},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::projects::path_to,
+    controller::{events, projects::path_to},
     named::{self, Named},
     scope::{Scope, in_scope},
 };
 
+pub(crate) use self::calls::counts;
 pub use self::calls::{Followed, Interruption, Readable};
+pub(crate) use self::catalogue::in_scope;
+pub(crate) use self::runners::list as runners;
 pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting, warm};
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
@@ -78,6 +82,7 @@ pub(crate) fn find_callable(
 }
 
 fn update(connection: &Connection, function: &Function) -> Result<()> {
+    let before = find(connection, function.id)?;
     records::update(
         connection,
         UPDATE_FUNCTION,
@@ -88,7 +93,8 @@ fn update(connection: &Connection, function: &Function) -> Result<()> {
         ],
         Resource::Function,
         function.id,
-    )
+    )?;
+    events::record(connection, Some(&before), function, UnixMillis::now())
 }
 
 fn revision(connection: &Connection, function: FunctionId, number: u32) -> Result<Revision> {

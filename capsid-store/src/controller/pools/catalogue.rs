@@ -6,13 +6,14 @@ use capsid_model::{
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
     project::Limit,
     run::{self, RunStage},
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
 use crate::{
     controller::{
-        ControllerStore, datasets,
+        ControllerStore, datasets, events,
         instances::{INSTANCE_BY_CREATION, get_intent},
         pools::{Receipt, budget, claims, find, members, previous, update_pool},
         projects::{policy, quota},
@@ -132,6 +133,7 @@ impl ControllerStore {
                 INSERT_POOL,
                 params![record.id, record.spec.name, records::encode(&record)?],
             )?;
+            events::record(&tx, None, &record, UnixMillis::now())?;
             record
         };
 

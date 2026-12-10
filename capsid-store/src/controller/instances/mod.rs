@@ -10,7 +10,7 @@ use capsid_model::{
     RunSpec, StartupStage, Validate,
     api::Creation,
     execution::HISTORY_CAPACITY,
-    logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
+    logs::{LogStream, RetainedLog},
     restart::{self, Origin, Phase, Policy},
     run::{self, RunIntent},
     time::UnixMillis,
@@ -21,7 +21,8 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, PoolAccess, checkpoints, events, jobs, management, placement, pools,
+        ControllerStore, PoolAccess, checkpoints, events, jobs, kept_logs, management, placement,
+        pools,
         projects::{self, quota},
         retention, workloads, workspaces,
     },
@@ -88,13 +89,9 @@ const UPDATE_OPERATION: &str =
 const PENDING_OPERATIONS: &str =
     "SELECT record FROM operations WHERE instance = ?1 AND state = 'pending'";
 
-const TRIM_COMPLETION_LOGS: &str = "
-    DELETE FROM completion_logs WHERE rowid NOT IN (
-        SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
-    )";
-
-const INSERT_COMPLETION_LOG: &str =
-    "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)";
+const INSERT_COMPLETION_LOG: &str = "
+    INSERT INTO completion_logs (instance, application, serial, project, position, bytes)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
 const RUN_INTENT_BY_REQUEST: &str = "SELECT record FROM run_intents WHERE request = ?1";
 
@@ -233,6 +230,7 @@ fn save_completion(
         log.validate()?;
     }
 
+    let entry = kept_logs::entry(connection, [application, serial])?;
     instance.completion = Some(Completion {
         attempt: Attempt {
             id: instance.attempt,
@@ -245,9 +243,16 @@ fn save_completion(
     records::execute(
         connection,
         INSERT_COMPLETION_LOG,
-        params![instance.id, &application.bytes, &serial.bytes],
+        params![
+            instance.id,
+            &application.bytes,
+            &serial.bytes,
+            instance.project,
+            entry.position,
+            entry.bytes
+        ],
     )?;
-    records::execute(connection, TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION])?;
+    kept_logs::trim(connection, instance.project)?;
     update_instance(connection, instance)
 }
 
@@ -353,6 +358,10 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
     events::record(connection, before.as_ref(), intent, UnixMillis::now())
 }
 
+pub(crate) fn live(connection: &Connection, scope: Scope) -> Result<Vec<Instance>> {
+    records::list(connection, LIVE_INSTANCES, [scope.glob()])
+}
+
 impl ControllerStore {
     pub fn bind_copy(
         &mut self,
@@ -375,17 +384,13 @@ impl ControllerStore {
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>> {
-        records::list(&self.connection, LIVE_INSTANCES, [self.scope.glob()])
+        live(&self.connection, self.scope)
     }
 
     // Every project's live instances, for capacity and reference checks that a
     // request must not narrow to its own project.
     pub fn all_instances(&self) -> Result<Vec<Instance>> {
-        records::list(
-            &self.connection,
-            LIVE_INSTANCES,
-            [Option::<ProjectId>::None],
-        )
+        live(&self.connection, Scope::All)
     }
 
     pub fn list_ended_instances(&self) -> Result<Vec<Instance>> {

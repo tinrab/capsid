@@ -298,6 +298,10 @@ impl Upstream for Replicas {
         self.shares.traffic.add(route, used);
     }
 
+    fn answered(&self, route: RouteId, status: u16, took: Duration) {
+        self.shares.traffic.answered(route, status, took);
+    }
+
     fn call(&self, call: RouteCall) -> Calling<'_> {
         let deciding = async move {
             let session = (*self.session.borrow())

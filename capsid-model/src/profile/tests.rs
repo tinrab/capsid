@@ -3,7 +3,7 @@ use capsid_core::testing::Result;
 use super::*;
 use crate::{
     ProjectId,
-    project::{Policy, Usage, validate_issuer_destinations},
+    project::{Policy, Usage, validate_destinations},
 };
 
 fn level(path: Option<&str>, profile: Option<Profile>, restriction: Restriction) -> Level {
@@ -346,27 +346,27 @@ fn test_policies_narrow_ports_egress_and_placement() -> Result {
 }
 
 #[test]
-fn test_issuer_destinations_narrow_to_what_both_levels_allow() {
+fn test_destinations_narrow_to_what_both_levels_allow() {
     let destinations = |entries: &[&str]| -> BTreeSet<String> {
         entries.iter().map(|entry| (*entry).to_owned()).collect()
     };
     let policy = |entries: &[&str]| Policy {
-        issuer_destinations: destinations(entries),
+        destinations: destinations(entries),
         ..Policy::default()
     };
     let narrowed = policy(&["any"]).narrow(&policy(&["public", "db.internal:5432"]));
     assert_eq!(
-        narrowed.issuer_destinations,
+        narrowed.destinations,
         destinations(&["db.internal:5432", "public"])
     );
-    assert!(narrowed.allows_issuer("db.internal", 5432, false));
-    assert!(narrowed.allows_issuer("db.example", 5432, true));
-    assert!(!narrowed.allows_issuer("db.internal", 6432, false));
+    assert!(narrowed.allows_destination("db.internal", 5432, false));
+    assert!(narrowed.allows_destination("db.example", 5432, true));
+    assert!(!narrowed.allows_destination("db.internal", 6432, false));
 
     let narrowed = policy(&["public"]).narrow(&policy(&["any", "db.internal:5432"]));
-    assert_eq!(narrowed.issuer_destinations, destinations(&["public"]));
-    assert!(!narrowed.allows_issuer("db.internal", 5432, false));
-    assert!(!Policy::default().allows_issuer("db.example", 5432, true));
+    assert_eq!(narrowed.destinations, destinations(&["public"]));
+    assert!(!narrowed.allows_destination("db.internal", 5432, false));
+    assert!(!Policy::default().allows_destination("db.example", 5432, true));
 
     for invalid in [
         &["db.internal"][..],
@@ -375,7 +375,7 @@ fn test_issuer_destinations_narrow_to_what_both_levels_allow() {
         &["a b:5432"],
     ] {
         assert!(
-            validate_issuer_destinations(&destinations(invalid)).is_err(),
+            validate_destinations(&destinations(invalid)).is_err(),
             "{invalid:?}"
         );
     }

@@ -8,11 +8,15 @@ use crate::{
     error::Result, run::RunStage, time::UnixMillis,
 };
 
-// Events older than a day, or past the newest 100,000, are dropped; a reader
-// that falls that far behind re-reads the records it follows.
+// Events older than a day are dropped, and those past the newest 100,000, or
+// past the share of one top-level project. A reader that falls that far behind
+// re-reads the records it follows.
 pub const RETENTION_MS: u64 = DAY_MS;
 
 pub const MAX_EVENTS: u64 = 100_000;
+
+// What the tree of one top-level project may keep of them.
+pub const MAX_SHARE: u64 = MAX_EVENTS / 4;
 
 pub const DEFAULT_LIMIT: u32 = 100;
 
@@ -28,6 +32,9 @@ named_enum! {
         Volume = "volume",
         Durable = "durable",
         JobGroup = "job_group",
+        Function = "function",
+        Pool = "pool",
+        Route = "route",
         Gpu = "gpu",
         // A project passed a mark of one of its budgets, or a budget suspended
         // it, or the suspension ended.
@@ -182,6 +189,25 @@ pub enum Detail {
         attempts: u16,
     },
 
+    // A function or a pool got a new version.
+    Deployed {
+        revision: u32,
+    },
+
+    // How many sandboxes a function keeps ready, and has at most.
+    Sandboxes {
+        warm: u16,
+
+        max: u16,
+    },
+
+    // Where a route is, and what it leads to.
+    Route {
+        address: String,
+
+        target: String,
+    },
+
     // Why the record waits, or why it failed.
     Reason {
         reason: String,
@@ -254,6 +280,9 @@ impl fmt::Display for Detail {
             Self::Stage { stage } => write!(formatter, "stage={stage}"),
             Self::Admission { outcome } => write!(formatter, "{outcome}"),
             Self::Attempts { attempts } => write!(formatter, "attempts={attempts}"),
+            Self::Deployed { revision } => write!(formatter, "revision={revision}"),
+            Self::Sandboxes { warm, max } => write!(formatter, "warm={warm} max={max}"),
+            Self::Route { address, target } => write!(formatter, "{address} to {target}"),
             Self::Reason { reason } => write!(formatter, "reason: {reason}"),
         }
     }

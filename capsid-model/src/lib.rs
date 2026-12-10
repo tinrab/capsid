@@ -29,6 +29,7 @@ pub mod ledger;
 pub mod load;
 pub mod logs;
 pub mod management;
+pub mod metrics;
 mod mounts;
 mod name;
 mod operation;

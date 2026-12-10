@@ -12,22 +12,10 @@ import time
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import CliSession, UnixHTTP
+from cli_session import CliSession
 
 # The controller samples once a minute; allow one sample and some scheduling.
 TOLERANCE_SECONDS = 75
-
-
-def metrics(session):
-    connection = UnixHTTP(session.socket_path, 10)
-    try:
-        connection.request("GET", "/v1/metrics")
-        response = connection.getresponse()
-        text = response.read().decode()
-        assert response.status == 200, (response.status, text)
-        return text
-    finally:
-        connection.close()
 
 
 def main():
@@ -141,10 +129,16 @@ def main():
 
         export = session.json("usage", "export")
         assert {"buckets", "closed_before", "next"} <= export.keys(), export
-        text = metrics(session)
-        assert 'capsid_instances{project="metered",state="running"} 1' in text, text
-        assert 'capsid_usage_milli{project="metered",meter="instance_seconds"}' in text
-        assert "capsid_api_requests_total{" in text
+        samples = session.metrics()
+        assert samples['capsid_instances{project="metered",state="running"}'] == 1
+        used = 'capsid_usage_total{project="metered",meter="instance_seconds"}'
+        assert samples[used] > 0, samples
+        assert 1 in {
+            value
+            for name, value in samples.items()
+            if name.startswith("capsid_worker_online{")
+        }
+        assert any(name.startswith("capsid_api_requests_total{") for name in samples)
         report.check("the_export_and_metrics_endpoint_answer")
 
         session.command(
@@ -183,7 +177,8 @@ def main():
         ]
         assert "under its restriction" in suspension["reason"], suspension
         session.wait(lambda: observed("stopped"), 120)
-        assert 'capsid_project_suspended{project="metered"} 1' in metrics(session)
+        sample = 'capsid_project_suspended{project="metered"}'
+        assert session.metrics()[sample] == 1
         report.check("a_budget_that_stops_suspends_the_project")
 
         assert suspension["until"] > suspension["at"], suspension

@@ -17,7 +17,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, datasets, egress,
+        ControllerStore, bundles, datasets, egress, events,
         functions::{
             calls::{self, Sender},
             find, find_callable, retire, revision, runners, update,
@@ -25,7 +25,7 @@ use crate::{
         projects::{policy, quota, terms_for},
     },
     named,
-    scope::in_scope,
+    scope::{Scope, in_scope},
 };
 
 const LIST: &str = concat!(
@@ -116,6 +116,10 @@ pub(crate) fn counts(connection: &Connection, function: FunctionId) -> Result<Co
     Ok(counts)
 }
 
+pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Function>> {
+    records::list(connection, LIST, [scope.glob()])
+}
+
 impl ControllerStore {
     pub fn list_functions(&self) -> Result<Vec<Function>> {
         records::list(&self.connection, LIST, [self.scope.glob()])
@@ -123,7 +127,7 @@ impl ControllerStore {
 
     pub fn summarize_functions(&self) -> Result<Vec<Summary>> {
         let tx = self.connection.snapshot()?;
-        records::list::<Function>(&tx, LIST, [self.scope.glob()])?
+        in_scope(&tx, self.scope)?
             .into_iter()
             .map(|function| {
                 Ok(Summary {
@@ -236,6 +240,7 @@ impl ControllerStore {
                 INSERT,
                 params![function.id, function.name, records::encode(&function)?],
             )?;
+            events::record(&tx, None, &function, now)?;
             function
         };
         let next = Revision {

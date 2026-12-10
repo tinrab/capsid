@@ -141,8 +141,8 @@ fn test_a_reader_sees_only_its_projects_and_kinds_and_moves_past_the_rest() -> R
 fn test_old_events_are_dropped_and_a_reader_behind_them_is_told() -> Result {
     let mut store = testing::store()?;
     store.connection.execute_unreplicated(
-        "INSERT INTO events (sequence, at, project, kind, object, record)
-        VALUES (5, 0, ?1, 'workload', 'old', '{}')",
+        "INSERT INTO events (sequence, at, project, kind, object, record, top)
+        VALUES (63, 0, ?1, 'workload', 'old', '{}', ?1)",
         rusqlite::params![ProjectId::DEFAULT],
     )?;
     store.deploy_workload(RequestId::new(), service()?, UnixMillis::now())?;
@@ -151,7 +151,52 @@ fn test_old_events_are_dropped_and_a_reader_behind_them_is_told() -> Result {
         ..every(Kind::ALL)
     })?;
     assert!(page.truncated);
-    assert!(page.events.iter().all(|event| event.sequence > 5));
+    assert!(page.events.iter().all(|event| event.sequence > 63));
     assert_ne!(page.events, []);
+    Ok(())
+}
+
+#[test]
+fn test_a_busy_project_drops_its_own_events_first() -> Result {
+    let mut store = testing::store()?;
+    let quiet = testing::limited_project(&mut store, "quiet", Vec::new())?.id;
+    let busy = testing::limited_project(&mut store, "busy", Vec::new())?.id;
+    let now = UnixMillis::now();
+    store
+        .connection
+        .execute_unreplicated("DELETE FROM events", [])?;
+    let put = |store: &ControllerStore, project: ProjectId, first: u64, count: u64| -> Result {
+        store.connection.execute_unreplicated(
+            "WITH RECURSIVE n(i) AS (SELECT ?2 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2 + ?3)
+            INSERT INTO events (sequence, at, project, kind, object, record, top)
+            SELECT i, ?4, ?1, 'volume', 'x', '{}', ?1 FROM n",
+            rusqlite::params![project, first, count, now],
+        )?;
+        Ok(())
+    };
+    put(&store, quiet, 1, 10)?;
+    put(&store, busy, 11, MAX_SHARE + 100)?;
+    let tx = store.connection.write()?;
+    trim(&tx, busy, now)?;
+    tx.commit()?;
+
+    let held = |project: ProjectId| -> Result<u64> {
+        Ok(store.connection.query_row(
+            "SELECT COUNT(*) FROM events WHERE top = ?1",
+            [project],
+            |row| row.get(0),
+        )?)
+    };
+    assert_eq!((held(quiet)?, held(busy)?), (10, MAX_SHARE));
+    let truncated = |project: ProjectId| -> Result<bool> {
+        let filter = EventFilter {
+            scope: Scope::Project(project),
+            after: Some(1),
+            limit: 0,
+            ..every(&[Kind::Pool])
+        };
+        Ok(store.list_events(&filter)?.truncated)
+    };
+    assert!(!truncated(quiet)? && truncated(busy)?);
     Ok(())
 }

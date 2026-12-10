@@ -179,6 +179,7 @@ fn test_each_call_gets_its_own_sandbox_and_one_result() -> Result {
     let added = fixture.size()?;
     assert_eq!(added.len(), 2);
     let first = fixture.start(&added[0])?;
+    fixture.store.await_runner(&added[0], true, fixture.now)?;
     let work = fixture.take(&first, &[])?;
     assert_eq!((work.call, work.attempt), (ids[0], 1));
 
@@ -201,6 +202,13 @@ fn test_each_call_gets_its_own_sandbox_and_one_result() -> Result {
 
     // Two sandboxes were the most, and one has left.
     assert_eq!(fixture.size()?.len(), 1);
+
+    let measured = fixture.store.measures(Scope::All)?.functions.remove(0);
+    assert_eq!((measured.queued, measured.running), (2, 0));
+    assert_eq!(measured.calls, [("returned".to_owned(), 1)].into());
+    assert_eq!(measured.call_times.count(), 1);
+    assert_eq!(measured.setup_times.count(), 1);
+    assert_eq!(measured.oldest_queued, Some(fixture.now));
     Ok(())
 }
 

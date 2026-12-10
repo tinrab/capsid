@@ -62,7 +62,17 @@ fn test_sandboxes_count_for_what_they_belong_to() -> Result {
         .commits()
         .loads()
         .record_usage(worker.node, BTreeMap::from([(shell.attempt, used)]), now);
-    let groups = store.resident_groups(now, UnixMillis::now())?;
+    let gpus = BTreeMap::from([(
+        shell.id,
+        Gpus {
+            count: 2,
+            busy_percent: 150,
+            memory_mib: 4096,
+        },
+    )]);
+    let groups = store.resident_groups(&gpus, now, UnixMillis::now())?;
+    let held: u32 = groups.iter().map(|group| group.held().gpus.count).sum();
+    assert_eq!(held, 2);
     let seen: Vec<_> = groups
         .iter()
         .map(|group| {

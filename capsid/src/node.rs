@@ -258,17 +258,21 @@ fn reported_gpus(nodes: Vec<Node>, wanted: Option<NodeId>) -> Vec<HostedGpu> {
 fn list_gpus(out: &mut impl Write, gpus: &[HostedGpu]) -> io::Result<()> {
     writeln!(
         out,
-        "NODE\tGPU\tKIND\tMEMORY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER"
+        "NODE\tGPU\tKIND\tMEMORY\tBUSY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER"
     )?;
     for HostedGpu { node, gpu } in gpus {
         let state = gpu.state.name();
         let runtimes: Vec<_> = gpu.runtimes.iter().map(ToString::to_string).collect();
         writeln!(
             out,
-            "{node}\t{}\t{}\t{}MiB\t{}\t{state}\t{}\t{}",
+            "{node}\t{}\t{}\t{}/{}MiB\t{}\t{}\t{state}\t{}\t{}",
             gpu.uuid,
             gpu.kind,
+            gpu.used
+                .map_or_else(|| "-".to_owned(), |used| used.memory_mib.to_string()),
             gpu.memory_mib,
+            gpu.used
+                .map_or_else(|| "-".to_owned(), |used| format!("{}%", used.busy_percent)),
             gpu.driver,
             if runtimes.is_empty() {
                 "-".to_owned()

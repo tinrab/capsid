@@ -28,6 +28,9 @@ pub struct Worker {
 
     pub memory_mib: u64,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gpus: usize,
+
     pub held: Held,
 }
 
@@ -79,6 +82,28 @@ pub struct Held {
     pub memory_mib: u64,
 
     pub used: Usage,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gpus: Gpus,
+}
+
+// GPUs that sandboxes have, and what they did with them, added up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gpus {
+    pub count: u32,
+
+    pub busy_percent: u32,
+
+    pub memory_mib: u64,
+}
+
+impl Gpus {
+    pub fn add(&mut self, other: &Self) {
+        self.count += other.count;
+        self.busy_percent += other.busy_percent;
+        self.memory_mib += other.memory_mib;
+    }
 }
 
 impl Held {
@@ -93,6 +118,7 @@ impl Held {
         self.memory_mib += other.memory_mib;
         self.used.cpu_milli = self.used.cpu_milli.saturating_add(other.used.cpu_milli);
         self.used.memory_mib = self.used.memory_mib.saturating_add(other.used.memory_mib);
+        self.gpus.add(&other.gpus);
     }
 }
 

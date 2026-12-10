@@ -11,7 +11,11 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use super::sampled_at;
-use crate::controller::{functions, pools, projects, workloads};
+use crate::controller::{
+    functions,
+    measures::{self, Counted, Counter},
+    pools, projects, workloads,
+};
 
 const ADD: &str = "
     INSERT INTO usage_buckets
@@ -177,6 +181,16 @@ impl Ledger {
                     ancestries.entry(key.project).or_insert(ancestry)
                 }
             };
+            Counted {
+                connection,
+                project: key.project,
+                object: String::new(),
+            }
+            .add(
+                Counter::Usage,
+                &measures::usage_label(&key.item),
+                amount.milli,
+            )?;
             let gpu = key.item.gpu.map(|kind| kind.to_string());
             records::execute(
                 connection,

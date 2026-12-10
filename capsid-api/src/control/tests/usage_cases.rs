@@ -1,6 +1,7 @@
 use capsid_model::price;
 
 use super::*;
+use crate::control::metrics;
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let sampled = UnixMillis::now();
@@ -34,6 +35,20 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(
         &[route::USAGE_EXPORT],
         dispatch(usage::Exported { after: None }, &mut world.core).map(|export| export.buckets),
+    )?;
+    let other = world.a.path.clone();
+    cases.empty(
+        &[route::PROJECT_METRICS],
+        dispatch(metrics::Measure, &mut world.core).map(|measures| {
+            let projects = measures.projects.into_iter().map(|of| of.project);
+            let functions = measures.functions.into_iter().map(|of| of.project);
+            let routes = measures.routes.into_iter().map(|of| of.project);
+            projects
+                .chain(functions)
+                .chain(routes)
+                .filter(|project| *project == other)
+                .collect::<Vec<_>>()
+        }),
     )?;
     let named = Some(world.a.path.clone());
     cases.hidden(

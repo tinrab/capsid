@@ -38,6 +38,19 @@ A host can be idle and still be full.
 To check before you deploy, use `capsid deploy --plan`.
 It prints the same lines without starting anything.
 
+## It's waiting for a GPU
+
+```sh
+capsid pending
+capsid top
+```
+
+`capsid pending` says what each one waits for, and `capsid top` who has the GPUs.
+
+- A kind that no worker has never comes free. `capsid node gpus` lists the kinds in the cluster.
+- `capsid project inspect PROJECT` lists the kinds that the project may use.
+- A GPU with an error takes no work until it's [back in service](/docs/guides/use-gpus#take-a-gpu-out-of-service).
+
 ## The image can't be pulled
 
 ```txt
@@ -60,6 +73,8 @@ Traceback (most recent call last):
     import nothing
 ModuleNotFoundError: No module named 'nothing'
 ```
+
+For a function, `capsid logs function/NAME` prints what its sandboxes wrote, also before the first call.
 
 `capsid attempts` lists each start and how it ended, and `capsid logs --attempt` shows the output of an earlier one.
 

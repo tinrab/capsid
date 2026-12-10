@@ -112,7 +112,8 @@ To see who asked for it, use `capsid activity`.
 
 ## Metrics
 
-Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, and API requests.
+Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, functions, routes, workers, and GPUs.
+A project can read its own at `/v1/project-metrics`.
 They're labeled by project, not by instance, so there won't be too many of them.
 
 [Watch a cluster](/docs/guides/watch-a-cluster) sets this up.

@@ -16,6 +16,8 @@
     "---Projects---",
     "profiles",
     "roles",
+    "---Operations---",
+    "metrics",
     "---Inside a sandbox---",
     "guest-api",
     "python-sdk"

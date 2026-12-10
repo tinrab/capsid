@@ -1,6 +1,6 @@
 ---
 title: Watch a cluster
-description: See what runs on each worker of a Capsid cluster, follow what happens with events, and collect metrics from it with Prometheus.
+description: See what runs on each worker of a Capsid cluster, follow events and logs, send logs to your own system, and collect metrics with Prometheus.
 ---
 
 ## See what runs now
@@ -10,12 +10,12 @@ capsid top
 ```
 
 ```txt
-WORKER                                STATE   SANDBOXES  VCPUS  CPU USED  MEMORY MIB   MEMORY USED
-ea4b271b-5a42-4229-b6c5-76d5bd588640  online  11         11/64  0.0/16    10496/32000  79
+WORKER                                STATE   SANDBOXES  VCPUS  CPU USED  MEMORY MIB   MEMORY USED  GPUS  GPU BUSY  GPU MEMORY
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  11         11/64  0.0/16    10496/32000  79           0/0   -         -
 
-KIND      NAME            STARTING  RUNNING  OFFLINE  WAITING  CALLS  QUEUED  CPU USED  MEMORY USED  WORKERS
-function  swarm-research  0         1        0        0        1      0       0.0       79           1
-function  swarm-visit     0         10       0        0        10     0       0.0       0            1
+KIND      NAME            STARTING  RUNNING  OFFLINE  WAITING  CALLS  QUEUED  CPU USED  MEMORY USED  GPUS  GPU BUSY  GPU MEMORY  WORKERS
+function  swarm-research  0         1        0        0        1      0       0.0       79           0     -         -           1
+function  swarm-visit     0         10       0        0        10     0       0.0       0            0     -         -           1
 ```
 
 It refreshes every second.
@@ -23,6 +23,7 @@ With `--once`, or if you send the output to a file, it prints one picture and ex
 
 - The first table has the workers. `VCPUS` and `MEMORY MIB` are what the sandboxes asked for, out of what Capsid may hand out. The used columns are what they really take.
 - The second has what the sandboxes belong to. `OFFLINE` counts those on workers that can't be reached, and `WAITING` those that [find no room](/docs/architecture/scheduling#when-theres-no-room).
+- `GPUS` counts the GPUs that sandboxes have. `GPU BUSY` is the average over them, and `GPU MEMORY` the MiB in use. Workers measure both every 10 seconds.
 
 You see your project.
 `capsid --all-projects top` shows all of them.
@@ -49,7 +50,65 @@ capsid --all-projects events --kind instance
 ```
 
 Capsid keeps events for a day, and at most 100,000.
+A top-level project and those below it can have 25,000 of them, so a busy customer doesn't push out the events of others.
 If you need them for longer, store them yourself.
+
+## Read logs
+
+```sh
+capsid logs -f box                       # one instance
+capsid logs -f function/texts-count      # all sandboxes of a function
+capsid logs -f service/web               # all replicas of a service
+capsid function logs CALL_ID             # one call
+```
+
+With several sandboxes, each line starts with the one it's from.
+
+Capsid keeps the last 64 KiB that each instance wrote.
+After an instance is gone, its log stays until the project's other logs need the room.
+How much room that is comes from [`--logs` in the profile](/docs/reference/profiles#quota).
+
+## Send logs to your own system
+
+To keep logs for longer, or to search them, have Capsid send them on.
+It speaks OTLP over HTTP with JSON, which the OpenTelemetry Collector and most log services accept:
+
+```sh
+printf %s "$KEY" | capsid secret put otel-key
+capsid log-sink set https://otel.example/v1/logs --header x-api-key=otel-key
+```
+
+`--header` takes the name of a secret, not the value.
+The secret holds the whole header, so for `authorization` it has to start with `Bearer `.
+
+The sink is for the project and for all projects below it that have none of their own.
+`capsid log-sink show` prints where logs go, and `capsid log-sink rm` stops it.
+
+Each line becomes a record with these attributes:
+
+| Attribute             | Example                               |
+| --------------------- | ------------------------------------- |
+| `service.name`        | `texts-count`                         |
+| `service.instance.id` | The ID of the instance                |
+| `capsid.project`      | `acme/shop`                           |
+| `capsid.owner`        | `function/texts-count`                |
+| `capsid.instance`     | The name of the instance              |
+| `capsid.attempt`      | The ID of this start                  |
+| `capsid.call`         | The call, if the sandbox runs several |
+
+The time of a record is when the worker read the line, at most about a second after it was written.
+
+The worker that runs an instance sends its logs.
+So the address has to be reachable from every worker, and the project's profile has to allow it:
+
+```sh
+capsid profile set customer --destination otel.example:443
+```
+
+While the address doesn't answer, or answers 429 or 5xx, the worker tries again, up to a minute apart.
+Lines wait in the log meanwhile.
+If a program writes more than 64 KiB in that time, the oldest lines are lost, and a record says how many bytes.
+After any other error, Capsid drops the lines and goes on with the next ones.
 
 ## Process them in a program
 
@@ -83,18 +142,22 @@ sudo curl -s --unix-socket /run/capsid/api.sock http://capsid/v1/metrics
 
 ```txt
 capsid_instances{project="default",state="running"} 3
-capsid_usage_milli{project="default",meter="vcpu_seconds"} 2340873
+capsid_usage_total{project="default",meter="vcpu_seconds"} 2340.873
 capsid_api_requests_total{route="/v1/backups",status="200"} 1
 ```
 
-| Metric                      | Meaning                                                |
-| --------------------------- | ------------------------------------------------------ |
-| `capsid_instances`          | Instances by project path and state                    |
-| `capsid_project_suspended`  | Suspended projects                                     |
-| `capsid_usage_milli`        | Usage by project and meter, in thousandths             |
-| `capsid_api_requests_total` | Requests this daemon has answered, by route and status |
-
+There are metrics for projects, functions, routes, workers, and GPUs.
+The [metrics reference](/docs/reference/metrics) lists them all.
 There's nothing for each single instance.
+
+### Metrics for one customer
+
+`/v1/project-metrics` has only one project and those below it.
+A customer can collect it with their own token:
+
+```sh
+capsid token create acme-metrics --role viewer --on project/acme --credentials acme.json
+```
 
 ### Set up Prometheus
 
@@ -135,7 +198,10 @@ Make a new one before that.
 
 ## What to watch
 
-- **Workers that go offline.** `capsid cluster nodes` shows them. There's no metric for it yet.
+- **Workers that go offline.** `capsid_worker_online` is 0, and `capsid cluster nodes` shows them.
+- **GPUs that can't be used.** Look at `capsid_gpus` with a state other than `free` and `held`.
+- **Work that finds no GPU.** `capsid_gpu_oldest_wait_seconds` goes up.
+- **Calls that wait.** `capsid_function_oldest_call_seconds` says for how long.
 - **The age of your last [snapshot](/docs/guides/back-up-the-controllers).** `capsid cluster snapshot inspect` prints it.
 - **Failed requests.** Look at `capsid_api_requests_total` with a status of 500 or higher.
 

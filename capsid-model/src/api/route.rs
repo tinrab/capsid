@@ -74,6 +74,7 @@ routes! {
         ROUTES = "/v1/routes";
         API_KEYS = "/v1/api-keys";
         HOOKS = "/v1/hooks";
+        LOG_SINK = "/v1/log-sink";
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
         LEDGERS = "/v1/ledgers";
@@ -118,6 +119,7 @@ routes! {
         PRICES = "/v1/prices";
         USAGE_EXPORT = "/v1/usage/export";
         METRICS = "/v1/metrics";
+        PROJECT_METRICS = "/v1/project-metrics";
         ACTIVITY = "/v1/activity";
         EVENTS = "/v1/events";
     }

@@ -11,6 +11,7 @@ use capsid_model::{
         Parameters, Place, Report, Revision, Runner, RunnerState, State, Stored, StreamRequest,
         SubmitRequest, Submitted, Verdict, Work,
     },
+    metrics::Times,
     project::{Measure, queue_refusal, queue_share},
     time::{Backoff, UnixMillis},
     usage::{MILLI, Meter},
@@ -22,6 +23,7 @@ use crate::{
     controller::{
         ControllerStore,
         functions::{find, find_callable, retire, revision, runners, update},
+        measures::{Counted, Counter},
         metering::{Ledger, Owner},
         projects::{quota, terms_for},
     },
@@ -199,7 +201,22 @@ fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
     )
 }
 
+fn counted<'a>(tx: &'a Connection, function: FunctionId, project: ProjectId) -> Counted<'a> {
+    Counted {
+        connection: tx,
+        project,
+        object: function.to_string(),
+    }
+}
+
 fn finish(tx: &Connection, mut call: Call, outcome: Outcome, now: UnixMillis) -> Result<()> {
+    let counted = counted(tx, call.function, call.project);
+    counted.add(Counter::Calls, outcome.kind(), 1)?;
+    if let CallState::Running { started_at } = call.state {
+        let took = Times::of(now.duration_since(started_at));
+        counted.add_times(Counter::CallTimes, &took)?;
+    }
+
     call.input = None;
     call.state = CallState::Finished {
         finished_at: now,
@@ -750,8 +767,10 @@ impl ControllerStore {
             runner.idle_since = Some(now);
             runners::update(&tx, &runner)?;
             if let Some(placed) = runner.placed_at {
-                let took = millis(now.duration_since(placed));
-                function.pace.setup_ms = Pace::smooth(function.pace.setup_ms, took);
+                let took = now.duration_since(placed);
+                counted(&tx, function.id, function.project)
+                    .add_times(Counter::SetupTimes, &Times::of(took))?;
+                function.pace.setup_ms = Pace::smooth(function.pace.setup_ms, millis(took));
             }
 
             function.failures = 0;

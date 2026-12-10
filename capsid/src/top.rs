@@ -8,7 +8,7 @@ use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
     api::route,
-    top::{Group, Held, Top},
+    top::{Gpus, Group, Held, Top},
     usage::MILLI,
 };
 use clap::Args;
@@ -63,12 +63,13 @@ pub(crate) async fn run(args: TopArgs, client: &Client, output: Output) -> Resul
 }
 
 fn workers(top: &Top) -> Table {
-    let mut table =
-        Table::new("WORKER\tSTATE\tSANDBOXES\tVCPUS\tCPU USED\tMEMORY MIB\tMEMORY USED");
+    let mut table = Table::new(
+        "WORKER\tSTATE\tSANDBOXES\tVCPUS\tCPU USED\tMEMORY MIB\tMEMORY USED\tGPUS\tGPU BUSY\tGPU MEMORY",
+    );
     for worker in &top.workers {
         let held = &worker.held;
         table.row(format_args!(
-            "{}\t{}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}",
+            "{}\t{}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}",
             worker.node,
             if worker.online { "online" } else { "offline" },
             held.sandboxes(),
@@ -79,6 +80,9 @@ fn workers(top: &Top) -> Table {
             held.memory_mib,
             worker.memory_mib,
             held.used.memory_mib,
+            held.gpus.count,
+            worker.gpus,
+            gpu_use(held.gpus),
         ));
     }
     table
@@ -87,7 +91,7 @@ fn workers(top: &Top) -> Table {
 async fn groups(client: &Client, groups: &[Group]) -> Result<Table> {
     let mut table = Table::listing(
         client,
-        "KIND\tNAME\tSTARTING\tRUNNING\tOFFLINE\tWAITING\tCALLS\tQUEUED\tCPU USED\tMEMORY USED\tWORKERS",
+        "KIND\tNAME\tSTARTING\tRUNNING\tOFFLINE\tWAITING\tCALLS\tQUEUED\tCPU USED\tMEMORY USED\tGPUS\tGPU BUSY\tGPU MEMORY\tWORKERS",
     )
     .await?;
     for group in groups {
@@ -99,7 +103,7 @@ async fn groups(client: &Client, groups: &[Group]) -> Result<Table> {
         table.project_row(
             group.project,
             format_args!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{running}\t{queued}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{running}\t{queued}\t{}\t{}\t{}\t{}\t{}",
                 group.kind,
                 group.name,
                 held.starting,
@@ -108,11 +112,21 @@ async fn groups(client: &Client, groups: &[Group]) -> Result<Table> {
                 group.waiting,
                 cpus(&held),
                 held.used.memory_mib,
+                held.gpus.count,
+                gpu_use(held.gpus),
                 group.workers.len(),
             ),
         );
     }
     Ok(table)
+}
+
+// How busy the GPUs are on average, and the MiB that are used on them.
+fn gpu_use(gpus: Gpus) -> String {
+    match gpus.busy_percent.checked_div(gpus.count) {
+        Some(busy) => format!("{busy}%\t{}", gpus.memory_mib),
+        None => "-\t-".to_owned(),
+    }
 }
 
 fn cpus(held: &Held) -> String {

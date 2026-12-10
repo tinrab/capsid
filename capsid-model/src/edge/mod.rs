@@ -19,6 +19,7 @@ use crate::{
     WorkloadId,
     error::{Error, Result},
     identity::Jwks,
+    metrics::Times,
     private_network::{Canary, Endpoint},
     time::UnixMillis,
 };
@@ -73,6 +74,15 @@ pub enum Target {
     Service { service: Name, port: NonZeroU16 },
 
     Function { function: Name },
+}
+
+impl Display for Target {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Service { service, port } => write!(formatter, "service/{service}:{port}"),
+            Self::Function { function } => write!(formatter, "function/{function}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,6 +475,16 @@ pub struct Used {
     pub bytes: u64,
 }
 
+// How a route's requests ended, also those that the edge refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answers {
+    pub statuses: BTreeMap<u16, u64>,
+
+    // From the request's headers to the end of the response.
+    pub times: Times,
+}
+
 // One batch of what an edge carried. The leader counts each once, so the edge
 // repeats a batch until it is acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,6 +496,8 @@ pub struct Traffic {
     pub sequence: u64,
 
     pub routes: BTreeMap<RouteId, Used>,
+
+    pub answers: BTreeMap<RouteId, Answers>,
 }
 
 // What an edge serves, which its worker keeps on disk.

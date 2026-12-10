@@ -25,7 +25,7 @@ use capsid_worker_journal::Assigning;
 
 use crate::Worker;
 
-const INTERVAL: Duration = Duration::from_secs(30);
+const INTERVAL: Duration = Duration::from_secs(10);
 
 // A suite changes what the driver says and waits for the worker to see it.
 const PRETENDED_INTERVAL: Duration = Duration::from_millis(250);
@@ -92,6 +92,7 @@ impl Monitor {
         let mut found = inventory.found.clone();
         if stale {
             for device in &mut found {
+                device.gpu.used = None;
                 device.gpu.state = State::Unknown {
                     reason: SILENT.to_owned(),
                 };
@@ -225,6 +226,7 @@ impl Probe {
                         },
                         runtimes,
                         holder: None,
+                        used: device.used,
                         refusals,
                     },
                     assigned: Assigned {
@@ -274,6 +276,7 @@ fn with_lost(mut found: Vec<Found>, before: &[Found]) -> Vec<Found> {
     for lost in before {
         if !found.iter().any(|device| device.gpu.uuid == lost.gpu.uuid) {
             let mut lost = lost.clone();
+            lost.gpu.used = None;
             lost.gpu.state = State::Unhealthy {
                 reason: "the driver no longer lists it".to_owned(),
             };

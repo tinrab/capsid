@@ -144,7 +144,10 @@ fn perform(work: CredentialWork) -> Result<()> {
     runtime::block_on(async {
         let address = resolve(&url).await?;
         let public = is_public(address.ip())?;
-        if !work.policy.allows_issuer(url.host(), url.port(), public) {
+        if !work
+            .policy
+            .allows_destination(url.host(), url.port(), public)
+        {
             return Err(Error::denied(format!(
                 "the project's profile does not let issuers connect to {}:{}",
                 url.host(),

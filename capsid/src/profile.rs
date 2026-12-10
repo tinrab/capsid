@@ -64,6 +64,9 @@ struct QuotaArgs {
     #[arg(long)]
     api_keys: Option<u64>,
 
+    #[arg(long, value_parser = parse_mib, value_name = "SIZE", help = "What the logs of ended instances hold together, such as 64MiB; the oldest go first")]
+    logs: Option<u64>,
+
     #[arg(long)]
     pools: Option<u64>,
 
@@ -107,6 +110,7 @@ impl QuotaArgs {
             (Limit::Ledgers, self.ledgers),
             (Limit::Datasets, self.datasets),
             (Limit::DatasetMib, self.dataset_size),
+            (Limit::LogMib, self.logs),
             (Limit::Pools, self.pools),
             (Limit::Functions, self.functions),
             (Limit::DurableClasses, self.durable_classes),
@@ -214,13 +218,13 @@ pub(crate) struct PolicyArgs {
     tolerations: Option<Tolerations>,
 
     #[arg(
-        long = "issuer-destination",
-        help = "Where the project's issuers may connect: `any`, `public`, or HOST:PORT; repeat for several. Replaces the current list"
+        long = "destination",
+        help = "Where Capsid may connect for the project, for database issuers and log sinks: `any`, `public`, or HOST:PORT; repeat for several. Replaces the current list"
     )]
-    issuer_destinations: Vec<String>,
+    destinations: Vec<String>,
 
-    #[arg(long, conflicts_with = "issuer_destinations")]
-    clear_issuer_destinations: bool,
+    #[arg(long, conflicts_with = "destinations")]
+    clear_destinations: bool,
 }
 
 impl PolicyArgs {
@@ -239,9 +243,8 @@ impl PolicyArgs {
         } else {
             Some(Labels::from_pairs(self.placement)?)
         };
-        let issuer_destinations = (self.clear_issuer_destinations
-            || !self.issuer_destinations.is_empty())
-        .then(|| self.issuer_destinations.into_iter().collect());
+        let destinations = (self.clear_destinations || !self.destinations.is_empty())
+            .then(|| self.destinations.into_iter().collect());
         Ok(PolicyUpdate {
             runtimes: self.runtimes.map(|runtimes| runtimes.into_iter().collect()),
             gpu_kinds: self.gpu_kinds,
@@ -256,7 +259,7 @@ impl PolicyArgs {
             network_mib: self.network_speed.map(u32::try_from).transpose()?,
             placement,
             tolerations: self.tolerations,
-            issuer_destinations,
+            destinations,
         })
     }
 }

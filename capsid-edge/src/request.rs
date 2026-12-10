@@ -1,8 +1,9 @@
-use std::{net::IpAddr, sync::Arc};
+use std::{net::IpAddr, sync::Arc, time::Instant};
 
 use capsid_core::units::MIB;
 use capsid_host::net::{self, Framed, hop};
 use capsid_model::{
+    RouteId,
     access::Principal,
     edge::{Destination, Table},
     private_network::{CALLER_HEADER, normalize_path},
@@ -26,7 +27,7 @@ use crate::{
     callers::Callers,
     clock::Clock,
     function::{self, Called, Memory},
-    meter::Meter,
+    meter::{Meter, Timed},
     refusal::Refusal,
     upstream::Upstream,
 };
@@ -65,7 +66,9 @@ pub(crate) async fn answer(
     request: Request<Incoming>,
 ) -> Response<ResponseBody> {
     let one_at_a_time = request.version() != Version::HTTP_2;
-    match handle(&context, client, request).await {
+    let started = Instant::now();
+    let mut found = None;
+    let response = match handle(&context, client, request, &mut found).await {
         Ok(response) => response,
         Err(refusal) => {
             let mut response = refusal.response();
@@ -77,6 +80,10 @@ pub(crate) async fn answer(
             }
             response
         }
+    };
+    match found {
+        Some(route) => Timed::wrap(response, &context.upstream, route, started),
+        None => response,
     }
 }
 
@@ -84,6 +91,7 @@ async fn handle(
     context: &Context,
     client: Client,
     mut request: Request<Incoming>,
+    found: &mut Option<RouteId>,
 ) -> Result<Response<ResponseBody>, Refusal> {
     if request.method() == Method::CONNECT
         || !matches!(request.version(), Version::HTTP_11 | Version::HTTP_2)
@@ -95,6 +103,7 @@ async fn handle(
     let path = normalize_path(request.uri().path()).map_err(|_| Refusal::Invalid)?;
     let table: Arc<Table> = Arc::clone(&context.upstream.table().borrow());
     let route = table.find(&host, &path).ok_or(Refusal::NoRoute)?;
+    *found = Some(route.id);
     let caller = context
         .callers
         .admit(&table, route, request.headers_mut(), UnixMillis::now())?;

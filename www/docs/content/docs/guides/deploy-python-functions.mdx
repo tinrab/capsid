@@ -114,6 +114,11 @@ counting 16 characters
 ```
 
 Add `-f` to follow a call that's still going.
+`capsid logs -f function/texts-count-words` follows all calls.
+
+If a sandbox runs several calls at the same time, Capsid tells their lines apart by the call that printed them.
+Lines from your own threads or from other programs belong to no call, so you see them with each.
+
 `capsid function inspect texts-count-words` lists the latest calls with their IDs.
 
 ## Change the code

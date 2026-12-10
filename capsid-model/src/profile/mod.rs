@@ -18,7 +18,7 @@ use crate::{
     placement::{Priority, Tolerations},
     project::{
         Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
-        validate_issuer_destinations,
+        validate_destinations,
     },
     runtime, script, workload,
 };
@@ -287,7 +287,7 @@ impl Profile {
 impl Validate for Profile {
     fn validate(&self) -> Result<()> {
         PROFILE_NAME.validate(&self.name)?;
-        validate_issuer_destinations(&self.policy.issuer_destinations)?;
+        validate_destinations(&self.policy.destinations)?;
         if !(1..=MAX_NETWORK_MIB).contains(&self.policy.network_mib) {
             return Err(Error::invalid(format!(
                 "a network speed is 1 MiB to {MAX_NETWORK_MIB} MiB a second"
@@ -440,7 +440,7 @@ pub struct PolicyUpdate {
 
     // Replaces every issuer destination.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issuer_destinations: Option<BTreeSet<String>>,
+    pub destinations: Option<BTreeSet<String>>,
 }
 
 impl PolicyUpdate {
@@ -489,8 +489,8 @@ impl PolicyUpdate {
             policy.tolerations.clone_from(tolerations);
         }
 
-        if let Some(destinations) = &self.issuer_destinations {
-            policy.issuer_destinations.clone_from(destinations);
+        if let Some(destinations) = &self.destinations {
+            policy.destinations.clone_from(destinations);
         }
     }
 }

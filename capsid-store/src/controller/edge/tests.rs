@@ -1,10 +1,14 @@
+use std::time::Duration;
+
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     ApiKeyId, ProjectId, ReporterId, RequestId, Valid,
-    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec, Traffic, Used},
+    edge::{Access, Answers, ApiKey, Destination, KeyGrant, RouteSpec, Traffic, Used},
+    metrics::Times,
     profile::{LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
     time::UnixMillis,
+    usage::{MILLI, Meter},
 };
 
 use crate::{ControllerStore, scope::Scope, testing};
@@ -262,6 +266,14 @@ fn test_traffic_is_counted_once_and_closes_routes_when_a_budget_is_used_up() -> 
         edge,
         sequence,
         routes: [(route, Used { requests, bytes: 1 })].into(),
+        answers: [(
+            route,
+            Answers {
+                statuses: [(200, requests)].into(),
+                times: Times::of(Duration::from_secs(1)),
+            },
+        )]
+        .into(),
     };
     let spent =
         |store: &ControllerStore| -> Result<bool> { Ok(store.edge_table(NOW)?.routes[0].spent) };
@@ -271,5 +283,23 @@ fn test_traffic_is_counted_once_and_closes_routes_when_a_budget_is_used_up() -> 
     assert!(!spent(&store)?);
     store.report_traffic(&traffic(2, 1), NOW)?;
     assert!(spent(&store)?);
+
+    // What is counted for metrics counts once too, and starts over with a new
+    // route.
+    let measured = |store: &ControllerStore| -> Result<_> {
+        let routes = store.measures(Scope::Subtree(acme))?.routes;
+        Ok((routes[0].answers.clone(), routes[0].times.count()))
+    };
+    assert_eq!(measured(&store)?, ([("200".to_owned(), 10)].into(), 2));
+    let used = store.measures(Scope::Subtree(acme))?.projects[0]
+        .usage
+        .clone();
+    assert!(
+        used.contains(&(Meter::RouteRequests, None, 10 * MILLI)),
+        "{used:?}"
+    );
+    store.remove_route(route)?;
+    put(&mut store, acme, "web", spec(None, "/")?)??;
+    assert_eq!(measured(&store)?.1, 0);
     Ok(())
 }

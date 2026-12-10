@@ -40,6 +40,7 @@ use crate::{
         calls::{self, Decision, RouteCallRequest},
     },
     egress_authority::{self, EgressCall},
+    log_export::{self, LogSinks, LogSinksRequest},
     private_services::RouteTable,
     workspaces::{self, WorkspaceDataRequest},
 };
@@ -438,6 +439,24 @@ impl WorkerCall for RouteCallRequest {
                 return Err(Error::denied("the worker may not be an edge"));
             }
             calls::decide(root, store, &self.call, now.wall)
+        })
+    }
+}
+
+impl WorkerCall for LogSinksRequest {
+    type Reply = LogSinks;
+
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<LogSinks> {
+        let Worker {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = worker;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            log_export::find(store, keyring, &self)
         })
     }
 }

@@ -211,16 +211,14 @@ pub struct DeployRequest {
     pub recreate: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    Active,
-
-    Paused,
-
-    Removing,
-
-    Removed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum State {
+        Active = "active",
+        Paused = "paused",
+        Removing = "removing",
+        Removed = "removed",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

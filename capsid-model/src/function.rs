@@ -500,6 +500,18 @@ pub struct Function {
     pub blocked: Option<String>,
 }
 
+// The length of a mark, which is the ID of a call in brackets and a space.
+pub const MARK_BYTES: usize = 39;
+
+// In a sandbox that runs several calls at the same time, the SDK's runner starts
+// each line of output with a mark. Returns the call, and the line without it.
+pub fn marked(line: &[u8]) -> Option<(CallId, &[u8])> {
+    let (mark, rest) = line.split_at_checked(MARK_BYTES)?;
+    let id = mark.strip_prefix(b"[")?.strip_suffix(b"] ")?;
+    let call = str::from_utf8(id).ok()?.parse().ok()?;
+    Some((call, rest))
+}
+
 // How long things took of late; zero until something was measured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

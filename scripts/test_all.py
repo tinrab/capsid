@@ -37,6 +37,7 @@ HOST = [
     ("sandboxes-cluster", "cluster", "test_sandboxes.py", [UNJAILED, "--cluster"]),
     ("web", "core", "test_web.py", [UNJAILED]),
     ("schedules", "core", "test_schedules.py", [UNJAILED]),
+    ("logs", "core", "test_logs.py", [UNJAILED]),
     ("snapshots", "core", "test_snapshots.py", [UNJAILED]),
     ("durables", "core", "test_durables.py", [UNJAILED]),
     ("scripts", "core", "test_scripts.py", [UNJAILED]),

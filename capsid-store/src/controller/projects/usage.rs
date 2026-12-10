@@ -14,7 +14,9 @@ use capsid_model::{
 use rusqlite::Connection;
 
 use crate::{
-    controller::{ControllerStore, datasets, instances, projects::quota, workloads::revision},
+    controller::{
+        ControllerStore, datasets, instances, kept_logs, projects::quota, workloads::revision,
+    },
     scope::{Scope, in_projects, in_scope},
 };
 
@@ -107,6 +109,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         | Limit::DiskMib
         | Limit::SnapshotMib
         | Limit::DatasetMib
+        | Limit::LogMib
         | Limit::Sessions => return None,
     })
 }
@@ -135,6 +138,12 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
     }
 }
 
+pub(crate) fn held_gpus(instance: &Instance) -> u64 {
+    let mut usage = Usage::default();
+    instance_usage(&mut usage, instance);
+    usage.gpus
+}
+
 // The GPUs of each kind that a subtree has, without those of one instance.
 pub(crate) fn gpus_by_kind(
     connection: &Connection,
@@ -149,12 +158,11 @@ pub(crate) fn gpus_by_kind(
             continue;
         }
 
-        let mut usage = Usage::default();
-        instance_usage(&mut usage, &instance);
+        let held = held_gpus(&instance);
         if let Some(kind) = instance.gpu_kind
-            && usage.gpus > 0
+            && held > 0
         {
-            *kinds.entry(kind).or_default() += usage.gpus;
+            *kinds.entry(kind).or_default() += held;
         }
     }
     Ok(kinds)
@@ -201,6 +209,7 @@ pub(crate) fn usage_except(
     }
 
     usage.dataset_mib = datasets::stored_mib(connection, scope)?;
+    usage.log_mib = kept_logs::held_bytes(connection, scope)?.div_ceil(MIB);
 
     for volume in records::list::<Volume>(connection, VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {

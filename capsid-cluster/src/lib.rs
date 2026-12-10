@@ -10,6 +10,7 @@ mod edge;
 pub mod egress_authority;
 pub mod enrolled;
 pub mod ingress_server;
+mod log_export;
 mod polling;
 mod private_calls;
 pub mod private_services;

@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::sleep;
 
 use crate::{
+    call_output::CallOutput,
     cli::{PlacementArgs, TargetArgs, parse},
     conversion::to_usize,
     definition::read_definition,
@@ -486,6 +487,7 @@ async fn follow(
 async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
     // Another attempt at the call writes to another sandbox.
     let mut printed: Option<(AttemptId, u64)> = None;
+    let mut shown = CallOutput::new(call);
     loop {
         let record: Call = client.get(&route::call(call)).await?;
         let unfinished = record.state.unfinished();
@@ -494,7 +496,10 @@ async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
                 Some((attempt, offset)) if attempt == place.attempt => offset,
                 _ => place.output_from,
             };
-            printed = Some((place.attempt, print_output(client, place, offset).await?));
+            printed = Some((
+                place.attempt,
+                print_output(client, place, offset, &mut shown).await?,
+            ));
         } else if !follow {
             return match record.state {
                 CallState::Queued { .. } => Err(Error::conflict("the call has not started yet")),
@@ -503,6 +508,7 @@ async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
         }
 
         if !follow || !unfinished {
+            shown.finish(&mut output::stdout())?;
             return Ok(());
         }
 
@@ -511,7 +517,12 @@ async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
 }
 
 // Prints a call's output from an offset, and returns where it goes on.
-async fn print_output(client: &Client, place: Place, mut offset: u64) -> Result<u64> {
+async fn print_output(
+    client: &Client,
+    place: Place,
+    mut offset: u64,
+    shown: &mut CallOutput,
+) -> Result<u64> {
     let Place {
         instance,
         attempt,
@@ -541,7 +552,7 @@ async fn print_output(client: &Client, place: Place, mut offset: u64) -> Result<
         // Another call of the same sandbox wrote what follows.
         let beyond = output_to.map_or(0, |end| next_offset.saturating_sub(end));
         let kept = len_u64(bytes.len()).saturating_sub(beyond);
-        out.write_all(&bytes[..to_usize(kept, "output length")?])?;
+        shown.write(&bytes[..to_usize(kept, "output length")?], &mut out)?;
         offset = next_offset;
     }
 

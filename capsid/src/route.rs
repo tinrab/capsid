@@ -133,13 +133,6 @@ impl PutArgs {
     }
 }
 
-fn target(target: &Target) -> String {
-    match target {
-        Target::Service { service, port } => format!("service/{service}:{port}"),
-        Target::Function { function } => format!("function/{function}"),
-    }
-}
-
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Put(args) => {
@@ -162,7 +155,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                             .url
                             .clone()
                             .unwrap_or_else(|| format!("{}{}", route.host, route.spec.path)),
-                        target(&route.spec.target),
+                        route.spec.target.to_string(),
                         route.spec.access
                     ),
                 );

@@ -11,9 +11,9 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bundle, checkpoint, cluster, context, daemon, dataset, doctor, durable,
     egress, events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger,
-    limits, node, output::Output, peer, pending, pool, price, private_network, profile, project,
-    proxy, recovery, registry, route, script, secret, service, session, ssh, token, top, usage,
-    volume, workload, workspace,
+    limits, log_sink, node, output::Output, peer, pending, pool, price, private_network, profile,
+    project, proxy, recovery, registry, route, script, secret, service, session, ssh, token, top,
+    usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -187,6 +187,12 @@ pub(crate) enum DaemonCommands {
     )]
     Identity(identity::Command),
 
+    #[command(
+        subcommand,
+        about = "Where the logs of a project are sent, as OTLP over HTTP"
+    )]
+    LogSink(log_sink::Command),
+
     #[command(subcommand)]
     Registry(registry::Command),
 
@@ -281,6 +287,7 @@ impl DaemonCommands {
             Self::Key(command) => route::run_key(command, client, output).await,
             Self::Hook(command) => hook::run(command, client, output).await,
             Self::Identity(command) => identity::run(command, client, output).await,
+            Self::LogSink(command) => log_sink::run(command, client, output).await,
             Self::Registry(command) => registry::run(command, client, output).await,
             Self::Egress(command) => egress::run(command, client, output).await,
             Self::Workspace(command) => workspace::run(command, client, output).await,

@@ -18,6 +18,7 @@ pub(crate) mod instances;
 pub(crate) mod issuers;
 pub(crate) mod keyring;
 pub(crate) mod ledgers;
+pub(crate) mod log_sinks;
 pub(crate) mod metrics;
 pub(crate) mod networks;
 pub(crate) mod pools;

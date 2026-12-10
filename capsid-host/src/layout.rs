@@ -381,6 +381,10 @@ impl AttemptDir {
     pub fn log(&self, stream: LogStream) -> PathBuf {
         self.0.join(stream.file_name())
     }
+
+    pub fn log_export(&self) -> PathBuf {
+        self.0.join("log-export.json")
+    }
 }
 
 impl InstanceDir {

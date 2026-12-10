@@ -10,7 +10,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, Selector, api::route,
+    Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, api::route,
 };
 use capsid_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
@@ -21,14 +21,19 @@ use tokio::{
 
 use crate::{
     exit,
-    instance::{Change, change, startup_error},
+    instance::{
+        Change, change,
+        group_logs::{self, Target},
+        startup_error,
+    },
     output::{self, Output},
     wait,
 };
 
 #[derive(Args)]
 pub(crate) struct LogsArgs {
-    target: Selector,
+    #[arg(help = "An instance, or function/NAME or service/NAME for all of its sandboxes")]
+    target: Target,
 
     #[arg(long)]
     attempt: Option<AttemptId>,
@@ -58,6 +63,14 @@ struct Page {
 }
 
 pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
+    let Target::Instance(target) = &args.target else {
+        if args.attempt.is_some() || args.offset > 0 || args.serial {
+            return Err(Error::invalid(
+                "--attempt, --offset, and --serial are for the logs of one instance",
+            ));
+        }
+        return group_logs::run(client, &args.target, args.follow).await;
+    };
     if args.follow {
         let options = Follow {
             offset: args.offset,
@@ -66,10 +79,10 @@ pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
             attempt: args.attempt,
             output: Output { json: false },
         };
-        return follow(client, &args.target, options).await;
+        return follow(client, target, options).await;
     }
 
-    let instance: Instance = client.get(&route::instance(&args.target)).await?;
+    let instance: Instance = client.get(&route::instance(target)).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     let mut offset = args.offset;
     let mut read = 0;

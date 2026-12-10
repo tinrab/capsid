@@ -2,10 +2,10 @@ use std::{collections::BTreeMap, time::Instant};
 
 use capsid_database::{Result, records};
 use capsid_model::{
-    Instance, ObservedState, ProjectId,
+    Instance, InstanceId, ObservedState, ProjectId,
     placement::Kind,
     time::UnixMillis,
-    top::{Calls, Group, Held},
+    top::{Calls, Gpus, Group, Held},
 };
 
 use crate::{
@@ -64,7 +64,12 @@ impl Groups {
 
 impl ControllerStore {
     // Everything that has a sandbox, waits for one, or has calls to answer.
-    pub fn resident_groups(&self, now: Instant, wall: UnixMillis) -> Result<Vec<Group>> {
+    pub fn resident_groups(
+        &self,
+        gpus: &BTreeMap<InstanceId, Gpus>,
+        now: Instant,
+        wall: UnixMillis,
+    ) -> Result<Vec<Group>> {
         let mut groups = Groups::default();
         let residents = records::rows(
             &self.connection,
@@ -88,6 +93,7 @@ impl ControllerStore {
                     .loads()
                     .usage(instance.worker, instance.attempt, now)
                     .unwrap_or_default(),
+                gpus: gpus.get(&instance.id).copied().unwrap_or_default(),
             };
             groups
                 .of(instance.project, kind, name)

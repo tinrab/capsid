@@ -7,12 +7,14 @@ use std::{
 };
 
 use capsid_host::{find_executable, wait_bounded};
+use capsid_model::gpu::Use;
 
 use crate::{Error, Result};
 
 const PROGRAM: &str = "nvidia-smi";
 
-const FIELDS: &str = "index,uuid,pci.bus_id,name,memory.total,driver_version,mig.mode.current";
+const FIELDS: &str = "index,uuid,pci.bus_id,name,memory.total,driver_version,mig.mode.current,\
+    utilization.gpu,memory.used,power.draw,temperature.gpu";
 
 // Drivers before R565 don't know it.
 const RECOVERY_FIELD: &str = "gpu_recovery_action";
@@ -44,6 +46,8 @@ pub struct Device {
 
     // Whether it is split into parts, which no runtime here hands out.
     pub split: bool,
+
+    pub used: Option<Use>,
 
     // What the driver wants done before the GPU is used again.
     pub recovery: Option<String>,
@@ -112,6 +116,16 @@ pub fn query() -> Result<Vec<Device>> {
     parse(&answer)
 }
 
+// Some GPUs don't measure everything, and a split one has no use of its own.
+fn used([busy, memory, power, temperature]: [&str; 4]) -> Option<Use> {
+    Some(Use {
+        busy_percent: busy.parse().ok()?,
+        memory_mib: memory.parse().ok()?,
+        watts: power.split('.').next().and_then(|watts| watts.parse().ok()),
+        celsius: temperature.parse().ok(),
+    })
+}
+
 pub fn parse(answer: &str) -> Result<Vec<Device>> {
     answer
         .lines()
@@ -128,6 +142,7 @@ pub fn parse(answer: &str) -> Result<Vec<Device>> {
                 memory_mib: next()?.parse().ok().ok_or_else(invalid)?,
                 driver: next()?.to_owned(),
                 split: next()? == "Enabled",
+                used: used([next()?, next()?, next()?, next()?]),
                 recovery: fields
                     .next()
                     .filter(|action| !HEALTHY.contains(action))
@@ -150,19 +165,32 @@ mod tests {
     #[test]
     fn test_the_drivers_answer_is_read_with_and_without_a_recovery_action() -> Result {
         let devices = parse(
-            "0, GPU-one, 00000000:01:00.0, NVIDIA H100 80GB HBM3, 81559, 580.196.11, Disabled, None\n\
-             1, GPU-two, 00000000:02:00.0, NVIDIA H100 80GB HBM3, 81559, 580.196.11, Enabled, Reset\n\
-             2, GPU-three, 00000000:03:00.0, NVIDIA L4, 23034, 550.1.2, [N/A]\n",
+            "0, GPU-one, 00000000:01:00.0, NVIDIA H100 80GB HBM3, 81559, 580.196.11, Disabled, 37, 1024, 212.55, 61, None\n\
+             1, GPU-two, 00000000:02:00.0, NVIDIA H100 80GB HBM3, 81559, 580.196.11, Enabled, [N/A], [N/A], [N/A], 40, Reset\n\
+             2, GPU-three, 00000000:03:00.0, NVIDIA L4, 23034, 550.1.2, [N/A], 0, 1, [N/A], 35\n",
         )?;
         assert_eq!(devices.len(), 3);
         assert!(!devices[0].split && devices[0].recovery.is_none());
+        assert_eq!(
+            devices[0].used,
+            Some(Use {
+                busy_percent: 37,
+                memory_mib: 1024,
+                watts: Some(212),
+                celsius: Some(61),
+            })
+        );
+        assert!(devices[1].used.is_none());
+        assert_eq!(devices[2].used.and_then(|used| used.watts), None);
         assert!(devices[1].split);
         assert_eq!(devices[1].recovery.as_deref(), Some("Reset"));
         assert_eq!(devices[2].memory_mib, 23034);
         assert!(devices[2].recovery.is_none());
         assert!(parse("")?.is_empty());
         assert!(parse("No devices were found").is_err());
-        assert!(parse("0, GPU-one, bus, name, [GPU is lost], 1.2.3, Disabled").is_err());
+        assert!(
+            parse("0, GPU-one, bus, name, [GPU is lost], 1.2.3, Disabled, 0, 0, 0, 0").is_err()
+        );
         Ok(())
     }
 }

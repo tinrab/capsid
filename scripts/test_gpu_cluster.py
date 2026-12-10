@@ -33,7 +33,7 @@ def listing(worker, product, count, recovery=None):
     name, memory = product
     return "".join(
         f"{index}, GPU-{worker}-{index}, 00000000:0{index + 1}:00.0, {name}, {memory}, "
-        f"{DRIVER}, Disabled, {(recovery or {}).get(index, 'None')}\n"
+        f"{DRIVER}, Disabled, 50, 2048, 300.5, 60, {(recovery or {}).get(index, 'None')}\n"
         for index in range(count)
     )
 
@@ -153,6 +153,29 @@ def main():
         assert run("four", "--gpu", "h100-80gb:4") == big
         session.wait(lambda: sorted(held().values()) == [1, 4], timeout=60)
         report.check("work_is_packed_and_leaves_whole_hosts_free")
+
+        def shown():
+            """The GPUs that `capsid top` counts for the workers."""
+            workers = session.json("top")["workers"]
+            return sum(
+                worker["held"].get("gpus", {}).get("count", 0) for worker in workers
+            )
+
+        count = sum(held().values())
+        session.wait(lambda: shown() == count, timeout=30)
+        samples = session.metrics()
+        seen = Counter()
+        for name, value in samples.items():
+            if name.startswith("capsid_gpus{"):
+                seen[name.split('state="')[1].split('"')[0]] += value
+        assert seen == {"held": count, "free": 6 - count}, seen
+        busy = [
+            value
+            for name, value in samples.items()
+            if name.startswith("capsid_gpu_busy_percent{")
+        ]
+        assert busy == [50] * 6, busy
+        report.check("top_and_metrics_show_gpus_held_and_used")
 
         assert run("second-choice", "--gpu", "a100-80gb,h100-80gb") == small
         child, reason = waiting("patient", "--gpu", "a100-80gb,h100-80gb")

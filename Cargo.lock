@@ -940,6 +940,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "kvm-ioctls",
+ "reqwest",
  "rusqlite",
  "rustls",
  "serde",

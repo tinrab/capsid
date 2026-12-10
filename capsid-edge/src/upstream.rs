@@ -1,4 +1,4 @@
-use std::{num::NonZeroU16, pin::Pin, sync::Arc};
+use std::{num::NonZeroU16, pin::Pin, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::Result;
@@ -40,6 +40,9 @@ pub trait Upstream: Send + Sync + 'static {
 
     // What a route's requests used since it was last told.
     fn used(&self, route: RouteId, used: Used);
+
+    // How a request through a route ended, and after how long.
+    fn answered(&self, route: RouteId, status: u16, took: Duration);
 
     // Takes a step of a call to a function, which only a leader can.
     fn call(&self, call: RouteCall) -> Calling<'_>;

@@ -161,8 +161,10 @@ const CONTENTS: [(&str, &str); 21] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 10] = [
+const LEFTOVERS: [&str; 12] = [
     "DELETE FROM api_keys WHERE project = ?1",
+    "DELETE FROM counters WHERE project = ?1",
+    "DELETE FROM log_sinks WHERE project = ?1",
     "DELETE FROM prices WHERE project = ?1",
     "DELETE FROM budget_marks WHERE project = ?1",
     "DELETE FROM registry_logins WHERE project = ?1",
@@ -345,6 +347,10 @@ pub(crate) fn terms_for(
     terms_seen(connection, project, home.as_deref())
 }
 
+pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Project>> {
+    records::list(connection, LIST_PROJECTS, [scope.glob()])
+}
+
 impl ControllerStore {
     // The path of the caller's own project, from which it names projects.
     pub(crate) fn home_path(&self) -> Result<Option<String>> {
@@ -407,7 +413,7 @@ impl ControllerStore {
     // or every project for root and tokens on the cluster.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let scope = self.home.map_or(Scope::All, Scope::Subtree);
-        records::list::<Project>(&self.connection, LIST_PROJECTS, [scope.glob()])?
+        in_scope(&self.connection, scope)?
             .into_iter()
             .map(|project| self.present(project))
             .collect()

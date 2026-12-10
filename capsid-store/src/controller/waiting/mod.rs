@@ -468,6 +468,21 @@ fn short(connection: &Connection, workload: &Workload) -> Result<bool> {
 
 impl ControllerStore {
     // What waits for room, in the order in which it gets some.
+    // How many wait for each kind of GPU that they ask for, and since when the
+    // first of them does.
+    pub fn gpu_waits(&self, now: UnixMillis) -> BTreeMap<String, (u64, UnixMillis)> {
+        let mut waits = BTreeMap::new();
+        for (_, entry) in self.waiting.ranked(&self.waiting.shares, now) {
+            let Some(gpu) = &entry.demand.resources.gpu else {
+                continue;
+            };
+            let (count, since) = waits.entry(gpu.wanted()).or_insert((0, entry.since));
+            *count += 1;
+            *since = (*since).min(entry.since);
+        }
+        waits
+    }
+
     pub fn pending(&self, now: UnixMillis) -> Result<Vec<Pending>> {
         let mut pending = Vec::new();
         for (index, (_, entry)) in self

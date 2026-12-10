@@ -89,8 +89,13 @@ CREATE TABLE IF NOT EXISTS volume_backups (
 );
 CREATE INDEX IF NOT EXISTS volume_backups_project ON volume_backups(project);
 CREATE INDEX IF NOT EXISTS volume_backups_volume ON volume_backups(volume, state);
+-- `position` orders the logs in both tables, and `bytes` is what a log takes
+-- from what its project may keep.
 CREATE TABLE IF NOT EXISTS completion_logs (
     instance TEXT PRIMARY KEY REFERENCES instances(id),
+    project TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
     application BLOB NOT NULL,
     serial BLOB NOT NULL
 );
@@ -169,8 +174,15 @@ CREATE TABLE IF NOT EXISTS execution_assignments (
 CREATE TABLE IF NOT EXISTS remote_attempt_logs (
     attempt TEXT PRIMARY KEY,
     instance TEXT NOT NULL REFERENCES instances(id),
+    project TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
     application TEXT NOT NULL,
     serial TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS log_sinks (
+    project TEXT PRIMARY KEY,
+    record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS remote_management (
     id TEXT PRIMARY KEY,
@@ -636,7 +648,14 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL,
     object TEXT NOT NULL,
     name TEXT,
-    record TEXT NOT NULL
+    record TEXT NOT NULL,
+    -- The top-level project whose share it counts for.
+    top TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_top ON events(top, sequence);
+CREATE TABLE IF NOT EXISTS event_trims (
+    top TEXT PRIMARY KEY,
+    sequence INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE INDEX IF NOT EXISTS events_project ON events(project, sequence);
@@ -688,6 +707,17 @@ CREATE TABLE IF NOT EXISTS meter_reports (
     sequence INTEGER NOT NULL,
     reported_at INTEGER NOT NULL
 );
+-- Totals that only grow, for metrics. `object` is a function or a route, or
+-- empty for the project itself.
+CREATE TABLE IF NOT EXISTS counters (
+    project TEXT NOT NULL,
+    counter TEXT NOT NULL,
+    object TEXT NOT NULL,
+    label TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY(project, counter, object, label)
+);
+CREATE INDEX IF NOT EXISTS counters_object ON counters(object);
 CREATE TABLE IF NOT EXISTS usage_buckets (
     hour INTEGER NOT NULL,
     used INTEGER NOT NULL,

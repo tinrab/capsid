@@ -775,6 +775,33 @@ def check_route(report, session):
         "a call ends when its client leaves",
         ended is True or ended["kind"] == "cancelled",
     )
+
+    def counted():
+        """The edge tells what it answered every 10 seconds."""
+        samples = session.metrics("/v1/project-metrics")
+        of = 'project="default",route="model"'
+        errors = samples.get(f'capsid_route_requests_total{{{of},status="500"}}')
+        return samples if errors else None
+
+    samples = session.wait(counted, 30)
+    of = 'project="default",function="served-model"'
+    ended_as = {
+        result: samples.get(
+            f'capsid_function_calls_ended_total{{{of},result="{result}"}}', 0
+        )
+        for result in ("returned", "raised", "cancelled")
+    }
+    report["ended"] = ended_as
+    report.check(
+        "a project's metrics count its calls and the answers of its routes",
+        min(ended_as.values()) >= 1
+        and samples[f"capsid_function_setup_seconds_count{{{of}}}"] >= 1
+        and samples[
+            'capsid_route_request_seconds_count{project="default",route="model"}'
+        ]
+        >= 6
+        and not any(name.startswith("capsid_api_requests") for name in samples),
+    )
     session.command("route", "rm", "model")
     for name in ("client", "other"):
         session.command("key", "rm", name)

@@ -44,6 +44,7 @@ use crate::{
     dispatch::{Caller, DirectCall, ImageRequest, WorkerCall, WorkerReport, WorkerRequest},
     edge::calls::{self, RouteCallRequest},
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
+    log_export::LogSinksRequest,
     transport::{Connection, require_peer},
 };
 
@@ -103,6 +104,16 @@ pub(crate) async fn handle(
         Route::Enroll => reply(enroll(request, connection).await, JSON),
         Route::Guest => json_reply(guest(request, peer, connection).await),
         Route::Edge => json_reply(edge_call(request, peer, connection).await),
+        Route::LogSinks => {
+            worker_call::<LogSinksRequest>(
+                request,
+                route,
+                peer,
+                connection,
+                "invalid log sink request",
+            )
+            .await
+        }
         Route::WorkspaceData => workspaces::open(request, peer, connection.clone())
             .await
             .unwrap_or_else(|error| failure(&error)),

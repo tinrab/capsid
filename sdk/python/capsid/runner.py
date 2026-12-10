@@ -12,6 +12,7 @@ that don't end in time go back to the queue, for another sandbox.
 """
 
 import base64
+import contextvars
 import http.client
 import importlib
 import io
@@ -39,6 +40,10 @@ REPORT_SECONDS = 600
 HAND_BACK_SECONDS = 2
 MAX_TEXT = 64 * 1024
 STREAM_BYTES = 256 * 1024
+MAX_OPEN_LINE = 16 * 1024
+
+# The call that a thread or a task works for, in a sandbox that runs several.
+_current = contextvars.ContextVar("capsid_call", default=None)
 
 
 class _Unpickler(pickle.Unpickler):
@@ -278,6 +283,58 @@ def _wait(future, deadline):
         raise _Ended
 
 
+class _Marked:
+    """An output that starts each line with the call that wrote it.
+
+    A line is written when it ends, so that those of two calls don't mix. What a
+    thread of the function's own or another program writes has no mark.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._lock = threading.RLock()
+        self._open = {}
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def write(self, text):
+        call = _current.get()
+        with self._lock:
+            *lines, rest = (self._open.pop(call, "") + text).split("\n")
+            if len(rest) > MAX_OPEN_LINE:
+                lines.append(rest)
+                rest = ""
+            if rest:
+                self._open[call] = rest
+            self._put(call, lines)
+        return len(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def end(self, call):
+        """Write what is left of a call's last line."""
+        with self._lock:
+            rest = self._open.pop(call, "")
+            if rest:
+                self._put(call, [rest])
+            self._stream.flush()
+
+    def _put(self, call, lines):
+        mark = "" if call is None else f"[{call}] "
+        self._stream.write("".join(f"{mark}{line}\n" for line in lines))
+
+
+def _end_output(call):
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, _Marked):
+            stream.end(call)
+        else:
+            stream.flush()
+
+
 class Runner:
     def __init__(self):
         self.grace = float(os.environ.get("CAPSID_STOP_GRACE", "10"))
@@ -449,8 +506,7 @@ class Runner:
     def conclude(self, work, verdict, payload):
         """Report a call that ended, unless it was given back."""
         call = work["call"]
-        sys.stdout.flush()
-        sys.stderr.flush()
+        _end_output(call)
         with self.lock:
             # The sandbox stops and gave the call back.
             if self.holding.pop(call, None) is None:
@@ -613,6 +669,7 @@ def _together(runner, most):
         runner.concluded = slots.release
 
     def finish(work):
+        _current.set(work["call"])
         try:
             runner.finish(work)
         finally:
@@ -647,6 +704,11 @@ def main():
         function()
         return 0
 
+    most = int(os.environ.get("CAPSID_CALLS", "1"))
+    # A batch is one piece of work for all of its calls.
+    if most > 1 and not os.environ.get("CAPSID_BATCH"):
+        sys.stdout, sys.stderr = _Marked(sys.stdout), _Marked(sys.stderr)
+
     runner = Runner()
     try:
         runner.set_up()
@@ -655,12 +717,11 @@ def main():
 
         text = "".join(traceback.format_exception(error))
         sys.stderr.write(text)
-        sys.stderr.flush()
+        _end_output(None)
         _request("/calls/setup-failed", {"error": text[-MAX_TEXT:]}, REPORT_SECONDS)
         return 1
 
     signal.signal(signal.SIGTERM, runner.stop)
-    most = int(os.environ.get("CAPSID_CALLS", "1"))
     status = 0
     try:
         if most == 1 and not os.environ.get("CAPSID_BATCH"):
@@ -677,8 +738,7 @@ def main():
 
         traceback.print_exc()
         status = 1
-    sys.stdout.flush()
-    sys.stderr.flush()
+    _end_output(None)
     # A call that was given back may still run in its thread.
     os._exit(status)
 

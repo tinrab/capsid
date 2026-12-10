@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap, error::Error as StdError, fmt, fs, io, str::FromStr, sync::OnceLock,
-    time::Duration,
+    collections::HashMap, error::Error as StdError, fmt, fs, io, path::Path, str::FromStr,
+    sync::OnceLock, time::Duration,
 };
 
 use rustix::param;
@@ -11,6 +11,8 @@ use crate::units::{KIB, MIB, SECOND_MS};
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 const MEMINFO: &str = "/proc/meminfo";
+
+const CGROUPS: &str = "/sys/fs/cgroup";
 
 // Positions in /proc/<pid>/stat after the parenthesized command name, which
 // may itself hold spaces and parentheses.
@@ -64,6 +66,10 @@ impl Stat {
         matches!(self.state, 'T' | 't')
     }
 
+    fn resident_bytes(&self) -> u64 {
+        u64::try_from(param::page_size()).map_or(0, |page| self.resident_pages.saturating_mul(page))
+    }
+
     pub fn kernel_thread(&self) -> bool {
         self.flags & PF_KTHREAD != 0
     }
@@ -80,7 +86,18 @@ pub fn stat(pid: u32) -> io::Result<Stat> {
 pub struct TreeUsage {
     cpu_ticks: u64,
 
-    resident_pages: u64,
+    memory: u64,
+}
+
+// How to count the memory of a tree of processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Memory {
+    // What each process maps. It's quick, and right for a process that shares
+    // nothing large.
+    Resident,
+
+    // Pages that several processes map are divided among them.
+    Proportional,
 }
 
 impl TreeUsage {
@@ -90,7 +107,7 @@ impl TreeUsage {
     }
 
     pub fn memory_bytes(&self) -> u64 {
-        u64::try_from(param::page_size()).map_or(0, |page| self.resident_pages.saturating_mul(page))
+        self.memory
     }
 }
 
@@ -121,7 +138,7 @@ impl Processes {
     }
 
     // None if the process that started then is gone.
-    pub fn tree(&self, root: u32, start_ticks: u64) -> Option<TreeUsage> {
+    pub fn tree(&self, root: u32, start_ticks: u64, memory: Memory) -> Option<TreeUsage> {
         self.stats
             .get(&root)
             .filter(|stat| stat.start_ticks == start_ticks)?;
@@ -130,13 +147,52 @@ impl Processes {
         while let Some(pid) = pending.pop() {
             if let Some(stat) = self.stats.get(&pid) {
                 usage.cpu_ticks = usage.cpu_ticks.saturating_add(stat.cpu_ticks);
-                usage.resident_pages = usage.resident_pages.saturating_add(stat.resident_pages);
+                // Only its owner and root may read a process's share.
+                let share = match memory {
+                    Memory::Proportional => proportional(pid).ok(),
+                    Memory::Resident => None,
+                };
+                usage.memory = usage
+                    .memory
+                    .saturating_add(share.unwrap_or_else(|| stat.resident_bytes()));
             }
 
             pending.extend(self.children.get(&pid).into_iter().flatten());
         }
         Some(usage)
     }
+}
+
+fn proportional(pid: u32) -> io::Result<u64> {
+    let text = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))?;
+    let kib = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Pss:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| malformed("process memory map"))?;
+    Ok(number::<u64>(kib, "process memory map")?.saturating_mul(KIB))
+}
+
+// What the control group of a process holds, without files that the kernel
+// keeps only because nothing else needs the room.
+pub fn group_memory(pid: u32) -> io::Result<u64> {
+    let group = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+    let path = group
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| malformed("control group"))?;
+    let group = Path::new(CGROUPS).join(path);
+    let held: u64 = number(
+        fs::read_to_string(group.join("memory.current"))?.trim(),
+        "control group memory",
+    )?;
+    let stat = fs::read_to_string(group.join("memory.stat"))?;
+    let idle = stat
+        .lines()
+        .find_map(|line| line.strip_prefix("inactive_file "))
+        .ok_or_else(|| malformed("control group memory"))?;
+    Ok(held.saturating_sub(number(idle, "control group memory")?))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,13 +308,19 @@ mod tests {
         let mut child = process::Command::new("sleep").arg("30").spawn()?;
         let all = Processes::read()?;
         let own = stat(process::id())?;
-        let usage = all.tree(process::id(), own.start_ticks);
-        let below = all.tree(child.id(), stat(child.id())?.start_ticks);
+        let usage = all.tree(process::id(), own.start_ticks, Memory::Resident);
+        let below = all.tree(child.id(), stat(child.id())?.start_ticks, Memory::Resident);
         child.kill()?;
         child.wait()?;
         let (usage, below) = (usage.ok_or("no root")?, below.ok_or("no child")?);
         assert!(usage.memory_bytes() > below.memory_bytes());
-        assert!(all.tree(process::id(), own.start_ticks + 1).is_none());
+        assert!(
+            all.tree(process::id(), own.start_ticks + 1, Memory::Resident)
+                .is_none()
+        );
+        // Both map the same libraries, and share them.
+        let shared = all.tree(process::id(), own.start_ticks, Memory::Proportional);
+        assert!(shared.ok_or("no tree")?.memory_bytes() > 0);
         Ok(())
     }
 

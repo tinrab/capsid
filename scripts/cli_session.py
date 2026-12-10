@@ -131,6 +131,23 @@ class CliSession:
         finally:
             connection.close()
 
+    def metrics(self, path="/v1/metrics"):
+        """The samples of a metrics page, by their names and labels."""
+        connection = UnixHTTP(self.socket_path, 10)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            text = response.read().decode()
+        finally:
+            connection.close()
+        assert response.status == 200, (response.status, text)
+        samples = (
+            line.rsplit(" ", 1)
+            for line in text.splitlines()
+            if not line.startswith("#")
+        )
+        return {name: float(value) for name, value in samples}
+
     def initialize_cluster(self, endpoint):
         return self.json("cluster", "init", "--endpoint", endpoint)
 

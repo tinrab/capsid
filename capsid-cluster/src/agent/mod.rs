@@ -40,7 +40,7 @@ use crate::{
     delivery::Delivery,
     edge::{Replicas, Shares},
     enrolled::Enrolled,
-    ingress_server,
+    ingress_server, log_export,
     private_calls::CallCounter,
     private_services, workspaces,
 };
@@ -558,7 +558,8 @@ impl Agent {
 // The worker's long-running services, each following the current controller session.
 struct Services {
     edge: Option<Edge>,
-    // For the edge, which asks the leader to call functions.
+    logs: ServiceTask<Error>,
+    // For the edge and the log export, which ask the leader on their own.
     session: watch::Sender<Option<WorkerSession>>,
     link: MemberLink,
     worker: Enrolled,
@@ -645,6 +646,7 @@ impl Services {
             })
             .transpose()?;
         let session = watch::Sender::new(None);
+        let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
         let edge = match edge {
             Some(listen) => {
                 let replicas = Replicas::new(shares, calls, link.clone(), session.subscribe());
@@ -654,6 +656,7 @@ impl Services {
         };
         Ok(Self {
             edge,
+            logs,
             session,
             link,
             worker,
@@ -684,6 +687,7 @@ impl Services {
         if let Some(peer) = &self.peer {
             peer.check()?;
         }
+        self.logs.check()?;
         self.egress.check()
     }
 
@@ -707,6 +711,7 @@ impl Services {
             Some(edge) => edge.shutdown().await,
             None => Ok(()),
         };
+        let logs = self.logs.shutdown().await;
         let delivery = self.delivery.shutdown().await;
         self.workspace_gateway.shutdown().await;
         self.guest_gateway.shutdown().await;
@@ -729,6 +734,7 @@ impl Services {
             .and(self.egress.shutdown().await)
             .and(private)
             .and(peer)
+            .and(logs)
     }
 }
 

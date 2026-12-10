@@ -2,6 +2,7 @@ mod copy;
 pub(crate) mod create;
 pub(crate) mod exec;
 mod forward;
+mod group_logs;
 mod local;
 mod logs;
 mod terminal;

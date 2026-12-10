@@ -1,11 +1,83 @@
-use std::sync::Arc;
+use std::{
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Instant,
+};
 
 use capsid_core::len_u64;
+use capsid_error::{Error, Result};
 use capsid_model::{RouteId, edge::Used};
+use http_body_util::BodyExt as _;
+use hyper::{
+    Response, StatusCode,
+    body::{Body, Bytes, Frame, SizeHint},
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::io::{InspectReader, InspectWriter};
 
-use crate::upstream::Upstream;
+use crate::{body::ResponseBody, upstream::Upstream};
+
+// A response that tells how long it took once its body is sent, or the client
+// has left.
+pub(crate) struct Timed {
+    body: ResponseBody,
+    upstream: Arc<dyn Upstream>,
+    route: RouteId,
+    status: StatusCode,
+    started: Instant,
+}
+
+impl Timed {
+    pub(crate) fn wrap(
+        response: Response<ResponseBody>,
+        upstream: &Arc<dyn Upstream>,
+        route: RouteId,
+        started: Instant,
+    ) -> Response<ResponseBody> {
+        let status = response.status();
+        let upstream = Arc::clone(upstream);
+        response.map(|body| {
+            Self {
+                body,
+                upstream,
+                route,
+                status,
+                started,
+            }
+            .boxed()
+        })
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        self.upstream
+            .answered(self.route, self.status.as_u16(), took);
+    }
+}
+
+impl Body for Timed {
+    type Data = Bytes;
+
+    type Error = Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>>>> {
+        Pin::new(&mut self.body).poll_frame(context)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
 
 // Counts one request for its project, with the bytes of both bodies.
 #[derive(Clone)]

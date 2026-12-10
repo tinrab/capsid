@@ -11,7 +11,7 @@ use crate::{
     function,
     gpu::Kind,
     job::group,
-    ledger, pool, private_network,
+    ledger, logs, pool, private_network,
     profile::Terms,
     script,
     time::UnixMillis,
@@ -69,6 +69,10 @@ pub struct Quota {
     // What datasets hold together, equal files of one project once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dataset_mib: Option<u64>,
+
+    // What the logs of ended instances hold together; the oldest go first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_mib: Option<u64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pools: Option<u32>,
@@ -340,6 +344,7 @@ named_enum! {
         Ledgers = "ledgers",
         Datasets = "datasets",
         DatasetMib = "dataset_mib",
+        LogMib = "log_mib",
         Pools = "pools",
         Functions = "functions",
         DurableClasses = "durable_classes",
@@ -387,7 +392,11 @@ impl Limit {
     pub fn unit(self) -> &'static str {
         match self {
             Self::Vcpus => "vCPUs",
-            Self::MemoryMib | Self::DiskMib | Self::SnapshotMib | Self::DatasetMib => "MiB",
+            Self::MemoryMib
+            | Self::DiskMib
+            | Self::SnapshotMib
+            | Self::DatasetMib
+            | Self::LogMib => "MiB",
             Self::Gpus => "GPUs",
             Self::Instances => "instances",
             Self::Sessions => "sessions",
@@ -424,6 +433,7 @@ impl Limit {
             Self::Ledgers => "ledgers",
             Self::Datasets => "datasets",
             Self::DatasetMib => "dataset-size",
+            Self::LogMib => "logs",
             Self::Pools => "pools",
             Self::Functions => "functions",
             Self::DurableClasses => "durable-classes",
@@ -444,6 +454,7 @@ impl Limit {
             Self::ApiKeys => Some(edge::MAX_API_KEYS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS),
             Self::Datasets => Some(dataset::MAX_DATASETS),
+            Self::LogMib => Some(logs::MAX_KEPT_MIB),
             Self::Pools => Some(pool::MAX_POOLS),
             Self::Functions => Some(function::MAX_FUNCTIONS),
             Self::DurableClasses => Some(durable::MAX_CLASSES),
@@ -490,6 +501,7 @@ impl Quota {
             Limit::Ledgers => self.ledgers.map(u64::from),
             Limit::Datasets => self.datasets.map(u64::from),
             Limit::DatasetMib => self.dataset_mib,
+            Limit::LogMib => self.log_mib,
             Limit::Pools => self.pools.map(u64::from),
             Limit::Functions => self.functions.map(u64::from),
             Limit::DurableClasses => self.durable_classes.map(u64::from),
@@ -541,6 +553,7 @@ impl Quota {
             Limit::Ledgers => self.ledgers = narrow(value)?,
             Limit::Datasets => self.datasets = narrow(value)?,
             Limit::DatasetMib => self.dataset_mib = value,
+            Limit::LogMib => self.log_mib = value,
             Limit::Pools => self.pools = narrow(value)?,
             Limit::Functions => self.functions = narrow(value)?,
             Limit::DurableClasses => self.durable_classes = narrow(value)?,
@@ -584,6 +597,8 @@ pub struct Usage {
 
     pub dataset_mib: u64,
 
+    pub log_mib: u64,
+
     pub pools: u64,
 
     pub functions: u64,
@@ -619,6 +634,7 @@ impl Usage {
             Limit::Ledgers => &mut self.ledgers,
             Limit::Datasets => &mut self.datasets,
             Limit::DatasetMib => &mut self.dataset_mib,
+            Limit::LogMib => &mut self.log_mib,
             Limit::Pools => &mut self.pools,
             Limit::Functions => &mut self.functions,
             Limit::DurableClasses => &mut self.durable_classes,
@@ -650,6 +666,7 @@ impl Usage {
             Limit::Ledgers => self.ledgers,
             Limit::Datasets => self.datasets,
             Limit::DatasetMib => self.dataset_mib,
+            Limit::LogMib => self.log_mib,
             Limit::Pools => self.pools,
             Limit::Functions => self.functions,
             Limit::DurableClasses => self.durable_classes,

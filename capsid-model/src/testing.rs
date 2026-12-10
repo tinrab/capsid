@@ -31,6 +31,7 @@ pub fn gpu(uuid: &str, kind: &str) -> Gpu {
         state: State::Ready,
         runtimes: BTreeSet::from([Runtime::Gvisor, Runtime::Docker]),
         holder: None,
+        used: None,
         refusals: BTreeMap::new(),
     }
 }

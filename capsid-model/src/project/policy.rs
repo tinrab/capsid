@@ -99,7 +99,7 @@ pub struct Policy {
     // Where the project's issuers may connect: `any`, `public` for any
     // address outside the blocked ranges, or an exact `HOST:PORT`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub issuer_destinations: BTreeSet<String>,
+    pub destinations: BTreeSet<String>,
 }
 
 pub const DEFAULT_NETWORK_MIB: u32 = 8;
@@ -110,9 +110,9 @@ pub const ANY_DESTINATION: &str = "any";
 
 pub const PUBLIC_DESTINATION: &str = "public";
 
-const MAX_ISSUER_DESTINATIONS: usize = 16;
+const MAX_DESTINATIONS: usize = 16;
 
-pub fn validate_issuer_destinations(destinations: &BTreeSet<String>) -> Result<()> {
+pub fn validate_destinations(destinations: &BTreeSet<String>) -> Result<()> {
     let valid = |entry: &str| {
         entry == ANY_DESTINATION
             || entry == PUBLIC_DESTINATION
@@ -123,11 +123,9 @@ pub fn validate_issuer_destinations(destinations: &BTreeSet<String>) -> Result<(
                     && port.parse::<u16>().is_ok_and(|port| port > 0)
             })
     };
-    if destinations.len() > MAX_ISSUER_DESTINATIONS
-        || !destinations.iter().all(|entry| valid(entry))
-    {
+    if destinations.len() > MAX_DESTINATIONS || !destinations.iter().all(|entry| valid(entry)) {
         return Err(Error::invalid(
-            "issuer destinations are at most 16 of any, public, or HOST:PORT",
+            "destinations are at most 16 of any, public, or HOST:PORT",
         ));
     }
     Ok(())
@@ -153,7 +151,7 @@ impl Default for Policy {
             network_mib: DEFAULT_NETWORK_MIB,
             placement: Labels::default(),
             tolerations: Tolerations::default(),
-            issuer_destinations: BTreeSet::new(),
+            destinations: BTreeSet::new(),
         }
     }
 }
@@ -186,14 +184,14 @@ impl Policy {
             network_mib: self.network_mib.min(child.network_mib),
             placement: self.placement.under(&child.placement),
             tolerations: self.tolerations.narrow(&child.tolerations),
-            issuer_destinations: child
-                .issuer_destinations
+            destinations: child
+                .destinations
                 .iter()
-                .filter(|entry| covers(&self.issuer_destinations, entry))
+                .filter(|entry| covers(&self.destinations, entry))
                 .chain(
-                    self.issuer_destinations
+                    self.destinations
                         .iter()
-                        .filter(|entry| covers(&child.issuer_destinations, entry)),
+                        .filter(|entry| covers(&child.destinations, entry)),
                 )
                 .cloned()
                 .collect(),
@@ -202,8 +200,8 @@ impl Policy {
 
     // Whether an issuer may connect to `host`:`port`, which resolved to
     // `public` when the address is outside the blocked ranges.
-    pub fn allows_issuer(&self, host: &str, port: u16, public: bool) -> bool {
-        let destinations = &self.issuer_destinations;
+    pub fn allows_destination(&self, host: &str, port: u16, public: bool) -> bool {
+        let destinations = &self.destinations;
         destinations.contains(ANY_DESTINATION)
             || (public && destinations.contains(PUBLIC_DESTINATION))
             || destinations.contains(&format!("{host}:{port}"))
@@ -225,7 +223,7 @@ impl Policy {
             network_mib: MAX_NETWORK_MIB,
             placement: Labels::default(),
             tolerations: Tolerations::Any,
-            issuer_destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),
+            destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),
         }
     }
 }

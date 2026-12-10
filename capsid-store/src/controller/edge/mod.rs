@@ -21,7 +21,9 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
+        events::{self, Routed},
         functions::find_callable,
+        measures::{self, Counted, Counter},
         metering::{self, Ledger, Owner},
         projects::{self, quota, terms, terms_for},
     },
@@ -186,7 +188,7 @@ pub(crate) fn change_domains(
             .iter()
             .any(|(domain, given)| !given && edge::within(&route.host, domain));
         if taken && !may_have(tx, route.project, &route.host)? {
-            records::execute(tx, DELETE_ROUTE, [route.id])?;
+            delete(tx, &route)?;
         }
     }
     Ok(())
@@ -227,6 +229,17 @@ struct Serving {
     canary: Option<Canary>,
 }
 
+pub(crate) fn routes_in(connection: &Connection, scope: Scope) -> Result<Vec<Route>> {
+    records::list(connection, LIST_ROUTES, [scope.glob()])
+}
+
+fn delete(tx: &Connection, route: &Route) -> Result<()> {
+    records::execute(tx, DELETE_ROUTE, [route.id])?;
+    measures::forget(tx, &route.id.to_string())?;
+    let routed = |removed| Routed { route, removed };
+    events::record(tx, Some(&routed(false)), &routed(true), UnixMillis::now())
+}
+
 impl ControllerStore {
     pub fn put_route(
         &mut self,
@@ -259,7 +272,7 @@ impl ControllerStore {
             name: name.clone(),
             host,
             url: None,
-            created_at: old.map_or(now, |old| old.created_at),
+            created_at: old.as_ref().map_or(now, |old| old.created_at),
             spec,
         };
         // It doesn't say whose the host is.
@@ -288,12 +301,21 @@ impl ControllerStore {
                 records::encode(&route)?
             ],
         )?;
+        let old = old.as_ref().map(|route| Routed {
+            route,
+            removed: false,
+        });
+        let new = Routed {
+            route: &route,
+            removed: false,
+        };
+        events::record(&tx, old.as_ref(), &new, now)?;
         tx.commit()?;
         Ok(route)
     }
 
     pub fn list_routes(&self) -> Result<Vec<Route>> {
-        records::list(&self.connection, LIST_ROUTES, [self.scope.glob()])
+        routes_in(&self.connection, self.scope)
     }
 
     pub fn find_route(&self, target: impl Into<Lookup<RouteId>>) -> Result<Route> {
@@ -303,7 +325,7 @@ impl ControllerStore {
     pub fn remove_route(&mut self, target: impl Into<Lookup<RouteId>>) -> Result<Route> {
         let tx = self.connection.write()?;
         let route: Route = named::find_named(&tx, self.scope, target)?;
-        records::execute(&tx, DELETE_ROUTE, [route.id])?;
+        delete(&tx, &route)?;
         tx.commit()?;
         Ok(route)
     }
@@ -408,6 +430,22 @@ impl ControllerStore {
             }
         }
         ledger.write(&tx)?;
+
+        for (id, answers) in &traffic.answers {
+            let Some(route) = named::get_id::<Route>(&tx, id)? else {
+                continue;
+            };
+            let counted = Counted {
+                connection: &tx,
+                project: route.project,
+                object: route.id.to_string(),
+            };
+            for (status, count) in &answers.statuses {
+                counted.add(Counter::Answers, &status.to_string(), *count)?;
+            }
+
+            counted.add_times(Counter::AnswerTimes, &answers.times)?;
+        }
         tx.commit()?;
         Ok(())
     }
