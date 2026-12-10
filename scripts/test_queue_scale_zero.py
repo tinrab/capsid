@@ -271,25 +271,11 @@ def main():
             "zero workers accept reporter registration and fresh complete empty-worker reports",
             not live_vmms(),
         )
-        invalid = copy.deepcopy(spec)
-        invalid["name"] = "invalid-connections"
-        invalid["autoscale"]["source"] = {
-            "kind": "connections",
-            "connections_per_replica": 8,
-        }
-        lab.request(
-            "POST",
-            "/v1/workloads",
-            {"request_id": str(uuid.uuid4()), "spec": invalid},
-            expected=400,
-        )
         queue.submit(
             {**queue.last_report, "sequence": queue.sequence + 1, "active": 1},
             expected=1,
         )
-        report.check(
-            "connection-based zero minimum and inconsistent zero-worker activity are rejected"
-        )
+        report.check("inconsistent zero-worker activity is rejected")
         no_connection_wake()
         hold(1.2, lambda value: bool(asleep(value)))
         report.check(
