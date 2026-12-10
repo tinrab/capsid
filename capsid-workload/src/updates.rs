@@ -163,7 +163,7 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
                 match ready_since {
                     None if healthy_ms > 0 => {
                         let phase = UpdatePhase::Starting {
-                            deadline: deadline.clone(),
+                            deadline: *deadline,
                             ready_since: Some(context.wall),
                         };
                         return update.enter(context, phase, None);

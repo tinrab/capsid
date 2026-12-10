@@ -101,6 +101,7 @@ impl Reports {
                 }
             }
         }
+
         if round.control.policy.cpu_percent.is_some() {
             let mut total = 0;
             for target in &service.ready {
@@ -116,6 +117,7 @@ impl Reports {
                     None => missing.push(Reporter::Worker { node }),
                 }
             }
+
             measured.cpu_percent = Some(total);
         }
 

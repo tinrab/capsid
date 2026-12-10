@@ -207,6 +207,7 @@ impl Commits {
                 }
             }
         }
+
         sync::lock(&self.functions).merge(changed);
     }
 

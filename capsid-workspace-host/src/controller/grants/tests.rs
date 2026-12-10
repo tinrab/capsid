@@ -4,8 +4,7 @@ use capsid_model::{
     workspace::{Access, AttachRequest},
 };
 use capsid_protocol::workspace;
-use capsid_store::testing::new_instance;
-use capsid_store::testing::valid_name;
+use capsid_store::testing::{new_instance, valid_name};
 
 use super::*;
 use crate::controller::tests::fixture as workspace_fixture;

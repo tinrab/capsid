@@ -1,4 +1,3 @@
-use capsid_store::testing::new_instance;
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{PermissionsExt, symlink},
@@ -16,7 +15,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore,
-    testing::{self, management::Fixture},
+    testing::{self, management::Fixture, new_instance},
 };
 use rusqlite::Connection;
 

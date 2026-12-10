@@ -124,7 +124,7 @@ async fn forward(gateway: &Gateway, attempt: &Attempt, mut guest: UnixStream) ->
         }
 
         let session = (*gateway.session.borrow())
-            .ok_or_else(|| Error::internal("workspace source worker is disconnected"))?;
+            .ok_or_else(|| Error::busy("workspace source worker is disconnected"))?;
         let stream = (gateway.connect)(session, source).await?;
         let mut response = Vec::new();
         capsid_protocol::write_frame(

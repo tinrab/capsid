@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -13,7 +12,7 @@ use capsid_model::{
     workload::{AcquisitionState, Spec},
 };
 
-use crate::{controller::egress::*, testing};
+use crate::{controller::egress::*, testing, testing::new_instance};
 
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {

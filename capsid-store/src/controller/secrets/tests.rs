@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -10,7 +9,7 @@ use rusqlite::ToSql;
 use crate::{
     controller::secrets::*,
     scope::Scope,
-    testing::{self, keyring},
+    testing::{self, keyring, new_instance},
 };
 
 fn wrong() -> Result<Keyring> {

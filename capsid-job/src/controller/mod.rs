@@ -74,6 +74,7 @@ impl Step<'_> {
             {
                 return Ok(());
             }
+
             next.last_failure.clone_from(&self.run.last_failure);
         }
 

@@ -292,6 +292,7 @@ impl ControllerStore {
                     instance: instance.id,
                 });
             }
+
             if instance.spec.placement.node == Some(instance.worker) {
                 return Ok(Blocker::Pinned {
                     instance: instance.id,

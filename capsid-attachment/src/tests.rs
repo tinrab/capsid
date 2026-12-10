@@ -1,4 +1,3 @@
-use capsid_store::testing::new_instance;
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
@@ -16,7 +15,7 @@ use capsid_protocol::{
     GuestAction, copy,
     workspace::{self, GrantSpec, StorageRequest},
 };
-use capsid_store::testing::{management::Fixture, reporting, small_spec, store};
+use capsid_store::testing::{management::Fixture, new_instance, reporting, small_spec, store};
 use tokio::{
     io::{self, AsyncReadExt as _},
     task, time,

@@ -1,5 +1,3 @@
-use crate::testing::new_instance;
-use crate::testing::{candidate, node};
 use std::num;
 
 use capsid_authority::Authority;
@@ -13,7 +11,7 @@ use capsid_placement::node::Capability;
 use crate::{
     controller::jobs::*,
     scope::Scope,
-    testing::{self, valid_name},
+    testing::{self, candidate, new_instance, node, valid_name},
 };
 
 fn capacity(node: capsid_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {

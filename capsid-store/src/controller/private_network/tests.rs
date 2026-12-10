@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::{collections::BTreeSet, num};
 
 use capsid_authority::Authority;
@@ -13,7 +12,7 @@ use capsid_model::{
 
 use crate::{
     controller::private_network::*,
-    testing::{self, valid_name},
+    testing::{self, new_instance, valid_name},
 };
 
 #[test]

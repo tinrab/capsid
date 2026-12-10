@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
@@ -13,7 +12,7 @@ use capsid_model::{
 
 use crate::{
     controller::remote_logs::*,
-    testing::{self, small_spec},
+    testing::{self, new_instance, small_spec},
 };
 
 fn completion(text: &str) -> Result<Completion> {

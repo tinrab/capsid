@@ -561,6 +561,7 @@ impl Client {
                 if reply.delegated() {
                     return Ok(Answer::Delegated(reply.delegation().await?));
                 }
+
                 let next = reply
                     .response
                     .headers()

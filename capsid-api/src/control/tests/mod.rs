@@ -14,7 +14,6 @@ mod volumes_cases;
 mod workloads_cases;
 mod workspaces_cases;
 
-use capsid_store::testing::{new_instance, node};
 use std::{collections::BTreeSet, fs, num::NonZeroU16};
 
 use axum::http::Method;
@@ -71,7 +70,7 @@ use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
     ClassSource, Scope,
-    testing::{keyring, spec, valid_name},
+    testing::{keyring, new_instance, node, spec, valid_name},
 };
 use serde_json::json;
 

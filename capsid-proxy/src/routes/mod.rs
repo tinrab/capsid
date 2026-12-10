@@ -477,8 +477,7 @@ pub fn close(
     let node = certificate.member.node;
     let commits = registry.connection.commits();
     let tx = registry.connection.write()?;
-    let mut released = None;
-    if let Some(mut record) = load(&tx, node)? {
+    let released = if let Some(mut record) = load(&tx, node)? {
         if request.workload.is_some_and(|id| record.workload != id) {
             return Err(Error::conflict("proxy close belongs to another assignment"));
         }
@@ -502,8 +501,10 @@ pub fn close(
             "UPDATE proxy_routes SET record=?1 WHERE node=?2",
             params![serde_json::to_string(&record)?, node],
         )?;
-        released = Some(record.workload);
-    }
+        Some(record.workload)
+    } else {
+        None
+    };
 
     tx.commit()?;
     if let Some(workload) = released {

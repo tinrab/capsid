@@ -135,9 +135,10 @@ impl Link {
     // controller by its peer identity.
     fn controllers(&self, info: &Info) -> Result<Vec<Controller>> {
         let mut known = Controller::known(&self.shared.root, info)?;
+        let leader = sync::lock(&self.shared.state).leader;
         if info.control_transport == ControlTransport::Libp2p {
             known.truncate(1);
-        } else if let Some(leader) = sync::lock(&self.shared.state).leader {
+        } else if let Some(leader) = leader {
             known.insert(0, leader);
         }
 

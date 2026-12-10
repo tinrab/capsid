@@ -19,7 +19,7 @@ use hyper::{
     client::conn::http1,
     header::{self, HeaderValue},
     http::HeaderName,
-    upgrade::OnUpgrade,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -417,7 +417,7 @@ impl Upgrade {
         let protocol = hop::take_upgrade(request.headers_mut())?;
         Some(Self {
             protocol,
-            client: hyper::upgrade::on(request),
+            client: upgrade::on(request),
         })
     }
 
@@ -440,7 +440,7 @@ impl Upgrade {
             self.protocol = protocol;
         }
 
-        let upstream = hyper::upgrade::on(&mut response);
+        let upstream = upgrade::on(&mut response);
         hop::strip(response.headers_mut())?;
         self.announce(response.headers_mut());
         // The limits on one exchange end with it.
@@ -459,7 +459,7 @@ impl Upgrade {
                     .await
                     .map_err(Error::from)
             };
-            let (_, relayed) = tokio::join!(driving, relaying);
+            let ((), relayed) = tokio::join!(driving, relaying);
             if relayed.is_err() {
                 lease.shared.failure(Failure::ConnectionClosed);
             }

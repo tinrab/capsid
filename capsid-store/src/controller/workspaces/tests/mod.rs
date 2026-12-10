@@ -1,6 +1,5 @@
 mod declarations;
 
-use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -15,7 +14,7 @@ use capsid_protocol::workspace::RequiredMount;
 use crate::{
     controller::workspaces::*,
     scope::Scope,
-    testing::{valid_name, workspace::Fixture},
+    testing::{new_instance, valid_name, workspace::Fixture},
 };
 
 #[test]

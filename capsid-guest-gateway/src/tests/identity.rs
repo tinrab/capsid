@@ -3,9 +3,7 @@ use capsid_core::testing::Result;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::identity::{CertificateRequest, TokenRequest};
-use capsid_store::testing::new_instance;
-use capsid_store::testing::node;
-use capsid_store::testing::{keyring, spec};
+use capsid_store::testing::{keyring, new_instance, node, spec};
 
 use super::*;
 

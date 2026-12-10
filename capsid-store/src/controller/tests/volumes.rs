@@ -1,9 +1,11 @@
-use crate::testing::{new_instance, node};
 use capsid_core::Category;
 use capsid_model::Valid;
 use capsid_protocol::copy;
 
-use crate::controller::tests::*;
+use crate::{
+    controller::tests::*,
+    testing::{new_instance, node},
+};
 
 #[test]
 fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> Result {

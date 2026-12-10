@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::result;
 
 use capsid_core::testing::Result;
@@ -11,7 +10,7 @@ use serde_json::json;
 
 use crate::{
     ControllerStore,
-    testing::{image_id, valid_name},
+    testing::{image_id, new_instance, valid_name},
 };
 
 pub fn parent(

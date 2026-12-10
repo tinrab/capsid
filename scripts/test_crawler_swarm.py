@@ -13,6 +13,7 @@ may manage the public egress of their guests.
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -34,6 +35,7 @@ VISITS = SITES * (1 + PAGES)
 # The worker goes while it has calls and most pages are still to come.
 QUEUED_AT_LOSS = 20
 RUNNING_AT_LOSS = 4
+FROZEN_SECONDS = 12
 
 
 def main():
@@ -168,6 +170,11 @@ def crawl(report, session, cluster, options):
     wait_until(swarming, 300, 0.5)
     report.check("the sandboxes of the swarm are on both workers")
 
+    # Long enough that the workers drop their connections.
+    os.kill(session.daemon.pid, signal.SIGSTOP)
+    time.sleep(FROZEN_SECONDS)
+    os.kill(session.daemon.pid, signal.SIGCONT)
+
     worker = cluster.workers[0]
     worker.daemon.kill()
     worker.daemon.wait()
@@ -182,7 +189,9 @@ def crawl(report, session, cluster, options):
         calls = session.json("function", "inspect", "crawler-research")["calls"]
         return calls[0] if calls[0]["state"]["kind"] == "finished" else None
 
-    wait_until(finished, 900, 1)
+    ended = wait_until(finished, 900, 1)
+    assert not ended.get("errors"), ended
+    report.check("the agent waits while the controller answers nothing")
     assert any(entry["offline"] for entry in timeline), timeline
     report["seconds"] = round(time.monotonic() - started, 1)
     text = session.command("function", "result", call)

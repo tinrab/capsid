@@ -1,4 +1,3 @@
-use crate::testing::{new_instance, node};
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -12,7 +11,7 @@ use capsid_model::{
 
 use crate::{
     ControllerStore, GrantReport,
-    testing::{spec, valid_name},
+    testing::{new_instance, node, spec, valid_name},
 };
 
 pub struct Fixture {

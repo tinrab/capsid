@@ -624,8 +624,7 @@ mod tests {
     use capsid_attachment::Target;
     use capsid_core::{Category, testing::Result as TestResult};
     use capsid_model::{NodeId, execution::Delivery, logs::LogStream};
-    use capsid_store::testing;
-    use capsid_store::testing::new_instance;
+    use capsid_store::{testing, testing::new_instance};
 
     use super::*;
 

@@ -1,3 +1,5 @@
+use std::future;
+
 use capsid_error::{Error, Result};
 use capsid_host::ServiceTask;
 use tokio::sync::watch;
@@ -52,7 +54,7 @@ async fn run<S: Copy + Send + Sync, W: SessionWork<S>>(
         let polling = async {
             match selected {
                 Some(session) => work.poll(session).await,
-                None => std::future::pending().await,
+                None => future::pending().await,
             }
         };
         tokio::select! {

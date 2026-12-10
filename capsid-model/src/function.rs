@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_core::{
     is_default, named_enum, one, range,
-    units::{DAY_MS, MIB, MINUTE_MS, SECOND_MS},
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ pub const MAX_INLINE_BYTES: usize = 4096;
 pub const MAX_PAYLOAD_BYTES: usize = MAX_RESULT_BYTES;
 
 // The inputs of one request, and the results of one answer.
-pub const MAX_BATCH_BYTES: usize = MIB as usize + MIB as usize / 4;
+pub const MAX_BATCH_BYTES: usize = MAX_PAYLOAD_BYTES + MAX_PAYLOAD_BYTES / 4;
 
 pub const MAX_WAIT_MS: u64 = 30 * SECOND_MS;
 
@@ -589,6 +589,7 @@ impl Validate for AnswersRequest {
         if self.calls.len().max(self.received.len()) > MAX_BATCH {
             return Err(batch_size());
         }
+
         range::check("wait_ms", self.wait_ms, 0..=MAX_WAIT_MS)?;
         Ok(())
     }

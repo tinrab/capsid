@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
@@ -17,7 +16,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore, ManagementLease,
-    testing::{enrolled_journal, image_id, small_spec},
+    testing::{enrolled_journal, image_id, new_instance, small_spec},
 };
 
 pub struct Fixture {

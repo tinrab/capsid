@@ -467,6 +467,7 @@ fn describe_scaling(out: &mut dyn Write, status: &Status) -> io::Result<()> {
         if let Some(percent) = measured.cpu_percent {
             write!(out, "\tcpu={percent}%")?;
         }
+
         writeln!(out, "\ttarget={target}")?;
     }
 

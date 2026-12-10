@@ -196,6 +196,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
             ),
         );
     }
+
     output.table(&functions, table)?;
     Ok(())
 }
@@ -306,6 +307,7 @@ async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
         if !follow || !unfinished {
             return Ok(());
         }
+
         sleep(FOLLOW_INTERVAL).await;
     }
 }
@@ -344,6 +346,7 @@ async fn print_output(client: &Client, place: Place, mut offset: u64) -> Result<
         out.write_all(&bytes[..to_usize(kept, "output length")?])?;
         offset = next_offset;
     }
+
     out.flush()?;
     Ok(offset)
 }

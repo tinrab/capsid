@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::net::Ipv4Addr;
 
 use capsid_core::testing::Result;
@@ -10,7 +9,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::testing::{self, valid_name};
+use crate::testing::{self, new_instance, valid_name};
 
 const START: u64 = 1_000_000;
 

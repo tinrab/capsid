@@ -1,7 +1,7 @@
-use crate::testing::new_instance;
 use capsid_core::Category;
 
 use super::*;
+use crate::testing::new_instance;
 
 #[test]
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -> Result {

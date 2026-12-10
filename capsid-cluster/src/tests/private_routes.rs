@@ -1,4 +1,3 @@
-use capsid_store::testing::new_instance;
 use std::collections::BTreeMap;
 
 use capsid_cluster_protocol::sessions::{Availability, Node};
@@ -10,7 +9,7 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Capacity, Ingress, Report};
-use capsid_store::testing;
+use capsid_store::{testing, testing::new_instance};
 
 use crate::private_services::RouteTable;
 

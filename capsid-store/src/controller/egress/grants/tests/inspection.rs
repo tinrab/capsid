@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::result;
 
 use capsid_authority::Authority;
@@ -21,6 +20,7 @@ use crate::{
     testing::{
         self,
         egress::{Fixture, fixture, fixture_with_requests},
+        new_instance,
     },
 };
 

@@ -1,4 +1,3 @@
-use crate::testing::node;
 use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
@@ -20,7 +19,7 @@ use capsid_worker_journal::WorkerJournal;
 use crate::{
     ControllerStore,
     controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
-    testing::{enrolled_journal, valid_name},
+    testing::{enrolled_journal, node, valid_name},
 };
 
 struct Fixture {

@@ -54,7 +54,7 @@ pub(crate) struct Signal(watch::Receiver<u64>);
 impl Signal {
     pub(crate) async fn wait(mut self) {
         if self.0.changed().await.is_err() {
-            future::pending().await
+            future::pending::<()>().await;
         }
     }
 }
@@ -115,11 +115,11 @@ impl Enrolled {
         };
         let changed = signals.changed.clone();
         let runtime = Runtime {
-            changed,
             worker,
             intents,
             volumes,
             management,
+            changed,
         };
         let task = thread::Builder::new()
             .name("capsid-worker".into())
@@ -202,13 +202,12 @@ impl Runtime {
             }
 
             match commands.recv_timeout(RECONCILE_INTERVAL) {
-                Ok(management::Message::Accepted) => {}
+                Ok(management::Message::Accepted) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(management::Message::Management(command)) => {
                     self.management
                         .dispatch(command, &mut self.worker, &mut self.intents);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
     }

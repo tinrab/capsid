@@ -51,13 +51,17 @@ There are three classes, and an earlier one goes first:
 | `batch`  | Jobs, function calls, and the replicas that autoscaling adds on top                                 |
 | `spare`  | Sandboxes that would only wait themselves: those that refill a pool, and the warm ones of functions |
 
-Within a class, the higher priority goes first, and waiting raises it by 1 every 30 seconds.
+Within a class, the higher priority goes first.
 Between equals, it's the project that uses the smaller part of the cluster, then whoever came first.
 The part is that of the CPUs or of the memory, whichever is larger.
 So a project that sends 1,000 jobs doesn't keep out one that sends 4.
 
-After 10 minutes, `batch` work counts as `urgent`.
+Work that's passed over rises.
+Its priority goes up by 1 every 30 seconds, and after 10 minutes, `batch` work counts as `urgent`.
 Only `spare` work can wait forever.
+
+The time starts again whenever the project gets a place for something similar.
+Otherwise, the oldest of those 1,000 jobs would soon go before everything that others send, though the project's queue is moving all the time.
 
 ### Small and large
 
@@ -66,11 +70,11 @@ It may use what's left.
 A small job can therefore start while a large one waits, as long as the large one couldn't have started anyway.
 
 On a busy cluster, the small ones could go on like that forever.
-So after 5 minutes, Capsid picks a worker for the large one and gives it nothing else until there's enough room.
+So once the large one has been passed over for 5 minutes, Capsid picks a worker for it and gives it nothing else until there's enough room.
 It only picks a worker where enough work ends by itself, such as jobs and function calls, and never keeps more than half of the workers free this way.
 
 A function sandbox with `reuse` could also hold its place for a long time.
-It stops between two calls if its room is needed by a project that uses less, or by something that has waited for 5 minutes.
+It stops between two calls if its room is needed by a project that uses less, or by something that was passed over for 5 minutes.
 
 ## Updates
 

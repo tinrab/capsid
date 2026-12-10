@@ -44,6 +44,8 @@ impl Received {
     }
 }
 
+type Usages = (BTreeMap<AttemptId, Usage>, Instant);
+
 // The load of every service, as its reporters last told this leader. It is
 // never stored, and its times are those of this host.
 #[derive(Debug, Default)]
@@ -54,7 +56,7 @@ pub struct Loads {
     calls: Mutex<HashMap<NodeId, (Calls, Instant)>>,
 
     // What the attempts on each worker use.
-    usages: Mutex<HashMap<NodeId, (BTreeMap<AttemptId, Usage>, Instant)>>,
+    usages: Mutex<HashMap<NodeId, Usages>>,
 
     // What the autoscaler made of them.
     statuses: Mutex<HashMap<WorkloadId, Status>>,

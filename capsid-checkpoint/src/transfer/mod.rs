@@ -105,6 +105,8 @@ where
         request,
     )
     .await?;
+    // The files count for themselves once they are in place.
+    drop(reserved);
     Ok(())
 }
 

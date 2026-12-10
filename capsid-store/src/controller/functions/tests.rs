@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, slice};
 
 use capsid_core::testing::Result;
 use capsid_model::{
@@ -162,7 +162,7 @@ impl Fixture {
 #[test]
 fn test_each_call_gets_its_own_sandbox_and_one_result() -> Result {
     let mut fixture = Fixture::create(|spec| spec.max_sandboxes = 2)?;
-    assert!(fixture.size()?.is_empty());
+    assert_eq!(fixture.size()?, [] as [Runner; 0]);
     let ids = fixture.submit(3)?;
     let added = fixture.size()?;
     assert_eq!(added.len(), 2);
@@ -221,7 +221,7 @@ fn test_errors_use_up_retries_and_lost_sandboxes_do_not() -> Result {
         let (_, instance) = fixture.started()?;
         assert_eq!(fixture.take(&instance, &[])?.attempt, attempt);
         fixture.report(&instance, id, Verdict::Raised)?;
-        assert!(fixture.size()?.is_empty());
+        assert_eq!(fixture.size()?, [] as [Runner; 0]);
         fixture.now = fixture.now.after(60_000);
     }
 
@@ -266,7 +266,7 @@ fn test_warm_sandboxes_wait_and_a_call_keeps_its_revision() -> Result {
     assert!(matches!(fixture.next(&instance, &[])?, Next::Wait));
     assert_eq!(fixture.runner(&warm)?, RunnerState::Idle);
     fixture.now = fixture.now.after(IDLE_MS);
-    assert!(fixture.size()?.is_empty());
+    assert_eq!(fixture.size()?, [] as [Runner; 0]);
     let old = fixture.submit(1)?[0];
 
     // New code doesn't change what an older call runs.
@@ -379,7 +379,7 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
     fixture.store.finish_function_removal(fixture.function.id)?;
     for scope in [Scope::All, Scope::Project(fixture.function.project)] {
         fixture.store.set_scope(scope);
-        assert!(fixture.store.list_functions()?.is_empty());
+        assert_eq!(fixture.store.list_functions()?, [] as [Function; 0]);
     }
 
     // The results outlive the function.
@@ -427,7 +427,7 @@ fn test_a_reused_sandbox_makes_room_for_a_project_that_has_less() -> Result {
     store.set_scope(Scope::All);
     let new = NewInstance::new(request, spec)
         .run(named)
-        .scheduled(std::slice::from_ref(&worker));
+        .scheduled(slice::from_ref(&worker));
     assert!(store.create_instance(new).is_err());
 
     fixture.report(&instance, ids[0], Verdict::Returned)?;

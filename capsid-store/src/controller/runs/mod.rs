@@ -386,9 +386,11 @@ impl ControllerStore {
         for new in instances {
             let request = new.request;
             let outcome = creator.create(&tx, waiting, new);
-            // What is refused for another reason than room keeps none from others.
-            if !matches!(outcome, Ok(Outcome::Refused(_))) {
-                waiting.forget(request);
+            match &outcome {
+                Ok(Outcome::Refused(_)) => {}
+                Ok(Outcome::Created(_)) => waiting.placed(request, UnixMillis::now()),
+                // What fails for another reason than room keeps none from others.
+                Ok(Outcome::Replayed(_)) | Err(_) => waiting.forget(request),
             }
 
             match outcome? {

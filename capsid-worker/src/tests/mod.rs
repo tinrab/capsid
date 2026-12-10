@@ -25,7 +25,7 @@ use capsid_model::{
 use capsid_placement::reservation::Reservations;
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{enrolled_journal, image_id, valid_name},
+    testing::{enrolled_journal, image_id, store, valid_name},
 };
 
 use super::*;
@@ -40,7 +40,7 @@ impl Controller {
     fn enroll(worker: &Worker) -> Result<Self> {
         let (_, session) = enrolled_journal(&worker.root.worker_db())?;
         Ok(Self {
-            store: capsid_store::testing::store()?,
+            store: store()?,
             session,
         })
     }

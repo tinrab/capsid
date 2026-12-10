@@ -70,14 +70,17 @@ impl UsageSampler {
                 usages.insert(
                     attempt,
                     Usage {
-                        cpu_milli: u32::try_from(cpu_milli)
-                            .map_err(|_| Error::internal("CPU use is out of range"))?,
-                        memory_mib: u32::try_from(tree.memory_bytes() / MIB)
-                            .map_err(|_| Error::internal("memory use is out of range"))?,
+                        cpu_milli: u32::try_from(cpu_milli).map_err(|error| {
+                            Error::internal("CPU use is out of range").with_source(error)
+                        })?,
+                        memory_mib: u32::try_from(tree.memory_bytes() / MIB).map_err(|error| {
+                            Error::internal("memory use is out of range").with_source(error)
+                        })?,
                     },
                 );
             }
         }
+
         self.cpu_times = cpu_times;
         Ok(usages)
     }

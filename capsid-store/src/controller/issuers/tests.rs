@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::collections::BTreeMap;
 
 use capsid_core::{Category, testing::Result};
@@ -15,7 +14,7 @@ use capsid_protocol::{
 
 use crate::{
     ControllerStore, CredentialStep,
-    testing::{self, keyring},
+    testing::{self, keyring, new_instance},
 };
 
 const ADMIN: &[u8] = b"postgres://admin:hunter2@db.example:5432/orders";

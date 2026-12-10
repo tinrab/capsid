@@ -1,4 +1,3 @@
-use capsid_store::testing::new_instance;
 use std::{
     os::unix::fs::MetadataExt,
     time::{Duration, Instant},
@@ -17,7 +16,7 @@ use capsid_model::{
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{Firecracker, Purpose, RuntimeConfig, testing};
-use capsid_store::testing::valid_name;
+use capsid_store::testing::{new_instance, valid_name};
 
 use super::*;
 use crate::BuilderConcurrency;

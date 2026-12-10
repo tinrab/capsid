@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_model::{
     ProjectId, TokenId,
@@ -8,7 +7,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-use crate::{controller::activity::Filter, scope::Scope, testing};
+use crate::{controller::activity::Filter, scope::Scope, testing, testing::new_instance};
 
 fn entry(at: u64, principal: Principal, project: Option<ProjectId>) -> Entry {
     Entry {

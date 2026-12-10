@@ -5,6 +5,7 @@ use capsid_host::StateRoot;
 use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::testing;
+use capsid_store::testing::store;
 use tempfile::TempDir;
 
 use super::*;
@@ -274,7 +275,7 @@ fn test_image_names_follow_the_lead() -> Result {
     let (second_root, second_assets) = catalog_root(&there)?;
     let mut first = open(&first_root, &first_assets)?;
     let mut second = open(&second_root, &second_assets)?;
-    let mut store = capsid_store::testing::store()?;
+    let mut store = store()?;
     let own = Lineage::top(ProjectId::DEFAULT);
 
     store.commits().lead();

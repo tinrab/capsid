@@ -1,10 +1,9 @@
-use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
 
-use crate::{controller::workload_sources::*, testing};
+use crate::{controller::workload_sources::*, testing, testing::new_instance};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

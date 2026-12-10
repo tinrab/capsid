@@ -49,8 +49,7 @@ where
             break accepted
                 .client_hello()
                 .alpn()
-                .map(|offered| offered.map(<[u8]>::to_vec).collect())
-                .unwrap_or_default();
+                .map_or_default(|offered| offered.map(<[u8]>::to_vec).collect());
         }
     };
     let (reader, writer) = io::split(stream);

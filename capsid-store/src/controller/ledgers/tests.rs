@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     IdempotentRequest, InstanceSpec, RequestId, Runtime,
@@ -9,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     controller::ledgers::*,
-    testing::{self, valid_name},
+    testing::{self, new_instance, valid_name},
 };
 
 fn spec(name: &str) -> Spec {

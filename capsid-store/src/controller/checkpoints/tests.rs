@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -7,7 +6,7 @@ use capsid_model::{Instance, InstanceSpec, NodeId, restart::Policy};
 use crate::{
     NewInstance, Placement,
     controller::checkpoints::*,
-    testing::{self, spec},
+    testing::{self, new_instance, spec},
 };
 
 fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<Instance> {

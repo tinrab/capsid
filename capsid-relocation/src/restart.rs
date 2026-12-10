@@ -47,7 +47,7 @@ fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
     let node = instance.worker;
     // Placement picks another worker for an instance whose worker was lost.
     if store.worker_lost(node)? {
-        return Ok(placement_candidates(root, store)?);
+        return placement_candidates(root, store);
     }
 
     require_worker(root, store, node, &[Capability::Execution])?;

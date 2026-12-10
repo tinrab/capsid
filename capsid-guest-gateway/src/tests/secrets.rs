@@ -1,5 +1,3 @@
-use capsid_store::testing::new_instance;
-use capsid_store::testing::node;
 use std::{
     io,
     num::NonZeroU64,
@@ -14,7 +12,7 @@ use capsid_core::testing::Result;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::secrets::{SecretValue, SecretValues, SecretsRequest};
-use capsid_store::testing::{keyring, spec};
+use capsid_store::testing::{keyring, new_instance, node, spec};
 use tokio::time;
 
 use super::*;

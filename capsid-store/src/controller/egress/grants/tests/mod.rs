@@ -1,6 +1,5 @@
 mod inspection;
 
-use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -17,6 +16,7 @@ use crate::{
     testing::{
         self,
         egress::{Fixture, fixture},
+        new_instance,
     },
 };
 

@@ -246,7 +246,9 @@ impl Heartbeats {
     }
 
     async fn disconnect(&mut self, membership: &Membership) {
-        let Some(session) = self.session else { return };
+        let Some(session) = self.session.take() else {
+            return;
+        };
         let Some(sequence) = self
             .pending
             .as_ref()

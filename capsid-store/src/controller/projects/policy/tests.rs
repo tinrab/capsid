@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
@@ -20,7 +19,7 @@ use capsid_placement::{
     node::{Capability, Capacity, Report, Scheduling},
 };
 
-use crate::{ControllerStore, scope::Scope, testing};
+use crate::{ControllerStore, scope::Scope, testing, testing::new_instance};
 
 fn project(store: &mut ControllerStore) -> Result {
     store.put_profile(None, "plan", &ProfileUpdate::default())?;

@@ -10,8 +10,7 @@ use capsid_model::{
     RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
 };
 use capsid_placement::node::{Capability, Capacity};
-use capsid_store::testing::new_instance;
-use capsid_store::testing::{reporting, spec, valid_name};
+use capsid_store::testing::{new_instance, reporting, spec, valid_name};
 
 use super::*;
 use crate::testing::Cluster;

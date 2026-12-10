@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::fs;
 
 use capsid_authority::Authority;
@@ -14,7 +13,7 @@ use capsid_model::{
 
 use crate::{
     controller::drain::*,
-    testing::{self, small_spec, valid_name},
+    testing::{self, new_instance, small_spec, valid_name},
 };
 
 #[test]

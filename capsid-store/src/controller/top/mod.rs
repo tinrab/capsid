@@ -98,16 +98,18 @@ impl ControllerStore {
         }
 
         for waiting in self.pending(wall)? {
-            let mut name = waiting.name;
-            if waiting.kind == Kind::Job
+            let name = if waiting.kind == Kind::Job
                 && let Some(workload) = workloads::launched(&self.connection, waiting.request)?
                 && let Some(member) = job_groups::membership(&self.connection, workload.id)?
             {
-                name = job_groups::find(&self.connection, member.group)?
+                job_groups::find(&self.connection, member.group)?
                     .spec
                     .name
-                    .to_string();
-            }
+                    .to_string()
+            } else {
+                waiting.name
+            };
+
             groups.of(waiting.project, waiting.kind, name).waiting += 1;
         }
 

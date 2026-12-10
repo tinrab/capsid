@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use crate::testing::{new_instance, node};
 use capsid_authority::{Authority, Changed};
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
@@ -19,7 +18,7 @@ use serde_json::Value;
 use crate::{
     ClaimVolumes,
     controller::workloads::{rollout::insert_launch, scaling::desired, *},
-    testing::{self, valid_name},
+    testing::{self, new_instance, node, valid_name},
 };
 
 #[test]
@@ -1000,10 +999,7 @@ fn test_commits_name_the_workloads_they_concern() -> Result {
         Valid::create(stateful(1)?)?,
         UnixMillis::now(),
     )?;
-    assert_eq!(
-        commits.take_workloads(),
-        Changed::Only([first.id].into_iter().collect())
-    );
+    assert_eq!(commits.take_workloads(), Changed::Only([first.id].into()));
     assert!(commits.take_workloads().is_empty());
 
     // An instance that no workload owns concerns none of them.

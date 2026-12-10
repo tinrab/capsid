@@ -233,8 +233,8 @@ impl Actor {
         reconcile_pools(&mut context);
         let mut called = commits.take_functions();
         if sweep {
-            report("expired calls", context.store.expire_calls(context.wall));
             called = Changed::All;
+            report("expired calls", context.store.expire_calls(context.wall));
         }
 
         report(

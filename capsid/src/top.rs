@@ -50,6 +50,7 @@ pub(crate) async fn run(args: TopArgs, client: &Client, output: Output) -> Resul
         if !once {
             write!(out, "{CLEAR_SCREEN}")?;
         }
+
         write!(out, "{}\n{}", workers.aligned(), groups.aligned())?;
         out.flush()?;
         drop(out);

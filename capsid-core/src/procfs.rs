@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use rustix::param;
 use uuid::Uuid;
 
 use crate::units::{KIB, MIB, SECOND_MS};
@@ -84,13 +85,12 @@ pub struct TreeUsage {
 
 impl TreeUsage {
     pub fn cpu_time(&self) -> Duration {
-        let hertz = rustix::param::clock_ticks_per_second().max(1);
+        let hertz = param::clock_ticks_per_second().max(1);
         Duration::from_millis(self.cpu_ticks.saturating_mul(SECOND_MS) / hertz)
     }
 
     pub fn memory_bytes(&self) -> u64 {
-        u64::try_from(rustix::param::page_size())
-            .map_or(0, |page| self.resident_pages.saturating_mul(page))
+        u64::try_from(param::page_size()).map_or(0, |page| self.resident_pages.saturating_mul(page))
     }
 }
 

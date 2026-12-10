@@ -105,11 +105,11 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 - `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
   Its `testing` feature exposes the database fixtures.
-- `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, and the instances a preemption would stop.
-- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, and commit notifications.
+- `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, the instances a preemption would stop, and the worker to keep free for what waited long.
+- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, commit notifications, and, in the leader's memory, the load that publishers, proxies, and workers report.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
-- `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts and the recovery database.
+- `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
 - `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
@@ -123,7 +123,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the HTTP and TCP forwarders into guests.
-- `capsid-checkpoint`: capturing and restoring Firecracker VM state, the storage quota, and moving checkpoints between hosts.
+- `capsid-checkpoint`: capturing and restoring Firecracker VM state, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and restores or captures its boot snapshot.
@@ -147,11 +147,11 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 - `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests with the instance helpers the domains share, `Channel`, `ExecutionHandle`, and the waiters for pool claims, with no domain logic.
 - `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
-- `capsid-job`: jobs, job groups, and function runs.
+- `capsid-job`: jobs, job groups, and `capsid run` requests.
 - `capsid-relocation`: checkpoint capture, automatic restarts, and sandbox moves.
-- `capsid-workload`: workloads and sandbox pools: revisions, rolling updates, autoscaling, and service publication.
+- `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
-- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, brokered attachments, and the gateway each worker runs.
+- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, and the gateway each worker runs.
 - `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, and the agent each enrolled worker runs.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.

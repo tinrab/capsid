@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::io;
 
 use capsid_core::{len_u64, testing::Result};
@@ -11,7 +10,7 @@ use capsid_model::{
 
 use crate::{
     controller::{runs::MAX_PENDING_RUNS, *},
-    testing::{self, valid_name},
+    testing::{self, new_instance, valid_name},
 };
 
 fn input(name: &str) -> RunSpec {

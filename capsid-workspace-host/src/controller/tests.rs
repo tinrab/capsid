@@ -6,8 +6,7 @@ use capsid_model::{
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use capsid_store::testing::{self, valid_name};
-use capsid_store::testing::{new_instance, node};
+use capsid_store::testing::{self, new_instance, node, valid_name};
 
 use super::*;
 

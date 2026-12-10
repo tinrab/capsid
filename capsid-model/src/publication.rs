@@ -394,6 +394,8 @@ impl Route {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
 
     fn target() -> PublicationTarget {
@@ -405,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_route_to_the_most_replicas_fits_a_state_file() -> capsid_core::testing::Result {
+    fn test_a_route_to_the_most_replicas_fits_a_state_file() -> Result {
         const MAX_STATE_FILE_BYTES: usize = 512 * 1024;
         let route = Route {
             version: versions::STATE_RECORD,

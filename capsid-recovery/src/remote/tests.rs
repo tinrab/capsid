@@ -1,4 +1,3 @@
-use capsid_store::testing::new_instance;
 use std::{fs, num::NonZeroU64};
 
 use capsid_authority::Authority;
@@ -13,7 +12,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore,
-    testing::{small_spec, valid_name},
+    testing::{new_instance, small_spec, valid_name},
 };
 
 use super::*;

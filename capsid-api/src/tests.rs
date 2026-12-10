@@ -1,5 +1,3 @@
-use capsid_store::testing::new_instance;
-
 use capsid_artifact::ArtifactCache;
 use capsid_controller::{Core, Request, execute, testing};
 use capsid_core::{Category, testing::Result};
@@ -16,7 +14,7 @@ use capsid_model::{
     run::RunResponse,
     time,
 };
-use capsid_store::testing::{image_id, spec, valid_name};
+use capsid_store::testing::{image_id, new_instance, spec, valid_name};
 use serde_json::json;
 
 use crate::control::{

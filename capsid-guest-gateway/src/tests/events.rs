@@ -1,5 +1,3 @@
-use capsid_store::testing::new_instance;
-use capsid_store::testing::node;
 use std::{
     io,
     net::Ipv4Addr,
@@ -21,7 +19,7 @@ use capsid_model::{
 };
 use capsid_store::{
     Scope,
-    testing::{keyring, spec, store},
+    testing::{keyring, new_instance, node, spec, store},
 };
 use serde_json::json;
 use tokio::time;

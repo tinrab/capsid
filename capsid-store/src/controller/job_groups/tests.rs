@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
@@ -12,7 +11,7 @@ use capsid_model::{
 use crate::{
     controller::{job_groups::*, projects::usage},
     scope::Scope,
-    testing::{self, valid_name},
+    testing::{self, new_instance, valid_name},
 };
 
 fn spec(name: &str) -> Result<group::Spec> {

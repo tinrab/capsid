@@ -1,4 +1,5 @@
 use std::{
+    fs,
     net::SocketAddr,
     sync::{
         Arc,
@@ -207,7 +208,7 @@ async fn test_an_upload_finds_the_leader_before_it_streams() -> Result {
 
     let content = br#"{"a":1}"#;
     let file = tempfile::NamedTempFile::new()?;
-    std::fs::write(file.path(), content)?;
+    fs::write(file.path(), content)?;
     client
         .upload_artifact(&ContentDigest::of(content), file.path(), 7)
         .await?;

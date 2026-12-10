@@ -11,7 +11,11 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 
-use crate::{Client, Error, Result, client::Endpoint, exchange::MAX_REPLY_BYTES};
+use crate::{
+    Client, Error, Result,
+    client::Endpoint,
+    exchange::{self, MAX_REPLY_BYTES},
+};
 
 const MAX_IDLE: usize = 16;
 
@@ -129,6 +133,6 @@ impl Forwarder {
                 builder = builder.header(name, value);
             }
         }
-        crate::exchange::build(builder, Full::new(request.body().clone()))
+        exchange::build(builder, Full::new(request.body().clone()))
     }
 }

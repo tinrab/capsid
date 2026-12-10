@@ -25,6 +25,23 @@ struct Work {
     spec: InstanceSpec,
 }
 
+fn work(request: RequestId, name: &str, vcpus: u8) -> Result<Work> {
+    let mut spec = testing::small_spec(name);
+    spec.resources.vcpus = vcpus;
+    spec.lifetime_ms = Some(MINUTE_MS);
+    let run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name": name, "image": "test", "resources": spec.resources, "egress": spec.egress,
+    }))?;
+    Ok(Work {
+        request,
+        run: NamedCreation {
+            run,
+            manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
+        },
+        spec,
+    })
+}
+
 impl Cluster {
     fn create(vcpus: u64) -> Result<Self> {
         let mut cluster = Self {
@@ -42,25 +59,8 @@ impl Cluster {
         capacity.memory_available_mib = 1 << 20;
     }
 
-    fn work(&mut self, request: RequestId, name: &str, vcpus: u8) -> Result<Work> {
-        let mut spec = testing::small_spec(name);
-        spec.resources.vcpus = vcpus;
-        spec.lifetime_ms = Some(MINUTE_MS);
-        let run: RunSpec = serde_json::from_value(serde_json::json!({
-            "name": name, "image": "test", "resources": spec.resources, "egress": spec.egress,
-        }))?;
-        Ok(Work {
-            request,
-            run: NamedCreation {
-                run,
-                manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
-            },
-            spec,
-        })
-    }
-
     fn run(&mut self, name: &str, vcpus: u8) -> Result<Work> {
-        let work = self.work(RequestId::new(), name, vcpus)?;
+        let work = work(RequestId::new(), name, vcpus)?;
         let source = RunSource::Resolved {
             manifest: work.run.manifest.clone(),
             spec: Box::new(work.spec.clone()),
@@ -79,7 +79,7 @@ impl Cluster {
             Valid::create(spec)?,
             UnixMillis::now(),
         )?;
-        self.work(workload.replicas[0].run_request, name, 1)
+        work(workload.replicas[0].run_request, name, 1)
     }
 
     // Whether the work started.
@@ -151,7 +151,7 @@ fn test_priority_then_the_smaller_project_then_age_decide() -> Result {
     cluster.store.set_scope(Scope::Project(team));
     let smaller = cluster.run("smaller", 1)?;
     cluster.store.set_scope(Scope::All);
-    let mut urgent = cluster.work(RequestId::new(), "urgent", 1)?;
+    let mut urgent = work(RequestId::new(), "urgent", 1)?;
     urgent.spec.priority = Priority::try_from(90)?;
     urgent.run.run.launch.priority = urgent.spec.priority;
     cluster.store.begin_run(
@@ -209,5 +209,42 @@ fn test_no_worker_is_kept_free_when_what_runs_there_never_ends() -> Result {
     assert!(!cluster.starts(&large)?);
     let small = cluster.run("small", 1)?;
     assert!(cluster.starts(&small)?);
+    Ok(())
+}
+
+#[test]
+fn test_a_long_queue_that_moves_does_not_outrank_a_new_project() -> Result {
+    let mut cluster = Cluster::create(1)?;
+    let filler = cluster.run("filler", 1)?;
+    assert!(cluster.starts(&filler)?);
+    let jobs = ["first", "second", "third"]
+        .into_iter()
+        .map(|name| cluster.job(name))
+        .collect::<Result<Vec<_>>>()?;
+    for job in &jobs {
+        assert!(!cluster.starts(job)?);
+        cluster.store.waiting.age(job.request, PATIENCE_MS);
+    }
+    let mut low = cluster.job("low")?;
+    low.spec.priority = Priority::try_from(10)?;
+    low.run.run.launch.priority = low.spec.priority;
+    assert!(!cluster.starts(&low)?);
+    cluster.store.waiting.age(low.request, PATIENCE_MS);
+
+    // The jobs waited long, and then one of them got a place.
+    cluster.resize(2);
+    assert!(cluster.starts(&jobs[0])?);
+    let team = serde_json::from_value(serde_json::json!({
+        "request_id": RequestId::new(), "path": "team",
+    }))?;
+    let team = cluster.store.create_project(&team, UnixMillis::now())?.id;
+    cluster.store.set_scope(Scope::Project(team));
+    let newcomer = cluster.job("newcomer")?;
+    cluster.store.set_scope(Scope::All);
+    for work in [&jobs[1], &jobs[2], &low, &newcomer] {
+        assert!(!cluster.starts(work)?);
+    }
+    // What was really passed over still goes first.
+    assert_eq!(cluster.order()?, ["low", "newcomer", "second", "third"]);
     Ok(())
 }

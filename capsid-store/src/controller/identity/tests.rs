@@ -1,11 +1,10 @@
-use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_host::secret::Keyring;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::RequestId;
 
 use super::*;
-use crate::testing::{self, spec};
+use crate::testing::{self, new_instance, spec};
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 

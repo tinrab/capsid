@@ -29,6 +29,7 @@ pub(crate) async fn run(client: &Client, output: Output) -> Result<ExitCode> {
             ),
         );
     }
+
     output.table(&pending, table)?;
     Ok(ExitCode::SUCCESS)
 }

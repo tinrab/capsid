@@ -246,7 +246,7 @@ pub(crate) fn select(
         if preemption.is_none()
             && waits
             && entry.purpose.class != Class::Spare
-            && entry.since.after(LONG_WAIT_MS).reached_by(now)
+            && queue.waited_ms(&entry, now) >= LONG_WAIT_MS
         {
             reservation = placement::reserve(&inputs, &placing, &ending(connection, &inputs)?);
         }

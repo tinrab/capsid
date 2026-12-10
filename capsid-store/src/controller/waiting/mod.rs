@@ -30,7 +30,8 @@ const FRESH: Duration = Duration::from_secs(10);
 // How many of the entries ahead a placement leaves room for.
 const LOOK_AHEAD: usize = 64;
 
-// A request that waited this long gets a worker of its own to wait for.
+// A request that was passed over for this long gets a worker of its own to
+// wait for.
 pub(crate) const LONG_WAIT_MS: u64 = 5 * MINUTE_MS;
 
 // Each of these raises a request's priority by one.
@@ -75,8 +76,8 @@ pub(crate) struct Entry {
 type Rank = (Class, Reverse<u64>, u64, UnixMillis, RequestId);
 
 impl Entry {
-    fn rank(&self, shares: &Shares, now: UnixMillis) -> Rank {
-        let waited = waited_ms(self.since, now);
+    // `waited` is how long it has been passed over.
+    fn rank(&self, shares: &Shares, waited: u64) -> Rank {
         let priority = u64::from(self.demand.priority.get());
         let (class, priority) = match self.purpose.class {
             Class::Spare => (Class::Spare, priority),
@@ -105,6 +106,23 @@ impl Entry {
         }
     }
 
+    // Whether a place for this one shows that `other` isn't stuck: it is of the
+    // same project, needs no more, and matters as much.
+    fn stands_for(&self, other: &Self) -> bool {
+        let (own, others) = (&self.demand, &other.demand);
+        self.project == other.project
+            && self.purpose.class == other.purpose.class
+            && own.priority <= others.priority
+            && own.resources.vcpus >= others.resources.vcpus
+            && own.resources.memory_mib >= others.resources.memory_mib
+            && own.resources.writable_mib >= others.resources.writable_mib
+            && own.resources.gpus >= others.resources.gpus
+            && own.runtime == others.runtime
+            && own.isolation == others.isolation
+            && self.rules == other.rules
+            && self.storage_node == other.storage_node
+    }
+
     // Whether a worker without room for this one has room for `other`, which
     // asks for the same.
     fn alike(&self, other: &Self) -> bool {
@@ -116,13 +134,9 @@ impl Entry {
     }
 }
 
-fn waited_ms(since: UnixMillis, now: UnixMillis) -> u64 {
-    now.as_ms().saturating_sub(since.as_ms())
-}
-
 // The part of the cluster that each project uses, in thousandths: of its CPUs
 // or of its memory, whichever is larger.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Shares(BTreeMap<ProjectId, u64>);
 
 impl Shares {
@@ -165,11 +179,18 @@ struct Seen {
     at: Instant,
 }
 
+// An entry that got its place.
+struct Served {
+    entry: Entry,
+    at: UnixMillis,
+}
+
 // The requests that wait for room, in the leader's memory. All of them try
 // again within seconds, so a new leader soon knows them too.
 #[derive(Default)]
 pub(crate) struct Queue {
     entries: BTreeMap<RequestId, Seen>,
+    served: Vec<Served>,
     shares: Shares,
 }
 
@@ -194,6 +215,29 @@ impl Queue {
         self.entries.remove(&request);
     }
 
+    pub(crate) fn placed(&mut self, request: RequestId, now: UnixMillis) {
+        let Some(Seen { entry, .. }) = self.entries.remove(&request) else {
+            return;
+        };
+        self.served.retain(|served| {
+            !entry.stands_for(&served.entry) && !served.at.after(PATIENCE_MS).reached_by(now)
+        });
+        self.served.push(Served { entry, at: now });
+    }
+
+    // How long nothing like `entry` got a place. A project whose long queue
+    // moves has waited for none of it, or its oldest requests would go before
+    // everything that others send.
+    pub(crate) fn waited_ms(&self, entry: &Entry, now: UnixMillis) -> u64 {
+        let since = self
+            .served
+            .iter()
+            .filter(|served| served.entry.stands_for(entry))
+            .map(|served| served.at)
+            .fold(entry.since, Ord::max);
+        now.as_ms().saturating_sub(since.as_ms())
+    }
+
     fn fresh(&self) -> impl Iterator<Item = &Entry> {
         self.entries
             .values()
@@ -204,9 +248,9 @@ impl Queue {
     fn ranked(&self, shares: &Shares, now: UnixMillis) -> Vec<(Rank, &Entry)> {
         let mut ranked: Vec<_> = self
             .fresh()
-            .map(|entry| (entry.rank(shares, now), entry))
+            .map(|entry| (entry.rank(shares, self.waited_ms(entry, now)), entry))
             .collect();
-        ranked.sort_by(|left, right| left.0.cmp(&right.0));
+        ranked.sort_by_key(|(rank, _)| *rank);
         ranked
     }
 
@@ -219,7 +263,7 @@ impl Queue {
         inputs: &mut Inputs<'_>,
         now: UnixMillis,
     ) {
-        let own = entry.rank(shares, now);
+        let own = entry.rank(shares, self.waited_ms(entry, now));
         let storage = inputs.storage_node.take();
         let siblings = inputs.siblings.take();
         let mut refused: Vec<&Entry> = Vec::new();
@@ -264,7 +308,7 @@ impl Queue {
                     && self.shares.of(entry.project) < share
                     && entry.demand.priority >= instance.spec.priority;
                 entry.purpose.class != Class::Spare
-                    && (fairer || waited_ms(entry.since, now) >= LONG_WAIT_MS)
+                    && (fairer || self.waited_ms(entry, now) >= LONG_WAIT_MS)
                     && entry.refusal.workers.iter().any(|worker| {
                         worker.node == instance.worker
                             && matches!(
@@ -302,7 +346,7 @@ pub(crate) fn purpose(
         };
         return Ok(Some(Purpose {
             kind,
-            name: workload.name.to_string(),
+            name: workload.name.clone(),
             class,
         }));
     }

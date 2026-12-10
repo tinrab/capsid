@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_model::{
     Instance, Name, NamedCreation, ObservedState, RequestId, RevisionId, Valid,
@@ -8,7 +7,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use serde_json::json;
 
-use crate::{ControllerStore, testing};
+use crate::{ControllerStore, testing, testing::new_instance};
 
 fn spec(argv: &str, update: serde_json::Value) -> Result<Spec> {
     Ok(serde_json::from_value(json!({

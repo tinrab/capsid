@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::collections::BTreeSet;
 
 use capsid_core::{Category, testing::Result};
@@ -12,7 +11,7 @@ use capsid_placement::node::{Capability, Scheduling};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::testing;
+use crate::{testing, testing::new_instance};
 
 fn worker(memory_mib: u64) -> Candidate {
     let mut report = testing::reporting(&[Capability::Execution]);

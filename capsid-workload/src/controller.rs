@@ -278,13 +278,14 @@ pub struct Turn {
 pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>, turn: &mut Turn) -> Result<()> {
     let started = Instant::now();
     let mut workloads = context.store.dispatch_workloads(due)?;
-    let mut first = None;
-    if let Some((workload, replica)) = turn.next.take()
+    let mut first = if let Some((workload, replica)) = turn.next.take()
         && let Some(position) = workloads.iter().position(|w| w.id == workload)
     {
         workloads.rotate_left(position);
-        first = replica;
-    }
+        replica
+    } else {
+        None
+    };
 
     let mut moving = Changed::default();
     let mut workloads = workloads.into_iter();

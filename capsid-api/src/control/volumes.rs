@@ -54,15 +54,14 @@ impl Request for Create {
             ));
         }
 
-        let worker = match request.worker {
-            Some(node) => admit_on(&context, node, spec.size_mib)?,
-            None => {
-                let candidates = placement::placement_candidates(context.root, context.store)?;
-                let project = context.store.project();
-                context
-                    .store
-                    .place_volume(project, &spec, &candidates, None)?
-            }
+        let worker = if let Some(node) = request.worker {
+            admit_on(&context, node, spec.size_mib)?
+        } else {
+            let candidates = placement::placement_candidates(context.root, context.store)?;
+            let project = context.store.project();
+            context
+                .store
+                .place_volume(project, &spec, &candidates, None)?
         };
         Ok(context
             .store

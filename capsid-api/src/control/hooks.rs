@@ -93,7 +93,7 @@ impl Request for Prepare {
                                 && instance.spec.script_host
                                 && instance.serves_traffic()
                         })
-                        .map(|instance| attachment::Target::of(instance)),
+                        .map(attachment::Target::of),
                 };
                 hooks.push(Planned { entry, host });
             }

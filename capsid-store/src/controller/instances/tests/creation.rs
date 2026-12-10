@@ -1,7 +1,7 @@
-use crate::testing::new_instance;
 use capsid_core::Category;
 
 use super::*;
+use crate::testing::new_instance;
 
 #[test]
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {

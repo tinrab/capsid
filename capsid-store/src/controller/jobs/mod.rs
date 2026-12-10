@@ -154,7 +154,7 @@ fn settle_removal(
             && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
             let started = match (&run.state, now) {
-                (State::Watching { started, .. }, _) => started.clone(),
+                (State::Watching { started, .. }, _) => *started,
                 (_, Some(now)) => {
                     run.attempts = run
                         .attempts

@@ -1,4 +1,3 @@
-use capsid_store::testing::new_instance;
 use std::{
     env, fs, io,
     num::NonZeroU64,
@@ -26,7 +25,7 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::{Channel, Drivers, Firecracker};
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, testing::new_instance};
 use capsid_worker::{Host, WorkerConfig};
 use tokio::{io::duplex, runtime};
 use tokio_util::io::SyncIoBridge;

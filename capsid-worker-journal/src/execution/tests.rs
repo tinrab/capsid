@@ -182,7 +182,7 @@ fn test_a_lease_starts_once_the_sandbox_has_the_claims_settings() -> Result {
     let journal = &mut fixture.journal;
     journal.observe_arming(id, claim.lease, None, &now.after(900))?;
     assert!(matches!(state(journal)?, LeaseState::Held { .. }));
-    assert!(journal.list_arming()?.is_empty());
+    assert_eq!(journal.list_arming()?, [] as [(Instance, Arm); 0]);
     journal.expire_leases(&now.after(1500))?;
     assert!(!journal.lease_expired(id)?, "the wait used up the lease");
     Ok(())

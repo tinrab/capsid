@@ -118,6 +118,8 @@ fn release<K: Ord>(counts: &mut BTreeMap<K, u32>, key: &K) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU16;
+
     use capsid_core::testing::Result;
     use capsid_model::{
         InstanceId, NodeId, ServiceId,
@@ -157,7 +159,7 @@ mod tests {
         let serving = table(vec![ServeRoute {
             backend,
             service: ServiceId::new(),
-            port: std::num::NonZeroU16::MIN,
+            port: NonZeroU16::MIN,
             callers: Vec::new(),
             http: Vec::new(),
             identities: BTreeMap::new(),

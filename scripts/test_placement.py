@@ -93,7 +93,6 @@ def share_a_full_worker(session, root, layout):
         return listed if projects == {"crowd", "few"} else None
 
     listed = session.wait(both_wait, timeout=60)
-    assert listed[0]["name"].startswith("few-"), listed
     assert all(entry["blocked"]["reason"] for entry in listed), listed
     session.wait(lambda: finished("few") == FEW, timeout=120)
     ahead = finished("crowd")

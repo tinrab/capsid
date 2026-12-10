@@ -1,6 +1,5 @@
 mod native;
 
-use capsid_store::testing::new_instance;
 use std::{fs, num::NonZeroU64, thread, time::Instant};
 
 use capsid_core::testing::Result;
@@ -14,7 +13,7 @@ use capsid_model::{
 };
 use capsid_protocol::copy;
 use capsid_runtime::{Drivers, testing};
-use capsid_store::testing::{enrolled_journal, small_spec, store};
+use capsid_store::testing::{enrolled_journal, new_instance, small_spec, store};
 use capsid_worker::{Host, WorkerConfig};
 
 use super::*;

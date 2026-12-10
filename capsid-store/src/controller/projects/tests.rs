@@ -1,4 +1,3 @@
-use crate::testing::{new_instance, node};
 use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_model::{
@@ -17,6 +16,7 @@ use crate::{
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
     testing,
+    testing::{new_instance, node},
 };
 
 fn request(name: &str) -> CreateRequest {

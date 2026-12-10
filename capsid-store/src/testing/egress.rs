@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_egress::{
@@ -7,7 +6,10 @@ use capsid_egress::{
 };
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
 
-use crate::{ControllerStore, testing::spec};
+use crate::{
+    ControllerStore,
+    testing::{new_instance, spec},
+};
 
 pub struct Fixture {
     pub store: ControllerStore,

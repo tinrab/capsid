@@ -210,7 +210,7 @@ impl Transfers {
             .iter()
             .position(|(_, id)| Some(*id) == self.restored)
             .map_or(0, |last| last + 1);
-        if let Some((instance, id)) = missing.get(after).or(missing.first()).copied() {
+        if let Some((instance, id)) = missing.get(after).or_else(|| missing.first()).copied() {
             self.restored = Some(id);
             let leader = self.leader(session);
             self.restores.start(Some((instance, None)), async move {

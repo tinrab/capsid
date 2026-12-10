@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::{
     env, fs,
     path::Path,
@@ -13,7 +12,10 @@ use capsid_host::StateRoot;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
-use crate::{ControllerStore, testing::spec};
+use crate::{
+    ControllerStore,
+    testing::{new_instance, spec},
+};
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;

@@ -1,11 +1,8 @@
-use capsid_store::testing::new_instance;
-use capsid_store::testing::node;
 use std::result;
-
-use capsid_host::StateRoot;
 
 use capsid_core::{Categorized, Category, testing::Result};
 use capsid_error::Error;
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId, Runtime, Valid,
     ledger::{
@@ -16,7 +13,7 @@ use capsid_model::{
 };
 use capsid_store::{
     ControllerStore,
-    testing::{self, store, valid_name},
+    testing::{self, new_instance, node, store, valid_name},
 };
 use serde_json::{Value, json};
 

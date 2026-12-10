@@ -589,6 +589,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             let snapshot = store.volume_snapshot(cluster, node)?;
             store.observe_volumes(&snapshot, facts)?;
         }
+
         let (commits, now) = (store.commits(), Instant::now());
         if let Some(calls) = &request.calls {
             commits.loads().record_calls(node, calls.clone(), now);

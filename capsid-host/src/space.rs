@@ -47,7 +47,7 @@ impl StorageLimits {
             checkpoint_bytes: options.checkpoint_bytes.unwrap_or(total / CHECKPOINT_PART),
             headroom_bytes: options
                 .headroom_bytes
-                .unwrap_or((total / HEADROOM_PART).min(MAX_DEFAULT_HEADROOM)),
+                .unwrap_or_else(|| (total / HEADROOM_PART).min(MAX_DEFAULT_HEADROOM)),
             available_bytes: space.f_bavail.saturating_mul(space.f_frsize),
         })
     }

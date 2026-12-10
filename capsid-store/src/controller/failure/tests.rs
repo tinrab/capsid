@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::{fs, slice};
 
 use capsid_authority::Authority;
@@ -13,7 +12,7 @@ use capsid_model::{
 use crate::{
     ClaimVolumes, NewInstance,
     controller::failure::*,
-    testing::{self, valid_name},
+    testing::{self, new_instance, valid_name},
 };
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {

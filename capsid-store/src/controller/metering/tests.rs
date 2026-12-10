@@ -1,4 +1,3 @@
-use crate::testing::{new_instance, node};
 use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_model::{
     RequestId, Valid,
@@ -9,7 +8,11 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{scope::Scope, testing};
+use crate::{
+    scope::Scope,
+    testing,
+    testing::{new_instance, node},
+};
 
 const START: u64 = 100 * HOUR_MS;
 

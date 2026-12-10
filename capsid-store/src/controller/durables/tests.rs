@@ -1,5 +1,3 @@
-use crate::testing::new_instance;
-use crate::testing::{candidate, node};
 use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
@@ -13,7 +11,7 @@ use capsid_protocol::ContentDigest;
 use crate::{
     ControllerStore,
     controller::durables::ClassSource,
-    testing::{image_id, store, valid_name},
+    testing::{candidate, image_id, new_instance, node, store, valid_name},
 };
 
 const IDLE_MS: u64 = 5000;

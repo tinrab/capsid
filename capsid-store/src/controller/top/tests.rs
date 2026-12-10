@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{slice, time::Instant};
 
 use capsid_core::testing::Result;
 use capsid_model::{
@@ -36,7 +36,7 @@ fn start(
     }
     let new = NewInstance::new(request, spec)
         .run(named)
-        .scheduled(std::slice::from_ref(worker));
+        .scheduled(slice::from_ref(worker));
     Ok(store.create_instance(new).ok().map(|made| made.instance))
 }
 

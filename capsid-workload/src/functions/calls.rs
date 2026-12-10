@@ -67,6 +67,7 @@ pub fn answers(
         if bytes > MAX_BATCH_BYTES && !answers.is_empty() {
             break;
         }
+
         answers.push(answer);
     }
     Ok(answers)
@@ -126,14 +127,15 @@ pub fn next(
 ) -> Result<Next> {
     Ok(
         match store.next_call(instance, holding, output_from, now)? {
-            Next::Call(work) => match payload::load(root, &work.input)? {
-                Some(input) => Next::Call(Work {
-                    call: work.call,
-                    attempt: work.attempt,
-                    input,
-                    timeout_ms: work.timeout_ms,
-                }),
-                None => {
+            Next::Call(work) => {
+                if let Some(input) = payload::load(root, &work.input)? {
+                    Next::Call(Work {
+                        call: work.call,
+                        attempt: work.attempt,
+                        input,
+                        timeout_ms: work.timeout_ms,
+                    })
+                } else {
                     store.return_call(
                         work.call,
                         "its input was on a controller that went away",
@@ -141,7 +143,7 @@ pub fn next(
                     )?;
                     Next::Wait
                 }
-            },
+            }
             Next::Wait => Next::Wait,
             Next::Stop => Next::Stop,
         },

@@ -371,7 +371,8 @@ fn test_a_full_replica_is_passed_over_until_one_of_its_connections_ends() -> Res
     let binding: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let (full, free) = (AttemptId::new(), AttemptId::new());
     let connections = Connections::default();
-    let mut held = (0..forwarding::MAX_CONNECTIONS)
+    let last = connections.open(full).ok_or("full at once")?;
+    let _others = (1..forwarding::MAX_CONNECTIONS)
         .map(|_| connections.open(full).ok_or("full too early"))
         .collect::<Result<Vec<_>, _>>()?;
     let alone = Routing::new(Backends::create(
@@ -400,7 +401,7 @@ fn test_a_full_replica_is_passed_over_until_one_of_its_connections_ends() -> Res
         assert_eq!(target.attempt, free);
     }
 
-    held.pop();
+    drop(last);
     assert!(alone.select(&binding, &mut cursor).is_some());
     Ok(())
 }

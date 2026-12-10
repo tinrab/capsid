@@ -1,5 +1,6 @@
 use std::{
     fs::File,
+    mem,
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
     sync::{
@@ -142,7 +143,7 @@ impl HostBudget {
                 return Err(Error::busy("insufficient host memory for peer networking"));
             }
         }
-        Ok(std::mem::replace(&mut shares.peer_network, reservation))
+        Ok(mem::replace(&mut shares.peer_network, reservation))
     }
 
     pub fn reserve_upload(&self, bytes: u64) -> Result<UploadAllocation> {

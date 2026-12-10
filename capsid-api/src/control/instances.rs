@@ -516,7 +516,7 @@ fn copy_target(
         instance.worker,
         &[Capability::Attachments, Capability::RemoteCopy],
     )?;
-    let target = Target::of(&instance);
+    let target = Target::of(instance);
     attachment::check(context.store, &target, Access::Application, context.wall)?;
     if matches!(request.action, copy::Action::Upload { .. }) {
         context
@@ -577,7 +577,7 @@ fn stopped_copy_target(
     Ok(CopyTarget::Managed {
         target: Target {
             attempt: lease.intent.id,
-            ..Target::of(&instance)
+            ..Target::of(instance)
         },
     })
 }

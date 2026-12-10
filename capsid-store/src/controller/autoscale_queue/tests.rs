@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -11,7 +10,7 @@ use capsid_model::{
     workload::{Spec, State as ReplicaState},
 };
 
-use crate::{controller::autoscale_queue::*, testing};
+use crate::{controller::autoscale_queue::*, testing, testing::new_instance};
 
 fn time(millis: u64) -> UnixMillis {
     UnixMillis::from_ms(millis)

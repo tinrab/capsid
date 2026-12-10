@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
@@ -7,6 +6,7 @@ use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restar
 use crate::{
     controller::{instances::request_in_transaction, retention::*},
     testing,
+    testing::new_instance,
 };
 
 fn candidates(store: &ControllerStore) -> Result<Vec<Attempt>> {

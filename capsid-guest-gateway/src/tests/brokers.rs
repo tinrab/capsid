@@ -6,11 +6,9 @@ use capsid_egress::{
 };
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
-use capsid_store::testing::new_instance;
-use capsid_store::testing::node;
 use capsid_store::testing::{
     egress::{Fixture, fixture},
-    keyring, spec,
+    keyring, new_instance, node, spec,
 };
 
 use super::*;

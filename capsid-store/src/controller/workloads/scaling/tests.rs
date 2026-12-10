@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
@@ -12,6 +11,7 @@ use crate::{
     ControllerStore,
     controller::workloads::{self, scaling::*},
     testing,
+    testing::new_instance,
 };
 
 fn spec(count: u16) -> Result<Spec> {

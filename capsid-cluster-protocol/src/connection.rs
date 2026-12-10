@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, path::Path, time::Duration};
+use std::{error::Error as StdError, io, path::Path, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
@@ -29,8 +29,22 @@ pub enum HttpError {
 
 impl From<HttpError> for Error {
     fn from(error: HttpError) -> Self {
-        Self::internal("cluster transport").with_source(error)
+        // A connection that broke comes back; a malformed message does not.
+        let passing = match &error {
+            HttpError::Http(error) => !error.is_parse() && !error.is_user(),
+            HttpError::Request(_) => false,
+            HttpError::Body(error) => error.is::<hyper::Error>(),
+        };
+        if passing {
+            Self::busy("the connection to the controller broke").with_source(error)
+        } else {
+            Self::internal("cluster transport").with_source(error)
+        }
     }
+}
+
+fn unreachable(error: io::Error) -> Error {
+    Error::busy("the destination can't be reached").with_source(error)
 }
 
 // A controller a node can reach.
@@ -76,7 +90,8 @@ pub async fn connect(
             let socket = UnixStream::connect(root.cluster().socket());
             let stream =
                 capsid_host::with_deadline(CONNECT_TIMEOUT, "local controller connect", socket)
-                    .await??;
+                    .await?
+                    .map_err(unreachable)?;
             return Ok(Box::new(stream));
         }
     };
@@ -116,7 +131,8 @@ pub async fn connect_destination(
     let connect = async {
         match destination {
             NodeAddress::Tcp { endpoint } => {
-                Ok(Box::new(TcpStream::connect(endpoint).await?) as Attachment)
+                let stream = TcpStream::connect(endpoint).await.map_err(unreachable)?;
+                Ok(Box::new(stream) as Attachment)
             }
             NodeAddress::Libp2p { peer } => {
                 let directory = directory.ok_or_else(|| {

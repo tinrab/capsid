@@ -44,6 +44,6 @@ impl ControllerStore {
         for key in removed {
             records::execute(&tx, DELETE, params![key.project, key.name, key.runtime])?;
         }
-        Ok(tx.commit()?)
+        tx.commit()
     }
 }

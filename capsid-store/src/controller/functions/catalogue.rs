@@ -272,6 +272,7 @@ impl ControllerStore {
                 retire(&tx, &runner)?;
             }
         }
+
         tx.commit()?;
         Ok(function)
     }

@@ -160,8 +160,8 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
         operation,
     };
     let decided = async {
-        let session =
-            (*gateway.session.borrow()).ok_or_else(|| Error::internal("worker is disconnected"))?;
+        let session = (*gateway.session.borrow())
+            .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
         gateway.link.call(&GuestCallRequest { session, call }).await
     };
     capsid_host::with_deadline(timeout, "guest authority", decided).await?

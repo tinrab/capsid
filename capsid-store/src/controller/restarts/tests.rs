@@ -1,4 +1,3 @@
-use crate::testing::new_instance;
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
@@ -11,7 +10,7 @@ use capsid_model::{
 
 use crate::{
     controller::restarts::*,
-    testing::{self, image_id, spec},
+    testing::{self, image_id, new_instance, spec},
 };
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {

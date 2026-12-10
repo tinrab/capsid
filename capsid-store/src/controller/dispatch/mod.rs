@@ -718,7 +718,7 @@ impl Channel {
         self.pending
             .last()
             .map(|command| command.sequence)
-            .or(self.accepted.as_ref().map(|accepted| accepted.sequence))
+            .or_else(|| self.accepted.as_ref().map(|accepted| accepted.sequence))
             .map_or(0, NonZeroU64::get)
     }
 }
