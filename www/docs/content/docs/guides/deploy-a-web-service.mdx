@@ -157,12 +157,15 @@ max_replicas = 8
 
 [autoscale.source]
 kind = "connections"
-upper_connections = 8
-lower_connections = 2
+connections_per_replica = 8
 ```
 
-With more than 8 open connections per replica for 5 seconds, you get another one.
-With fewer than 2 for a minute, one goes away.
+With 20 open connections, the service gets 3 replicas, after 5 seconds.
+When there are fewer for a minute, the replicas with the least to do go away.
+
+Connections through `capsid proxy serve` count too.
+If a proxy can't be reached, the service still grows, but it doesn't shrink, because nobody knows what the proxy carries.
+After 5 minutes it's no longer waited for.
 
 You can stop it for a while with `capsid workload autoscale pause web`.
 

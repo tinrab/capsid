@@ -174,6 +174,10 @@ impl Commits {
         sync::lock(&self.led_since).is_some_and(|since| since.elapsed() < RETURN_TIME)
     }
 
+    pub fn led_since(&self) -> Option<Instant> {
+        *sync::lock(&self.led_since)
+    }
+
     // Takes the workloads that the control loop now looks at.
     pub fn take_workloads(&self) -> Changed<WorkloadId> {
         mem::take(&mut sync::lock(&self.workloads))

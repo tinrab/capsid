@@ -311,21 +311,30 @@ System workloads also stop the old replica first.
 
 `[autoscale]` is for services without volumes.
 
-| Field                  | Default | Meaning                                               |
-| ---------------------- | ------- | ----------------------------------------------------- |
-| `min_replicas`         | 1       | 0 is possible with an `http` or `queue` source        |
-| `max_replicas`         | 2       | Up to 256                                             |
-| `scale_up_window_ms`   | 5,000   | How long the load must be high                        |
-| `scale_down_window_ms` | 60,000  | How long it must be low. Longer than the other window |
-| `cooldown_ms`          | 15,000  | The least time between two changes                    |
+| Field                  | Default | Meaning                                        |
+| ---------------------- | ------- | ---------------------------------------------- |
+| `min_replicas`         | 1       | 0 is possible with an `http` or `queue` source |
+| `max_replicas`         | 2       | Up to 256                                      |
+| `scale_up_window_ms`   | 5,000   | How long the load must be high. 0 to a day     |
+| `scale_down_window_ms` | 60,000  | How long it must be low. Up to a day           |
 
 `[autoscale.source]` says what to measure:
 
-| `kind`        | Fields                                                                                   |
-| ------------- | ---------------------------------------------------------------------------------------- |
-| `connections` | `upper_connections` and `lower_connections`, for each replica. Without a source, 8 and 2 |
-| `http`        | `concurrency_per_replica`, 1 to 1,024. Needs `[http]`                                    |
-| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length    |
+| `kind`        | Fields                                                                                |
+| ------------- | ------------------------------------------------------------------------------------- |
+| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8                            |
+| `http`        | `concurrency_per_replica`, 1 to 1,024. Needs `[http]`                                 |
+| `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length |
+
+The count follows the load: 20 connections with 8 for each replica need 3 replicas.
+It at most doubles every 15 seconds, or grows by 4 if that's more, and at most halves in the same time.
+The replicas with the fewest connections stop first.
+With a `queue` source they stop one at a time, each after it has said that it's idle.
+
+While an update runs, the count can rise but not fall.
+It stays as it is while canaries wait for `capsid workload promote`, or after an update has failed.
+
+`capsid workload inspect` shows the load, the count it calls for, and what's in the way.
 
 ## Jobs
 

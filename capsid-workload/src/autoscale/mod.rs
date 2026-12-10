@@ -1,71 +1,43 @@
-mod http;
 mod queue;
+mod rate;
+mod reports;
+mod service;
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::{Duration, Instant},
+};
 
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic};
-use capsid_database::StoreError;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, ObserverId,
-    autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
-    publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
+    AttemptId, WorkloadId,
+    autoscale::{Control, Measured, Progress, Source, Status},
     time::UnixMillis,
-    workload::{State, Workload},
+    workload::{MAX_REPLICAS, Workload},
 };
-use capsid_protocol::reason;
-use capsid_publication as publication;
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Scaled};
 
-use crate::conversion::to_u16;
+use crate::autoscale::{
+    rate::{Demand, History, Outcome},
+    reports::Reports,
+    service::Service,
+};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-// Why demand cannot be evaluated this round: a condition to wait out, or a failure.
-enum Blocked {
-    Waiting(String),
-
-    Failed(Error),
-}
-
-impl Blocked {
-    fn reason(self) -> String {
-        match self {
-            Self::Waiting(reason) => reason,
-            Self::Failed(error) => reason::of(&error),
-        }
-    }
-}
-
-impl From<Error> for Blocked {
-    fn from(error: Error) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl From<StoreError> for Blocked {
-    fn from(error: StoreError) -> Self {
-        Self::Failed(error.into())
-    }
-}
-
-fn waiting(reason: impl Into<String>) -> Blocked {
-    Blocked::Waiting(reason.into())
-}
-
+#[derive(Default)]
 pub struct Controller {
-    observer: ObserverId,
+    histories: HashMap<WorkloadId, History>,
+    led_since: Option<Instant>,
     last_poll: Option<Instant>,
 }
 
 impl Controller {
     pub fn new() -> Self {
-        Self {
-            observer: ObserverId::new(),
-            last_poll: None,
-        }
+        Self::default()
     }
 
     pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
@@ -77,9 +49,27 @@ impl Controller {
         }
 
         self.last_poll = Some(context.now);
+        let commits = context.store.commits();
+        // What it remembers from an earlier lead says nothing about the time
+        // in between.
+        if self.led_since != commits.led_since() {
+            self.led_since = commits.led_since();
+            self.histories.clear();
+        }
+
         context.store.reconcile_queue_retirements(context.wall)?;
-        for control in context.store.list_autoscale_controls()? {
-            if let Err(error) = self.scale(context.root, context.store, control, context.wall) {
+        let controls = context.store.list_autoscale_controls()?;
+        let scaled = |id: WorkloadId| controls.iter().any(|control| control.workload == id);
+        self.histories.retain(|id, _| scaled(*id));
+        commits.loads().retain_statuses(scaled);
+        for control in &controls {
+            if let Err(error) = self.scale(
+                context.root,
+                context.store,
+                control,
+                context.wall,
+                context.now,
+            ) {
                 diagnostic::error!("service autoscaling: {}", error.report());
             }
         }
@@ -87,257 +77,117 @@ impl Controller {
     }
 
     fn scale(
-        &self,
+        &mut self,
         root: &StateRoot,
         store: &mut ControllerStore,
-        mut control: Control,
+        control: &Control,
         wall: UnixMillis,
+        now: Instant,
     ) -> Result<()> {
         let workload = store.find_workload(control.workload)?;
-        if control.observer != Some(self.observer) {
-            control.observer = Some(self.observer);
-            control.observer_started = Some(wall);
-            control.window = None;
-            control.demand = None;
-        }
-
-        let target = if matches!(control.mode, Mode::Paused { .. }) {
-            control.demand = None;
-            control.window = None;
-            control.progress = Progress::Paused;
-            None
-        } else {
-            let floor = control.observer_started.ok_or_else(|| {
-                Error::internal("autoscale observation owner has no sample boundary")
-            })?;
-            let result = match control.policy.source {
-                Source::Queue { .. } => queue::observe(store, &workload, &mut control, wall),
-                Source::Http { .. } => {
-                    http::observe(root, store, &workload, &mut control, floor, wall)
-                }
-                Source::Connections { .. } => {
-                    connection_demand(root, store, &workload, floor, wall).map(|sample| {
-                        evaluate(&mut control, workload.desired_replicas, sample, wall)
-                    })
-                }
+        let status = if control.mode.is_active() {
+            let round = Round {
+                root,
+                control,
+                workload: &workload,
+                wall,
+                now,
             };
-            match result {
-                Ok(target) => target,
-                Err(blocked) => {
-                    control.demand = None;
-                    control.window = None;
-                    control.progress = Progress::Blocked {
-                        reason: blocked.reason(),
-                    };
-                    None
+            let history = self.histories.entry(workload.id).or_default();
+            match control.policy.source {
+                Source::Queue { .. } => queue::scale(&round, store, history)?,
+                Source::Connections { .. } | Source::Http { .. } => {
+                    round.scale_by_reports(store, history)?
                 }
             }
+        } else {
+            self.histories.remove(&workload.id);
+            Status::unmeasured(Progress::Paused)
         };
-        store.observe_autoscale(workload.generation, control, target, wall)?;
+        store.commits().loads().explain(workload.id, status);
         Ok(())
     }
 }
 
-impl Default for Controller {
-    fn default() -> Self {
-        Self::new()
-    }
+// One look at one service.
+struct Round<'a> {
+    root: &'a StateRoot,
+    control: &'a Control,
+    workload: &'a Workload,
+    wall: UnixMillis,
+    now: Instant,
 }
 
-fn connection_demand(
-    root: &StateRoot,
-    store: &ControllerStore,
-    workload: &Workload,
-    floor: UnixMillis,
-    now: UnixMillis,
-) -> Result<ConnectionDemand, Blocked> {
-    let targets = ready_targets(store, workload)?;
-    if targets.is_empty() {
-        return Err(waiting(
-            "connection metrics require at least one ready replica",
-        ));
-    }
-
-    let sample = publication::connection_sample(root, workload.id, floor, now)?;
-    if sample.targets.len() != targets.len()
-        || !sample.targets.iter().all(|target| targets.contains(target))
-    {
-        return Err(waiting(
-            "publication sample does not describe current ready replica attempts",
-        ));
-    }
-
-    let mut serving = 0_u64;
-    let mut draining = 0_u64;
-    for (attempt, count) in sample.connections {
-        if targets.iter().any(|target| target.attempt == attempt) {
-            serving += u64::from(count);
-        } else {
-            draining += u64::from(count);
-        }
-    }
-    Ok(ConnectionDemand {
-        publisher: sample.process,
-        route_generation: sample.route_generation,
-        collected_at: sample.collected_at,
-        serving_connections: serving,
-        draining_connections: draining,
-        ready_replicas: to_u16(targets.len(), "ready replicas")?,
-        targets,
-    })
-}
-
-fn ready_targets(
-    store: &ControllerStore,
-    workload: &Workload,
-) -> Result<Vec<PublicationTarget>, Blocked> {
-    let mut targets = Vec::new();
-    for replica in &workload.replicas {
-        if replica.state == State::Removed {
-            continue;
-        }
-
-        if replica
-            .rollout
-            .as_ref()
-            .is_some_and(|rollout| !rollout.phase.terminal())
-        {
-            return Err(waiting("waiting for template rollout to resolve"));
-        }
-
-        if replica.revision != workload.revision
-            || replica.generation != workload.template_generation
-        {
-            return Err(waiting(
-                "serving replicas have not converged to the desired template",
-            ));
-        }
-
-        let State::Bound { instance } = replica.state else {
-            return Err(waiting(format!(
-                "waiting for replica startup, admission, or draining{}",
-                replica
-                    .blocked
-                    .as_ref()
-                    .map_or(String::new(), |blocked| format!(": {}", blocked.reason))
-            )));
+impl Round<'_> {
+    fn scale_by_reports(
+        &self,
+        store: &mut ControllerStore,
+        history: &mut History,
+    ) -> Result<Status> {
+        let service = Service::read(store, self.workload)?;
+        let reports = Reports::collect(self, store, &service)?;
+        let demand = Demand {
+            target: self.target(reports.measured),
+            complete: reports.missing.is_empty(),
+            waking: reports.measured.waiting > 0,
         };
-        let instance = store.find_instance(instance)?;
-        if instance.desired != DesiredState::Running {
-            return Err(waiting(if store.manually_stopped(&instance)? {
-                "replica is manually suspended; explicit start is required"
-            } else {
-                "waiting for replica execution ownership"
-            }));
-        }
-
-        if !instance.observed_ready() {
-            return Err(waiting("waiting for replica readiness or capacity"));
-        }
-
-        targets.push(PublicationTarget {
-            revision: replica.revision,
-            instance: instance.id,
-            attempt: instance.attempt,
-        });
+        let count = self.workload.desired_replicas;
+        let outcome = history.decide(&self.control.policy, count, demand, self.now);
+        let progress = match outcome {
+            Outcome::Set(target) => match service.holds(self.workload, target) {
+                Some(reason) => Progress::Blocked { reason },
+                None => self.apply(store, target, reports.measured, &reports.busy)?,
+            },
+            other => explained(other),
+        };
+        Ok(Status {
+            measured: Some(reports.measured),
+            target: Some(demand.target),
+            missing: reports.missing,
+            progress,
+        })
     }
 
-    if targets.len() != usize::from(workload.desired_replicas) {
-        return Err(waiting("no complete set of ready serving replicas"));
+    // The replicas for a load, however many the policy allows.
+    fn target(&self, measured: Measured) -> u16 {
+        let needed = measured
+            .total()
+            .div_ceil(u64::from(self.control.policy.source.per_replica()));
+        // No policy allows more, and one past the limit still shows as too much.
+        u16::try_from(needed).unwrap_or(MAX_REPLICAS + 1)
     }
-    Ok(targets)
+
+    fn apply(
+        &self,
+        store: &mut ControllerStore,
+        target: u16,
+        measured: Measured,
+        busy: &BTreeMap<AttemptId, u32>,
+    ) -> Result<Progress> {
+        let scaled = store.scale_automatically(
+            self.workload,
+            self.control,
+            target,
+            measured,
+            busy,
+            self.wall,
+        )?;
+        Ok(match scaled {
+            Scaled::Applied | Scaled::Superseded => Progress::Scaling,
+            Scaled::Refused(reason) => Progress::Blocked { reason },
+        })
+    }
 }
 
-fn evaluate(
-    control: &mut Control,
-    replicas: u16,
-    sample: ConnectionDemand,
-    now: UnixMillis,
-) -> Option<u16> {
-    let changed_owner = control.demand.as_ref().is_none_or(|old| {
-        let Demand::Connections(old) = old else {
-            return true;
-        };
-        old.publisher != sample.publisher
-            || old.route_generation != sample.route_generation
-            || old.ready_replicas != sample.ready_replicas
-            || old.collected_at > sample.collected_at
-            || old.collected_at.after(SAMPLE_MAX_AGE_MS) < sample.collected_at
-    });
-    if changed_owner {
-        control.window = None;
+fn explained(outcome: Outcome) -> Progress {
+    match outcome {
+        Outcome::Keep => Progress::Balanced,
+        Outcome::Set(_) => Progress::Scaling,
+        Outcome::AtLimit(direction) => Progress::AtLimit { direction },
+        Outcome::Window(direction) => Progress::Observing { direction },
+        Outcome::Rate(direction) => Progress::Limited { direction },
+        Outcome::Incomplete => Progress::Incomplete,
     }
-
-    control.demand = Some(Demand::Connections(sample.clone()));
-    let count = sample.serving_connections;
-    let ready = u64::from(sample.ready_replicas);
-    let Source::Connections {
-        upper_connections,
-        lower_connections,
-    } = control.policy.source
-    else {
-        return None;
-    };
-    let direction = if count > u64::from(upper_connections) * ready {
-        Direction::Up
-    } else if count < u64::from(lower_connections) * ready {
-        Direction::Down
-    } else {
-        control.window = None;
-        control.progress = Progress::Balanced;
-        return None;
-    };
-    step(control, replicas, direction, sample.collected_at, now)
-}
-
-fn step(
-    control: &mut Control,
-    replicas: u16,
-    direction: Direction,
-    collected_at: UnixMillis,
-    now: UnixMillis,
-) -> Option<u16> {
-    if control
-        .cooldown_until
-        .as_ref()
-        .is_some_and(|until| !until.reached_by(now))
-    {
-        control.window = None;
-        control.progress = Progress::Cooldown;
-        return None;
-    }
-
-    if direction == Direction::Up && replicas >= control.policy.max_replicas
-        || direction == Direction::Down && replicas <= control.policy.min_replicas
-    {
-        control.window = None;
-        control.progress = Progress::AtLimit { direction };
-        return None;
-    }
-
-    let window = control.window.get_or_insert_with(|| Window {
-        direction,
-        since: collected_at,
-    });
-    if window.direction != direction {
-        *window = Window {
-            direction,
-            since: collected_at,
-        };
-    }
-
-    let required = match direction {
-        Direction::Up => control.policy.scale_up_window_ms,
-        Direction::Down => control.policy.scale_down_window_ms,
-    };
-    if !window.since.after(required).reached_by(collected_at) {
-        control.progress = Progress::Observing;
-        return None;
-    }
-    Some(match direction {
-        Direction::Up => replicas + 1,
-        Direction::Down => replicas - 1,
-    })
 }
 
 #[cfg(test)]

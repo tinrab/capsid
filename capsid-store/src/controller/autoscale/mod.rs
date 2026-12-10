@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    RequestId, WorkloadId,
-    autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
+    AttemptId, RequestId, WorkloadId,
+    autoscale::{Action, Control, Decision, Measured, Mode, Mutation, Policy, Source},
     profile::Ceiling,
     time::UnixMillis,
     workload::{DesiredSelection, Lifecycle, Workload},
@@ -101,13 +103,6 @@ pub(crate) fn configure(
 
     autoscale_queue::supersede(connection, workload.id, "policy replaced")?;
     let mode = old.as_ref().map_or(Mode::Active, |old| old.mode.clone());
-    let progress = if matches!(mode, Mode::Paused { .. }) {
-        Progress::Paused
-    } else {
-        Progress::Blocked {
-            reason: "waiting for fresh demand observations".into(),
-        }
-    };
     let control = Control {
         workload: workload.id,
         generation: old
@@ -115,13 +110,7 @@ pub(crate) fn configure(
             .map_or(Ok(1), |old| increment(old.generation))?,
         policy: policy.clone(),
         mode,
-        demand: None,
-        window: None,
-        cooldown_until: None,
         last_decision: old.and_then(|old| old.last_decision),
-        progress,
-        observer: None,
-        observer_started: None,
     };
     put(connection, &control)?;
     Ok(true)
@@ -134,8 +123,6 @@ pub(crate) fn pause(connection: &Connection, id: WorkloadId, reason: &str) -> Re
         control.mode = Mode::Paused {
             reason: reason.into(),
         };
-        control.window = None;
-        control.progress = Progress::Paused;
         put(connection, &control)?;
     }
     Ok(())
@@ -201,12 +188,6 @@ impl ControllerStore {
 
                 control.generation = increment(control.generation)?;
                 control.mode = Mode::Active;
-                control.window = None;
-                control.demand = None;
-                control.observer = None;
-                control.progress = Progress::Blocked {
-                    reason: "waiting for fresh demand observations".into(),
-                };
                 put(&tx, &control)?;
             }
         }
@@ -226,131 +207,90 @@ impl ControllerStore {
         Ok(workload)
     }
 
-    pub fn observe_autoscale(
+    // Applies a count that the autoscaler chose from what it last read. `busy`
+    // says how much each attempt carries, to stop the ones with the least.
+    pub fn scale_automatically(
         &mut self,
-        expected_workload: u64,
-        mut next: Control,
-        target: Option<u16>,
+        read: &Workload,
+        control: &Control,
+        target: u16,
+        measured: Measured,
+        busy: &BTreeMap<AttemptId, u32>,
         wall: UnixMillis,
-    ) -> Result<bool> {
+    ) -> Result<Scaled> {
         let tx = self.connection.write()?;
-        let Some(current) = get(&tx, next.workload)? else {
-            return Ok(false);
+        let Some(mut current) = get(&tx, read.id)? else {
+            return Ok(Scaled::Superseded);
         };
-        let mut workload = workloads::find(&tx, next.workload)?;
+        let mut workload = workloads::find(&tx, read.id)?;
         if workload.state != Lifecycle::Active
-            || workload.generation != expected_workload
-            || current.generation != next.generation
-            || current.policy != next.policy
-            || current.mode != next.mode
+            || workload.generation != read.generation
+            || current != *control
+            || current.mode != Mode::Active
         {
-            return Ok(false);
+            return Ok(Scaled::Superseded);
         }
 
-        if let Some(target) = within_ceiling(&tx, &workload, target, &mut next)? {
-            let decision = decide(&current, &next, &workload, target, wall)?;
-            if target < workload.desired_replicas
-                && matches!(current.policy.source, Source::Queue { .. })
-            {
-                autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
-            }
+        let policy = &current.policy;
+        if !(policy.min_replicas..=policy.max_replicas).contains(&target) {
+            return Err(StoreError::conflict(
+                "automatic count change is outside the policy's bounds",
+            ));
+        }
 
-            workloads::scale_in_transaction(&tx, &mut workload, target, wall)?;
-            let selection = DesiredSelection {
-                revision: workload.revision,
-                replicas: workload.desired_replicas,
-                generation: workload.generation,
-                template_generation: workload.template_generation,
-            };
-            receipts::insert(
-                &tx,
-                self.scope,
-                RequestKind::Workload,
-                decision.request_id,
-                &workloads::Request::AutomaticScale {
-                    workload: workload.id,
-                    selection,
+        // A ceiling lowered under the policy's maximum holds the workload where
+        // it is instead of failing every decision.
+        let terms = projects::terms(&tx, workload.project)?;
+        if target > workload.desired_replicas
+            && let Err(refused) = terms.check(Ceiling::WorkloadReplicas, u64::from(target))
+        {
+            return Ok(Scaled::Refused(refused.to_string()));
+        }
+
+        let decision = Decision {
+            request_id: RequestId::new(),
+            accepted_at: wall,
+            policy_generation: current.generation,
+            workload_generation: workload.generation,
+            previous_replicas: workload.desired_replicas,
+            desired_replicas: target,
+            measured,
+        };
+        if target < workload.desired_replicas && matches!(policy.source, Source::Queue { .. }) {
+            autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
+        }
+
+        workloads::scale_in_transaction(&tx, &mut workload, target, busy, wall)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Workload,
+            decision.request_id,
+            &workloads::Request::AutomaticScale {
+                workload: workload.id,
+                selection: DesiredSelection {
+                    revision: workload.revision,
+                    replicas: workload.desired_replicas,
+                    generation: workload.generation,
+                    template_generation: workload.template_generation,
                 },
-            )?;
-            next.last_decision = Some(decision);
-            next.cooldown_until = Some(wall.after(next.policy.cooldown_ms));
-            next.window = None;
-            next.progress = Progress::Scaling;
-        }
-
-        if next != current {
-            put(&tx, &next)?;
-        }
-
+            },
+        )?;
+        current.last_decision = Some(decision);
+        put(&tx, &current)?;
         tx.commit()?;
-        Ok(true)
+        Ok(Scaled::Applied)
     }
 }
 
-// A ceiling lowered under the policy's maximum holds the workload where it is
-// instead of failing every decision; `next` says why it is blocked.
-fn within_ceiling(
-    tx: &Connection,
-    workload: &Workload,
-    target: Option<u16>,
-    next: &mut Control,
-) -> Result<Option<u16>> {
-    let Some(wanted) = target.filter(|wanted| *wanted > workload.desired_replicas) else {
-        return Ok(target);
-    };
-    let terms = projects::terms(tx, workload.project)?;
-    match terms.check(Ceiling::WorkloadReplicas, u64::from(wanted)) {
-        Ok(()) => Ok(Some(wanted)),
-        Err(refused) => {
-            next.progress = Progress::Blocked {
-                reason: refused.to_string(),
-            };
-            Ok(None)
-        }
-    }
-}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scaled {
+    Applied,
 
-fn decide(
-    current: &Control,
-    next: &Control,
-    workload: &Workload,
-    target: u16,
-    now: UnixMillis,
-) -> Result<Decision> {
-    if current.mode != Mode::Active
-        || target < current.policy.min_replicas
-        || target > current.policy.max_replicas
-        || workload.desired_replicas.abs_diff(target) != 1
-    {
-        return Err(StoreError::conflict(
-            "automatic count change no longer satisfies policy ownership or bounds",
-        ));
-    }
+    // Something changed since the autoscaler read it; it looks again.
+    Superseded,
 
-    let demand = next
-        .demand
-        .clone()
-        .ok_or_else(|| StoreError::conflict("automatic decision has no complete demand sample"))?;
-    Ok(Decision {
-        request_id: RequestId::new(),
-        accepted_at: now,
-        policy_generation: current.generation,
-        workload_generation: workload.generation,
-        previous_replicas: workload.desired_replicas,
-        desired_replicas: target,
-        demand,
-        reason: reason(&current.policy.source, workload.desired_replicas).into(),
-    })
-}
-
-fn reason(source: &Source, replicas: u16) -> &'static str {
-    match source {
-        Source::Connections { .. } => "sustained connection demand",
-        Source::Http { .. } if replicas == 0 => "HTTP activation from zero",
-        Source::Http { .. } => "sustained waiting and active HTTP requests",
-        Source::Queue { .. } if replicas == 0 => "queue activation from zero",
-        Source::Queue { .. } => "sustained queued and active task demand",
-    }
+    Refused(String),
 }
 
 #[cfg(test)]

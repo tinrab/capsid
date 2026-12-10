@@ -20,11 +20,7 @@ fn spec(count: u16) -> Result<Spec> {
     }))?)
 }
 
-fn bind(
-    store: &mut ControllerStore,
-    workload: &Workload,
-    index: usize,
-) -> Result<capsid_model::Instance> {
+fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Result<Instance> {
     let replica = &workload.replicas[index];
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
@@ -120,6 +116,32 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
             .iter()
             .all(|old| old.id != replica.id && old.run_request != replica.run_request)
     }));
+    Ok(())
+}
+
+#[test]
+fn test_scaling_down_stops_the_replicas_that_carry_the_least() -> Result {
+    let mut store = testing::store()?;
+    let first = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(spec(3)?)?,
+        UnixMillis::now(),
+    )?;
+    let mut busy = BTreeMap::new();
+    for (index, requests) in [2, 0, 5].into_iter().enumerate() {
+        busy.insert(bind(&mut store, &first, index)?.attempt, requests);
+    }
+
+    let tx = store.connection.write()?;
+    let mut workload = workloads::find(&tx, first.id)?;
+    workloads::scale_in_transaction(&tx, &mut workload, 1, &busy, UnixMillis::now())?;
+    let kept: Vec<_> = workload
+        .replicas
+        .iter()
+        .filter(|replica| active(replica))
+        .map(|replica| replica.ordinal)
+        .collect();
+    assert_eq!(kept, [2]);
     Ok(())
 }
 

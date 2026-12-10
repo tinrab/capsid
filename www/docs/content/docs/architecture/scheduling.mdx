@@ -52,11 +52,11 @@ A canary update stops after the first few replicas and waits for `capsid workloa
 
 ## Autoscaling
 
-Once a second, the leader looks at how busy a service is: its open connections, its HTTP requests in progress, or a queue length that you report.
+Four times a second, the leader looks at how busy a service is: its open connections, its HTTP requests in progress, or a queue length that you report.
 From that it works out how many replicas the service should have.
 
 It adds replicas after about 5 seconds of high load, and removes them after a minute of low load.
-Being slow to remove is on purpose, because a quiet moment in a busy hour isn't worth a round of stopping and starting.
+[Elasticity](/docs/architecture/elasticity#following-the-load) has the details.
 
 ## Preemption
 

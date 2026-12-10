@@ -7,6 +7,7 @@ use std::{
 use capsid_core::sync;
 use capsid_model::{
     WorkloadId,
+    autoscale::Status,
     load::{Load, Reporter},
 };
 
@@ -32,7 +33,11 @@ pub struct Received {
 
 impl Received {
     pub fn fresh(&self, now: Instant) -> bool {
-        now.duration_since(self.at) < FRESH
+        self.age(now) < FRESH
+    }
+
+    pub fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.at)
     }
 }
 
@@ -41,6 +46,9 @@ impl Received {
 #[derive(Debug, Default)]
 pub struct Loads {
     services: Mutex<HashMap<WorkloadId, BTreeMap<Reporter, Received>>>,
+
+    // What the autoscaler made of them.
+    statuses: Mutex<HashMap<WorkloadId, Status>>,
 }
 
 impl Loads {
@@ -51,7 +59,7 @@ impl Loads {
         reporter: Reporter,
         order: Order,
         load: Load,
-        now: Instant,
+        at: Instant,
     ) -> bool {
         let mut services = sync::lock(&self.services);
         let reports = services.entry(workload).or_default();
@@ -59,12 +67,7 @@ impl Loads {
             return false;
         }
 
-        let received = Received {
-            load,
-            order,
-            at: now,
-        };
-        reports.insert(reporter, received);
+        reports.insert(reporter, Received { load, order, at });
         true
     }
 
@@ -86,7 +89,20 @@ impl Loads {
         }
     }
 
+    pub fn status(&self, workload: WorkloadId) -> Option<Status> {
+        sync::lock(&self.statuses).get(&workload).cloned()
+    }
+
+    pub fn explain(&self, workload: WorkloadId, status: Status) {
+        sync::lock(&self.statuses).insert(workload, status);
+    }
+
+    pub fn retain_statuses(&self, scaled: impl Fn(WorkloadId) -> bool) {
+        sync::lock(&self.statuses).retain(|workload, _| scaled(*workload));
+    }
+
     pub(crate) fn clear(&self) {
+        sync::lock(&self.statuses).clear();
         sync::lock(&self.services).clear();
     }
 }

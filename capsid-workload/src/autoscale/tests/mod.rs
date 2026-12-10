@@ -1,13 +1,21 @@
 mod zero;
 
+use std::collections::BTreeMap;
+
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    Name, ObservedState, ProcessIdentity, Valid, WorkloadId, autoscale::Policy, time::UnixMillis,
+    Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
+    autoscale::Direction,
+    load::Reporter,
+    publication::{Http, PublicationTarget},
+    time::UnixMillis,
+    versions,
+    workload::{Replica, Spec, State},
 };
-use capsid_store::testing;
-use capsid_store::testing::new_instance;
+use capsid_publication::{ConnectionMetrics, Snapshot};
+use capsid_store::testing::{self, new_instance};
 
 use super::*;
 
@@ -15,115 +23,144 @@ fn time(millis: u64) -> UnixMillis {
     UnixMillis::from_ms(millis)
 }
 
-fn sample(millis: u64, connections: u64, replicas: u16) -> ConnectionDemand {
-    ConnectionDemand {
-        publisher: ProcessIdentity {
-            pid: 1,
-            start_ticks: 1,
-        },
-        route_generation: 1,
-        collected_at: time(millis),
-        serving_connections: connections,
-        draining_connections: 0,
-        ready_replicas: replicas,
-        targets: Vec::new(),
-    }
+fn bind(store: &mut ControllerStore, workload: &Workload, replica: &Replica) -> Result<Instance> {
+    let revision = store.find_workload_revision(replica.revision)?;
+    let mut run = revision.spec.run(revision.id);
+    run.name = Name::workload_run(replica.run_request.as_uuid());
+    let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
+    let instance = store
+        .create_instance(
+            new_instance(replica.run_request, resolved).run(NamedCreation {
+                run,
+                manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
+            }),
+        )?
+        .instance;
+    let running = ObservedState::Running {
+        application_ready: true,
+        readiness: None,
+        sidecars: Vec::new(),
+    };
+    store.observe_instance(instance.id, instance.attempt, running)?;
+    let bound = State::Bound {
+        instance: instance.id,
+    };
+    store.observe_replica(
+        workload.id,
+        replica.id,
+        &State::Pending,
+        bound,
+        UnixMillis::now(),
+    )?;
+    Ok(instance)
 }
 
-fn control() -> Control {
-    Control {
-        workload: WorkloadId::new(),
+// Plays the publisher of an HTTP service that holds `waiting` requests.
+fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis: u64) -> Result {
+    let directory = state.publisher(id);
+    files::private_directory(&directory)?;
+    let http = serde_json::from_value(serde_json::json!({
+        "limits": Http::default(), "policy_generation": policy, "accepting": true,
+        "waiting": waiting, "active": {}, "failures": {}, "last_error": null
+    }))?;
+    let snapshot = Snapshot {
+        http: Some(http),
+        metrics: Some(ConnectionMetrics {
+            schema_version: versions::STATE_RECORD,
+            collected_at: time(millis),
+        }),
+        schema_version: versions::STATE_RECORD,
+        workload: id,
+        host_boot_id: capsid_host::boot_id()?,
+        process: capsid_host::process_identity(std::process::id())?,
         generation: 1,
-        policy: Policy::default(),
-        mode: Mode::Active,
-        demand: None,
-        window: None,
-        cooldown_until: None,
-        last_decision: None,
-        progress: Progress::Balanced,
-        observer: None,
-        observer_started: None,
+        bound: true,
+        targets: Vec::new(),
+        connections: BTreeMap::new(),
+        error: None,
+    };
+    Ok(capsid_host::atomic_json(&directory.status(), &snapshot)?)
+}
+
+#[test]
+fn test_a_waiting_request_wakes_a_service_at_once_and_only_once() -> Result {
+    let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let spec: Spec = serde_json::from_value(serde_json::json!({
+        "name":"api","kind":"service","image":"fixture","replicas":0,
+        "http":{},"published_ports":["8080:80"],"egress":"none",
+        "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":60000,
+            "source":{"kind":"http","concurrency_per_replica":1}}
+    }))?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    let mut runtime = Controller::new();
+    let mut scale = |store: &mut ControllerStore, millis| -> Result<Status> {
+        let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
+        runtime.scale(&state, store, &control, time(millis), zero::instant(millis))?;
+        let status = store.commits().loads().status(workload.id);
+        Ok(status.ok_or("missing status")?)
+    };
+    assert_eq!(scale(&mut store, 10)?.missing, [Reporter::Publisher]);
+
+    publish(&state, workload.id, 1, 0, 1000)?;
+    assert_eq!(scale(&mut store, 1000)?.progress, Progress::Balanced);
+    publish(&state, workload.id, 1, 1, 2000)?;
+    assert_eq!(scale(&mut store, 2000)?.progress, Progress::Scaling);
+    let woken = store.find_workload("api")?;
+    assert_eq!(woken.desired_replicas, 1);
+    for millis in [3000, 4000] {
+        publish(&state, workload.id, 1, 1, millis)?;
+        assert_eq!(scale(&mut store, millis)?.progress, Progress::Balanced);
     }
+    assert_eq!(store.find_workload("api")?.replicas, woken.replicas);
+    // A publisher that stopped counting is missed soon after.
+    assert_eq!(scale(&mut store, 9000)?.missing, [Reporter::Publisher]);
+    Ok(())
 }
 
 #[test]
-fn test_upscale_requires_fresh_sustained_samples_and_respects_bound() {
-    let mut control = control();
-    assert_eq!(evaluate(&mut control, 1, sample(0, 9, 1), time(0)), None);
-    assert_eq!(
-        evaluate(&mut control, 1, sample(0, 9, 1), time(10_000)),
-        None
-    );
-    assert_eq!(
-        evaluate(&mut control, 1, sample(2_500, 9, 1), time(2_500)),
-        None
-    );
-    assert_eq!(
-        evaluate(&mut control, 1, sample(5_000, 9, 1), time(5_000)),
-        Some(2)
-    );
-    assert_eq!(
-        evaluate(&mut control, 2, sample(6_000, 100, 2), time(6_000)),
-        None
-    );
-    assert_eq!(
-        control.progress,
-        Progress::AtLimit {
-            direction: Direction::Up
-        }
-    );
-}
-
-#[test]
-fn test_downscale_requires_longer_window_and_cooldown() {
-    let mut control = control();
-    control.cooldown_until = Some(time(10_000));
-    assert_eq!(
-        evaluate(&mut control, 2, sample(9_000, 0, 2), time(9_000)),
-        None
-    );
-    assert_eq!(control.progress, Progress::Cooldown);
-    for millis in (10_000..70_000).step_by(1_000) {
-        assert_eq!(
-            evaluate(&mut control, 2, sample(millis, 0, 2), time(millis)),
-            None
-        );
+fn test_an_update_lets_the_count_rise_but_not_fall_and_canaries_hold_both() -> Result {
+    let mut store = testing::store()?;
+    let deploy = |store: &mut ControllerStore, argv: &str, canary: u16| -> Result<Workload> {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "name":"web","kind":"service","image":"fixture","egress":"none","replicas":2,
+            "argv":[argv],"update":{"canary":canary}
+        }))?;
+        Ok(store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?)
+    };
+    let holds = |store: &ControllerStore, target| -> Result<Option<String>> {
+        let workload = store.find_workload("web")?;
+        Ok(Service::read(store, &workload)?.holds(&workload, target))
+    };
+    let first = deploy(&mut store, "one", 0)?;
+    assert_eq!(holds(&store, 1)?, None);
+    for replica in &first.replicas {
+        bind(&mut store, &first, replica)?;
     }
-    assert_eq!(
-        evaluate(&mut control, 2, sample(70_000, 0, 2), time(70_000)),
-        Some(1)
-    );
-}
 
-#[test]
-fn test_route_owner_change_and_sample_gap_reset_observation_window() {
-    let mut control = control();
-    let _ = evaluate(&mut control, 1, sample(0, 9, 1), time(0));
-    let mut changed = sample(4_000, 9, 1);
-    changed.publisher.start_ticks = 2;
-    assert_eq!(
-        evaluate(&mut control, 1, changed.clone(), time(4_000)),
-        None
-    );
-    assert_eq!(
-        control.window.as_ref().map(|window| window.since.as_ms()),
-        Some(4_000)
-    );
-    changed.collected_at = time(10_000);
-    assert_eq!(evaluate(&mut control, 1, changed, time(10_000)), None);
-    assert_eq!(
-        control.window.as_ref().map(|window| window.since.as_ms()),
-        Some(10_000)
-    );
+    deploy(&mut store, "two", 0)?;
+    assert_eq!(holds(&store, 3)?, None);
+    assert!(holds(&store, 1)?.is_some_and(|reason| reason.contains("during an update")));
+
+    let mut store = testing::store()?;
+    let first = deploy(&mut store, "one", 1)?;
+    for replica in &first.replicas {
+        bind(&mut store, &first, replica)?;
+    }
+
+    deploy(&mut store, "two", 1)?;
+    assert!(holds(&store, 3)?.is_some_and(|reason| reason.contains("canaries")));
+    Ok(())
 }
 
 #[test]
 fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_worker_window()
 -> Result {
     use capsid_model::{
-        InstanceSpec, NamedCreation, ReporterId, RequestId,
+        ReporterId,
         autoscale::queue::{Activity, Mutation, Operation, Phase, Report},
-        workload::Spec,
     };
 
     let root = tempfile::tempdir()?;
@@ -131,7 +168,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let specification: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers","kind":"service","image":"fixture","egress":"none","replicas":2,
-        "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,
+        "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,
             "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
     }))?;
     let workload = store.deploy_workload(
@@ -141,36 +178,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     )?;
     let mut workers = Vec::new();
     for replica in &workload.replicas {
-        let revision = store.find_workload_revision(replica.revision)?;
-        let mut run = revision.spec.run(revision.id);
-        run.name = Name::workload_run(replica.run_request.as_uuid());
-        let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
-        let instance = store
-            .create_instance(
-                new_instance(replica.run_request, resolved).run(NamedCreation {
-                    run,
-                    manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
-                }),
-            )?
-            .instance;
-        store.observe_instance(
-            instance.id,
-            instance.attempt,
-            ObservedState::Running {
-                application_ready: true,
-                readiness: None,
-                sidecars: Vec::new(),
-            },
-        )?;
-        store.observe_replica(
-            workload.id,
-            replica.id,
-            &State::Pending,
-            State::Bound {
-                instance: instance.id,
-            },
-            UnixMillis::now(),
-        )?;
+        let instance = bind(&mut store, &workload, replica)?;
         workers.push(Activity {
             target: PublicationTarget {
                 revision: replica.revision,
@@ -180,13 +188,14 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             active: 0,
         });
     }
-    let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
-        let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-        runtime.scale(&state, store, control, time(millis))?;
-        Ok(())
-    };
-    let runtime = Controller::new();
-    observe(&runtime, &mut store, 0)?;
+    let observe =
+        |runtime: &mut Controller, store: &mut ControllerStore, millis| -> Result<Progress> {
+            let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
+            runtime.scale(&state, store, &control, time(millis), zero::instant(millis))?;
+            let status = store.commits().loads().status(workload.id);
+            Ok(status.ok_or("missing status")?.progress)
+        };
+    let mut runtime = Controller::new();
     let authority = store
         .put_autoscale_queue(
             "workers",
@@ -209,52 +218,29 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         workers: workers[..1].to_vec(),
     };
     store.report_autoscale_queue("workers", &report, time(1))?;
-    observe(&runtime, &mut store, 1)?;
-    assert!(matches!(
-        store
-            .get_autoscale(workload.id)?
-            .ok_or("missing policy")?
-            .progress,
-        Progress::Blocked { .. }
-    ));
+    // One worker is missing from it, so it cannot show that the other is idle.
+    assert_eq!(observe(&mut runtime, &mut store, 1)?, Progress::Incomplete);
     report.sequence += 1;
     report.workers = workers;
     store.report_autoscale_queue("workers", &report, time(10))?;
-    observe(&runtime, &mut store, 10)?;
-    observe(&runtime, &mut store, 3000)?;
+    let observing = Progress::Observing {
+        direction: Direction::Down,
+    };
+    assert_eq!(observe(&mut runtime, &mut store, 10)?, observing);
     assert!(matches!(
-        store
-            .get_autoscale(workload.id)?
-            .ok_or("missing policy")?
-            .progress,
+        observe(&mut runtime, &mut store, 3000)?,
         Progress::Blocked { .. }
     ));
     report.sequence += 1;
-    store.report_autoscale_queue("workers", &report, time(3000))?;
-    observe(&runtime, &mut store, 3000)?;
-    let restarted = Controller::new();
-    observe(&restarted, &mut store, 4000)?;
-    assert!(matches!(
-        store
-            .get_autoscale(workload.id)?
-            .ok_or("missing policy")?
-            .progress,
-        Progress::Blocked { .. }
-    ));
-    store.report_autoscale_queue("workers", &report, time(4001))?;
-    observe(&restarted, &mut store, 4001)?;
-    assert!(matches!(
-        store
-            .get_autoscale(workload.id)?
-            .ok_or("missing policy")?
-            .progress,
-        Progress::Blocked { .. }
-    ));
+    store.report_autoscale_queue("workers", &report, time(4500))?;
+    // The reports stopped for a while, so the window starts again.
+    assert_eq!(observe(&mut runtime, &mut store, 4500)?, observing);
+    let mut restarted = Controller::new();
     for millis in (5000..=9000).step_by(1000) {
         report.sequence += 1;
         report.workers.reverse();
         store.report_autoscale_queue("workers", &report, time(millis))?;
-        observe(&restarted, &mut store, millis)?;
+        observe(&mut restarted, &mut store, millis)?;
         assert_eq!(store.find_workload("workers")?.desired_replicas, 2);
     }
     assert!(matches!(

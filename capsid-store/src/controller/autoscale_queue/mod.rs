@@ -392,13 +392,9 @@ impl ControllerStore {
         }
 
         check_workers(&tx, &workload, &state, report, capacity_per_replica)?;
-        let observer = control.observer.ok_or_else(|| {
-            StoreError::conflict("controller has not started observing this policy")
-        })?;
         state.observation = Some(Observation {
             report: report.clone(),
             received_at: now,
-            observer,
         });
         put(&tx, workload.id, &state)?;
         tx.commit()?;

@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ObserverId, ReporterEpoch, ReporterId, RequestId, publication::PublicationTarget,
-    time::UnixMillis,
+    ReporterEpoch, ReporterId, RequestId, publication::PublicationTarget, time::UnixMillis,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,8 +44,6 @@ pub struct Observation {
     pub report: Report,
 
     pub received_at: UnixMillis,
-
-    pub observer: ObserverId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

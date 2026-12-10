@@ -839,10 +839,9 @@ mod tests {
             serde_json::json!({"min_replicas":0}),
             serde_json::json!({"min_replicas":3}),
             serde_json::json!({"max_replicas":MAX_REPLICAS + 1}),
-            serde_json::json!({"source":{"kind":"connections","lower_connections":8,"upper_connections":8}}),
-            serde_json::json!({"scale_up_window_ms":0}),
-            serde_json::json!({"cooldown_ms":86_400_001}),
-            serde_json::json!({"scale_down_window_ms":5_000}),
+            serde_json::json!({"source":{"kind":"connections","connections_per_replica":0}}),
+            serde_json::json!({"scale_up_window_ms":86_400_001}),
+            serde_json::json!({"scale_down_window_ms":0}),
         ] {
             let policy: autoscale::Policy = serde_json::from_value(patch.clone())?;
             let error = spec
@@ -882,7 +881,7 @@ mod tests {
                 "accepted {field}={invalid}"
             );
         }
-        value["autoscale"]["upper_connections"] = 5.into();
+        value["autoscale"]["connections_per_replica"] = 5.into();
         assert!(serde_json::from_value::<Spec>(value).is_err());
         Ok(())
     }

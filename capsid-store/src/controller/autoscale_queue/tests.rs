@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use crate::testing::new_instance;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ObserverId, ReporterId,
-    RequestId, Valid,
-    autoscale::{self, Action, Demand, queue::Activity},
+    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ReporterId, RequestId,
+    Valid,
+    autoscale::{self, Action, Measured, queue::Activity},
     time::UnixMillis,
     workload::{Spec, State as ReplicaState},
 };
@@ -26,10 +28,6 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
     }))?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
-    control.observer = Some(ObserverId::new());
-    control.observer_started = Some(time(0));
-    store.observe_autoscale(workload.generation, control, None, time(0))?;
     let registered = store.put_autoscale_queue(
         "workers",
         &Mutation {
@@ -160,16 +158,19 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
             },
         ],
     );
-    let state = store.report_autoscale_queue("workers", &report, time(1))?;
-    let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
-    control.demand = Some(Demand::Queue(
-        state.observation.ok_or("missing observation")?,
-    ));
-    assert!(
-        store
-            .observe_autoscale(workload.generation, control.clone(), Some(1), time(2))
-            .is_err()
-    );
+    store.report_autoscale_queue("workers", &report, time(1))?;
+    let control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
+    let scale = |store: &mut ControllerStore, at| {
+        store.scale_automatically(
+            &workload,
+            &control,
+            1,
+            Measured::default(),
+            &BTreeMap::new(),
+            at,
+        )
+    };
+    assert!(scale(&mut store, time(2)).is_err());
     store.begin_queue_retirement(&control, &workload, &target(&workload, &idle), time(2))?;
     let retirement = store
         .autoscale_queue(workload.id)?
@@ -212,7 +213,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
             .id,
         retirement.id
     );
-    store.observe_autoscale(workload.generation, control, Some(1), time(5))?;
+    scale(&mut store, time(5))?;
     let selected = store.find_workload("workers")?;
     assert_eq!(selected.desired_replicas, 1);
     assert!(matches!(

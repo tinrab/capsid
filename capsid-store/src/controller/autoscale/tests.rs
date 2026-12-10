@@ -2,8 +2,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    ProcessIdentity, Valid,
-    autoscale::{ConnectionDemand, Demand},
+    Valid,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     time::UnixMillis,
     workload::{Spec, State},
@@ -17,19 +16,24 @@ fn spec() -> Result<Spec, serde_json::Error> {
     )
 }
 
-fn demand() -> Demand {
-    Demand::Connections(ConnectionDemand {
-        publisher: ProcessIdentity {
-            pid: 1,
-            start_ticks: 1,
-        },
-        route_generation: 1,
-        collected_at: UnixMillis::from_ms(1),
-        serving_connections: 9,
-        draining_connections: 0,
-        ready_replicas: 1,
-        targets: Vec::new(),
-    })
+fn scale(
+    store: &mut ControllerStore,
+    read: &Workload,
+    control: &Control,
+    target: u16,
+) -> Result<Scaled> {
+    let measured = Measured {
+        waiting: 0,
+        active: 9,
+    };
+    Ok(store.scale_automatically(
+        read,
+        control,
+        target,
+        measured,
+        &BTreeMap::new(),
+        UnixMillis::now(),
+    )?)
 }
 
 #[test]
@@ -62,12 +66,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
             .mode,
         Mode::Active
     );
-    assert!(!store.observe_autoscale(
-        original.generation,
-        stale,
-        Some(2),
-        demand().collected_at()
-    )?);
+    assert_eq!(scale(&mut store, &original, &stale, 2)?, Scaled::Superseded);
     assert_eq!(store.find_workload("web")?.desired_replicas, 1);
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -88,14 +87,9 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
     let mut store = testing::store()?;
     let original =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
-    let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
-    observed.demand = Some(demand());
-    store.observe_autoscale(
-        original.generation,
-        observed,
-        Some(2),
-        demand().collected_at(),
-    )?;
+    let control = store.get_autoscale(original.id)?.ok_or("missing policy")?;
+    assert!(scale(&mut store, &original, &control, 3).is_err());
+    assert_eq!(scale(&mut store, &original, &control, 2)?, Scaled::Applied);
     let selected = store.find_workload("web")?;
     assert_eq!(selected.desired_replicas, 2);
     let decision = store
@@ -252,21 +246,13 @@ fn test_a_replica_ceiling_refuses_deploys_and_scales_and_holds_the_autoscaler() 
         ceilings: vec![(Ceiling::WorkloadReplicas, Some(1))],
         ..LimitsUpdate::default()
     })?;
-    let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
-    observed.demand = Some(demand());
-    assert!(store.observe_autoscale(
-        original.generation,
-        observed,
-        Some(2),
-        demand().collected_at(),
-    )?);
-    assert_eq!(store.find_workload("web")?.desired_replicas, 1);
-    let held = store.get_autoscale(original.id)?.ok_or("missing policy")?;
+    let control = store.get_autoscale(original.id)?.ok_or("missing policy")?;
+    let held = scale(&mut store, &original, &control, 2)?;
     assert!(
-        matches!(&held.progress, Progress::Blocked { reason } if reason.contains("restricts workload_replicas to 1")),
-        "{:?}",
-        held.progress
+        matches!(&held, Scaled::Refused(reason) if reason.contains("restricts workload_replicas to 1")),
+        "{held:?}"
     );
+    assert_eq!(store.find_workload("web")?.desired_replicas, 1);
     assert!(
         store
             .scale_workload("web", RequestId::new(), 2, UnixMillis::now())

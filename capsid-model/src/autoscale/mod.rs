@@ -2,16 +2,18 @@ pub mod queue;
 
 use std::fmt;
 
-use capsid_core::named_enum;
+use capsid_core::{named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ObserverId, ProcessIdentity, RequestId, Validate, WorkloadId,
+    RequestId, Validate, WorkloadId,
     error::{Error, Result},
-    publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
+    load::Reporter,
     time::UnixMillis,
     workload::MAX_REPLICAS,
 };
+
+const MAX_WINDOW_MS: u64 = DAY_MS;
 
 pub(crate) fn replica_bounds() -> Error {
     Error::invalid(format!(
@@ -31,8 +33,6 @@ pub struct Policy {
     pub scale_up_window_ms: u64,
 
     pub scale_down_window_ms: u64,
-
-    pub cooldown_ms: u64,
 }
 
 impl Default for Policy {
@@ -43,7 +43,6 @@ impl Default for Policy {
             source: Source::default(),
             scale_up_window_ms: 5_000,
             scale_down_window_ms: 60_000,
-            cooldown_ms: 15_000,
         }
     }
 }
@@ -61,18 +60,12 @@ impl Validate for Policy {
             ));
         }
 
-        if [
-            self.scale_up_window_ms,
-            self.scale_down_window_ms,
-            self.cooldown_ms,
-        ]
-        .iter()
-        .any(|value| *value == 0 || *value > 86_400_000)
-            || self.scale_down_window_ms <= self.scale_up_window_ms
+        if self.scale_up_window_ms > MAX_WINDOW_MS
+            || !(1..=MAX_WINDOW_MS).contains(&self.scale_down_window_ms)
         {
-            return Err(Error::invalid(
-                "autoscale timings must be 1..86400000 milliseconds with a longer scale-down window",
-            ));
+            return Err(Error::invalid(format!(
+                "autoscale windows last up to {MAX_WINDOW_MS} milliseconds, and the one for scaling down at least 1",
+            )));
         }
         Ok(())
     }
@@ -82,9 +75,7 @@ impl Validate for Policy {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     Connections {
-        upper_connections: u32,
-
-        lower_connections: u32,
+        connections_per_replica: u32,
     },
 
     Http {
@@ -103,8 +94,25 @@ pub enum Source {
 impl Default for Source {
     fn default() -> Self {
         Self::Connections {
-            upper_connections: 8,
-            lower_connections: 2,
+            connections_per_replica: 8,
+        }
+    }
+}
+
+impl Source {
+    // How much one replica takes, of whatever the source counts.
+    pub fn per_replica(&self) -> u32 {
+        match self {
+            Self::Connections {
+                connections_per_replica: capacity,
+            }
+            | Self::Http {
+                concurrency_per_replica: capacity,
+            }
+            | Self::Queue {
+                capacity_per_replica: capacity,
+                ..
+            } => *capacity,
         }
     }
 }
@@ -112,13 +120,11 @@ impl Default for Source {
 impl Validate for Source {
     fn validate(&self) -> Result<()> {
         match self {
-            Self::Http {
-                concurrency_per_replica,
-            } if (1..=1024).contains(concurrency_per_replica) => Ok(()),
-            Self::Connections {
-                upper_connections,
-                lower_connections,
-            } if lower_connections < upper_connections => Ok(()),
+            Self::Connections { .. } | Self::Http { .. }
+                if (1..=1024).contains(&self.per_replica()) =>
+            {
+                Ok(())
+            }
             Self::Queue {
                 capacity_per_replica,
                 report_ttl_ms,
@@ -158,66 +164,18 @@ named_enum! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConnectionDemand {
-    pub publisher: ProcessIdentity,
+pub struct Measured {
+    pub waiting: u64,
 
-    pub route_generation: u64,
-
-    pub collected_at: UnixMillis,
-
-    pub serving_connections: u64,
-
-    pub draining_connections: u64,
-
-    pub ready_replicas: u16,
-
-    pub targets: Vec<PublicationTarget>,
+    pub active: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HttpDemand {
-    pub publisher: ProcessIdentity,
-
-    pub route_generation: u64,
-
-    pub policy_generation: u64,
-
-    pub collected_at: UnixMillis,
-
-    pub waiting: u32,
-
-    pub active: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Demand {
-    Connections(ConnectionDemand),
-
-    Http(HttpDemand),
-
-    Queue(queue::Observation),
-}
-
-impl Demand {
-    pub fn collected_at(&self) -> UnixMillis {
-        match self {
-            Self::Connections(sample) => sample.collected_at,
-            Self::Http(sample) => sample.collected_at,
-            Self::Queue(sample) => sample.received_at,
-        }
+impl Measured {
+    pub fn total(&self) -> u64 {
+        self.waiting.saturating_add(self.active)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Window {
-    pub direction: Direction,
-
-    pub since: UnixMillis,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,13 +185,18 @@ pub enum Progress {
 
     Blocked { reason: String },
 
-    Observing,
-
-    Cooldown,
-
     Balanced,
 
     AtLimit { direction: Direction },
+
+    // The load calls for a change, but has not for a whole window.
+    Observing { direction: Direction },
+
+    // The count already changed as much as it may for now.
+    Limited { direction: Direction },
+
+    // Scaling down waits for reports that are missing.
+    Incomplete,
 
     Scaling,
 }
@@ -243,11 +206,38 @@ impl fmt::Display for Progress {
         match self {
             Self::Paused => formatter.write_str("paused"),
             Self::Blocked { reason } => write!(formatter, "blocked: {reason}"),
-            Self::Observing => formatter.write_str("observing"),
-            Self::Cooldown => formatter.write_str("cooldown"),
             Self::Balanced => formatter.write_str("balanced"),
             Self::AtLimit { direction } => write!(formatter, "at limit ({direction})"),
+            Self::Observing { direction } => write!(formatter, "observing ({direction})"),
+            Self::Limited { direction } => write!(formatter, "rate limited ({direction})"),
+            Self::Incomplete => formatter.write_str("not scaling down while reports are missing"),
             Self::Scaling => formatter.write_str("scaling"),
+        }
+    }
+}
+
+// What the leader last saw. It is not stored, and another controller has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    // At least this much, while reporters are missing.
+    pub measured: Option<Measured>,
+
+    // The replicas that the measured load needs, before the policy's bounds.
+    pub target: Option<u16>,
+
+    pub missing: Vec<Reporter>,
+
+    pub progress: Progress,
+}
+
+impl Status {
+    pub fn unmeasured(progress: Progress) -> Self {
+        Self {
+            measured: None,
+            target: None,
+            missing: Vec::new(),
+            progress,
         }
     }
 }
@@ -267,9 +257,7 @@ pub struct Decision {
 
     pub desired_replicas: u16,
 
-    pub demand: Demand,
-
-    pub reason: String,
+    pub measured: Measured,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,19 +271,7 @@ pub struct Control {
 
     pub mode: Mode,
 
-    pub demand: Option<Demand>,
-
-    pub window: Option<Window>,
-
-    pub cooldown_until: Option<UnixMillis>,
-
     pub last_decision: Option<Decision>,
-
-    pub progress: Progress,
-
-    pub observer: Option<ObserverId>,
-
-    pub observer_started: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,49 +323,13 @@ pub struct Inspection {
     #[serde(flatten)]
     pub control: Control,
 
-    pub sample_age_ms: Option<u64>,
-
-    pub sample_max_age_ms: u64,
+    pub status: Option<Status>,
 
     pub queue: Option<queue::State>,
 
     pub queue_lifecycle: Option<ExecutionLifecycle>,
 
     pub http_lifecycle: Option<ExecutionLifecycle>,
-}
-
-impl Inspection {
-    pub fn new(
-        control: Control,
-        queue: Option<queue::State>,
-        now: UnixMillis,
-        queue_lifecycle: Option<ExecutionLifecycle>,
-    ) -> Self {
-        let sample_age_ms = control
-            .demand
-            .as_ref()
-            .map(Demand::collected_at)
-            .or_else(|| {
-                queue
-                    .as_ref()
-                    .and_then(|state| state.observation.as_ref())
-                    .map(|sample| sample.received_at)
-            })
-            .filter(|collected_at| collected_at.reached_by(now))
-            .map(|collected_at| now.as_ms() - collected_at.as_ms());
-        let sample_max_age_ms = match control.policy.source {
-            Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
-            Source::Connections { .. } | Source::Http { .. } => SAMPLE_MAX_AGE_MS,
-        };
-        Self {
-            control,
-            sample_age_ms,
-            sample_max_age_ms,
-            queue,
-            queue_lifecycle,
-            http_lifecycle: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

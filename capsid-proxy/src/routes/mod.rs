@@ -179,6 +179,22 @@ pub fn merge(
     Ok(())
 }
 
+// The proxies that may still accept connections for the service.
+pub fn serving(
+    root: &StateRoot,
+    store: &ControllerStore,
+    workload: WorkloadId,
+) -> Result<Vec<NodeId>> {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
+        return Ok(Vec::new());
+    };
+    Ok(records(&registry, workload)?
+        .into_iter()
+        .filter(|record| !record.closed)
+        .map(|record| record.node)
+        .collect())
+}
+
 pub fn stopped(root: &StateRoot, store: &ControllerStore, workload: WorkloadId) -> Result<bool> {
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(true);

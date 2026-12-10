@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,16 @@ pub enum Reporter {
 
     // Private calls from the sandboxes of a worker.
     Worker { node: NodeId },
+}
+
+impl fmt::Display for Reporter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Publisher => formatter.write_str("publisher"),
+            Self::Proxy { node } => write!(formatter, "proxy {node}"),
+            Self::Worker { node } => write!(formatter, "worker {node}"),
+        }
+    }
 }
 
 // What one reporter holds for one service right now. These are totals, so a

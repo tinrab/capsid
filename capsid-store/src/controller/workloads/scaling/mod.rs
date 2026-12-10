@@ -1,8 +1,8 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
+    AttemptId, DesiredState, Instance, ObservedState, OperationKind, ReplicaId, RequestId,
     placement::Blocked,
     restart::Phase,
     run,
@@ -18,6 +18,7 @@ use crate::{
     controller::{
         failure,
         instances::{self, get_intent, update_instance, update_intent},
+        placement,
         workloads::{
             budget, cleanup_request, created, manual_stop, progress, revision,
             rollout::{begin_rollout, insert_launch},
@@ -257,10 +258,15 @@ pub(crate) fn active(replica: &Replica) -> bool {
     )
 }
 
-// Retires the replicas past the desired count: unhealthy and unsettled ones
-// first, or, for a stateful workload, the highest ordinals, so that the
+// Retires the replicas past the desired count: those on workers that are going
+// away first, then unhealthy and unsettled ones, then those that carry the
+// least. For a stateful workload it is the highest ordinals, so that the
 // ordinals left are 0 to N - 1 and keep their volumes.
-fn retire_excess(tx: &Connection, workload: &mut Workload) -> Result<()> {
+pub(crate) fn retire_excess(
+    tx: &Connection,
+    workload: &mut Workload,
+    busy: &BTreeMap<AttemptId, u32>,
+) -> Result<()> {
     let stateful = revision(tx, workload.revision)?.spec.stateful();
     let mut candidates = Vec::new();
     for (index, replica) in workload
@@ -269,21 +275,37 @@ fn retire_excess(tx: &Connection, workload: &mut Workload) -> Result<()> {
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        let healthy = stateful
-            || created(tx, replica.run_request)?.is_some_and(|instance| instance.serves_traffic());
+        let instance = if stateful {
+            None
+        } else {
+            created(tx, replica.run_request)?
+        };
+        let staying = match &instance {
+            Some(instance) => !placement::leaving(tx, instance.worker)?,
+            None => true,
+        };
+        let healthy = stateful || instance.as_ref().is_some_and(Instance::serves_traffic);
+        let load = instance.and_then(|instance| busy.get(&instance.attempt).copied());
         let stable = stateful
             || replica
                 .rollout
                 .as_ref()
                 .is_none_or(|rollout| rollout.phase.terminal());
-        candidates.push((healthy, stable, Reverse(replica.ordinal), index));
+        candidates.push((
+            staying,
+            healthy,
+            stable,
+            load.unwrap_or(0),
+            Reverse(replica.ordinal),
+            index,
+        ));
     }
 
     candidates.sort();
     let excess = candidates
         .len()
         .saturating_sub(usize::from(workload.desired_replicas));
-    for (_, _, _, index) in candidates.into_iter().take(excess) {
+    for (.., index) in candidates.into_iter().take(excess) {
         retire(
             tx,
             &mut workload.replicas[index],
@@ -367,7 +389,7 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
         return Ok(());
     }
 
-    retire_excess(tx, workload)?;
+    retire_excess(tx, workload, &BTreeMap::new())?;
     let count = workload
         .replicas
         .iter()

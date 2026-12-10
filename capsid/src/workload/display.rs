@@ -7,6 +7,7 @@ use std::{
 use capsid_error::Result;
 use capsid_model::{
     Name, RevisionId,
+    autoscale::Status,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
     workload::{
@@ -300,7 +301,9 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             writeln!(out, "http_lifecycle\t{lifecycle}")?;
         }
 
-        writeln!(out, "autoscale\t{}", autoscale.control.progress)?;
+        if let Some(status) = &autoscale.status {
+            describe_scaling(out, status)?;
+        }
     }
 
     if !inspection.revision.spec.actions.is_empty() {
@@ -451,4 +454,20 @@ fn workload_state_name(workload: &Workload) -> &'static str {
     } else {
         "active"
     }
+}
+
+fn describe_scaling(out: &mut dyn Write, status: &Status) -> io::Result<()> {
+    writeln!(out, "autoscale\t{}", status.progress)?;
+    if let (Some(measured), Some(target)) = (&status.measured, status.target) {
+        writeln!(
+            out,
+            "load\twaiting={}\tactive={}\ttarget={target}",
+            measured.waiting, measured.active
+        )?;
+    }
+
+    for reporter in &status.missing {
+        writeln!(out, "no_report\t{reporter}")?;
+    }
+    Ok(())
 }

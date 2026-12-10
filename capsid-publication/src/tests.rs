@@ -34,7 +34,7 @@ fn desired_route(root: &StateRoot, id: WorkloadId, targets: Vec<PublicationTarge
 }
 
 #[test]
-fn test_connection_samples_require_fresh_complete_current_route_accounting() -> Result {
+fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
     let id = WorkloadId::new();
@@ -42,7 +42,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     desired_route(&state, id, vec![target()])?;
     let route = load_route(&state.publisher(id).route())?;
     let now = UnixMillis::from_ms(1_000);
-    let mut snapshot = Snapshot {
+    let snapshot = Snapshot {
         http: None,
         metrics: Some(ConnectionMetrics {
             schema_version: versions::STATE_RECORD,
@@ -60,22 +60,28 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     };
     let path = state.publisher(id).status();
     capsid_host::atomic_json(&path, &snapshot)?;
-    assert!(
-        connection_sample(&state, id, now, now)?
-            .connections
-            .is_empty()
-    );
-    assert!(connection_sample(&state, id, now, now.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
-    snapshot.metrics = None;
-    capsid_host::atomic_json(&path, &snapshot)?;
-    assert!(connection_sample(&state, id, now, now).is_err());
-    snapshot.metrics = Some(ConnectionMetrics {
-        schema_version: versions::STATE_RECORD,
-        collected_at: now,
-    });
-    capsid_host::atomic_json(&path, &snapshot)?;
-    desired_route(&state, id, Vec::new())?;
-    assert!(connection_sample(&state, id, now, now).is_err());
+    let sampled = |now| connection_sample(&state, id, now).map(|sample| sample.is_some());
+    assert!(sampled(now)?);
+    assert!(!sampled(now.after(SAMPLE_MAX_AGE_MS))?);
+    assert!(!sampled(UnixMillis::from_ms(999))?);
+    let healthy = snapshot.clone();
+    for broken in [
+        Snapshot {
+            metrics: None,
+            ..healthy.clone()
+        },
+        Snapshot {
+            bound: false,
+            ..healthy.clone()
+        },
+        Snapshot {
+            error: Some("no route".into()),
+            ..healthy
+        },
+    ] {
+        capsid_host::atomic_json(&path, &broken)?;
+        assert!(!sampled(now)?);
+    }
     Ok(())
 }
 

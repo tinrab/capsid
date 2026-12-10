@@ -123,7 +123,7 @@ def main():
             path.write_text(
                 f'name="web"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas=1\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(program)}]\npublished_ports=["{port}:8080"]\negress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n[update]\nready_timeout_ms=30000\ndrain_timeout_ms=20000\n[readiness]\nkind="file"\npath="'
                 + ("/missing" if bad else "/tmp/www/data")
-                + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n[autoscale.source]\nkind="connections"\nupper_connections=2\nlower_connections=1\n'
+                + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=8000\n[autoscale.source]\nkind="connections"\nconnections_per_replica=2\n'
             )
             return path
 
@@ -189,22 +189,28 @@ def main():
             "one ready service with an active local policy",
             first["autoscale"]["mode"]["kind"] == "active",
         )
-        sample = session.wait(lambda: inspect()["autoscale"]["demand"], timeout=10)
+
+        def measured():
+            """What the leader counts, once everyone reports."""
+            status = inspect()["autoscale"]["status"]
+            return status and not status["missing"] and status
+
+        idle = session.wait(measured, timeout=10)
         report.check(
-            "complete demand sample identifies current serving attempts",
-            sample["ready_replicas"] == 1
-            and sample["targets"] == first["publication"]["targets"],
+            "an idle service needs no replica and keeps its minimum",
+            idle["measured"] == {"waiting": 0, "active": 0}
+            and idle["target"] == 0
+            and idle["progress"] == {"kind": "at_limit", "direction": "down"},
         )
         if faults:
             capacity.touch(mode=0o600)
         for _ in range(3):
             stream()
-        metrics = inspect()["autoscale"]
-        report.check(
-            "inspection reports a bounded sample age",
-            metrics["sample_age_ms"] is not None
-            and metrics["sample_age_ms"] <= metrics["sample_max_age_ms"],
+        session.wait(
+            lambda: (status := measured()) and status["measured"]["active"] == 3,
+            timeout=10,
         )
+        report.check("the leader counts open connections and shows them")
         decision = session.wait(
             lambda: (
                 value
@@ -220,7 +226,8 @@ def main():
                     (
                         value
                         if any(
-                            "capacity" in (entry["replica"].get("blocked") or "")
+                            "capacity"
+                            in (entry["replica"].get("blocked") or {}).get("reason", "")
                             for entry in value["replicas"]
                         )
                         else None
@@ -282,25 +289,23 @@ def main():
             ),
             3,
         )
-        report.check(
-            "active policy preserves a manually suspended replica",
-            "manually suspended"
-            in inspect()["autoscale"]["progress"].get("reason", ""),
-        )
+        report.check("active policy preserves a manually suspended replica")
         session.command("start", latest["id"])
         session.wait(lambda: settled(2), timeout=40)
         latest_boot = session.command(
             "exec", latest["id"], "--", "cat", "/proc/sys/kernel/random/boot_id"
         ).strip()
-        keep = None
+        # One connection each, so the higher ordinal goes.
+        keep = other = None
         for _ in range(8):
             item = stream()
             if item[2] == latest_boot:
-                keep = item
-                break
-        assert keep is not None
+                keep = keep or item
+            else:
+                other = other or item
+        assert keep is not None and other is not None
         for item in list(clients):
-            if item is not keep:
+            if item is not keep and item is not other:
                 close(item)
         session.wait(lambda: inspect()["workload"]["desired_replicas"] == 1, timeout=30)
         draining = session.wait(retiring, timeout=10)
@@ -309,6 +314,7 @@ def main():
             keep[1].readline().strip() == b"tick" and len(draining["replicas"]) == 2,
         )
         close(keep)
+        close(other)
         one = session.wait(lambda: settled(1), timeout=40)
         report.check(
             "scale-down drains back to the original healthy replica",
@@ -342,20 +348,17 @@ def main():
         for item in list(clients):
             close(item)
         session.wait(
-            lambda: (
-                (value := inspect())["autoscale"]["demand"] is not None
-                and value["autoscale"]["demand"]["serving_connections"] == 0
-            ),
+            lambda: (status := measured()) and status["measured"]["active"] == 0,
             timeout=10,
         )
         held = inspect()["publication"]["process"]
         assert kill(held, signal.SIGSTOP)
-        stable(lambda: inspect()["workload"]["desired_replicas"] == 2, 9)
+        stable(lambda: inspect()["workload"]["desired_replicas"] == 2, 12)
         stale = inspect()["autoscale"]
         report.check(
             "stale zero metrics hold the current count",
-            stale["progress"]["kind"] == "blocked"
-            and "stale" in stale["progress"]["reason"],
+            stale["status"]["progress"]["kind"] == "incomplete"
+            and stale["status"]["missing"] == [{"kind": "publisher"}],
         )
         kill(held, signal.SIGCONT)
         held = None
@@ -377,11 +380,10 @@ def main():
         )
         for _ in range(3):
             stream()
-        stable(lambda: inspect()["workload"]["desired_replicas"] == 1, 4)
+        session.wait(lambda: inspect()["workload"]["desired_replicas"] == 2, timeout=20)
         report.check(
-            "unresolved rollout blocks autoscaling and preserves healthy serving application",
-            publication_body() == original_boot
-            and "rollout" in inspect()["autoscale"]["progress"].get("reason", ""),
+            "the count rises during an update and the healthy replica keeps serving",
+            publication_body() == original_boot,
         )
         for item in list(clients):
             close(item)

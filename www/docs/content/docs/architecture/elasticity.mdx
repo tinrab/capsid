@@ -1,10 +1,12 @@
 ---
 title: Elasticity
-description: How Capsid keeps sandboxes waiting in a pool, hands each one to a single caller, and gives their room back to other work.
+description: How Capsid keeps sandboxes waiting in a pool, hands each one to a single caller, and lets the replicas of a service follow its load.
 ---
 
+Capsid changes how much runs in two ways: pools start sandboxes before anyone asks, and autoscaling gives a service as many replicas as it needs.
+
 Starting a sandbox takes time, and a caller may not want to wait.
-A pool starts sandboxes before anyone asks.
+With a pool, it's already there.
 That raises two questions: how does a waiting sandbox get exactly one owner, and who pays for the room it takes?
 
 ## Handing one out
@@ -82,3 +84,31 @@ It keeps its place in the queue, and the pool doesn't add more behind it.
 
 Sandboxes of a pool are spread over the workers, so losing one worker doesn't empty the pool.
 A claim does the opposite and takes from the worker that has the most.
+
+## Following the load
+
+A service can have its connections accepted in several places: by the leader's host, and by each `capsid proxy serve`.
+Whoever accepts a connection counts it, and reports its totals to the leader a few times a second.
+Totals are safer than changes: if a report is lost, the next one makes up for it.
+
+The leader keeps the reports in memory and stores only its decisions.
+A new leader starts without any, so it has to be careful with what it doesn't know.
+
+That's the main rule: the reports are a lower bound.
+If one proxy alone carries enough for 5 replicas, the service needs at least 5, whatever the others say.
+To remove a replica, the leader must have heard from everyone, without a gap, for the whole window.
+So a proxy that's cut off, or a change of leader, can delay scaling down but never cause it.
+
+A proxy that's gone for good doesn't block this forever.
+Its credentials for the replicas last 5 minutes, and after that it can't open a connection, so nobody waits for its report.
+
+## How fast
+
+The target is the load divided by what one replica takes.
+The count goes there directly, with two limits in every 15 seconds: up to double, or 4 more if that's more, and down to half.
+From 1 replica to 16 takes about half a minute.
+
+Scaling up uses the lowest target of its window, and scaling down the highest of its own.
+A short peak starts nothing, and a short pause stops nothing.
+
+When a replica can't find a worker, the target doesn't rise further, since more waiting replicas wouldn't help.

@@ -234,8 +234,9 @@ def main():
                     pass
 
         def fresh_after_restart(value):
-            observed = value["autoscale"]["queue"]["observation"]
-            return observed and observed["observer"] == value["autoscale"]["observer"]
+            # A controller that just started has no status until it looked.
+            status = value["autoscale"]["status"]
+            return status and status["measured"] is not None
 
         session.start()
         import_python(session, args.python_layout)
@@ -274,8 +275,7 @@ def main():
         invalid["name"] = "invalid-connections"
         invalid["autoscale"]["source"] = {
             "kind": "connections",
-            "upper_connections": 8,
-            "lower_connections": 1,
+            "connections_per_replica": 8,
         }
         lab.request(
             "POST",
@@ -304,16 +304,21 @@ def main():
             blocked = wait(
                 lambda value: (
                     value
-                    if value["workload"]["desired_replicas"] == 1
-                    and value["replicas"][0]["replica"].get("blocked")
+                    if value["workload"]["desired_replicas"] == 2
+                    and all(
+                        entry["replica"].get("blocked") for entry in value["replicas"]
+                    )
                     else None
                 )
             )
-            launch = blocked["replicas"][0]["replica"]["run_request"]
+
+            def launches(value):
+                return [entry["replica"]["run_request"] for entry in value["replicas"]]
+
             decision = blocked["autoscale"]["last_decision"]["request_id"]
             report.check(
                 "capacity pressure leaves one durable activation without an instance or VMM",
-                blocked["replicas"][0]["instance"] is None
+                all(entry["instance"] is None for entry in blocked["replicas"])
                 and not live_vmms()
                 and blocked["autoscale"]["queue_lifecycle"]["kind"] == "waking",
             )
@@ -322,9 +327,9 @@ def main():
             hold(
                 2,
                 lambda value: (
-                    value["workload"]["desired_replicas"] == 1
-                    and value["replicas"][0]["replica"]["run_request"] == launch
-                    and value["replicas"][0]["instance"] is None
+                    value["workload"]["desired_replicas"] == 2
+                    and launches(value) == launches(blocked)
+                    and all(entry["instance"] is None for entry in value["replicas"])
                 ),
             )
             recovered = queue.inspect()
@@ -347,10 +352,10 @@ def main():
         first_targets = queue.ready(scaled)
         report["scaled"] = scaled
         report.check(
-            "queued demand activates one worker and scales to two from the pinned image",
+            "queued demand wakes as many workers as it needs from the pinned image",
             scaled["source"]["state"]["resolved"]["image"] == image
             and any(
-                d["previous_replicas"] == 0 and d["desired_replicas"] == 1
+                d["previous_replicas"] == 0 and d["desired_replicas"] == 2
                 for d in queue.decisions.values()
             ),
         )
@@ -410,7 +415,7 @@ def main():
             and len(queue.results) == 5
             and len({r["machine_id"] for r in queue.results}) == 2,
         )
-        assert [value["replicas"] for value in queue.transitions][:5] == [0, 1, 2, 1, 0]
+        assert [value["replicas"] for value in queue.transitions][:4] == [0, 2, 1, 0]
         updated_spec = copy.deepcopy(spec)
         updated_spec["environment"]["APP_REVISION"] = "updated-while-asleep"
         _, updated = deploy(updated_spec)
@@ -429,7 +434,7 @@ def main():
         report.check(
             "expired observations and identical report retries cannot wake a worker or refresh freshness",
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
-            and current["autoscale"]["progress"]["kind"] == "blocked",
+            and current["autoscale"]["status"]["progress"]["kind"] == "blocked",
         )
         session.command("--json", "image", "prune", "--all", timeout=120)
         second_started = time.monotonic()
@@ -453,14 +458,7 @@ def main():
             and second_instance not in {target["instance"] for target in first_targets}
             and second_result["count"] == 1,
         )
-        assert [value["replicas"] for value in queue.transitions][:6] == [
-            0,
-            1,
-            2,
-            1,
-            0,
-            1,
-        ]
+        assert [value["replicas"] for value in queue.transitions][:5] == [0, 2, 1, 0, 1]
         manual = str(uuid.uuid4())
         session.command(
             "--json", "scale", "workers", "--replicas", 0, "--request-id", manual

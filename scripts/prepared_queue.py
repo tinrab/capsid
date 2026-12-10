@@ -77,7 +77,6 @@ def definition(port, image="python-v1", *, fail_ready=False):
             "max_replicas": 2,
             "scale_up_window_ms": 1000,
             "scale_down_window_ms": 4000,
-            "cooldown_ms": 1000,
             "source": {
                 "kind": "queue",
                 "capacity_per_replica": 1,

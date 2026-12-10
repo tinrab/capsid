@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId, WorkloadId,
+    AttemptId, DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId,
+    WorkloadId,
     drain::Mode,
     placement::Blocked,
     publication::PublicationTarget,
@@ -313,6 +316,7 @@ pub(crate) fn scale_in_transaction(
     tx: &Connection,
     workload: &mut Workload,
     replicas: u16,
+    busy: &BTreeMap<AttemptId, u32>,
     wall: UnixMillis,
 ) -> Result<()> {
     if workload.state != Lifecycle::Active || workload.job.is_some() || workload.system {
@@ -328,6 +332,7 @@ pub(crate) fn scale_in_transaction(
     }
 
     workload.desired_replicas = replicas;
+    scaling::retire_excess(tx, workload, busy)?;
     reconcile_slots(tx, workload)?;
     start_rollout(tx, workload, wall)?;
     update_workload(tx, workload, wall)?;

@@ -1,210 +1,144 @@
-use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
-use capsid_error::Error;
+use capsid_error::{Error, Result};
 use capsid_model::{
-    autoscale::queue::{Observation, Phase, Retirement, State},
-    time::UnixMillis,
-    workload::Workload,
+    autoscale::{
+        Measured, Progress, Source, Status,
+        queue::{Observation, Phase, Retirement},
+    },
+    publication::PublicationTarget,
 };
 use capsid_store::ControllerStore;
 
 use crate::autoscale::{
-    Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting,
+    Round, explained,
+    rate::{Demand, History, Outcome},
+    service::Service,
 };
 
-pub(crate) fn observe(
+// The application reports its queue, and each worker confirms that it is idle
+// before it stops, so a queue's workers leave one at a time.
+pub(crate) fn scale(
+    round: &Round<'_>,
     store: &mut ControllerStore,
-    workload: &Workload,
-    control: &mut Control,
-    now: UnixMillis,
-) -> Result<Option<u16>, Blocked> {
-    let Source::Queue {
-        capacity_per_replica,
-        report_ttl_ms,
-        ..
-    } = control.policy.source
-    else {
-        return Err(Error::internal("queue policy no longer selected").into());
+    history: &mut History,
+) -> Result<Status> {
+    let Source::Queue { report_ttl_ms, .. } = round.control.policy.source else {
+        return Err(Error::internal("queue policy no longer selected"));
     };
-    let state = store.autoscale_queue(workload.id)?;
-    let sample = current_sample(store, workload, control, &state, report_ttl_ms, now)?;
-    if demand_changed(control.demand.as_ref(), sample, report_ttl_ms) {
-        control.window = None;
-    }
+    let state = store.autoscale_queue(round.workload.id)?;
+    let fresh = state.observation.as_ref().filter(|sample| {
+        state.authority.as_ref() == Some(&sample.report.authority)
+            && sample.report.authority.policy_generation == round.control.generation
+            && sample.received_at.reached_by(round.wall)
+            && round.wall <= sample.received_at.after(report_ttl_ms)
+    });
+    let Some(sample) = fresh else {
+        history.interrupt();
+        let reason = "queue report unavailable, expired, or from a previous reporter".into();
+        return Ok(Status::unmeasured(Progress::Blocked { reason }));
+    };
 
-    control.demand = Some(Demand::Queue(sample.clone()));
-    let desired = desired(
-        sample.report.queued,
-        sample.report.active,
-        capacity_per_replica,
-        control.policy.min_replicas,
-        control.policy.max_replicas,
-    );
-    if let Some(operation) = state
+    let service = Service::read(store, round.workload)?;
+    let measured = Measured {
+        waiting: sample.report.queued,
+        active: sample.report.active,
+    };
+    let demand = Demand {
+        target: round.target(measured),
+        complete: service.unready == 0 && covers(sample, &service.ready),
+        waking: measured.total() > 0,
+    };
+    let count = round.workload.desired_replicas;
+    let outcome = history.decide(&round.control.policy, count, demand, round.now);
+    let retirement = state
         .retirement
         .as_ref()
-        .filter(|operation| !operation.phase.terminal())
-    {
-        return continue_retirement(store, workload, control, sample, operation, desired);
-    }
-
-    let direction = match desired.cmp(&workload.desired_replicas) {
-        Ordering::Greater => Direction::Up,
-        Ordering::Less => Direction::Down,
-        Ordering::Equal => {
-            control.window = None;
-            control.progress = balanced(control, sample, capacity_per_replica);
-            return Ok(None);
-        }
+        .filter(|operation| !operation.phase.terminal());
+    let policy = &round.control.policy;
+    let wanted = demand
+        .target
+        .clamp(policy.min_replicas, policy.max_replicas);
+    let progress = match (retirement, outcome) {
+        (Some(operation), _) => finish(
+            round,
+            store,
+            sample,
+            operation,
+            wanted,
+            demand.complete,
+            measured,
+        )?,
+        (None, Outcome::Set(target)) => match service.holds(round.workload, target) {
+            Some(reason) => Progress::Blocked { reason },
+            None if target < count => begin(round, store, sample)?,
+            None => round.apply(store, target, measured, &BTreeMap::new())?,
+        },
+        (None, other) => explained(other),
     };
-    let target = step(
-        control,
-        workload.desired_replicas,
-        direction,
-        sample.received_at,
-        now,
-    );
-    if target.is_some() && direction == Direction::Down {
-        begin_retirement(store, workload, control, sample, now)?;
-        return Ok(None);
-    }
-    Ok(target)
+    Ok(Status {
+        measured: Some(measured),
+        target: Some(demand.target),
+        missing: Vec::new(),
+        progress,
+    })
 }
 
-fn current_sample<'a>(
-    store: &ControllerStore,
-    workload: &Workload,
-    control: &Control,
-    state: &'a State,
-    report_ttl_ms: u64,
-    now: UnixMillis,
-) -> Result<&'a Observation, Blocked> {
-    let sample = state
-        .observation
-        .as_ref()
-        .ok_or_else(|| waiting("waiting for a registered reporter and complete queue report"))?;
-    if state.authority.as_ref() != Some(&sample.report.authority)
-        || sample.report.authority.policy_generation != control.generation
-        || Some(sample.observer) != control.observer
-        || !sample.received_at.reached_by(now)
-        || sample.received_at.after(report_ttl_ms) < now
-    {
-        return Err(waiting(
-            "queue report unavailable, expired, or from a previous controller or reporter",
-        ));
-    }
-
-    let targets = ready_targets(store, workload)?;
-    if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
-        return Err(waiting(
-            "waiting for owned launch termination and disk cleanup before activation",
-        ));
-    }
-
-    if sample.report.workers.len() != targets.len()
-        || !sample
+fn covers(sample: &Observation, ready: &[PublicationTarget]) -> bool {
+    sample.report.workers.len() == ready.len()
+        && sample
             .report
             .workers
             .iter()
-            .all(|worker| targets.contains(&worker.target))
-    {
-        return Err(waiting(
-            "queue report does not cover every current ready worker attempt",
-        ));
-    }
-    Ok(sample)
+            .all(|worker| ready.contains(&worker.target))
 }
 
-fn begin_retirement(
-    store: &mut ControllerStore,
-    workload: &Workload,
-    control: &mut Control,
-    sample: &Observation,
-    now: UnixMillis,
-) -> Result<(), Blocked> {
+fn begin(round: &Round<'_>, store: &mut ControllerStore, sample: &Observation) -> Result<Progress> {
     let worker = sample
         .report
         .workers
         .iter()
         .min_by_key(|worker| worker.active)
         .ok_or_else(|| Error::internal("no current worker is eligible for retirement"))?;
-    store.begin_queue_retirement(control, workload, &worker.target, now)?;
-    control.window = None;
-    control.progress = Progress::Blocked {
-        reason: "waiting for selected worker to acknowledge idle".into(),
-    };
-    Ok(())
-}
-
-fn demand_changed(old: Option<&Demand>, sample: &Observation, report_ttl_ms: u64) -> bool {
-    let Some(old) = old else {
-        return true;
-    };
-    let Demand::Queue(old) = old else {
-        return true;
-    };
-    old.report.authority != sample.report.authority
-        || old.report.workers.len() != sample.report.workers.len()
-        || !old.report.workers.iter().all(|old_worker| {
-            sample
-                .report
-                .workers
-                .iter()
-                .any(|worker| worker.target == old_worker.target)
-        })
-        || old.received_at.after(report_ttl_ms) < sample.received_at
-}
-
-fn balanced(control: &Control, sample: &Observation, capacity_per_replica: u32) -> Progress {
-    let required = sample
-        .report
-        .queued
-        .saturating_add(sample.report.active)
-        .div_ceil(u64::from(capacity_per_replica));
-    if required > u64::from(control.policy.max_replicas) {
-        Progress::AtLimit {
-            direction: Direction::Up,
-        }
-    } else if required < u64::from(control.policy.min_replicas) {
-        Progress::AtLimit {
-            direction: Direction::Down,
-        }
-    } else {
-        Progress::Balanced
-    }
+    store.begin_queue_retirement(round.control, round.workload, &worker.target, round.wall)?;
+    Ok(blocked("waiting for selected worker to acknowledge idle"))
 }
 
 // An unfinished retirement holds scaling until it completes or is cancelled.
-fn continue_retirement(
+fn finish(
+    round: &Round<'_>,
     store: &mut ControllerStore,
-    workload: &Workload,
-    control: &mut Control,
     sample: &Observation,
     operation: &Retirement,
-    desired: u16,
-) -> Result<Option<u16>, Blocked> {
+    wanted: u16,
+    complete: bool,
+    measured: Measured,
+) -> Result<Progress> {
+    let count = round.workload.desired_replicas;
     match operation.phase {
-        Phase::Idle if desired < workload.desired_replicas => {
-            let idle = sample
-                .report
-                .workers
-                .iter()
-                .any(|worker| worker.target == operation.target && worker.active == 0);
+        Phase::Idle if wanted < count => {
+            let idle = complete
+                && sample
+                    .report
+                    .workers
+                    .iter()
+                    .any(|worker| worker.target == operation.target && worker.active == 0);
             if idle {
-                return Ok(Some(workload.desired_replicas - 1));
+                return round.apply(store, count - 1, measured, &BTreeMap::new());
             }
-            return Err(waiting(
+            return Ok(blocked(
                 "waiting for a fresh report confirming the acknowledged worker holds no tasks",
             ));
         }
-        Phase::Quiescing { .. } | Phase::Idle if desired >= workload.desired_replicas => {
-            store.cancel_queue_retirement(workload.id, "demand no longer permits retirement")?;
+        Phase::Quiescing { .. } | Phase::Idle if wanted >= count => {
+            store.cancel_queue_retirement(
+                round.workload.id,
+                "demand no longer permits retirement",
+            )?;
         }
         _ => {}
     }
-
-    control.window = None;
-    Err(waiting(match operation.phase {
+    Ok(blocked(match operation.phase {
         Phase::Cancelling { .. } => {
             "waiting for retirement cancellation acknowledgement; worker preserved"
         }
@@ -213,25 +147,8 @@ fn continue_retirement(
     }))
 }
 
-fn desired(queued: u64, active: u64, capacity: u32, minimum: u16, maximum: u16) -> u16 {
-    let wanted = queued.saturating_add(active).div_ceil(u64::from(capacity));
-    // More replicas than a u16 counts are as many as the maximum allows.
-    u16::try_from(wanted).map_or(maximum, |wanted| wanted.clamp(minimum, maximum))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::desired;
-
-    #[test]
-    fn test_busy_workers_remain_demand_when_queue_is_empty() {
-        assert_eq!(desired(0, 0, 1, 0, 2), 0);
-        assert_eq!(desired(0, 1, 1, 0, 2), 1);
-        assert_eq!(desired(10, 0, 1, 0, 2), 2);
-        assert_eq!(desired(0, 2, 1, 1, 2), 2);
-        assert_eq!(desired(0, 1, 1, 1, 2), 1);
-        assert_eq!(desired(1, 1, 1, 1, 2), 2);
-        assert_eq!(desired(3, 0, 2, 1, 16), 2);
-        assert_eq!(desired(u64::MAX, u64::MAX, 1, 1, 2), 2);
+fn blocked(reason: &str) -> Progress {
+    Progress::Blocked {
+        reason: reason.to_owned(),
     }
 }

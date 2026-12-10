@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     JobRunId, ProjectId, RequestId, RevisionId, Valid, VolumeMount, WorkloadId,
@@ -489,7 +491,7 @@ impl ControllerStore {
             &quota::replicas(&template.spec.launch, added),
         )?;
         claims::check_names(&tx, workload.project, &template.spec, replicas)?;
-        scale_in_transaction(&tx, &mut workload, replicas, wall)?;
+        scale_in_transaction(&tx, &mut workload, replicas, &BTreeMap::new(), wall)?;
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(
             &tx,

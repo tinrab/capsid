@@ -1,67 +1,46 @@
 use std::collections::BTreeMap;
 
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, ProcessIdentity, WorkloadId,
-    publication::{HttpInspection, PublicationTarget, SAMPLE_MAX_AGE_MS},
+    publication::{HttpInspection, SAMPLE_MAX_AGE_MS},
     time::UnixMillis,
-    versions,
 };
 
-use crate::state::{alive, load_route, read_snapshot};
+use crate::state::{alive, read_snapshot};
 
 pub struct ConnectionSample {
     pub http: Option<HttpInspection>,
     pub process: ProcessIdentity,
     pub route_generation: u64,
-    pub targets: Vec<PublicationTarget>,
     pub connections: BTreeMap<AttemptId, u32>,
     pub collected_at: UnixMillis,
 }
 
+// What the publisher on this host last counted, unless it is gone, cannot
+// serve, or has not counted for a while.
 pub fn connection_sample(
     root: &StateRoot,
     id: WorkloadId,
-    minimum: UnixMillis,
     now: UnixMillis,
-) -> Result<ConnectionSample> {
-    let snapshot =
-        read_snapshot(root, id)?.ok_or_else(|| Error::internal("publication sample is missing"))?;
-    if !alive(&snapshot)? || !snapshot.bound || snapshot.error.is_some() {
-        return Err(Error::internal(
-            "publication owner is unavailable or has an error",
-        ));
+) -> Result<Option<ConnectionSample>> {
+    let Some(snapshot) = read_snapshot(root, id)? else {
+        return Ok(None);
+    };
+    if !snapshot.bound || snapshot.error.is_some() || !alive(&snapshot)? {
+        return Ok(None);
     }
 
-    let metrics = snapshot
+    Ok(snapshot
         .metrics
-        .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
-    if metrics.schema_version != versions::STATE_RECORD
-        || !metrics.collected_at.reached_by(now)
-        || !minimum.reached_by(metrics.collected_at)
-        || metrics.collected_at.after(SAMPLE_MAX_AGE_MS) < now
-    {
-        return Err(Error::internal(
-            "publication sample is stale or precedes this observer",
-        ));
-    }
-
-    let route = load_route(&root.publisher(id).route())?;
-    if !route.valid()
-        || route.generation != snapshot.generation
-        || route.targets != snapshot.targets
-    {
-        return Err(Error::internal(
-            "publisher has not acknowledged the current route",
-        ));
-    }
-    Ok(ConnectionSample {
-        http: snapshot.http,
-        process: snapshot.process,
-        route_generation: snapshot.generation,
-        targets: snapshot.targets,
-        connections: snapshot.connections,
-        collected_at: metrics.collected_at,
-    })
+        .map(|metrics| metrics.collected_at)
+        .filter(|at| at.reached_by(now) && now < at.after(SAMPLE_MAX_AGE_MS))
+        .map(|collected_at| ConnectionSample {
+            http: snapshot.http,
+            process: snapshot.process,
+            route_generation: snapshot.generation,
+            connections: snapshot.connections,
+            collected_at,
+        }))
 }

@@ -10,10 +10,9 @@ use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
     Instance, ReplicaId, RequestId, WorkloadId,
-    autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
+    autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, Status, queue},
     cluster::Role,
     placement::Blocked,
-    time::UnixMillis,
     workload::{
         AcquisitionState, Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase,
         Revision, State, Workload,
@@ -125,29 +124,34 @@ fn inspect_autoscale(
     workload: &Workload,
     control: Control,
 ) -> Result<autoscale::Inspection> {
-    let (queue, lifecycle, http_lifecycle) = match control.policy.source {
+    let status = store.commits().loads().status(workload.id);
+    let (queue, queue_lifecycle, http_lifecycle) = match control.policy.source {
         Source::Queue { .. } => {
             let queue = store.autoscale_queue(workload.id)?;
             let instances = store.list_workload_instances(workload.id)?;
-            let lifecycle = queue_lifecycle(&control, &queue, workload, &instances);
+            let lifecycle =
+                queue_lifecycle(&control, status.as_ref(), &queue, workload, &instances);
             (Some(queue), Some(lifecycle), None)
         }
         Source::Http { .. } => {
             let instances = store.list_workload_instances(workload.id)?;
-            let lifecycle = execution_lifecycle(&control, workload, &instances);
+            let lifecycle = execution_lifecycle(&control, status.as_ref(), workload, &instances);
             (None, None, Some(lifecycle))
         }
         Source::Connections { .. } => (None, None, None),
     };
-    // Inspection also answers the guest gateway, which holds no controller context.
-    let now = UnixMillis::now();
-    let mut inspection = autoscale::Inspection::new(control, queue, now, lifecycle);
-    inspection.http_lifecycle = http_lifecycle;
-    Ok(inspection)
+    Ok(autoscale::Inspection {
+        control,
+        status,
+        queue,
+        queue_lifecycle,
+        http_lifecycle,
+    })
 }
 
 pub(crate) fn queue_lifecycle(
     control: &Control,
+    status: Option<&Status>,
     queue: &queue::State,
     workload: &Workload,
     instances: &[Instance],
@@ -166,7 +170,7 @@ pub(crate) fn queue_lifecycle(
             queue::Phase::Cancelled | queue::Phase::Completed => {}
         }
     }
-    execution_lifecycle(control, workload, instances)
+    execution_lifecycle(control, status, workload, instances)
 }
 
 // What removal or a pause decides before any replica is looked at.
@@ -183,6 +187,7 @@ fn settled_lifecycle(control: &Control, workload: &Workload) -> Option<Execution
 
 fn execution_lifecycle(
     control: &Control,
+    status: Option<&Status>,
     workload: &Workload,
     instances: &[Instance],
 ) -> ExecutionLifecycle {
@@ -233,7 +238,7 @@ fn execution_lifecycle(
                 .as_ref()
                 .map(|blocked| blocked.reason.clone())
         })
-        .or_else(|| match &control.progress {
+        .or_else(|| match &status?.progress {
             Progress::Blocked { reason } => Some(reason.clone()),
             _ => None,
         });
