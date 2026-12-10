@@ -40,6 +40,27 @@ The table just stops changing until they're back.
 A change reaches the workers within moments, not instantly.
 Because both ends check, taking away access works as soon as either worker knows about it.
 
+## When there's no replica
+
+A service can have no replicas because nobody has used it.
+For such a service, the table says that a call can wake it.
+
+The caller's worker then keeps the connection and tells the leader that a call is waiting.
+The leader starts a replica, sends out the new table, and the worker connects.
+The caller notices only that its first answer takes longer, for up to a minute.
+
+Whether this caller may call the service is usually the service's own rule, and there's no replica to ask.
+The leader takes the rule from the manifest instead, so someone without access can't wake anything.
+
+A worker holds up to 32 calls for one service, and 256 in all.
+This part does need a leader: calls to running replicas go on without one, but nothing can be started.
+
+## Stopping a replica
+
+Before a replica stops, it's taken out of the table, and its calls get time to finish.
+Its own worker counts them.
+The worker also says when it has the new table, because only then can't another call come in.
+
 ## Rules for HTTP
 
 A service can allow a caller only certain requests, such as `GET /orders/*`.
@@ -52,7 +73,7 @@ It replaces any header of that name that the caller sent.
 
 ## On one host
 
-With a single daemon, the gateway asks the daemon directly, and there's no second worker.
+A single daemon is the worker at both ends.
 A new connection then needs the daemon to be up.
 
 ## Where the code is

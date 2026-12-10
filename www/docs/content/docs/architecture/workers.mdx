@@ -52,6 +52,7 @@ A supervisor has a simple life:
 ## After the daemon restarts
 
 Supervisors run as their own systemd services, so they don't stop with the daemon.
+So do publishers, which keep the ports of your services open and connected to their replicas meanwhile.
 
 When the worker starts again, it goes through its instances and reads each status file.
 The file names the supervisor by process ID and start time, because an ID alone might have been reused by some other program.

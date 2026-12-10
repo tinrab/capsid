@@ -14,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, NodeId, PublishedPort, RevisionId, WorkloadId,
-    publication::{self, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},
+    publication::{self, Admission, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},
 };
 use capsid_protocol::forwarding;
 use capsid_runtime::Channel;
@@ -92,6 +92,10 @@ impl Backends {
         Ok(Self { endpoints, split })
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.endpoints.is_empty()
+    }
+
     // The endpoints that publish `binding`, in the order this pick tries
     // them, advancing `cursor`: round robin, weighted by the split.
     pub(crate) fn candidates(
@@ -150,15 +154,42 @@ impl Routing {
 }
 
 // Open connections per attempt, so a route writer can wait for a withdrawn
-// attempt to drain.
+// attempt to drain, and those that wait for one.
 #[derive(Clone, Default)]
-pub(crate) struct Connections(Arc<Mutex<BTreeMap<AttemptId, u32>>>);
+pub(crate) struct Connections(Arc<Mutex<Counted>>);
+
+#[derive(Default)]
+struct Counted {
+    admission: Admission,
+    waiting: u32,
+    active: BTreeMap<AttemptId, u32>,
+}
 
 impl Connections {
+    pub(crate) fn admit(&self, admission: &Admission) {
+        lock(&self.0).admission.clone_from(admission);
+    }
+
+    // Whether a connection that waits may go on waiting.
+    pub(crate) fn holding(&self) -> bool {
+        let counted = lock(&self.0);
+        counted.admission.hold && !counted.admission.full
+    }
+
+    pub(crate) fn wait(&self, most: u32) -> Option<Waiting> {
+        let mut counted = lock(&self.0);
+        if !counted.admission.hold || counted.admission.full || counted.waiting >= most {
+            return None;
+        }
+
+        counted.waiting += 1;
+        Some(Waiting(self.clone()))
+    }
+
     // Counts a connection to an attempt, unless it has as many as it takes.
     pub(crate) fn open(&self, attempt: AttemptId) -> Option<ConnectionCount> {
-        let mut counts = lock(&self.0);
-        let count = counts.entry(attempt).or_default();
+        let mut counted = lock(&self.0);
+        let count = counted.active.entry(attempt).or_default();
         if len_u64(forwarding::MAX_CONNECTIONS) <= u64::from(*count) {
             return None;
         }
@@ -170,8 +201,17 @@ impl Connections {
         })
     }
 
-    pub(crate) fn snapshot(&self) -> BTreeMap<AttemptId, u32> {
-        lock(&self.0).clone()
+    pub(crate) fn snapshot(&self) -> (u32, BTreeMap<AttemptId, u32>) {
+        let counted = lock(&self.0);
+        (counted.waiting, counted.active.clone())
+    }
+}
+
+pub(crate) struct Waiting(Connections);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        lock(&self.0.0).waiting -= 1;
     }
 }
 
@@ -182,11 +222,11 @@ pub(crate) struct ConnectionCount {
 
 impl Drop for ConnectionCount {
     fn drop(&mut self) {
-        let mut counts = lock(&self.connections.0);
-        if let Some(count) = counts.get_mut(&self.attempt) {
+        let active = &mut lock(&self.connections.0).active;
+        if let Some(count) = active.get_mut(&self.attempt) {
             *count -= 1;
             if *count == 0 {
-                counts.remove(&self.attempt);
+                active.remove(&self.attempt);
             }
         }
     }

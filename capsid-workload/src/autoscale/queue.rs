@@ -43,6 +43,7 @@ pub(crate) fn scale(
     let measured = Measured {
         waiting: sample.report.queued,
         active: sample.report.active,
+        cpu_percent: None,
     };
     let demand = Demand {
         target: round.target(measured),

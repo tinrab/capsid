@@ -8,8 +8,8 @@ use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
     autoscale::Direction,
-    load::Reporter,
-    publication::{Http, PublicationTarget},
+    load::{Reporter, Usage},
+    publication::PublicationTarget,
     time::UnixMillis,
     versions,
     workload::{Replica, Spec, State},
@@ -55,16 +55,12 @@ fn bind(store: &mut ControllerStore, workload: &Workload, replica: &Replica) -> 
     Ok(instance)
 }
 
-// Plays the publisher of an HTTP service that holds `waiting` requests.
+// Plays the publisher of a service that holds `waiting` requests.
 fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis: u64) -> Result {
     let directory = state.publisher(id);
     files::private_directory(&directory)?;
-    let http = serde_json::from_value(serde_json::json!({
-        "limits": Http::default(), "policy_generation": policy, "accepting": true,
-        "waiting": waiting, "active": {}, "failures": {}, "last_error": null
-    }))?;
     let snapshot = Snapshot {
-        http: Some(http),
+        http: None,
         metrics: Some(ConnectionMetrics {
             schema_version: versions::STATE_RECORD,
             collected_at: time(millis),
@@ -76,6 +72,8 @@ fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis:
         generation: 1,
         bound: true,
         targets: Vec::new(),
+        admission: policy,
+        waiting,
         connections: BTreeMap::new(),
         error: None,
     };
@@ -251,5 +249,48 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             .phase,
         Phase::Quiescing { .. }
     ));
+    Ok(())
+}
+
+#[test]
+fn test_busy_cpus_add_replicas_and_an_idle_one_does_not_count() -> Result {
+    let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
+    let spec: Spec = serde_json::from_value(serde_json::json!({
+        "name":"cruncher","kind":"service","image":"fixture","egress":"none",
+        "autoscale":{"max_replicas":4,"cpu_percent":50,"scale_up_window_ms":0}
+    }))?;
+    let mut workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    let instance = bind(&mut store, &workload, &workload.replicas[0])?;
+    let vcpus = store
+        .find_workload_revision(workload.revision)?
+        .spec
+        .launch
+        .resources
+        .vcpus;
+    let mut runtime = Controller::new();
+    let mut scale = |store: &mut ControllerStore, percent: u32, millis| -> Result<Status> {
+        let usage = Usage {
+            cpu_milli: percent * 10 * u32::from(vcpus),
+            memory_mib: 1,
+        };
+        store.commits().loads().record_usage(
+            instance.worker,
+            BTreeMap::from([(instance.attempt, usage)]),
+            zero::instant(millis),
+        );
+        let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
+        runtime.scale(&state, store, &control, time(millis), zero::instant(millis))?;
+        let status = store.commits().loads().status(workload.id);
+        Ok(status.ok_or("missing status")?)
+    };
+    let idle = scale(&mut store, 2, 1000)?;
+    assert_eq!((idle.target, idle.missing.len()), (Some(0), 0));
+    let busy = scale(&mut store, 100, 2000)?;
+    assert_eq!((busy.target, busy.progress), (Some(2), Progress::Scaling));
+    workload = store.find_workload(workload.id)?;
+    assert_eq!(workload.desired_replicas, 2);
     Ok(())
 }

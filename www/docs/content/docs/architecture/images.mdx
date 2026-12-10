@@ -67,7 +67,8 @@ Images that belong to an instance, a workload, a pool, or a durable class always
 
 ## In a cluster
 
-Controllers copy prepared images to each other, so a new leader has them too.
+Controllers copy prepared images to each other, and their names are in the replicated store, so a new leader can run the same images by the same names.
+An import or pull that was still running when the leader died has to be started again.
 A worker fetches the ones it needs from a controller, in pieces, and checks the hashes itself.
 
 ## How commit works
@@ -78,7 +79,7 @@ Your changes are all on the private disk, since the image's disk is read-only.
 The guest agent pauses the sandbox's processes, reads that disk, and sends the changes to the host as one more layer.
 The daemon adds the layer to the original image's archive and prepares the result like any other image, in a builder VM.
 
-That's why commit needs the original archive, and asks you to pull the base image again if it has been pruned.
+That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned, or if another controller prepared it.
 
 ## Limits
 

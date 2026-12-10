@@ -67,6 +67,10 @@ callers = ["workload/web"]
 
 When a service has several replicas, each connection goes to one that's ready.
 
+A service that runs only when it's needed works here too.
+With `min_replicas = 0` under `[autoscale]`, the first call starts a replica, and the caller just waits a little longer for its connection.
+[Deploy a web service](/docs/guides/deploy-a-web-service#stop-it-when-nobody-uses-it) shows the settings.
+
 ## Allow only some requests
 
 If the service speaks HTTP, you can decide by method and path:

@@ -103,23 +103,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     assert_eq!(retry.id, first.id);
     assert_eq!(retry.attempt, first.attempt);
     let mut completed = retry.clone();
-    completed.state = State::Ready {
-        image: Box::new(PreparedRecord {
-            id: ContentDigest::of(b"prepared"),
-            manifest: ContentDigest::read(b"manifest".as_slice())?,
-            defaults: ImageDefaults {
-                entrypoint: vec!["/app".to_owned()],
-                command: Vec::new(),
-                environment: Default::default(),
-                working_directory: "/".to_owned(),
-                user: "0".to_owned(),
-                stop_signal: "SIGTERM".to_owned(),
-            },
-            assets: "assets".to_owned(),
-            conversion: None,
-        }),
-        cache_hit: false,
-    };
+    completed.state = ready(b"prepared");
     completed.cleanup = CleanupState::ResourcesRemoved;
     reopened.save(&completed)?;
 
@@ -227,5 +211,122 @@ fn test_local_builds_hold_a_share_of_the_queue_and_start_in_turns() -> Result {
         &order[..4],
         &[queued[0], first_other, first_default, queued[1]]
     );
+    Ok(())
+}
+
+fn ready(content: &[u8]) -> State {
+    State::Ready {
+        image: Box::new(PreparedRecord {
+            id: ContentDigest::of(content),
+            manifest: ContentDigest::of(b"manifest"),
+            defaults: ImageDefaults {
+                entrypoint: vec!["/app".to_owned()],
+                command: Vec::new(),
+                environment: Default::default(),
+                working_directory: "/".to_owned(),
+                user: "0".to_owned(),
+                stop_signal: "SIGTERM".to_owned(),
+            },
+            assets: "assets".to_owned(),
+            conversion: None,
+        }),
+        cache_hit: false,
+    }
+}
+
+// Imports `content` as `name` and finishes it, as its builder would.
+fn finish_import(
+    root: &StateRoot,
+    images: &mut Controller,
+    name: &str,
+    content: &[u8],
+) -> Result<PreparationId> {
+    let archive = ContentDigest::of(content);
+    fs::write(root.artifact(&archive), content)?;
+    let mut job = images.import(
+        ProjectId::DEFAULT,
+        ImportRequest {
+            request_id: RequestId::new(),
+            archive,
+            name: name.to_owned(),
+            reference: None,
+            manifest: None,
+            runtime: Runtime::Firecracker,
+        },
+    )?;
+    job.state = ready(content);
+    images.save(&job)?;
+    hold_image(root, content)?;
+    Ok(job.id)
+}
+
+fn hold_image(root: &StateRoot, content: &[u8]) -> Result {
+    let manifest = root.image(&ContentDigest::of(content)).manifest();
+    fs::create_dir_all(manifest.parent().ok_or("a manifest has a directory")?)?;
+    fs::write(manifest, b"{}")?;
+    Ok(())
+}
+
+#[test]
+fn test_image_names_follow_the_lead() -> Result {
+    let (here, there) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let (first_root, first_assets) = catalog_root(&here)?;
+    let (second_root, second_assets) = catalog_root(&there)?;
+    let mut first = open(&first_root, &first_assets)?;
+    let mut second = open(&second_root, &second_assets)?;
+    let mut store = capsid_store::testing::store()?;
+    let own = Lineage::top(ProjectId::DEFAULT);
+
+    store.commits().lead();
+    let app = finish_import(&first_root, &mut first, "app", b"app")?;
+    let tool = finish_import(&first_root, &mut first, "tool", b"tool")?;
+    first.share(ProjectId::DEFAULT, "app", Share::Cluster)?;
+    first.reconcile_names(&mut store)?;
+    assert_eq!(store.named_images()?.len(), 2);
+    assert!(
+        store
+            .referenced_images()?
+            .contains(&ContentDigest::of(b"app"))
+    );
+
+    // The next leader knows a name once it has the image's files.
+    store.commits().lead();
+    hold_image(&second_root, b"app")?;
+    second.reconcile_names(&mut store)?;
+    assert_eq!(second.lookup(&own, "app", None)?.preparation.id, app);
+    assert!(
+        second
+            .lookup(&Lineage::top(ProjectId::new()), "app", None)?
+            .shared
+    );
+    assert!(second.lookup(&own, "tool", None).is_err());
+    hold_image(&second_root, b"tool")?;
+    second.reconcile_names(&mut store)?;
+    let adopted = second.lookup(&own, "tool", None)?.preparation;
+    assert_eq!(adopted.id, tool);
+    assert_eq!(adopted.cleanup, CleanupState::ResourcesRemoved);
+
+    // It removes one name, changes who sees the other, and adds a third.
+    second.evict(&[tool])?;
+    second.share(ProjectId::DEFAULT, "app", Share::Private)?;
+    finish_import(&second_root, &mut second, "extra", b"extra")?;
+    second.reconcile_names(&mut store)?;
+    assert_eq!(store.named_images()?.len(), 2);
+
+    // The first leader comes back and keeps what it imported meanwhile.
+    store.commits().lead();
+    hold_image(&first_root, b"extra")?;
+    finish_import(&first_root, &mut first, "late", b"late")?;
+    first.reconcile_names(&mut store)?;
+    assert!(first.lookup(&own, "tool", None).is_err());
+    assert!(
+        first
+            .lookup(&Lineage::top(ProjectId::new()), "app", None)
+            .is_err()
+    );
+    first.lookup(&own, "extra", None)?;
+    first.lookup(&own, "late", None)?;
+    first.reconcile_names(&mut store)?;
+    assert_eq!(store.named_images()?.len(), 3);
     Ok(())
 }

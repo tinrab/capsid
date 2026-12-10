@@ -161,24 +161,31 @@ There can be at most 32 rules.
 
 ### `[tcp]`
 
-`max_connections` is how many connections the published ports take at once, all replicas together.
-The default is 1,024, which is also the most.
-One replica takes up to 128 of them.
+| Field                   | Default | Range            | Meaning                                                     |
+| ----------------------- | ------- | ---------------- | ----------------------------------------------------------- |
+| `max_connections`       | 1,024   | 1 to 1,024       | Open connections, all replicas together                     |
+| `idle_timeout_ms`       | 300,000 | 1,000 to 300,000 | Closes a connection that is silent for this long            |
+| `max_waiting`           | 32      | 1 to 1,024       | How many of them can wait for a replica, if it can be woken |
+| `activation_timeout_ms` | 60,000  | up to an hour    | How long they wait                                          |
+
+One replica takes up to 128 connections.
 When every replica is full, new connections are closed.
+The leader's host and each `capsid proxy serve` count for themselves.
 
 Services with `[http]` have their own `max_connections`, and can't have this table.
 Like `[http]`, it can't change later: remove the service and deploy it again.
 
 ### `[http]`
 
-Makes the published ports speak HTTP, so that Capsid can hold a request while a replica starts.
-It's for services that publish on a loopback address.
+Makes the published ports speak HTTP/1.1, so that Capsid can count requests, and hold them while a replica starts.
+`capsid proxy serve` does the same for a service with this table.
+WebSockets and other upgrades work.
 
 | Field                   | Default | Range                  |
 | ----------------------- | ------- | ---------------------- |
-| `max_connections`       | 64      | 1 to 1,024             |
+| `max_connections`       | 256     | 1 to 1,024             |
 | `max_waiting`           | 32      | 1 to 1,024             |
-| `max_active`            | 16      | 1 to 1,024             |
+| `max_active`            | 256     | 1 to 1,024             |
 | `header_bytes`          | 16,384  | 8,192 to 65,536        |
 | `body_bytes`            | 1 MiB   | up to 8 MiB            |
 | `buffer_bytes`          | 8 MiB   | `body_bytes` to 16 MiB |
@@ -187,6 +194,11 @@ It's for services that publish on a loopback address.
 | `activation_timeout_ms` | 60,000  | up to an hour          |
 | `upstream_timeout_ms`   | 30,000  | up to an hour          |
 | `response_timeout_ms`   | 300,000 | up to an hour          |
+
+`buffer_bytes` is for the bodies of all requests that no replica has answered yet.
+When it or `max_waiting` is used up, or no worker has room for a replica, the client gets a 503 with `Retry-After`.
+After `activation_timeout_ms`, it gets a 504.
+A request is sent to one replica only, and isn't repeated if that fails.
 
 ## Storage
 
@@ -311,25 +323,32 @@ System workloads also stop the old replica first.
 
 `[autoscale]` is for services without volumes.
 
-| Field                  | Default | Meaning                                        |
-| ---------------------- | ------- | ---------------------------------------------- |
-| `min_replicas`         | 1       | 0 is possible with an `http` or `queue` source |
-| `max_replicas`         | 2       | Up to 256                                      |
-| `scale_up_window_ms`   | 5,000   | How long the load must be high. 0 to a day     |
-| `scale_down_window_ms` | 60,000  | How long it must be low. Up to a day           |
+| Field                  | Default | Meaning                                                  |
+| ---------------------- | ------- | -------------------------------------------------------- |
+| `min_replicas`         | 1       | With 0, the next connection or report wakes it           |
+| `max_replicas`         | 2       | Up to 256                                                |
+| `cpu_percent`          | none    | Adds replicas when theirs are busier than this. 1 to 100 |
+| `scale_up_window_ms`   | 5,000   | How long the load must be high. 0 to a day               |
+| `scale_down_window_ms` | 60,000  | How long it must be low. Up to a day                     |
 
 `[autoscale.source]` says what to measure:
 
 | `kind`        | Fields                                                                                |
 | ------------- | ------------------------------------------------------------------------------------- |
-| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8                            |
+| `connections` | `connections_per_replica`, 1 to 1,024. Without a source, 8. Counts private calls too  |
 | `http`        | `concurrency_per_replica`, 1 to 1,024. Needs `[http]`                                 |
 | `queue`       | `capacity_per_replica`, `report_ttl_ms`, and `idle_timeout_ms`. You report the length |
 
 The count follows the load: 20 connections with 8 for each replica need 3 replicas.
 It at most doubles every 15 seconds, or grows by 4 if that's more, and at most halves in the same time.
 The replicas with the fewest connections stop first.
-With a `queue` source they stop one at a time, each after it has said that it's idle.
+
+With `cpu_percent = 70`, two replicas that use 95% of their CPUs become three.
+Of the two counts, by the source and by CPU, the higher one wins.
+CPU can't wake a service from 0, and doesn't go with a `queue` source.
+A service without any port can scale by CPU alone, with `min_replicas` of at least 1.
+
+With a `queue` source, replicas stop one at a time, each after it has said that it's idle.
 
 While an update runs, the count can rise but not fall.
 It stays as it is while canaries wait for `capsid workload promote`, or after an update has failed.

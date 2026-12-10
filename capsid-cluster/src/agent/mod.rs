@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     attachments::worker::Attachments, delivery::Delivery, enrolled::Enrolled, ingress_server,
-    private_services, workspaces,
+    private_calls::CallCounter, private_services, workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -578,23 +578,29 @@ impl Services {
         })?;
 
         let worker = Enrolled::start(worker)?;
+        let calls = CallCounter::default();
         let delivery = Delivery::start(
             &root,
             &link,
             worker.signals(),
+            &calls,
             matches!(reach, Reach::Controller),
         )?;
         let attachments = Attachments::start(root.clone(), link.clone(), worker.management());
         let private = if reach.ingress() {
-            Some(private_services::Gateway::start(root.clone())?)
+            Some(private_services::Gateway::start(
+                root.clone(),
+                calls.clone(),
+            )?)
         } else {
             None
         };
+        let serving = private.is_some().then_some(calls.clone());
         let direct = || attachments.direct(worker.management());
         let ingress = match reach {
-            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct())?),
+            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct(), calls)?),
             Reach::Configured(Connectivity::Direct(endpoint)) => Some(
-                ingress_server::listen(root.clone(), endpoint, Some(direct()), private.is_some())
+                ingress_server::listen(root.clone(), endpoint, Some(direct()), serving.clone())
                     .await?,
             ),
             Reach::Configured(_) => None,
@@ -602,7 +608,7 @@ impl Services {
         let peer = network
             .map(|network| {
                 let data = matches!(reach, Reach::Configured(Connectivity::Libp2p));
-                PeerIngress::start(root.clone(), network, data.then(direct), private.is_some())
+                PeerIngress::start(root.clone(), network, data.then(direct), serving)
             })
             .transpose()?;
         Ok(Self {

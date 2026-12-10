@@ -2,6 +2,7 @@
 """Qualify private TCP services across two disposable worker network namespaces."""
 
 import argparse
+import concurrent.futures
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import time
 import traceback
 import uuid
 
@@ -28,6 +30,7 @@ from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from guest_images import PROTOCOL_VERSION, digest
+from service_programs import SERVER
 
 
 def start_database_query(stream):
@@ -658,6 +661,114 @@ def lab(args):
         assert request("GET", "/v1/%2e%2e/admin").startswith("400 ")
         report.check("http_rules_on_the_backends_worker_refuse_requests_across_workers")
 
+        # Make room again, for a service that has no replica yet and two callers.
+        for name in ("reflector", "client", "allowed"):
+            session.command("stop", name)
+            session.command("rm", name)
+        wake = session.json("network", "create", "wake", "--service", "web:8080")
+        for name in ("friend", "stranger"):
+            run(
+                name,
+                0,
+                "api",
+                "--allow-service",
+                "web:8080",
+                "--entrypoint",
+                "/bin/sleep",
+                argv=("3600",),
+                network="wake",
+            )
+
+        def deploy_web(value):
+            path = root / "web.toml"
+            path.write_text(
+                f"""name = "web"
+kind = "service"
+image = "api"
+replicas = 0
+user = "0:0"
+egress = "none"
+entrypoint = "/bin/sh"
+argv = ["-c", {json.dumps(SERVER.replace("sleep 3", "sleep 8"))}]
+[environment]
+VALUE = "{value}"
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 32
+[readiness]
+kind = "tcp"
+port = 8080
+[update]
+drain_timeout_ms = 20000
+[private_network]
+network = "{wake["id"]}"
+provide = ["web:8080"]
+callers = ["instance/friend"]
+[placement.labels]
+pool = "worker1"
+[autoscale]
+min_replicas = 0
+max_replicas = 1
+scale_up_window_ms = 1000
+scale_down_window_ms = 3000
+"""
+            )
+            session.command("deploy", path, "-d")
+
+        def web():
+            return session.json("workload", "inspect", "web")
+
+        def asleep():
+            value = web()
+            return value["workload"]["desired_replicas"] == 0 and all(
+                entry["replica"]["state"]["kind"] == "removed"
+                for entry in value["replicas"]
+            )
+
+        def get(name, path, *options, expected=0):
+            return session.command(
+                "exec",
+                name,
+                "--",
+                "/bin/busybox",
+                "wget",
+                "-q",
+                *options,
+                "-O",
+                "-",
+                f"http://web:8080/{path}",
+                expected=expected,
+                timeout=90,
+            )
+
+        deploy_web("v1")
+        get("stranger", "data", "-T", "5", expected=1)
+        time.sleep(2)
+        report.check("a_caller_without_access_does_not_wake_a_service", asleep())
+        started = time.monotonic()
+        assert get("friend", "data") == "v1\n"
+        report["private_wake_seconds"] = time.monotonic() - started
+        report.check("a_private_call_waits_for_the_replica_that_it_wakes")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            # It takes longer than the window for scaling down.
+            slow = pool.submit(get, "friend", "cgi-bin/slow")
+            while not slow.done():
+                assert slow.done() or web()["workload"]["desired_replicas"] == 1
+                time.sleep(0.5)
+            assert slow.result() == "slow\n"
+            report.check("an_open_private_call_keeps_the_service_up")
+            slow = pool.submit(get, "friend", "cgi-bin/slow")
+            time.sleep(1)
+            deploy_web("v2")
+            assert slow.result(timeout=60) == "slow\n"
+        session.wait(lambda: get("friend", "data") == "v2\n", timeout=90)
+        report.check("an_update_waits_for_the_private_calls_of_the_old_replica")
+        session.wait(asleep, timeout=90)
+        assert get("friend", "data") == "v2\n"
+        report.check("the_service_returns_to_zero_and_wakes_again")
+        session.command("workload", "rm", "web")
+
         session.command("network", "rm", "app", expected=1)
         for instance in session.json("ps"):
             session.command("stop", instance["id"])
@@ -665,6 +776,7 @@ def lab(args):
         session.command("network", "rm", "app")
         session.command("network", "rm", "rules")
         session.command("network", "rm", "filtered")
+        session.command("network", "rm", "wake")
         replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip

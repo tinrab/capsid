@@ -280,6 +280,14 @@ CREATE TABLE IF NOT EXISTS autoscale_queues (
     workload TEXT PRIMARY KEY REFERENCES workloads(id),
     record TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS image_names (
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    image TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(project, name, runtime)
+);
 CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS placement_holds (
     request TEXT PRIMARY KEY,

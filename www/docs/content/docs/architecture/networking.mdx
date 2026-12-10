@@ -73,7 +73,7 @@ The agent then connects to port 80 on the guest's own loopback interface.
 So opening a port in doesn't open a way out.
 
 For a service with several replicas, one publisher process holds the port and picks a ready replica for each connection.
-It's a separate process, so your traffic doesn't pass through the daemon.
+It's a separate process, so your traffic doesn't pass through the daemon, and goes on while the daemon restarts.
 
 ## Policies and private networks
 

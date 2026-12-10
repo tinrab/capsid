@@ -26,7 +26,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use crate::{attachments::direct_worker, private_services};
+use crate::{attachments::direct_worker, private_calls::CallCounter, private_services};
 
 const MAX_CONNECTIONS: usize = 1024;
 
@@ -42,7 +42,7 @@ pub async fn listen(
     root: StateRoot,
     endpoint: Endpoint,
     direct: Option<direct_worker::Context>,
-    private: bool,
+    private: Option<CallCounter>,
 ) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
         return Err(Error::unsupported(
@@ -56,16 +56,20 @@ pub async fn listen(
 
 // Serves a daemon's worker to its own host, and to the controller beside it,
 // which passes on the connections of other hosts.
-pub fn listen_local(root: StateRoot, direct: direct_worker::Context) -> Result<ServiceTask<Error>> {
+pub fn listen_local(
+    root: StateRoot,
+    direct: direct_worker::Context,
+    private: CallCounter,
+) -> Result<ServiceTask<Error>> {
     let listener = net::bind_owned_socket(&root.ingress_socket())?;
-    Ok(accept(root, listener, Some(direct), true))
+    Ok(accept(root, listener, Some(direct), Some(private)))
 }
 
 fn accept<L>(
     root: StateRoot,
     listener: L,
     direct: Option<direct_worker::Context>,
-    private: bool,
+    private: Option<CallCounter>,
 ) -> ServiceTask<Error>
 where
     L: net::Accept + Send + 'static,
@@ -77,7 +81,7 @@ where
             MAX_CONNECTIONS,
             stop,
             "worker ingress",
-            move |socket| serve(root.clone(), socket, direct.clone(), private, None),
+            move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
         )
         .await?)
     })
@@ -87,7 +91,7 @@ pub async fn serve<T>(
     root: StateRoot,
     socket: T,
     direct: Option<direct_worker::Context>,
-    private: bool,
+    private: Option<CallCounter>,
     origin: Option<Origin>,
 ) -> Result<()>
 where
@@ -100,7 +104,7 @@ where
         &membership.key,
         vec![capsid_cluster_protocol::INGRESS_ALPN.to_vec()],
     )?;
-    if private {
+    if private.is_some() {
         config
             .alpn_protocols
             .push(capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec());
@@ -127,12 +131,10 @@ where
             origin.worker(&PeerDigest::of(certificate.as_ref()))?;
         }
 
-        if !private {
-            return Err(Error::unsupported("private services unavailable"));
-        }
+        let calls = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
 
         // Each protocol's handler is large; boxing keeps this dispatcher small.
-        return Box::pin(private_services::incoming(root, stream)).await;
+        return Box::pin(private_services::incoming(root, calls, stream)).await;
     }
 
     if stream.get_ref().1.alpn_protocol() == Some(direct::ALPN) {

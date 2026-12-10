@@ -18,7 +18,7 @@ use std::{
 use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_model::publication::MAX_ROUTED_ATTEMPTS;
 use capsid_protocol::{
-    forwarding::{Request, Response},
+    forwarding::{self, Request, Response},
     write_frame,
 };
 use capsid_relay::StopFlag;
@@ -267,7 +267,7 @@ fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_stre
         .map_err(io::Error::other)?;
     // Earlier completed relays may still be exchanging their final receipt.
     let deadline = Instant::now() + Duration::from_secs(2);
-    while publication.connections().get(&a.endpoint.attempt) != Some(&1) {
+    while publication.load().1.get(&a.endpoint.attempt) != Some(&1) {
         if Instant::now() > deadline {
             return Err("held connection was not counted".into());
         }
@@ -300,10 +300,7 @@ fn test_route_withdrawal_fences_an_already_captured_handshake() -> Result {
         .recv_timeout(Duration::from_secs(2))
         .map_err(io::Error::other)?;
     routing.clear();
-    assert_eq!(
-        publication.connections().get(&guest.endpoint.attempt),
-        Some(&1)
-    );
+    assert_eq!(publication.load().1.get(&guest.endpoint.attempt), Some(&1));
     let mut rejected = connect(&publication)?;
     let mut byte = [0];
     assert_eq!(rejected.read(&mut byte)?, 0);
@@ -358,14 +355,14 @@ fn test_draining_counts_include_handshakes_and_release_independent_attempts() ->
     let first = connections.open(old).ok_or("a replica was full")?;
     let second = connections.open(old).ok_or("a replica was full")?;
     let replacement = connections.open(new).ok_or("a replica was full")?;
-    assert_eq!(connections.snapshot().get(&old), Some(&2));
+    assert_eq!(connections.snapshot().1.get(&old), Some(&2));
     drop(first);
-    assert_eq!(connections.snapshot().get(&old), Some(&1));
+    assert_eq!(connections.snapshot().1.get(&old), Some(&1));
     drop(second);
-    assert!(!connections.snapshot().contains_key(&old));
-    assert_eq!(connections.snapshot().get(&new), Some(&1));
+    assert!(!connections.snapshot().1.contains_key(&old));
+    assert_eq!(connections.snapshot().1.get(&new), Some(&1));
     drop(replacement);
-    assert!(connections.snapshot().is_empty());
+    assert!(connections.snapshot().1.is_empty());
     Ok(())
 }
 
@@ -388,15 +385,90 @@ fn test_a_full_replica_is_passed_over_until_one_of_its_connections_ends() -> Res
         ],
         None,
     )?);
+    let service = |routing| Service {
+        routing,
+        connections: connections.clone(),
+        limits: Tcp::default(),
+    };
+    let (alone, both) = (service(alone), service(both));
     let mut cursor = 0;
-    assert!(select(&alone, &binding, &mut cursor, &connections).is_none());
+    assert!(alone.select(&binding, &mut cursor).is_none());
     for _ in 0..4 {
-        let (target, _, _count) =
-            select(&both, &binding, &mut cursor, &connections).ok_or("no replica had room")?;
+        let (target, _, _count) = both
+            .select(&binding, &mut cursor)
+            .ok_or("no replica had room")?;
         assert_eq!(target.attempt, free);
     }
 
     held.pop();
-    assert!(select(&alone, &binding, &mut cursor, &connections).is_some());
+    assert!(alone.select(&binding, &mut cursor).is_some());
     Ok(())
+}
+
+const HOLD: Admission = Admission {
+    generation: 1,
+    hold: true,
+    full: false,
+};
+
+fn waiting(publication: &TcpPorts, expected: u32) -> Result {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while publication.load().0 != expected {
+        if Instant::now() > deadline {
+            return Err(format!("{} connections wait", publication.load().0).into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_held_connection_reaches_the_first_replica_with_all_it_sent() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut publication = publications()?;
+    let guest = Guest::create(
+        root.path(),
+        b"woken:",
+        publication.bindings[0].clone(),
+        false,
+    )?;
+    let routing = Routing::default();
+    publication.start_routed(routing.clone())?;
+    publication.admit(&HOLD);
+    let mut held = connect(&publication)?;
+    held.write_all(b"early")?;
+    waiting(&publication, 1)?;
+    routing.replace(Backends::create(vec![guest.endpoint.clone()], None)?);
+    held.shutdown(Shutdown::Write)?;
+    let mut returned = Vec::new();
+    held.read_to_end(&mut returned)?;
+    assert_eq!(returned, b"woken:early");
+    waiting(&publication, 0)
+}
+
+#[test]
+fn test_holding_ends_with_the_client_the_limit_or_the_hope_for_a_replica() -> Result {
+    let mut publication = publications()?.limited(&Tcp {
+        max_waiting: 1,
+        ..Tcp::default()
+    })?;
+    publication.start_routed(Routing::default())?;
+    let refused = |publication: &TcpPorts| -> Result {
+        let mut byte = [0];
+        assert_eq!(connect(publication)?.read(&mut byte)?, 0);
+        Ok(())
+    };
+    refused(&publication)?;
+    publication.admit(&HOLD);
+    let gone = connect(&publication)?;
+    waiting(&publication, 1)?;
+    refused(&publication)?;
+    drop(gone);
+    waiting(&publication, 0)?;
+    let mut held = connect(&publication)?;
+    waiting(&publication, 1)?;
+    publication.admit(&Admission { full: true, ..HOLD });
+    let mut byte = [0];
+    assert_eq!(held.read(&mut byte)?, 0);
+    refused(&publication)
 }

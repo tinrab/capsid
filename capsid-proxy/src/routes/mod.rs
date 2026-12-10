@@ -16,12 +16,12 @@ use capsid_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
     load::{Load, Reporter},
-    publication::{Publication, Route},
+    publication::{Admission, Http, Publication, Route, Tcp},
     time::UnixMillis,
     versions,
-    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Workload},
+    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Revision, Workload},
 };
-use capsid_publication::load_route;
+use capsid_publication::{PublisherState, load_route};
 use capsid_store::ControllerStore;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,12 @@ pub enum Observation {
     Serving {
         epoch: NonZeroU64,
         route: Route,
+
+        // The admission it follows.
+        admission: u64,
+
+        waiting: u32,
+
         connections: BTreeMap<AttemptId, u32>,
     },
 }
@@ -93,6 +99,9 @@ pub struct RouteAssignment {
     pub epoch: NonZeroU64,
     pub workload: WorkloadId,
     pub route: Route,
+    pub http: Option<Http>,
+    pub tcp: Tcp,
+    pub admission: Admission,
     pub stop: bool,
     pub ingress: Vec<Configuration>,
 
@@ -163,6 +172,8 @@ pub fn merge(
                         .checked_add(*count)
                         .ok_or_else(|| Error::invalid("proxy connection accounting overflow"))?;
                 }
+
+                publication.waiting = publication.waiting.saturating_add(received.load.waiting);
                 true
             }
             _ => false,
@@ -226,7 +237,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
     }
 
     validate(&request, epoch)?;
-    let workload = published_service(store, &request)?;
+    let (workload, revision) = published_service(store, &request)?;
     if registry::check_epoch(&tx, epoch).is_err() {
         return Err(Error::conflict(
             "proxy request belongs to a superseded controller",
@@ -245,11 +256,14 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         Observation::Serving {
             epoch: seen,
             route,
+            admission,
+            waiting,
             connections,
         } => {
             let load = Load {
                 route: route.generation,
-                waiting: 0,
+                admission,
+                waiting,
                 active: connections,
             };
             let current = seen == epoch && request.last_controller_epoch == epoch.get();
@@ -294,6 +308,9 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         epoch,
         workload: workload.id,
         route,
+        http: revision.spec.http,
+        tcp: revision.spec.tcp,
+        admission: PublisherState::new(root, workload.id).admission()?,
         stop,
         ingress,
         controllers,
@@ -324,7 +341,7 @@ fn validate(request: &RoutePoll, epoch: NonZeroU64) -> Result<()> {
     Ok(())
 }
 
-fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<Workload> {
+fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<(Workload, Revision)> {
     let workload = store.find_workload(&request.service)?;
     let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.kind != Kind::Service
@@ -342,7 +359,7 @@ fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<Wor
             "proxy requires a published cluster service and declared guest ports",
         ));
     }
-    Ok(workload)
+    Ok((workload, revision))
 }
 
 fn check_successor(previous: &Record, workload: &Workload, request: &RoutePoll) -> Result<()> {

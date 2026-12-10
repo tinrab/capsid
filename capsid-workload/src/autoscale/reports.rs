@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_authority::{Commits, Order};
+use capsid_authority::{Commits, FRESH, Order};
 use capsid_error::Result;
 use capsid_model::{
     AttemptId,
@@ -14,7 +14,14 @@ use capsid_proxy::{ingress::GRANT_TTL, routes};
 use capsid_publication as publication;
 use capsid_store::ControllerStore;
 
-use crate::autoscale::{Round, service::Service};
+use crate::{
+    autoscale::{Round, service::Service},
+    publishers::publishes,
+};
+
+const PERCENT: u64 = 100;
+
+const CPU_MILLI: u64 = 1000;
 
 pub(crate) struct Reports {
     // From the fresh reports, so at least this much.
@@ -32,8 +39,10 @@ impl Reports {
         service: &Service,
     ) -> Result<Self> {
         let commits = store.commits();
+        let revision = store.find_workload_revision(round.workload.revision)?;
         let mut missing = Vec::new();
-        if !read_publisher(round, &commits)? {
+        let published = publishes(round.workload, &revision);
+        if published && !read_publisher(round, &commits)? {
             missing.push(Reporter::Publisher);
         }
 
@@ -44,9 +53,9 @@ impl Reports {
                 || led_for(&commits, round.now),
                 |received| received.age(round.now),
             );
-            let fresh = reports
-                .get(&reporter)
-                .is_some_and(|received| received.fresh(round.now));
+            let fresh = reports.get(&reporter).is_some_and(|received| {
+                received.fresh(round.now) && received.load.admission == round.control.generation
+            });
             // Without credentials it can open no connection, so there is
             // nothing left to wait for.
             if !fresh && silence < GRANT_TTL {
@@ -54,19 +63,62 @@ impl Reports {
             }
         }
 
-        let mut measured = Measured::default();
+        let mut measured = Measured {
+            waiting: commits.loads().waiting_calls(round.workload.id, round.now),
+            active: 0,
+            cpu_percent: None,
+        };
         let mut busy = BTreeMap::new();
+        if revision.spec.provides_privately() {
+            for node in service.workers() {
+                let calls = commits.loads().calls(node, round.now);
+                let silence = calls
+                    .as_ref()
+                    .map_or_else(|| led_for(&commits, round.now), |(_, age)| *age);
+                match calls {
+                    Some((calls, age)) if age < FRESH => {
+                        for (attempt, count) in calls.active {
+                            if service.attempts.contains_key(&attempt) && count > 0 {
+                                measured.active += u64::from(count);
+                                busy.insert(attempt, count);
+                            }
+                        }
+                    }
+                    _ if silence < GRANT_TTL => missing.push(Reporter::Worker { node }),
+                    _ => {}
+                }
+            }
+        }
+
         for received in reports.values().filter(|r| r.fresh(round.now)) {
             measured.waiting += u64::from(received.load.waiting);
             for (attempt, count) in &received.load.active {
                 // What a retiring replica still carries needs no replacement.
-                if service.attempts.contains(attempt) {
+                if service.attempts.contains_key(attempt) {
                     measured.active += u64::from(*count);
                     let total: &mut u32 = busy.entry(*attempt).or_default();
                     *total = total.saturating_add(*count);
                 }
             }
         }
+        if round.control.policy.cpu_percent.is_some() {
+            let mut total = 0;
+            for target in &service.ready {
+                let Some(node) = service.attempts.get(&target.attempt).copied() else {
+                    continue;
+                };
+                let vcpus = u64::from(revision.spec.launch.resources.vcpus).max(1);
+                match commits.loads().usage(node, target.attempt, round.now) {
+                    Some(usage) => {
+                        total += u64::from(usage.cpu_milli) * PERCENT / (CPU_MILLI * vcpus);
+                    }
+                    None if missing.contains(&Reporter::Worker { node }) => {}
+                    None => missing.push(Reporter::Worker { node }),
+                }
+            }
+            measured.cpu_percent = Some(total);
+        }
+
         Ok(Self {
             measured,
             busy,
@@ -95,7 +147,8 @@ fn read_publisher(round: &Round<'_>, commits: &Commits) -> Result<bool> {
     };
     let load = Load {
         route: sample.route_generation,
-        waiting: sample.http.as_ref().map_or(0, |http| http.waiting),
+        admission: sample.admission,
+        waiting: sample.waiting,
         active: sample.connections,
     };
     commits.loads().record(
@@ -105,7 +158,7 @@ fn read_publisher(round: &Round<'_>, commits: &Commits) -> Result<bool> {
         load,
         round.now.checked_sub(age).unwrap_or(round.now),
     );
-    Ok(sample
-        .http
-        .is_none_or(|http| http.accepting && http.policy_generation == round.control.generation))
+    // Before it follows the current policy, it may turn requests away that
+    // the last replica would have taken.
+    Ok(sample.admission == round.control.generation)
 }

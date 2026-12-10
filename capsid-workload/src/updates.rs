@@ -10,7 +10,7 @@ use capsid_model::{
 use capsid_protocol::reason;
 
 use crate::{
-    publishers,
+    private_calls, publishers,
     sources::{self, Launched},
 };
 
@@ -356,6 +356,12 @@ fn traffic_moved(
     let revision = context
         .store
         .find_workload_revision(rollout.selection.revision)?;
+    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
+        if !deadline.reached_by(context.wall));
+    if draining && !private_calls::finished(context.store, old) {
+        return Ok(false);
+    }
+
     if revision.spec.launch.published_ports.is_empty() {
         return Ok(true);
     }
@@ -379,8 +385,6 @@ fn traffic_moved(
         return Ok(false);
     }
 
-    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
-        if !deadline.reached_by(context.wall));
     let connected = publication
         .connections
         .get(&old.attempt)

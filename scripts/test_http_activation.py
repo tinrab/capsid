@@ -52,6 +52,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.connection.close()
             self.close_connection = True
             return
+        if self.path == '/socket':
+            self.send_response(101)
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Upgrade', 'echo')
+            self.end_headers(); self.wfile.flush()
+            while data := self.connection.recv(1024): self.connection.sendall(data)
+            self.close_connection = True
+            return
         if self.path.startswith('/stream/'):
             self.send_response(200)
             self.send_header('Transfer-Encoding', 'chunked')
@@ -439,8 +447,8 @@ def main():
         if args.faults:
             capacity.parent.mkdir(exist_ok=True)
             capacity.touch()
-        first = pool.submit(request, "/first")
         if args.faults:
+            turned_away = pool.submit(request, "/no-room")
             pending = wait(
                 lambda value: (
                     value
@@ -449,6 +457,8 @@ def main():
                     else None
                 )
             )
+            assert turned_away.result(timeout=10) == (503, b"no_room")
+            report.check("a request is turned away at once when no worker has room")
             launch = pending["replicas"][0]["replica"]["run_request"]
             decision = pending["autoscale"]["last_decision"]["request_id"]
             session.crash_daemon()
@@ -462,12 +472,12 @@ def main():
                 "capacity-blocked activation survives controller restart with one launch and no instance",
                 recovered["replicas"][0]["replica"]["run_request"] == launch
                 and recovered["replicas"][0]["instance"] is None
-                and recovered["autoscale"]["last_decision"]["request_id"] == decision
-                and not first.done(),
+                and recovered["autoscale"]["last_decision"]["request_id"] == decision,
             )
             report["capacity_wait"] = recovered
             capacity.unlink()
-        first_result = completed(first)
+            wait(lambda value: not metrics(value)["admission"]["full"])
+        first_result = completed(pool.submit(request, "/first"))
         report["first_response_seconds"] = next(
             timing["response_seconds"]
             for timing in wake_timings
@@ -500,10 +510,10 @@ def main():
         waiting = [pool.submit(request, f"/expired/{index}") for index in range(4)]
         wait(lambda value: metrics(value)["waiting"] == 4)
         status, _ = request("/overflow")
-        assert status == 429, status
+        assert status == 503, status
         assert all(future.result(timeout=30)[0] == 504 for future in waiting)
         report.check(
-            "a full request queue returns 429 and waiting deadlines return 504"
+            "a full request queue returns 503 and waiting deadlines return 504"
         )
         for instance in ready(scaled):
             lab.exec(instance, "/bin/touch", "/tmp/release-batch")
@@ -556,14 +566,31 @@ def main():
         for raw, expected in [
             (b"GET / HTTP/1.0\r\n\r\n", b"505"),
             (
-                b"GET / HTTP/1.1\r\nHost: local\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+                b"CONNECT local:80 HTTP/1.1\r\nHost: local\r\n\r\n",
                 b"501",
             ),
         ]:
             with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
                 connection.sendall(raw)
                 assert expected in connection.recv(4096).split(b"\r\n", 1)[0]
-        report.check("unsupported HTTP versions and upgrades return explicit errors")
+        report.check("unsupported HTTP versions and methods return explicit errors")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as upgraded:
+            upgraded.sendall(
+                b"GET /socket HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+            )
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += upgraded.recv(4096)
+            assert b" 101 " in head.split(b"\r\n", 1)[0], head
+            # One response is still streaming.
+            wait(lambda value: sum(metrics(value)["active"].values()) == 2)
+            for message in (b"one", b"two"):
+                upgraded.sendall(message)
+                assert upgraded.recv(1024) == message
+        wait(lambda value: sum(metrics(value)["active"].values()) == 1)
+        report.check(
+            "an upgraded connection carries bytes both ways and counts as active"
+        )
         status, _ = request("/fail")
         assert status == 502
         logs = "".join(
@@ -638,7 +665,7 @@ def main():
         assert [entry["replicas"] for entry in transitions][:6] == [0, 1, 2, 1, 0, 1]
         wait(asleep)
         session.command("--json", "scale", "api", "--replicas", 0)
-        wait(lambda value: not metrics(value)["accepting"])
+        wait(lambda value: not metrics(value)["admission"]["hold"])
         status, _ = request("/paused")
         report.check(
             "manual zero returns unavailable and cannot be resumed by traffic",
@@ -647,7 +674,7 @@ def main():
         session.command("--json", "workload", "rollback", "api", original_revision)
         assert inspect()["workload"]["desired_replicas"] == 0
         session.command("--json", "workload", "autoscale", "resume", "api")
-        wait(lambda value: metrics(value)["accepting"])
+        wait(lambda value: metrics(value)["admission"]["hold"])
         resumed = completed(pool.submit(request, "/resumed"))
         report.check(
             "explicit resume wakes the historical pinned revision after rollback",
@@ -768,7 +795,9 @@ def main():
         image_initial = deploy(image_spec)
         assert image_initial["source"]["state"]["kind"] == "deferred"
         wait(
-            lambda value: value["publication"]["bound"] and metrics(value)["accepting"]
+            lambda value: (
+                value["publication"]["bound"] and metrics(value)["admission"]["hold"]
+            )
         )
         status, body = request("/")
         assert status == 200 and body == b"image-http"

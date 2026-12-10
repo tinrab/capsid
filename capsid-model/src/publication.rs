@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{named_enum, range};
+use capsid_core::{
+    named_enum, range,
+    units::{HOUR_MS, MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -24,16 +27,56 @@ pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 // The most connections a published service may ask for, and the default for TCP.
 pub const MAX_SERVICE_CONNECTIONS: u32 = 1024;
 
+// Every hop on the way to a replica closes a connection that is silent for longer.
+const MAX_IDLE_MS: u64 = 5 * MINUTE_MS;
+
+// What everyone who accepts connections for a service does with one that has
+// no replica to go to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Admission {
+    // Of the autoscale policy that this follows.
+    pub generation: u64,
+
+    // Keep it until a replica is ready, rather than turn it away.
+    pub hold: bool,
+
+    // No worker has room for a replica, so holding it would not help.
+    pub full: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tcp {
     pub max_connections: u32,
+
+    // Closes a connection on which nothing is sent for this long, so that it
+    // doesn't keep the service up.
+    pub idle_timeout_ms: u64,
+
+    // Of those, how many may wait for a replica.
+    pub max_waiting: u32,
+
+    pub activation_timeout_ms: u64,
+}
+
+impl Tcp {
+    pub fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.idle_timeout_ms)
+    }
+
+    pub fn activation_timeout(&self) -> Duration {
+        Duration::from_millis(self.activation_timeout_ms)
+    }
 }
 
 impl Default for Tcp {
     fn default() -> Self {
         Self {
             max_connections: MAX_SERVICE_CONNECTIONS,
+            idle_timeout_ms: MAX_IDLE_MS,
+            max_waiting: 32,
+            activation_timeout_ms: 60_000,
         }
     }
 }
@@ -44,6 +87,21 @@ impl Validate for Tcp {
             "tcp max_connections",
             self.max_connections,
             1..=MAX_SERVICE_CONNECTIONS,
+        )?;
+        range::check(
+            "tcp idle_timeout_ms",
+            self.idle_timeout_ms,
+            SECOND_MS..=MAX_IDLE_MS,
+        )?;
+        range::check(
+            "tcp max_waiting",
+            self.max_waiting,
+            1..=MAX_SERVICE_CONNECTIONS,
+        )?;
+        range::check(
+            "tcp activation_timeout_ms",
+            self.activation_timeout_ms,
+            1..=HOUR_MS,
         )?;
         Ok(())
     }
@@ -78,9 +136,9 @@ pub struct Http {
 impl Default for Http {
     fn default() -> Self {
         Self {
-            max_connections: 64,
+            max_connections: 256,
             max_waiting: 32,
-            max_active: 16,
+            max_active: 256,
             header_bytes: 16 * 1024,
             body_bytes: 1024 * 1024,
             buffer_bytes: 8 * 1024 * 1024,
@@ -157,7 +215,8 @@ named_enum! {
         ConnectionClosed = "connection_closed",
         ConnectionDeadline = "connection_deadline",
         HttpVersion = "http_version",
-        HttpUpgrade = "http_upgrade",
+        ConnectMethod = "connect_method",
+        NoRoom = "no_room",
         OriginFormRequired = "origin_form_required",
         BodyLimit = "body_limit",
         Admission = "admission",
@@ -187,9 +246,7 @@ named_enum! {
 pub struct HttpInspection {
     pub limits: Http,
 
-    pub policy_generation: u64,
-
-    pub accepting: bool,
+    pub admission: Admission,
 
     pub waiting: u32,
 
@@ -223,6 +280,8 @@ pub struct Publication {
     pub bound: bool,
 
     pub process: Option<ProcessIdentity>,
+
+    pub waiting: u32,
 
     pub connections: BTreeMap<AttemptId, u32>,
 

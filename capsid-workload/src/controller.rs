@@ -9,7 +9,7 @@ use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, ReplicaId, RequestId, WorkloadId,
+    DesiredState, Instance, ReplicaId, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, Status, queue},
     cluster::Role,
     placement::Blocked,
@@ -22,6 +22,7 @@ use capsid_protocol::reason;
 use capsid_store::{ControllerStore, WorkerPresence};
 
 use crate::{
+    private_calls,
     publishers::{self, publishes},
     sources::{self, Launched},
     updates,
@@ -650,6 +651,10 @@ fn retire(
         return Ok(());
     }
 
+    let called = instances.iter().any(|instance| {
+        instance.desired == DesiredState::Running
+            && !private_calls::finished(context.store, instance)
+    });
     let connected = publication.as_ref().is_some_and(|publication| {
         instances.iter().any(|instance| {
             publication
@@ -658,7 +663,7 @@ fn retire(
                 .is_some_and(|count| *count > 0)
         })
     });
-    if connected && !deadline.reached_by(context.wall) {
+    if (connected || called) && !deadline.reached_by(context.wall) {
         return Ok(());
     }
 

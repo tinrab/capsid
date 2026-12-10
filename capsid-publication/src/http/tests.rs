@@ -10,7 +10,7 @@ use std::{
 
 use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_host::testing::free_address;
-use capsid_model::{RevisionId, publication::Split, versions};
+use capsid_model::{RevisionId, publication::Split};
 use capsid_relay::StopFlag;
 use capsid_runtime::Channel;
 
@@ -19,6 +19,16 @@ use crate::{
     routing::{Backends, Upstream},
     testing,
 };
+
+const HOLD: Admission = Admission {
+    generation: 1,
+    hold: true,
+    full: false,
+};
+
+fn refused(failure: Failure) -> io::Error {
+    io::Error::other(failure.as_str())
+}
 
 struct TestGuest {
     stream: UnixStream,
@@ -96,11 +106,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
         None,
     )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 1,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         headers(&mut reader)?;
@@ -138,11 +144,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
         None,
     )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 1,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         let head = headers(&mut reader)?.to_lowercase();
@@ -230,14 +232,14 @@ fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() ->
         &Http::default(),
         Routing::default(),
     )?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 4,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     let mut stream = client(&binding)?;
-    stream.write_all(b"GET / HTTP/1.1\r\nHost: local\r\n\r\n")?;
+    stream.write_all(b"POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 5\r\n\r\nabcde")?;
     until(|| Ok(ports.snapshot().waiting == 1))?;
+    assert_eq!(
+        ports.shared.bodies.available_permits(),
+        Http::default().buffer_bytes as usize - 5
+    );
     drop(stream);
     until(|| Ok(ports.snapshot().waiting == 0))?;
     assert_eq!(
@@ -264,11 +266,7 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
         None,
     )?);
     let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing.clone())?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 1,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     let (finish, finished) = mpsc::channel();
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
@@ -325,36 +323,33 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
         ..Http::default()
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing.clone())?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 1,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     let mut leases = Vec::new();
     let mut cursor = 0;
     for _ in 0..forwarding::MAX_CONNECTIONS {
-        let mut lease = ports
-            .shared
-            .admit()
-            .map_err(|status| io::Error::other(status.to_string()))?;
+        let mut lease = ports.shared.admit(1).map_err(refused)?;
         assert_eq!(
             lease
-                .select(&binding, &mut cursor)?
+                .select(&binding, &mut cursor)
+                .map_err(refused)?
                 .map(|(target, _)| target.attempt),
             Some(first.attempt)
         );
         leases.push(lease);
     }
-    let mut waiting = ports
-        .shared
-        .admit()
-        .map_err(|status| io::Error::other(status.to_string()))?;
-    assert!(waiting.select(&binding, &mut cursor)?.is_none());
+    let mut waiting = ports.shared.admit(1).map_err(refused)?;
+    assert!(
+        waiting
+            .select(&binding, &mut cursor)
+            .map_err(refused)?
+            .is_none()
+    );
     assert_eq!(ports.snapshot().waiting, 1);
     routing.replace(Backends::create(vec![first, second.clone()], None)?);
     assert_eq!(
         waiting
-            .select(&binding, &mut cursor)?
+            .select(&binding, &mut cursor)
+            .map_err(refused)?
             .map(|(target, _)| target.attempt),
         Some(second.attempt)
     );
@@ -396,11 +391,7 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
         ..Http::default()
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 1,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     // At 99 percent, every pick but the first of each hundred tries the
     // canary first.
     #[expect(
@@ -410,25 +401,21 @@ fn test_http_dispatch_falls_through_from_a_busy_canary_to_the_other_revision() -
     let mut leases = Vec::new();
     for _ in 0..forwarding::MAX_CONNECTIONS {
         let mut cursor = 1;
-        let mut lease = ports
-            .shared
-            .admit()
-            .map_err(|status| io::Error::other(status.to_string()))?;
+        let mut lease = ports.shared.admit(1).map_err(refused)?;
         assert_eq!(
             lease
-                .select(&binding, &mut cursor)?
+                .select(&binding, &mut cursor)
+                .map_err(refused)?
                 .map(|(target, _)| target.attempt),
             Some(canary.attempt)
         );
         leases.push(lease);
     }
     let mut cursor = 1;
-    let mut busy = ports
-        .shared
-        .admit()
-        .map_err(|status| io::Error::other(status.to_string()))?;
+    let mut busy = ports.shared.admit(1).map_err(refused)?;
     assert_eq!(
-        busy.select(&binding, &mut cursor)?
+        busy.select(&binding, &mut cursor)
+            .map_err(refused)?
             .map(|(target, _)| target.attempt),
         Some(other.attempt)
     );
@@ -456,11 +443,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
         ..Http::default()
     };
     let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
-    ports.policy(&Policy {
-        schema_version: versions::STATE_RECORD,
-        generation: 1,
-        accepting: true,
-    });
+    ports.admit(&HOLD);
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         headers(&mut reader)?;
@@ -499,5 +482,80 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
                 || *failure == Failure::ResponseTimeout && *count > 0)
     );
     backend.join_named("backend thread")??;
+    Ok(())
+}
+
+#[test]
+fn test_http_upgrade_carries_bytes_both_ways_and_counts_until_it_ends() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("guest.sock");
+    let guest = UnixListener::bind(&path)?;
+    let binding = binding()?;
+    let attempt = AttemptId::new();
+    let routing = Routing::new(Backends::create(
+        vec![Endpoint {
+            upstream: Upstream::Guest(Channel::Vsock { socket: path }),
+            attempt,
+            revision: None,
+            ports: vec![binding.clone()],
+        }],
+        None,
+    )?);
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
+    ports.admit(&HOLD);
+    let backend = thread::spawn(move || -> io::Result<()> {
+        let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
+        let head = headers(&mut reader)?.to_lowercase();
+        assert!(head.contains("connection: upgrade\r\n"), "{head}");
+        assert!(head.contains("upgrade: websocket\r\n"), "{head}");
+        assert!(head.contains("sec-websocket-key: key\r\n"), "{head}");
+        reader.get_mut().write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: yes\r\n\r\nhello",
+        )?;
+        let mut bytes = [0; 4];
+        reader.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"ping");
+        reader.get_mut().write_all(b"pong")
+    });
+    let mut stream = client(&binding)?;
+    stream.write_all(b"GET /socket HTTP/1.1\r\nHost: local\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: key\r\n\r\n")?;
+    let mut reader = BufReader::new(stream);
+    let head = headers(&mut reader)?.to_lowercase();
+    assert!(head.starts_with("http/1.1 101"), "{head}");
+    assert!(head.contains("upgrade: websocket\r\n"), "{head}");
+    assert!(head.contains("sec-websocket-accept: yes\r\n"), "{head}");
+    let mut bytes = [0; 5];
+    reader.read_exact(&mut bytes)?;
+    assert_eq!(&bytes, b"hello");
+    assert_eq!(ports.snapshot().active.get(&attempt), Some(&1));
+    assert_eq!(
+        ports.shared.bodies.available_permits(),
+        Http::default().buffer_bytes as usize
+    );
+    reader.get_mut().write_all(b"ping")?;
+    let mut bytes = [0; 4];
+    reader.read_exact(&mut bytes)?;
+    assert_eq!(&bytes, b"pong");
+    drop(reader);
+    until(|| Ok(ports.snapshot().active.is_empty()))?;
+    backend.join_named("backend thread")??;
+    Ok(())
+}
+
+#[test]
+fn test_http_request_is_turned_away_at_once_when_no_worker_has_room() -> Result {
+    let binding = binding()?;
+    let ports = HttpPorts::bind(
+        slice::from_ref(&binding),
+        &Http::default(),
+        Routing::default(),
+    )?;
+    ports.admit(&Admission { full: true, ..HOLD });
+    let mut stream = client(&binding)?;
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: local\r\n\r\n")?;
+    let head = headers(&mut BufReader::new(stream))?.to_lowercase();
+    assert!(head.starts_with("http/1.1 503"), "{head}");
+    assert!(head.contains("retry-after: "), "{head}");
+    assert_eq!(ports.snapshot().failures.get(&Failure::NoRoom), Some(&1));
     Ok(())
 }

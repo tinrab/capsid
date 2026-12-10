@@ -215,6 +215,8 @@ named_enum! {
     }
 }
 
+capsid_core::sql_text!(Share);
+
 // A project and the projects above it, top first: what finds the image names
 // its ancestors share with it.
 #[derive(Debug, Clone, PartialEq, Eq)]

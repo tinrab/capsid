@@ -2,6 +2,7 @@ pub mod autoscale;
 mod controller;
 mod conversion;
 pub mod pool;
+mod private_calls;
 pub mod publishers;
 pub mod sources;
 pub mod updates;

@@ -1,4 +1,5 @@
 mod actions;
+mod admission;
 pub(crate) mod budget;
 pub(crate) mod claims;
 mod deploy;

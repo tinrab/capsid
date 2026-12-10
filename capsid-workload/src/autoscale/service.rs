@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_error::Result;
 use capsid_model::{
-    AttemptId, DesiredState,
+    AttemptId, DesiredState, NodeId,
     publication::PublicationTarget,
     workload::{State, Workload},
 };
@@ -18,7 +18,7 @@ pub(crate) struct Service {
     pub unready: usize,
 
     // What runs for any of them, ready or not.
-    pub attempts: BTreeSet<AttemptId>,
+    pub attempts: BTreeMap<AttemptId, NodeId>,
 
     // Why a replica waits for a worker.
     room: Option<String>,
@@ -36,7 +36,7 @@ impl Service {
         let mut service = Self {
             ready: Vec::new(),
             unready: 0,
-            attempts: BTreeSet::new(),
+            attempts: BTreeMap::new(),
             room: None,
             updating: false,
             suspended: false,
@@ -65,7 +65,7 @@ impl Service {
                 continue;
             };
             let instance = store.find_instance(instance)?;
-            service.attempts.insert(instance.attempt);
+            service.attempts.insert(instance.attempt, instance.worker);
             if instance.desired == DesiredState::Running && instance.observed_ready() {
                 service.ready.push(PublicationTarget {
                     revision: replica.revision,
@@ -80,6 +80,10 @@ impl Service {
                 instance.desired != DesiredState::Running && store.manually_stopped(&instance)?;
         }
         Ok(service)
+    }
+
+    pub(crate) fn workers(&self) -> BTreeSet<NodeId> {
+        self.attempts.values().copied().collect()
     }
 
     // Why the count must not change to `target` now.

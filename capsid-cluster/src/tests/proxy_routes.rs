@@ -103,6 +103,7 @@ impl Fixture {
             targets: self.route.targets.clone(),
             bound: true,
             process: None,
+            waiting: 0,
             connections: BTreeMap::new(),
             error: None,
         };
@@ -148,6 +149,8 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     poll.observation = Observation::Serving {
         epoch: fixture.epoch,
         route: fixture.route.clone(),
+        admission: 0,
+        waiting: 0,
         connections: BTreeMap::from([(old, 3)]),
     };
     fixture.send(&poll)?;
@@ -159,6 +162,8 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     poll.observation = Observation::Serving {
         epoch: fixture.epoch,
         route: fixture.route.clone(),
+        admission: 0,
+        waiting: 0,
         connections: BTreeMap::from([(old, 4)]),
     };
     fixture.send(&poll)?;
@@ -181,6 +186,8 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     poll.observation = Observation::Serving {
         epoch: fixture.epoch,
         route: fixture.route.clone(),
+        admission: 0,
+        waiting: 0,
         connections: BTreeMap::from([(old, 1)]),
     };
     fixture.send(&poll)?;
@@ -218,6 +225,8 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
     first.observation = Observation::Serving {
         epoch: old_epoch,
         route: fixture.route.clone(),
+        admission: 0,
+        waiting: 0,
         connections: BTreeMap::new(),
     };
     fixture.send(&first)?;
@@ -227,6 +236,8 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
     first.observation = Observation::Serving {
         epoch: fixture.epoch,
         route: fixture.route.clone(),
+        admission: 0,
+        waiting: 0,
         connections: BTreeMap::new(),
     };
     fixture.send(&first)?;

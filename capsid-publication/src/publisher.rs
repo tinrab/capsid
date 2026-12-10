@@ -1,8 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    path::Path,
-    process, thread,
+    fs, process, thread,
     time::{Duration, Instant},
 };
 
@@ -12,8 +10,8 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{PublisherDir, StateRoot};
 use capsid_model::{
-    AttemptId, Instance, PublishedPort, WorkloadId,
-    publication::{HttpInspection, PublicationTarget, Route},
+    Instance, PublishedPort, WorkloadId,
+    publication::{PublicationTarget, Route},
     time::UnixMillis,
     versions,
 };
@@ -21,11 +19,10 @@ use capsid_protocol::reason;
 use capsid_store::OfflineDatabase;
 
 use crate::{
-    http::{HttpPorts, Policy},
+    ports::ServicePorts,
     record::{ConnectionMetrics, Snapshot},
     routing::{Backends, Endpoint, Routing, Upstream, WorkerConnector},
-    state::{Config, load_route},
-    tcp::TcpPorts,
+    state::{Config, PublisherState, load_route},
 };
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
@@ -66,6 +63,8 @@ pub fn serve_publisher(
         generation: 0,
         bound: false,
         targets: Vec::new(),
+        admission: 0,
+        waiting: 0,
         connections: BTreeMap::new(),
         error: None,
     };
@@ -95,43 +94,6 @@ pub fn serve_publisher(
     Ok(())
 }
 
-enum Ports {
-    Tcp(TcpPorts),
-    Http(HttpPorts),
-}
-
-impl Ports {
-    fn bind(config: &Config, routing: Routing) -> Result<Self> {
-        if let Some(limits) = &config.http {
-            return Ok(Self::Http(HttpPorts::bind(&config.ports, limits, routing)?));
-        }
-
-        let mut ports = TcpPorts::bind(&config.ports)?.limited(&config.tcp)?;
-        ports.start_routed(routing)?;
-        Ok(Self::Tcp(ports))
-    }
-
-    fn sample(
-        &mut self,
-        policy_path: &Path,
-    ) -> Result<(BTreeMap<AttemptId, u32>, Option<HttpInspection>)> {
-        match self {
-            Self::Tcp(ports) => {
-                ports.check()?;
-                Ok((ports.connections(), None))
-            }
-            Self::Http(ports) => {
-                ports.check()?;
-                let policy: Policy = capsid_host::read_record(policy_path)?;
-
-                ports.policy(&policy);
-                let sample = ports.snapshot();
-                Ok((sample.active.clone(), Some(sample)))
-            }
-        }
-    }
-}
-
 struct Publisher<'a> {
     root: StateRoot,
     dir: PublisherDir,
@@ -139,7 +101,7 @@ struct Publisher<'a> {
     workers: &'a dyn WorkerConnector,
     snapshot: Snapshot,
     routing: Routing,
-    ports: Option<Ports>,
+    ports: Option<ServicePorts>,
     last_bind: Option<Instant>,
     last_sample: Instant,
     last_resolution: Instant,
@@ -174,7 +136,14 @@ impl Publisher<'_> {
         }
 
         self.last_bind = Some(Instant::now());
-        match Ports::bind(&self.config, self.routing.clone()) {
+        let config = &self.config;
+        let bound = ServicePorts::bind(
+            &config.ports,
+            config.http.as_ref(),
+            &config.tcp,
+            self.routing.clone(),
+        );
+        match bound {
             Ok(ports) => {
                 self.ports = Some(ports);
                 self.snapshot.bound = true;
@@ -267,15 +236,21 @@ impl Publisher<'_> {
         let Some(ports) = self.ports.as_mut() else {
             return Ok(());
         };
-        let (connections, http) = ports.sample(&self.dir.http_policy())?;
-        if http != self.snapshot.http
-            || connections != self.snapshot.connections
+        let admission = PublisherState::new(&self.root, self.config.workload).admission()?;
+        ports.admit(&admission);
+        let counts = ports.counts()?;
+        if counts.http != self.snapshot.http
+            || counts.waiting != self.snapshot.waiting
+            || counts.active != self.snapshot.connections
+            || admission.generation != self.snapshot.admission
             || self.snapshot.generation != previous.generation
             || self.snapshot.metrics.is_none()
             || self.last_sample.elapsed() >= PUBLISHER_REFRESH
         {
-            self.snapshot.http = http;
-            self.snapshot.connections = connections;
+            self.snapshot.http = counts.http;
+            self.snapshot.admission = admission.generation;
+            self.snapshot.waiting = counts.waiting;
+            self.snapshot.connections = counts.active;
             self.snapshot.metrics = Some(ConnectionMetrics {
                 schema_version: versions::STATE_RECORD,
                 collected_at: UnixMillis::now(),
@@ -290,6 +265,7 @@ impl Publisher<'_> {
         self.snapshot.http = None;
         self.snapshot.bound = false;
         self.snapshot.targets.clear();
+        self.snapshot.waiting = 0;
         self.snapshot.connections.clear();
         self.snapshot.metrics = None;
         self.snapshot.error = None;

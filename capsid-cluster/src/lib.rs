@@ -10,6 +10,7 @@ pub mod egress_authority;
 pub mod enrolled;
 pub mod ingress_server;
 mod polling;
+mod private_calls;
 pub mod private_services;
 mod transport;
 pub mod workspaces;

@@ -18,7 +18,7 @@ sql = ["dep:rusqlite"]
 [dependencies]
 base64.workspace = true
 rusqlite = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "param", "process"] }
 serde.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 

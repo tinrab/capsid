@@ -2,6 +2,7 @@ use std::{
     io,
     pin::Pin,
     task::{Context, Poll, ready},
+    time::Duration,
 };
 
 use capsid_protocol::forwarding::{
@@ -17,7 +18,7 @@ use tokio::{
 
 use crate::{
     error::{Error, Result},
-    net::{Activity, Tracked, copy},
+    net::{Activity, IDLE_TIMEOUT, Tracked, copy},
 };
 
 // A byte stream carried as the guest forwarding protocol's data frames: each
@@ -190,7 +191,16 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    let activity = Activity::new();
+    relay_framed_within(raw, framed, IDLE_TIMEOUT).await
+}
+
+// The same, for a connection that may be silent for `idle`.
+pub async fn relay_framed_within<A, B>(raw: &mut A, framed: &mut B, idle: Duration) -> Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let activity = Activity::within(idle);
     let transfer = async {
         let (incoming, outgoing) = split(framed);
         let mut stream = Framed::new(incoming, outgoing);

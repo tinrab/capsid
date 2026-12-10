@@ -13,13 +13,13 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
-capsid-authority.workspace = true
-capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
+capsid-authority.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
@@ -32,6 +32,7 @@ capsid-proxy.workspace = true
 capsid-publication.workspace = true
 capsid-store.workspace = true
 capsid-task.workspace = true
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }

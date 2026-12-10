@@ -1,0 +1,173 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+use capsid_core::sync::lock;
+use capsid_error::{Error, Result};
+use capsid_model::{AttemptId, WorkloadId, load::Calls};
+use tokio::sync::watch;
+
+use crate::private_services::RouteTable;
+
+// For one service, and for all of them.
+const MAX_WAITING: u32 = 32;
+const MAX_WAITING_TOTAL: u32 = 256;
+
+// The private calls that this worker carries, shared by the gateway of its
+// callers, the ingress to its replicas, and what tells the leader of both.
+#[derive(Clone, Default)]
+pub struct CallCounter(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    calls: Mutex<Calls>,
+    changed: watch::Sender<()>,
+    routed: watch::Sender<()>,
+}
+
+impl CallCounter {
+    pub(crate) fn wait(&self, workload: WorkloadId) -> Result<WaitingCall> {
+        let mut calls = lock(&self.0.calls);
+        let total: u32 = calls.waiting.values().sum();
+        let waiting = calls.waiting.entry(workload).or_default();
+        if *waiting >= MAX_WAITING || total >= MAX_WAITING_TOTAL {
+            return Err(Error::busy(
+                "too many calls from this worker wait for a replica",
+            ));
+        }
+
+        *waiting += 1;
+        self.0.changed.send_replace(());
+        Ok(WaitingCall {
+            counter: self.clone(),
+            workload,
+        })
+    }
+
+    pub(crate) fn open(&self, attempt: AttemptId) -> OpenCall {
+        *lock(&self.0.calls).active.entry(attempt).or_default() += 1;
+        OpenCall {
+            counter: self.clone(),
+            attempt,
+        }
+    }
+
+    // Wakes when a call starts to wait, or an attempt has none left.
+    pub(crate) fn watch(&self) -> watch::Receiver<()> {
+        self.0.changed.subscribe()
+    }
+
+    pub(crate) fn routes_changed(&self) {
+        self.0.routed.send_replace(());
+    }
+
+    pub(crate) fn watch_routes(&self) -> watch::Receiver<()> {
+        self.0.routed.subscribe()
+    }
+
+    // A call is counted before it looks for its route, so with the table read
+    // first, none can slip between the two.
+    pub(crate) fn report(&self, table: &RouteTable) -> Calls {
+        let mut calls = lock(&self.0.calls).clone();
+        for route in &table.routes.serves {
+            calls.active.entry(route.backend.attempt).or_default();
+        }
+        calls
+    }
+}
+
+pub(crate) struct WaitingCall {
+    counter: CallCounter,
+    workload: WorkloadId,
+}
+
+impl Drop for WaitingCall {
+    fn drop(&mut self) {
+        release(&mut lock(&self.counter.0.calls).waiting, &self.workload);
+        self.counter.0.changed.send_replace(());
+    }
+}
+
+pub(crate) struct OpenCall {
+    counter: CallCounter,
+    attempt: AttemptId,
+}
+
+impl Drop for OpenCall {
+    fn drop(&mut self) {
+        if release(&mut lock(&self.counter.0.calls).active, &self.attempt) {
+            self.counter.0.changed.send_replace(());
+        }
+    }
+}
+
+// True for the last one.
+fn release<K: Ord>(counts: &mut BTreeMap<K, u32>, key: &K) -> bool {
+    let Some(count) = counts.get_mut(key) else {
+        return false;
+    };
+    *count -= 1;
+    if *count > 0 {
+        return false;
+    }
+
+    counts.remove(key);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+    use capsid_model::{
+        InstanceId, NodeId, ServiceId,
+        private_network::{Endpoint, Routes, ServeRoute},
+    };
+
+    use super::*;
+
+    #[test]
+    fn test_waiting_calls_are_limited_for_each_service_and_released() -> Result {
+        let (counter, service) = (CallCounter::default(), WorkloadId::new());
+        let held = (0..MAX_WAITING)
+            .map(|_| counter.wait(service))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(counter.wait(service).is_err());
+        let _other = counter.wait(WorkloadId::new())?;
+        drop(held);
+        let _again = counter.wait(service)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_an_attempt_is_done_when_it_has_neither_a_route_nor_a_call() {
+        let counter = CallCounter::default();
+        let backend = Endpoint {
+            instance: InstanceId::new(),
+            attempt: AttemptId::new(),
+            node: NodeId::new(),
+        };
+        let table = |serves| RouteTable {
+            routes: Routes {
+                calls: Vec::new(),
+                serves,
+            },
+            ingress: BTreeMap::new(),
+        };
+        let serving = table(vec![ServeRoute {
+            backend,
+            service: ServiceId::new(),
+            port: std::num::NonZeroU16::MIN,
+            callers: Vec::new(),
+            http: Vec::new(),
+            identities: BTreeMap::new(),
+        }]);
+        let withdrawn = table(Vec::new());
+        let active = |table| counter.report(table).active.get(&backend.attempt).copied();
+        assert_eq!(active(&serving), Some(0));
+        let call = counter.open(backend.attempt);
+        assert_eq!(active(&withdrawn), Some(1));
+        drop(call);
+        assert_eq!(active(&withdrawn), None);
+    }
+}

@@ -13,12 +13,11 @@ use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
     AttemptId, PublishedPort, Validate,
-    publication::{Failure, Http, HttpInspection},
+    publication::{Admission, Failure, Http, HttpInspection},
 };
 use capsid_protocol::forwarding;
-use hyper::{StatusCode, server::conn::http1, service::service_fn};
+use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -37,17 +36,9 @@ type Clock = Arc<Mutex<Instant>>;
 const MAX_HEADERS: usize = 64;
 const DEADLINE_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Policy {
-    pub schema_version: u32,
-    pub generation: u64,
-    pub accepting: bool,
-}
-
 // Published HTTP ports that hold requests while the service scales from zero
 // and route each one to a ready attempt.
-pub(crate) struct HttpPorts {
+pub struct HttpPorts {
     shared: Arc<Shared>,
     server: ServerThread,
 }
@@ -100,48 +91,49 @@ impl Shared {
         ));
     }
 
-    fn admit(self: &Arc<Self>) -> Result<Admission, StatusCode> {
+    // Reserves `body` bytes until the attempt has answered.
+    fn admit(self: &Arc<Self>, body: u32) -> Result<Admitted, Failure> {
         let mut counts = self.counts();
-        if !counts.accepting {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        if !counts.admission.hold {
+            return Err(Failure::ServiceUnavailable);
         }
 
         if counts.waiting >= self.limits.max_waiting {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
+            return Err(Failure::Admission);
         }
 
         let body = Arc::clone(&self.bodies)
-            .try_acquire_many_owned(self.limits.body_bytes)
-            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+            .try_acquire_many_owned(body)
+            .map_err(|_| Failure::Admission)?;
         counts.waiting += 1;
-        Ok(Admission {
+        Ok(Admitted {
             clock: None,
             shared: Arc::clone(self),
             attempt: None,
-            _body: body,
+            body: Some(body),
         })
     }
 }
 
 // A request admitted by the publisher: counted as waiting until it selects an
 // attempt, then as active against that attempt.
-struct Admission {
+struct Admitted {
     clock: Option<Clock>,
     shared: Arc<Shared>,
     attempt: Option<AttemptId>,
-    _body: OwnedSemaphorePermit,
+    body: Option<OwnedSemaphorePermit>,
 }
 
-impl Admission {
+impl Admitted {
     fn select(
         &mut self,
         binding: &PublishedPort,
         cursor: &mut usize,
-    ) -> Result<Option<(Endpoint, NonZeroU16)>> {
+    ) -> Result<Option<(Endpoint, NonZeroU16)>, Failure> {
         let routing = self.shared.routing.read();
         let mut counts = self.shared.counts();
-        if !counts.accepting {
-            return Err(Error::denied("HTTP service is paused or removing"));
+        if !counts.admission.hold {
+            return Err(Failure::ServiceUnavailable);
         }
 
         if counts.active.values().sum::<u32>() >= self.shared.limits.max_active {
@@ -158,6 +150,10 @@ impl Admission {
                     < self.shared.sizes.target_connections
             });
         let Some((endpoint, port)) = selected else {
+            // Those that are ready but busy will have room again.
+            if counts.admission.full && routing.is_empty() {
+                return Err(Failure::NoRoom);
+            }
             return Ok(None);
         };
         // The route writer cannot acknowledge withdrawal until this lease is counted.
@@ -168,7 +164,7 @@ impl Admission {
     }
 }
 
-impl Drop for Admission {
+impl Drop for Admitted {
     fn drop(&mut self) {
         if let Some(clock) = &self.clock {
             let mut deadline = lock(clock);
@@ -200,8 +196,7 @@ impl HttpPorts {
             sizes: Sizes::of(limits)?,
             counts: Mutex::new(HttpInspection {
                 limits: limits.clone(),
-                policy_generation: 0,
-                accepting: false,
+                admission: Admission::default(),
                 waiting: 0,
                 active: BTreeMap::new(),
                 failures: BTreeMap::new(),
@@ -220,10 +215,8 @@ impl HttpPorts {
         Ok(Self { shared, server })
     }
 
-    pub(crate) fn policy(&self, policy: &Policy) {
-        let mut counts = self.shared.counts();
-        counts.policy_generation = policy.generation;
-        counts.accepting = policy.accepting;
+    pub(crate) fn admit(&self, admission: &Admission) {
+        self.shared.counts().admission.clone_from(admission);
     }
 
     pub(crate) fn snapshot(&self) -> HttpInspection {
@@ -302,7 +295,9 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPo
         .max_headers(MAX_HEADERS)
         .max_buf_size(shared.sizes.header_bytes)
         .half_close(false);
-    let serving = builder.serve_connection(TokioIo::new(stream), service);
+    let serving = builder
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
     tokio::pin!(serving);
     let mut timer = time::interval(DEADLINE_CHECK_INTERVAL);
     loop {

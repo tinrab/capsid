@@ -204,7 +204,7 @@ impl Controllers {
         let executable = drivers.executable.clone();
         let images =
             preparation::Controller::open(root, mode, drivers, guest_assets, builder_concurrency)?;
-        let publishers = Publishers::open(root, executable)?;
+        let publishers = Publishers::open(root, mode, executable)?;
         let pulls = Puller::open(root, registry)?;
         let pruner = Pruner::open(root)?;
         Ok(Self {

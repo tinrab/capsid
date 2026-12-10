@@ -610,18 +610,32 @@ def main():
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
         current.json("durable", "class", "create", rooms)
-        # Image names stay with the controller that committed them.
         warm = root / "warm.toml"
         warm.write_text(
             'name = "warm"\nimage = "prepared"\nmax_total = 3\negress = "none"\n'
             'argv = ["/bin/sh", "-c", "sleep 600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
-        current.command("pool", "deploy", warm)
         first = current.json("durable", "activate", "rooms/r1", timeout=300)
+        prepared = current.json("image", "inspect", "prepared")["preparation"]
+        digest = prepared["state"]["image"]["id"].removeprefix("sha256:")
+        current.wait(
+            lambda: all(
+                (controller.root / "images" / digest / "prepared.json").is_file()
+                for controller in controllers
+            ),
+            60,
+        )
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
+
+        def named():
+            return {entry["name"] for entry in current.json("image", "ls")}
+
+        current.wait(lambda: {"base", "prepared"} <= named(), 30)
+        current.command("pool", "deploy", warm)
+        report.check("an_image_committed_on_the_old_leader_has_its_name_on_the_new_one")
         again = current.json("durable", "activate", "rooms/r1", timeout=300)
         assert again["instance"]["id"] == first["instance"]["id"], (first, again)
         current.wait(

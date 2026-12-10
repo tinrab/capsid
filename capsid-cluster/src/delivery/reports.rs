@@ -1,20 +1,25 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_membership::MemberLink;
-use capsid_model::{cluster::WorkerSession, execution::Observation};
+use capsid_model::{cluster::WorkerSession, execution::Observation, load::Calls};
 use capsid_protocol::{ContentDigest, reason};
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 
 use crate::{
-    delivery::{Loop, RETRY_INTERVAL, Status},
+    delivery::{Loop, RETRY_INTERVAL, Status, usage::UsageSampler},
     dispatch::{Reported, WorkerReport},
     enrolled::Signals,
     polling::SessionWork,
+    private_calls::CallCounter,
+    private_services::RouteTable,
 };
 
 const MAX_OBSERVATIONS: usize = 64;
@@ -25,25 +30,60 @@ const MAX_OBSERVATION_BYTES: usize = EXECUTION_BODY_LIMIT / 2;
 // Changes that no signal announced are noticed this late.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
+// Between reports of private calls: at least, while they change, and at most.
+const CALLS_INTERVAL: Duration = Duration::from_millis(250);
+const CALLS_HEARTBEAT: Duration = Duration::from_secs(2);
+
+// Puts calls that come together into one report.
+const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
+
 // Tells the leader what changed here as soon as it does.
 pub(crate) struct Reports {
     root: StateRoot,
     link: MemberLink,
     signals: Signals,
     status: Status,
+    calls: CallCounter,
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
+    usage: UsageSampler,
+    // The private calls that it last heard of, and when.
+    sent: Option<(Calls, Instant)>,
 }
 
 impl Reports {
-    pub(crate) fn new(root: StateRoot, link: MemberLink, signals: Signals, status: Status) -> Self {
+    pub(crate) fn new(
+        root: StateRoot,
+        link: MemberLink,
+        signals: Signals,
+        calls: CallCounter,
+        status: Status,
+    ) -> Self {
         Self {
             root,
             link,
             signals,
             status,
+            calls,
             volumes: None,
+            usage: UsageSampler::default(),
+            sent: None,
         }
+    }
+
+    // The private calls, if the leader should hear of them now.
+    fn calls(&self) -> Result<Option<Calls>> {
+        let Some(table) = RouteTable::load(&self.root)? else {
+            return Ok(None);
+        };
+        let calls = self.calls.report(&table);
+        let due = self.sent.as_ref().is_none_or(|(sent, at)| {
+            let age = at.elapsed();
+            calls.waiting != sent.waiting
+                || calls != *sent && age >= CALLS_INTERVAL
+                || calls != Calls::default() && age >= CALLS_HEARTBEAT
+        });
+        Ok(due.then_some(calls))
     }
 
     // Sends what the leader doesn't know yet, and answers whether there was any.
@@ -57,7 +97,14 @@ impl Reports {
         let facts = journal.volume_report()?;
         let digest = ContentDigest::of(&serde_json::to_vec(&facts)?);
         let volumes = facts.digest.is_some() && self.volumes.as_ref() != Some(&digest);
-        if observations.is_empty() && !volumes {
+        let calls = self.calls()?;
+        let usage = if self.usage.due() {
+            let instances = journal.list_execution_instances()?;
+            Some(self.usage.sample(&self.root, &instances)?).filter(|usage| !usage.is_empty())
+        } else {
+            None
+        };
+        if observations.is_empty() && !volumes && calls.is_none() && usage.is_none() {
             return Ok(false);
         }
 
@@ -66,6 +113,8 @@ impl Reports {
             receipt: journal.get_execution_receipt()?,
             observations,
             volumes: volumes.then_some(facts),
+            calls,
+            usage,
         };
         let reported = self.link.call(&request).await?;
         if reported.session != session {
@@ -76,6 +125,10 @@ impl Reports {
 
         if volumes {
             self.volumes = Some(digest);
+        }
+
+        if let Some(calls) = &request.calls {
+            self.sent = Some((calls.clone(), Instant::now()));
         }
 
         acknowledge(&mut journal, &request.observations, &reported)?;
@@ -144,12 +197,17 @@ fn acknowledge(
 impl SessionWork<WorkerSession> for Reports {
     async fn poll(&mut self, session: WorkerSession) {
         let changed = self.signals.watch_changes();
+        let mut calls = self.calls.watch();
         let sent = self.send(session).await;
         self.status.update(Loop::Reports, sent.as_ref().err());
         match sent {
             Ok(true) => {}
             Ok(false) => {
-                let _ = time::timeout(CHECK_INTERVAL, changed.wait()).await;
+                tokio::select! {
+                    () = time::sleep(CHECK_INTERVAL) => {}
+                    () = changed.wait() => {}
+                    _ = calls.changed() => time::sleep(SETTLE_INTERVAL).await,
+                }
             }
             Err(_) => time::sleep(RETRY_INTERVAL).await,
         }
@@ -157,5 +215,6 @@ impl SessionWork<WorkerSession> for Reports {
 
     async fn reset(&mut self) {
         self.volumes = None;
+        self.sent = None;
     }
 }

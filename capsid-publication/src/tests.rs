@@ -55,6 +55,8 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
         generation: route.generation,
         bound: true,
         targets: route.targets,
+        admission: 1,
+        waiting: 0,
         connections: BTreeMap::new(),
         error: None,
     };

@@ -17,7 +17,7 @@ use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
 use tokio::{net::TcpStream, time};
 
-use crate::{Service, ingress_server, testing};
+use crate::{Service, ingress_server, private_calls::CallCounter, testing};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
@@ -698,7 +698,13 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
             p2p::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
                 net::serve_bridged(incoming.stream, |socket| {
-                    ingress_server::serve(destination.clone(), socket, None, true, Some(origin))
+                    ingress_server::serve(
+                        destination.clone(),
+                        socket,
+                        None,
+                        Some(CallCounter::default()),
+                        Some(origin),
+                    )
                 })
             })
             .await

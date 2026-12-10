@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, fs, os::unix::net::UnixStream as StdUnixStream, time::Duration};
+use std::{
+    collections::BTreeMap, fs, io, os::unix::net::UnixStream as StdUnixStream, time::Duration,
+};
 
 use capsid_attempt::private_network;
 use capsid_client::Stream;
@@ -14,7 +16,7 @@ use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     cluster::Role,
-    private_network::{CallRoute, ConnectRequest, Endpoint, Routes},
+    private_network::{CallRoute, ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes},
     publication,
 };
 use capsid_placement::node::{Capability, Ingress};
@@ -23,8 +25,14 @@ use capsid_proxy::backend::Backend;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::{net::UnixStream, task};
+use tokio::{
+    net::UnixStream,
+    task,
+    time::{self, Instant},
+};
 use tokio_rustls::server;
+
+use crate::private_calls::CallCounter;
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
@@ -131,7 +139,7 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn start(root: StateRoot) -> Result<Self> {
+    pub fn start(root: StateRoot, calls: CallCounter) -> Result<Self> {
         let path = root.private_socket();
         let listener = net::bind_owned_socket(&path)?;
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
@@ -141,8 +149,8 @@ impl Gateway {
                 stop,
                 "private service connection denied or failed",
                 move |stream| {
-                    let root = root.clone();
-                    async move { outgoing(&root, stream).await }
+                    let (root, calls) = (root.clone(), calls.clone());
+                    async move { outgoing(&root, &calls, stream).await }
                 },
             )
             .await;
@@ -161,7 +169,7 @@ impl Gateway {
     }
 }
 
-async fn outgoing(root: &StateRoot, mut stream: UnixStream) -> Result<()> {
+async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream) -> Result<()> {
     let source: ConnectRequest = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private connection request",
@@ -176,24 +184,77 @@ async fn outgoing(root: &StateRoot, mut stream: UnixStream) -> Result<()> {
     }
 
     private_network::verify_source(root, &instance, &source)?;
-    let table = RouteTable::require(root)?;
-    let route = table.routes.call(&source).ok_or_else(|| {
-        Error::denied(
-            "this worker's private routes do not let the caller reach that service; a new caller waits for the next update from the controller",
-        )
-    })?;
-    let mut remote = capsid_host::with_deadline(
-        forwarding::CONNECT_TIMEOUT,
-        "private worker connection",
-        connect(root, &member, &table, route, &source),
-    )
-    .await??;
+    let mut remote = tokio::select! {
+        reached = reach(root, calls, &member, &source) => reached?,
+        () = closed(&stream) => return Ok(()),
+    };
     write_frame(
         &mut stream,
         &forwarding::Response::new(source.attempt, true),
     )
     .await?;
     Ok(net::relay(&mut stream, &mut remote).await?)
+}
+
+// Connects to a backend. If there is none and the service can be woken, the
+// call waits until the routes name one. No byte of it has been sent before.
+async fn reach(
+    root: &StateRoot,
+    calls: &CallCounter,
+    member: &Membership,
+    source: &ConnectRequest,
+) -> Result<impl Stream + use<>> {
+    let deadline = Instant::now() + HOLD_TIMEOUT;
+    let mut waiting = None;
+    let mut tried: Option<Vec<Endpoint>> = None;
+    loop {
+        let mut routed = calls.watch_routes();
+        let table = RouteTable::require(root)?;
+        let route = table.routes.call(source).ok_or_else(|| {
+            Error::denied(
+                "this worker's private routes do not let the caller reach that service; a new caller waits for the next update from the controller",
+            )
+        })?;
+        if tried.as_ref() != Some(&route.backends) {
+            let connected = capsid_host::with_deadline(
+                forwarding::CONNECT_TIMEOUT,
+                "private worker connection",
+                connect(root, member, &table, route, source),
+            )
+            .await
+            .map_err(Error::from)
+            .flatten();
+            match connected {
+                Ok(remote) => return Ok(remote),
+                Err(error) if route.wakes.is_none() => return Err(error),
+                Err(_) => tried = Some(route.backends.clone()),
+            }
+        }
+
+        let workload = route
+            .wakes
+            .ok_or_else(|| Error::busy("no worker has room for a replica of the service"))?;
+        if waiting.is_none() {
+            waiting = Some(calls.wait(workload)?);
+        }
+
+        tokio::select! {
+            _ = routed.changed() => {}
+            () = time::sleep_until(deadline) => {
+                return Err(Error::timed_out("no replica of the private service got ready"));
+            }
+        }
+    }
+}
+
+// Ends when the caller gives up. It sends nothing before it has an answer.
+async fn closed(stream: &UnixStream) {
+    while stream.readable().await.is_ok() {
+        match stream.try_read(&mut [0]) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            _ => return,
+        }
+    }
 }
 
 // Tries the route's backends from a random one onward, so connections spread
@@ -266,7 +327,11 @@ async fn dial(
     Ok(remote)
 }
 
-pub async fn incoming<T>(root: StateRoot, mut stream: server::TlsStream<T>) -> Result<()>
+pub async fn incoming<T>(
+    root: StateRoot,
+    calls: CallCounter,
+    mut stream: server::TlsStream<T>,
+) -> Result<()>
 where
     T: Stream + 'static,
 {
@@ -279,13 +344,17 @@ where
         .ok_or_else(|| Error::denied("private source worker certificate required"))?;
     let source_node =
         capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
-    let table = RouteTable::require(&root)?;
+    // A worker without routes has nothing to read a call for.
+    RouteTable::require(&root)?;
     let call: Call = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private connection call",
         read_frame(&mut stream),
     )
     .await??;
+    // Before it reads the routes, so that a drain cannot miss it.
+    let _open = calls.open(call.attempt);
+    let table = RouteTable::require(&root)?;
     let route = table
         .routes
         .serve(call.backend, call.attempt, call.service, call.source.port)

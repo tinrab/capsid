@@ -1,6 +1,7 @@
 mod commands;
 mod reports;
 mod transfers;
+mod usage;
 
 use std::{
     sync::{Arc, Mutex},
@@ -19,6 +20,7 @@ use crate::{
     delivery::{commands::Commands, reports::Reports, transfers::Transfers},
     enrolled::Signals,
     polling::SessionPoller,
+    private_calls::CallCounter,
 };
 
 // How long a loop waits after an error.
@@ -72,6 +74,7 @@ impl Delivery {
         root: &StateRoot,
         link: &MemberLink,
         signals: &Signals,
+        calls: &CallCounter,
         beside_controller: bool,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
@@ -79,11 +82,23 @@ impl Delivery {
         Ok(Self {
             commands: SessionPoller::start(
                 "worker commands",
-                Commands::new(root.clone(), link.clone(), signals.clone(), status.clone()),
+                Commands::new(
+                    root.clone(),
+                    link.clone(),
+                    signals.clone(),
+                    calls.clone(),
+                    status.clone(),
+                ),
             ),
             reports: SessionPoller::start(
                 "worker reports",
-                Reports::new(root.clone(), link.clone(), signals.clone(), status.clone()),
+                Reports::new(
+                    root.clone(),
+                    link.clone(),
+                    signals.clone(),
+                    calls.clone(),
+                    status.clone(),
+                ),
             ),
             transfers: SessionPoller::start(
                 "worker transfers",

@@ -7,6 +7,7 @@ use std::{
     net::Ipv4Addr,
     num::NonZeroU16,
     str::FromStr,
+    time::Duration,
 };
 
 use capsid_core::{range, string_newtype};
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, DesiredState, Instance, InstanceId, Name, NetworkId, NodeId, ObservedState,
-    ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
+    ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate, WorkloadId,
     error::{Error, Result},
     name::NameRule,
     script,
@@ -25,6 +26,9 @@ pub use self::http::{
     CALLER_HEADER, HttpRequest, HttpRule, Identity, MAX_HTTP_RULES, normalize_path,
 };
 use self::packed::Packed;
+
+// How long a call waits for a replica.
+pub const HOLD_TIMEOUT: Duration = Duration::from_mins(1);
 
 pub const MAX_PORTS: usize = 16;
 
@@ -563,6 +567,9 @@ pub struct CallRoute {
     pub backends: Vec<Endpoint>,
 
     pub canary: Option<Canary>,
+
+    // The workload that gets a replica for a call that finds no backend.
+    pub wakes: Option<WorkloadId>,
 }
 
 // The backends on an update's new revision, and the share of connections

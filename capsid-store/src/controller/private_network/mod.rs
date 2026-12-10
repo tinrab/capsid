@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId, RequestId,
-    RevisionId, ServiceId, Valid,
+    DesiredState, EgressPolicy, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
+    RequestId, RevisionId, ServiceId, Valid, WorkloadId,
     private_network::{
         self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, Endpoint,
         Identity, Inspection, Member, Network, NetworkSpec, OrdinalView, Routes, ServeRoute,
@@ -214,19 +214,7 @@ impl Party {
     }
 
     fn refusal(&self, caller: &Self) -> Option<Refusal> {
-        if !caller
-            .instance
-            .spec
-            .egress
-            .covers(&self.instance.spec.egress)
-        {
-            return Some(Refusal::BroaderEgress);
-        }
-
-        let admits = self
-            .attachment()
-            .is_some_and(|a| a.admits(&caller.instance.spec.name, caller.role.workload.as_deref()));
-        (!admits).then_some(Refusal::NotACaller)
+        refusal(caller, &self.instance.spec.egress, self.attachment())
     }
 
     fn identity(&self) -> Identity {
@@ -242,6 +230,36 @@ impl Party {
             attempt: self.instance.attempt,
             node: self.instance.worker,
         }
+    }
+}
+
+fn refusal(
+    caller: &Party,
+    egress: &EgressPolicy,
+    attachment: Option<&Attachment>,
+) -> Option<Refusal> {
+    if !caller.instance.spec.egress.covers(egress) {
+        return Some(Refusal::BroaderEgress);
+    }
+
+    let admits = attachment
+        .is_some_and(|a| a.admits(&caller.instance.spec.name, caller.role.workload.as_deref()));
+    (!admits).then_some(Refusal::NotACaller)
+}
+
+// A workload that gets a replica when a call finds none. There may be no
+// replica to ask who may call it, so its template answers.
+struct Wakeable {
+    workload: WorkloadId,
+    egress: EgressPolicy,
+    attachment: Attachment,
+}
+
+impl Wakeable {
+    fn admits(&self, caller: &Party, network: NetworkId, binding: &ServicePort) -> bool {
+        self.attachment.network == network
+            && self.attachment.provide.contains(binding)
+            && refusal(caller, &self.egress, Some(&self.attachment)).is_none()
     }
 }
 
@@ -463,6 +481,34 @@ impl ControllerStore {
         })
     }
 
+    fn wakeable(&self) -> Result<Vec<Wakeable>> {
+        let mut wakeable = Vec::new();
+        for workload in self.list_workloads()? {
+            if workload.state != Lifecycle::Active {
+                continue;
+            }
+
+            let revision = self.find_workload_revision(workload.revision)?;
+            if !revision.spec.provides_privately() {
+                continue;
+            }
+
+            let admission = self.admission(&workload, &revision)?;
+            let launch = revision.spec.launch;
+            if let Some(attachment) = launch.private_network
+                && admission.hold
+                && !admission.full
+            {
+                wakeable.push(Wakeable {
+                    workload: workload.id,
+                    egress: launch.egress,
+                    attachment,
+                });
+            }
+        }
+        Ok(wakeable)
+    }
+
     // A worker's routes: for each caller on it, the backends behind each
     // address of each service it allows (an ordinal name's address reaches
     // only the replica with that ordinal), and for each backend on it, the
@@ -474,6 +520,7 @@ impl ControllerStore {
             .into_iter()
             .map(|network| (network.id, network))
             .collect();
+        let wakeable = self.wakeable()?;
         let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
         for caller in parties.iter().filter(local).filter(|p| p.calling()) {
@@ -505,6 +552,12 @@ impl ControllerStore {
                         service: service.id,
                         backends: backends.iter().map(|backend| backend.endpoint()).collect(),
                         canary: canary(&backends),
+                        // An ordinal name is for a replica that is always there.
+                        wakes: wakeable
+                            .iter()
+                            .filter(|_| addressed == Addressed::Service)
+                            .find(|service| service.admits(caller, network.id, binding))
+                            .map(|service| service.workload),
                     });
                 }
             }

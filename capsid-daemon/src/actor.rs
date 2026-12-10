@@ -211,6 +211,7 @@ impl Actor {
         }
 
         report("cache pruning", context.pruner.poll(context.images));
+        report("image names", context.images.sync_names(context.store));
         if bundles_swept.due() {
             report("unused bundles and snapshots", sweep_bundles(&context));
         }

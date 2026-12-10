@@ -5,12 +5,12 @@ use capsid_error::{Error, Result};
 use capsid_host::{Entries, PublisherDir, StateRoot};
 use capsid_model::{
     PublishedPort, WorkloadId,
-    publication::{Http, Publication, Route, Tcp},
+    publication::{Admission, Http, Publication, Route, Tcp},
     versions,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{http::Policy, record::Snapshot};
+use crate::record::Snapshot;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,7 +23,14 @@ pub(crate) struct Config {
     pub tcp: Tcp,
 }
 
-capsid_host::versioned!(Config => versions::STATE_RECORD, Policy => versions::STATE_RECORD);
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Admitting {
+    pub schema_version: u32,
+    pub admission: Admission,
+}
+
+capsid_host::versioned!(Config => versions::STATE_RECORD, Admitting => versions::STATE_RECORD);
 
 #[derive(Serialize)]
 struct Stop {
@@ -103,6 +110,7 @@ impl<'a> PublisherState<'a> {
                 targets: snapshot.targets,
                 bound: snapshot.bound,
                 process: Some(snapshot.process),
+                waiting: snapshot.waiting,
                 connections: snapshot.connections,
                 error: snapshot.error,
             });
@@ -114,6 +122,7 @@ impl<'a> PublisherState<'a> {
             targets: Vec::new(),
             bound: false,
             process: None,
+            waiting: 0,
             connections: BTreeMap::new(),
             error: Some("service publisher is pending or recovering".into()),
         })
@@ -178,18 +187,24 @@ impl<'a> PublisherState<'a> {
         }
     }
 
-    pub fn write_http_policy(&self, generation: u64, accepting: bool) -> Result<()> {
-        let policy = Policy {
+    pub fn admit(&self, admission: &Admission) -> Result<()> {
+        let record = Admitting {
             schema_version: versions::STATE_RECORD,
-            generation,
-            accepting,
+            admission: admission.clone(),
         };
-        let path = self.directory.http_policy();
-        let current = capsid_host::read_json_optional::<Policy>(&path)?;
-        if current.as_ref() != Some(&policy) {
-            capsid_host::atomic_json(&path, &policy)?;
+        let path = self.directory.admission();
+        if capsid_host::read_json_optional::<Admitting>(&path)?.as_ref() != Some(&record) {
+            capsid_host::atomic_json(&path, &record)?;
         }
         Ok(())
+    }
+
+    // The service turns connections away until the controller has said more.
+    pub fn admission(&self) -> Result<Admission> {
+        Ok(
+            capsid_host::read_json_optional::<Admitting>(&self.directory.admission())?
+                .map_or_else(Admission::default, |record| record.admission),
+        )
     }
 
     pub fn request_stop(&self) -> Result<()> {

@@ -50,13 +50,14 @@ const OWNED: [(&str, &str); 5] = [
 ];
 
 // The tables that routes to services and between private networks come from.
-const ROUTED: [&str; 6] = [
+const ROUTED: [&str; 7] = [
     "instances",
     "workloads",
     "workload_replicas",
     "workload_revisions",
     "private_networks",
     "private_service_addresses",
+    "autoscale_policies",
 ];
 
 // The tables that decide the next step of a workload, with the workloads that

@@ -15,7 +15,8 @@ use tokio::{
 
 use crate::{Error, timed_out, with_deadline};
 
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+// Every hop closes a connection that is silent for this long.
+pub const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
 pub const SESSION_LIFETIME: Duration = Duration::from_hours(24);
 
@@ -23,7 +24,10 @@ pub const RELAY_BUFFER_BYTES: usize = 8192;
 
 // When bytes last moved; clones share it.
 #[derive(Clone)]
-pub struct Activity(watch::Sender<Instant>);
+pub struct Activity {
+    last: watch::Sender<Instant>,
+    idle: Duration,
+}
 
 impl Default for Activity {
     fn default() -> Self {
@@ -33,21 +37,28 @@ impl Default for Activity {
 
 impl Activity {
     pub fn new() -> Self {
-        Self(watch::Sender::new(Instant::now()))
+        Self::within(IDLE_TIMEOUT)
+    }
+
+    pub fn within(idle: Duration) -> Self {
+        Self {
+            last: watch::Sender::new(Instant::now()),
+            idle,
+        }
     }
 
     pub fn touch(&self) {
-        self.0.send_replace(Instant::now());
+        self.last.send_replace(Instant::now());
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Instant> {
-        self.0.subscribe()
+        self.last.subscribe()
     }
 
     async fn idle(&self) {
-        let mut activity = self.0.subscribe();
+        let mut activity = self.last.subscribe();
         loop {
-            let deadline = *activity.borrow_and_update() + IDLE_TIMEOUT;
+            let deadline = *activity.borrow_and_update() + self.idle;
             tokio::select! {
                 () = time::sleep_until(deadline) => return,
                 result = activity.changed() => if result.is_err() { return },
@@ -205,21 +216,21 @@ mod tests {
     -> Result {
         let (local, mut peer) = duplex(64);
         let activity = Activity::new();
-        let started = *activity.0.borrow();
+        let started = *activity.last.borrow();
         let mut tracked = Tracked::new(local, activity.clone());
         time::advance(IDLE_TIMEOUT / 2).await;
         peer.write_all(b"input").await?;
         let mut input = [0; 5];
         tracked.read_exact(&mut input).await?;
         assert_eq!(&input, b"input");
-        let read = *activity.0.borrow();
+        let read = *activity.last.borrow();
         assert!(read >= started + IDLE_TIMEOUT / 2);
         time::advance(IDLE_TIMEOUT / 2).await;
         tracked.write_all(b"output").await?;
         let mut output = [0; 6];
         peer.read_exact(&mut output).await?;
         assert_eq!(&output, b"output");
-        assert!(*activity.0.borrow() >= read + IDLE_TIMEOUT / 2);
+        assert!(*activity.last.borrow() >= read + IDLE_TIMEOUT / 2);
         time::timeout(IDLE_TIMEOUT + Duration::from_secs(1), activity.idle()).await?;
         Ok(())
     }

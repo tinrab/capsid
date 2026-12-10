@@ -7,6 +7,7 @@ use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateRoot;
 use capsid_model::{
     PreparationId, ProjectId, RequestId, Runtime,
+    image::{NameKey, NamedImage},
     project::{Lineage, Share},
 };
 use capsid_protocol::ContentDigest;
@@ -42,11 +43,32 @@ const INSERT_IMPORT: &str = "INSERT INTO imports (request, spec, preparation) VA
 
 const PUT_NAME: &str = "
     INSERT INTO image_names (project, name, runtime, preparation) VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(project, name, runtime) DO UPDATE SET preparation = excluded.preparation";
+    ON CONFLICT(project, name, runtime) DO UPDATE SET preparation = excluded.preparation, published = 0";
 
 const NAME_OWNER: &str = "
     SELECT preparation FROM image_names
     WHERE project = ?1 AND name = ?2 AND runtime = ?3";
+
+const LIST_NAMES: &str = "
+    SELECT n.project, n.name, n.runtime, n.share, n.published, p.cache_key, p.record
+    FROM image_names n JOIN preparations p ON p.id = n.preparation";
+
+const PUBLISHED: &str = "
+    UPDATE image_names SET published = 1
+    WHERE project = ?1 AND name = ?2 AND runtime = ?3";
+
+const DELETE_NAME: &str = "
+    DELETE FROM image_names WHERE project = ?1 AND name = ?2 AND runtime = ?3";
+
+const ADOPT_PREPARATION: &str = "
+    INSERT INTO preparations (id, cache_key, record) VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+
+const ADOPT_NAME: &str = "
+    INSERT INTO image_names (project, name, runtime, preparation, share, published)
+    VALUES (?1, ?2, ?3, ?4, ?5, 1)
+    ON CONFLICT(project, name, runtime) DO UPDATE SET
+        preparation = excluded.preparation, share = excluded.share, published = 1";
 
 const DELETE_NAMES: &str = "DELETE FROM image_names WHERE preparation = ?1";
 
@@ -86,7 +108,8 @@ const CATALOG: &str = with_seen!(
     ORDER BY best.name, best.runtime"
 );
 
-const UPDATE_SHARE: &str = "UPDATE image_names SET share = ?3 WHERE project = ?1 AND name = ?2";
+const UPDATE_SHARE: &str = "
+    UPDATE image_names SET share = ?3, published = 0 WHERE project = ?1 AND name = ?2";
 
 // The project's own name comes before a shared one, and a nearer project's
 // before a farther one's.
@@ -102,6 +125,20 @@ const HOLDS: &str = with_seen!(
     "
     SELECT EXISTS(SELECT 1 FROM seen WHERE seen.preparation = ?3)"
 );
+
+// A name in this controller's catalog.
+pub struct LocalName<T> {
+    pub key: NameKey,
+
+    pub share: Share,
+
+    // The cluster's store has had it, so if it is gone there, it was removed.
+    pub published: bool,
+
+    pub cache_key: String,
+
+    pub record: T,
+}
 
 pub struct CatalogName<T> {
     // The project that holds the name.
@@ -168,6 +205,78 @@ impl ImageCatalog {
         preparation: PreparationId,
     ) -> Result<()> {
         put_name(&self.connection, project, name, runtime, preparation)
+    }
+
+    pub fn names<T: DeserializeOwned>(&self) -> Result<Vec<LocalName<T>>> {
+        records::rows(&self.connection, LIST_NAMES, [], |row| {
+            Ok((
+                NameKey {
+                    project: row.get(0)?,
+                    name: row.get(1)?,
+                    runtime: row.get(2)?,
+                },
+                row.get::<_, Share>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?
+        .into_iter()
+        .map(|(key, share, published, cache_key, record)| {
+            Ok(LocalName {
+                key,
+                share,
+                published,
+                cache_key,
+                record: records::decode(&record)?,
+            })
+        })
+        .collect()
+    }
+
+    pub fn mark_published(&self, key: &NameKey) -> Result<()> {
+        records::execute(
+            &self.connection,
+            PUBLISHED,
+            params![key.project, key.name, key.runtime],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_name(&self, key: &NameKey) -> Result<()> {
+        records::execute(
+            &self.connection,
+            DELETE_NAME,
+            params![key.project, key.name, key.runtime],
+        )?;
+        Ok(())
+    }
+
+    // Takes over a name that another controller published.
+    pub fn adopt(&mut self, named: &NamedImage) -> Result<()> {
+        let (key, preparation) = (&named.key, &named.preparation);
+        let tx = self.connection.write()?;
+        records::execute(
+            &tx,
+            ADOPT_PREPARATION,
+            params![
+                preparation.id,
+                named.cache_key,
+                records::encode(preparation)?
+            ],
+        )?;
+        records::execute(
+            &tx,
+            ADOPT_NAME,
+            params![
+                key.project,
+                key.name,
+                key.runtime,
+                preparation.id,
+                named.share.as_str()
+            ],
+        )?;
+        Ok(tx.commit()?)
     }
 
     // The names a project sees, or every name without a lineage.

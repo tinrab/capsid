@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    process::{Child, Stdio},
+    process::Child,
     time::{Duration, Instant},
 };
 
@@ -12,14 +12,15 @@ use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceId, WorkloadId,
+    InstanceId, RuntimeMode, WorkloadId,
     publication::{Publication, PublicationTarget},
     workload::{Lifecycle, Replica, Revision, State, UpdateStatus, Workload},
 };
 use capsid_proxy::{ingress, routes};
 use capsid_publication::{self as publication, PublisherState};
 use capsid_store::ControllerStore;
-use capsid_task::{Invocation, Task};
+use capsid_task::{Invocation, Placement, Task, spawn_helper};
+use rustix::process;
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -27,16 +28,18 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 pub struct Publishers {
     root: StateRoot,
     capsid: PathBuf,
+    mode: RuntimeMode,
     children: Vec<Child>,
     retries: HashMap<WorkloadId, Instant>,
 }
 
 impl Publishers {
-    pub fn open(root: &StateRoot, capsid: PathBuf) -> Result<Self> {
+    pub fn open(root: &StateRoot, mode: RuntimeMode, capsid: PathBuf) -> Result<Self> {
         publication::create_root(root)?;
         Ok(Self {
             root: root.clone(),
             capsid,
+            mode,
             children: Vec::new(),
             retries: HashMap::new(),
         })
@@ -93,16 +96,7 @@ impl Publishers {
             http,
             &revision.spec.tcp,
         )?;
-        if http.is_some() {
-            let control = store.get_autoscale(workload.id)?;
-            state.write_http_policy(
-                control.as_ref().map_or(0, |control| control.generation),
-                workload.desired_replicas > 0
-                    || control
-                        .as_ref()
-                        .is_some_and(|control| control.mode.is_active()),
-            )?;
-        }
+        state.admit(&store.admission(workload, revision)?)?;
 
         let ready = self.ready_targets(store, workload)?;
         self.ensure_publisher(workload.id)?;
@@ -176,15 +170,15 @@ impl Publishers {
             return Ok(());
         }
 
-        self.children.push(
-            Invocation::new(&self.root, Task::PublishService { workload })
-                .command(&self.capsid)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
         self.retries.insert(workload, Instant::now());
+        let placement = if self.mode == RuntimeMode::Jailed && process::geteuid().is_root() {
+            Placement::Publisher { workload }
+        } else {
+            Placement::Child
+        };
+        let invocation = Invocation::new(&self.root, Task::PublishService { workload });
+        self.children
+            .extend(spawn_helper(&self.capsid, &invocation, placement)?);
         Ok(())
     }
 }
@@ -321,6 +315,8 @@ mod tests {
             generation: route.generation,
             bound: true,
             targets: route.targets.clone(),
+            admission: 0,
+            waiting: 0,
             connections: BTreeMap::new(),
             error: None,
         };
@@ -375,6 +371,8 @@ mod tests {
             generation: route.generation,
             bound: false,
             targets: Vec::new(),
+            admission: 0,
+            waiting: 0,
             connections: BTreeMap::from([(removed.attempt, 2)]),
             error: Some("listener bind failed".into()),
         };

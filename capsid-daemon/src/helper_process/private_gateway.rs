@@ -1,18 +1,26 @@
-use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc};
+use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc, time::Duration};
 
 use capsid_attempt::private_network::Context;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, with_deadline};
-use capsid_model::{AttemptId, private_network::ConnectRequest};
+use capsid_model::{
+    AttemptId,
+    private_network::{ConnectRequest, HOLD_TIMEOUT},
+};
 use capsid_network::owned_lease;
 use capsid_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
-use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::{
+    net::{TcpListener, TcpStream, UnixStream},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime;
 
 const SERVICE_NETWORK: [u8; 2] = [198, 19];
+
+const CLOSED_INTERVAL: Duration = Duration::from_millis(250);
 
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
 // connections to private service addresses.
@@ -59,15 +67,27 @@ async fn forward(context: &Context, mut stream: TcpStream) -> Result<()> {
     };
     let attempt = request.attempt;
     let mut worker = UnixStream::connect(&context.socket).await?;
-    with_deadline(
-        forwarding::CONNECT_TIMEOUT,
+    // The worker may hold the call until the service has a replica.
+    let answer = with_deadline(
+        forwarding::CONNECT_TIMEOUT + HOLD_TIMEOUT,
         "private service connection",
         async {
             net::write_frame(&mut worker, &request).await?;
             let response: forwarding::Response = net::read_frame(&mut worker).await?;
             Ok::<_, Error>(response.verify(attempt)?)
         },
-    )
-    .await??;
+    );
+    tokio::select! {
+        answered = answer => answered??,
+        () = closed(&stream) => return Ok(()),
+    }
     Ok(net::relay_framed(&mut stream, &mut worker).await?)
+}
+
+// Ends when the guest has closed a connection that it sent nothing on.
+async fn closed(stream: &TcpStream) {
+    while matches!(stream.peek(&mut [0]).await, Ok(1..)) {
+        // What it sent stays in the socket until there is a replica.
+        time::sleep(CLOSED_INTERVAL).await;
+    }
 }

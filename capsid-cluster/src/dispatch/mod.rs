@@ -1,6 +1,6 @@
 mod chunks;
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_attachment::{
     self as attachment, Access, Broker, Target, direct,
@@ -18,6 +18,7 @@ use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
     execution::{Command, Observation, Receipt},
+    load::{Calls, Usage},
     private_network::Network,
     volume::remote::{self, Snapshot},
 };
@@ -105,6 +106,10 @@ pub(crate) struct WorkerReport {
     pub observations: Vec<Observation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<remote::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<Calls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<BTreeMap<AttemptId, Usage>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -583,6 +588,14 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
 
             let snapshot = store.volume_snapshot(cluster, node)?;
             store.observe_volumes(&snapshot, facts)?;
+        }
+        let (commits, now) = (store.commits(), Instant::now());
+        if let Some(calls) = &request.calls {
+            commits.loads().record_calls(node, calls.clone(), now);
+        }
+
+        if let Some(usage) = &request.usage {
+            commits.loads().record_usage(node, usage.clone(), now);
         }
         Ok(Reported {
             session: request.session,

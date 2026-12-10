@@ -405,6 +405,70 @@ def main():
         )
         session.command("--json", "workload", "rm", "web")
         session.wait(lambda: terminal(root), timeout=45)
+
+        # A service without ports follows the CPUs of its replicas.
+        def deploy(name, program, rest):
+            path = root / f"{name}.toml"
+            path.write_text(
+                f'name = "{name}"\nkind = "service"\n'
+                f'image = "{registry.authority}/test/app:latest"\nreplicas = 1\n'
+                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(program)}]\n'
+                'egress = "none"\n' + rest
+            )
+            session.command("deploy", path, timeout=120)
+
+        def replicas(name):
+            return session.json("workload", "inspect", name)["replicas"]
+
+        def ready(name):
+            return [
+                entry["instance"]["id"]
+                for entry in replicas(name)
+                if entry["instance"]
+                and entry["instance"]["observed"].get("application_ready")
+            ]
+
+        resources = "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+        deploy(
+            "cruncher",
+            "while :; do [ -e /tmp/busy ] || sleep 1; done",
+            resources + "[autoscale]\nmin_replicas = 1\nmax_replicas = 2\n"
+            "cpu_percent = 60\nscale_up_window_ms = 2000\n"
+            "scale_down_window_ms = 8000\n",
+        )
+        session.wait(lambda: len(ready("cruncher")) == 1, timeout=60)
+        stable(lambda: len(replicas("cruncher")) == 1, 12)
+        busy = ready("cruncher")[0]
+        session.command("exec", busy, "--", "/bin/sh", "-c", "echo > /tmp/busy")
+        session.wait(lambda: len(ready("cruncher")) == 2, timeout=60)
+        report.check("a busy replica gets a second one")
+        session.command("exec", busy, "--", "/bin/busybox", "rm", "/tmp/busy")
+        session.wait(lambda: len(replicas("cruncher")) == 1, timeout=90)
+        report.check("the second one goes once the CPUs are idle")
+        session.command("workload", "rm", "cruncher")
+        session.wait(lambda: terminal(root), timeout=45)
+
+        port = unused_port()
+        deploy(
+            "wide",
+            program,
+            f'published_ports = ["{port}:8080"]\n' + resources + "[readiness]\n"
+            'kind = "file"\npath = "/tmp/www/data"\n'
+            "[autoscale]\nmin_replicas = 1\nmax_replicas = 16\n"
+            "scale_up_window_ms = 0\n"
+            '[autoscale.source]\nkind = "connections"\nconnections_per_replica = 1\n',
+        )
+        session.wait(lambda: len(ready("wide")) == 1, timeout=60)
+        for _ in range(16):
+            stream()
+        started = time.monotonic()
+        session.wait(lambda: len(ready("wide")) == 16, timeout=60)
+        report.update(seconds_to_16_replicas=round(time.monotonic() - started, 1))
+        report.check("a service goes from 1 to 16 replicas in under a minute")
+        for item in list(clients):
+            close(item)
+        session.command("workload", "rm", "wide")
+        session.wait(lambda: terminal(root), timeout=90)
         report.succeed(diagnostic=args.diagnostic_unjailed)
 
 

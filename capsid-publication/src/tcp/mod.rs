@@ -1,12 +1,20 @@
 use std::{
-    collections::BTreeMap, mem, net::TcpListener as StdTcpListener, num::NonZeroU16, sync::Arc,
+    collections::BTreeMap,
+    mem::{self, MaybeUninit},
+    net::TcpListener as StdTcpListener,
+    num::NonZeroU16,
+    sync::Arc,
+    time::Duration,
 };
 
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_host::net;
-use capsid_model::{AttemptId, PublishedPort, publication::Tcp};
-use capsid_protocol::forwarding;
+use capsid_model::{
+    AttemptId, PublishedPort, Validate,
+    publication::{Admission, Tcp},
+};
 use capsid_runtime::Channel;
+use socket2::SockRef;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Semaphore,
@@ -19,12 +27,14 @@ use crate::{
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
 
+const HOLD_INTERVAL: Duration = Duration::from_millis(25);
+
 // Published TCP ports that relay each connection to one routed attempt.
 pub struct TcpPorts {
     listeners: Vec<(StdTcpListener, PublishedPort)>,
     bindings: Vec<PublishedPort>,
     connections: Connections,
-    admitted: usize,
+    limits: Tcp,
     server: Option<ServerThread>,
 }
 
@@ -38,16 +48,20 @@ impl TcpPorts {
             bindings: listeners.iter().map(|(_, port)| port.clone()).collect(),
             listeners,
             connections: Connections::default(),
-            // One attempt takes no more than this.
-            admitted: forwarding::MAX_CONNECTIONS,
+            limits: Tcp::default(),
             server: None,
         }
     }
 
     // Ports of a service share its limit between its replicas.
     pub fn limited(mut self, limits: &Tcp) -> Result<Self> {
-        self.admitted = to_usize(limits.max_connections, "TCP connection limit")?;
+        limits.validate()?;
+        self.limits = limits.clone();
         Ok(self)
+    }
+
+    pub fn admit(&self, admission: &Admission) {
+        self.connections.admit(admission);
     }
 
     pub fn start(&mut self, channel: Channel, attempt: AttemptId) -> Result<()> {
@@ -66,15 +80,21 @@ impl TcpPorts {
         }
 
         let listeners = mem::take(&mut self.listeners);
-        let (connections, admitted) = (self.connections.clone(), self.admitted);
+        let permits = to_usize(self.limits.max_connections, "TCP connection limit")?;
+        let service = Service {
+            routing,
+            connections: self.connections.clone(),
+            limits: self.limits.clone(),
+        };
         self.server = Some(ServerThread::spawn(
             "TCP publication service",
-            move |stop| serve(listeners, routing, connections, admitted, stop),
+            move |stop| serve(listeners, service, permits, stop),
         )?);
         Ok(())
     }
 
-    pub fn connections(&self) -> BTreeMap<AttemptId, u32> {
+    // The connections that wait for an attempt, and the open ones of each.
+    pub fn load(&self) -> (u32, BTreeMap<AttemptId, u32>) {
         self.connections.snapshot()
     }
 
@@ -94,20 +114,70 @@ impl TcpPorts {
     }
 }
 
-async fn serve(
-    listeners: Vec<(StdTcpListener, PublishedPort)>,
+#[derive(Clone)]
+struct Service {
     routing: Routing,
     connections: Connections,
-    admitted: usize,
+    limits: Tcp,
+}
+
+type Selected = (Endpoint, NonZeroU16, ConnectionCount);
+
+impl Service {
+    fn select(&self, binding: &PublishedPort, cursor: &mut usize) -> Option<Selected> {
+        let backends = self.routing.read();
+        backends
+            .candidates(binding, cursor)
+            .into_iter()
+            .find_map(|(endpoint, port)| {
+                let count = self.connections.open(endpoint.attempt)?;
+                Some((endpoint.clone(), port, count))
+            })
+    }
+
+    // Keeps a connection, unread, until an attempt is ready. None if the
+    // service does not hold connections, or the client, the time, or the hope
+    // for an attempt is gone.
+    async fn hold(
+        &self,
+        stream: &TcpStream,
+        binding: &PublishedPort,
+        mut cursor: usize,
+    ) -> Option<Selected> {
+        let _waiting = self.connections.wait(self.limits.max_waiting)?;
+        let ready =
+            capsid_host::poll_until_async(self.limits.activation_timeout(), HOLD_INTERVAL, || {
+                let next = if !self.connections.holding() || closed(stream) {
+                    Some(None)
+                } else {
+                    self.select(binding, &mut cursor).map(Some)
+                };
+                async move { Ok::<_, Error>(next) }
+            })
+            .await;
+        ready.ok().flatten().flatten()
+    }
+}
+
+fn closed(stream: &TcpStream) -> bool {
+    matches!(
+        SockRef::from(stream).peek(&mut [MaybeUninit::uninit()]),
+        Ok(0)
+    )
+}
+
+async fn serve(
+    listeners: Vec<(StdTcpListener, PublishedPort)>,
+    service: Service,
+    permits: usize,
     stop: CancellationToken,
 ) -> Result<()> {
-    let permits = Arc::new(Semaphore::new(admitted));
+    let permits = Arc::new(Semaphore::new(permits));
     listener::serve_ports(listeners, |listener, binding| {
         serve_port(
             listener,
             binding,
-            routing.clone(),
-            connections.clone(),
+            service.clone(),
             Arc::clone(&permits),
             stop.clone(),
         )
@@ -118,8 +188,7 @@ async fn serve(
 async fn serve_port(
     listener: TcpListener,
     binding: PublishedPort,
-    routing: Routing,
-    connections: Connections,
+    service: Service,
     permits: Arc<Semaphore>,
     stop: CancellationToken,
 ) -> Result<()> {
@@ -133,10 +202,18 @@ async fn serve_port(
         move |stream| {
             // Count the selected attempt before a route writer can acknowledge
             // its replacement. Otherwise draining can miss a handshake.
-            let selected = select(&routing, &binding, &mut cursor, &connections);
+            let selected = service.select(&binding, &mut cursor);
+            let (service, binding) = (service.clone(), binding.clone());
+            let idle = service.limits.idle_timeout();
             async move {
+                let selected = match selected {
+                    Some(selected) => Some(selected),
+                    None => service.hold(&stream, &binding, cursor).await,
+                };
                 match selected {
-                    Some((endpoint, port, count)) => forward(stream, endpoint, port, count).await,
+                    Some((endpoint, port, count)) => {
+                        forward(stream, endpoint, port, count, idle).await
+                    }
                     None => Ok(()),
                 }
             }
@@ -145,31 +222,16 @@ async fn serve_port(
     .await?)
 }
 
-fn select(
-    routing: &Routing,
-    binding: &PublishedPort,
-    cursor: &mut usize,
-    connections: &Connections,
-) -> Option<(Endpoint, NonZeroU16, ConnectionCount)> {
-    let backends = routing.read();
-    backends
-        .candidates(binding, cursor)
-        .into_iter()
-        .find_map(|(endpoint, port)| {
-            let count = connections.open(endpoint.attempt)?;
-            Some((endpoint.clone(), port, count))
-        })
-}
-
 async fn forward(
     mut stream: TcpStream,
     endpoint: Endpoint,
     port: NonZeroU16,
     _count: ConnectionCount,
+    idle: Duration,
 ) -> Result<()> {
     stream.set_nodelay(true)?;
     let mut upstream = endpoint.connect(port).await?;
-    Ok(net::relay_framed(&mut stream, &mut upstream).await?)
+    Ok(net::relay_framed_within(&mut stream, &mut upstream, idle).await?)
 }
 
 #[cfg(test)]

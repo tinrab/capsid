@@ -91,6 +91,8 @@ A service can have its connections accepted in several places: by the leader's h
 Whoever accepts a connection counts it, and reports its totals to the leader a few times a second.
 Totals are safer than changes: if a report is lost, the next one makes up for it.
 
+[Private calls](/docs/architecture/private-services) are counted by workers: the caller's while a call waits for a replica, and the replica's own once it's connected.
+
 The leader keeps the reports in memory and stores only its decisions.
 A new leader starts without any, so it has to be careful with what it doesn't know.
 
@@ -112,3 +114,19 @@ Scaling up uses the lowest target of its window, and scaling down the highest of
 A short peak starts nothing, and a short pause stops nothing.
 
 When a replica can't find a worker, the target doesn't rise further, since more waiting replicas wouldn't help.
+
+## To zero and back
+
+A service with `min_replicas = 0` loses its last replica in two steps.
+First its route is withdrawn, so nothing new gets to the replica.
+Then the replica finishes what it has, and stops.
+
+A request that comes after the first step finds no replica.
+Whoever accepted it, the leader's host or a proxy, holds it and reports it as waiting, and the leader starts a new replica.
+So there's no moment at which a request can fall through, but one that comes just too late waits for a fresh start.
+
+For HTTP, the request is read before it's held, up to a limit.
+For other services nothing is read: the bytes stay in the socket until there's a replica to send them to.
+
+Requests can be held without a leader, and the next leader finds them in the first reports.
+They only run out of time if that takes more than a minute.

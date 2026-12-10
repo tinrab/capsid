@@ -13,6 +13,7 @@ use crate::{
     dispatch::{Polled, WorkerPoll, networks_digest},
     enrolled::Signals,
     polling::SessionWork,
+    private_calls::CallCounter,
     private_services::RouteTable,
 };
 
@@ -25,15 +26,23 @@ pub(crate) struct Commands {
     root: StateRoot,
     link: MemberLink,
     signals: Signals,
+    calls: CallCounter,
     status: Status,
 }
 
 impl Commands {
-    pub(crate) fn new(root: StateRoot, link: MemberLink, signals: Signals, status: Status) -> Self {
+    pub(crate) fn new(
+        root: StateRoot,
+        link: MemberLink,
+        signals: Signals,
+        calls: CallCounter,
+        status: Status,
+    ) -> Self {
         Self {
             root,
             link,
             signals,
+            calls,
             status,
         }
     }
@@ -85,6 +94,7 @@ impl Commands {
 
         if let Some(routes) = &polled.private_routes {
             routes.store(&self.root)?;
+            self.calls.routes_changed();
         }
 
         // An answer that was lost and sent again starts with commands the

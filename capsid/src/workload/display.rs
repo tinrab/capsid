@@ -277,11 +277,11 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
     {
         writeln!(
             out,
-            "http\twaiting={}\tactive={}\taccepting={}\tpolicy_generation={}",
+            "http\twaiting={}\tactive={}\thold={}\tfull={}",
             http.waiting,
             http.active.values().sum::<u32>(),
-            http.accepting,
-            http.policy_generation
+            http.admission.hold,
+            http.admission.full
         )?;
     }
 
@@ -459,11 +459,15 @@ fn workload_state_name(workload: &Workload) -> &'static str {
 fn describe_scaling(out: &mut dyn Write, status: &Status) -> io::Result<()> {
     writeln!(out, "autoscale\t{}", status.progress)?;
     if let (Some(measured), Some(target)) = (&status.measured, status.target) {
-        writeln!(
+        write!(
             out,
-            "load\twaiting={}\tactive={}\ttarget={target}",
+            "load\twaiting={}\tactive={}",
             measured.waiting, measured.active
         )?;
+        if let Some(percent) = measured.cpu_percent {
+            write!(out, "\tcpu={percent}%")?;
+        }
+        writeln!(out, "\ttarget={target}")?;
     }
 
     for reporter in &status.missing {

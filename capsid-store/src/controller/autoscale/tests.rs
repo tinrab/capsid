@@ -25,6 +25,7 @@ fn scale(
     let measured = Measured {
         waiting: 0,
         active: 9,
+        ..Measured::default()
     };
     Ok(store.scale_automatically(
         read,

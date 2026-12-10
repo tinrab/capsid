@@ -5,7 +5,7 @@ use std::{
     process::{self, Command},
 };
 
-use capsid_model::AttemptId;
+use capsid_model::{AttemptId, WorkloadId};
 
 use crate::error::{Error, Result};
 
@@ -137,6 +137,24 @@ pub fn run_command(attempt: AttemptId, memory_mib: u64, vcpus: u64, executable: 
                 .saturating_mul(CPU_WEIGHT_PER_VCPU)
                 .clamp(1, MAX_CPU_WEIGHT)
         ))
+        .args(unit_environment())
+        .arg(executable);
+    command
+}
+
+// Runs `executable` as the publisher of a workload, which keeps its ports open
+// while the daemon restarts.
+pub fn run_publisher(workload: WorkloadId, executable: &Path) -> Command {
+    let mut command = Command::new("systemd-run");
+    command
+        .args([
+            "--quiet",
+            "--collect",
+            "--service-type=exec",
+            "--property=Restart=no",
+            "--property=TasksMax=64",
+        ])
+        .arg(format!("--unit=capsid-publisher-{workload}.service"))
         .args(unit_environment())
         .arg(executable);
     command

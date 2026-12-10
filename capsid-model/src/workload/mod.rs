@@ -225,11 +225,13 @@ impl Template {
         if self.kind != Kind::Service
             || matches!(policy.source, autoscale::Source::Connections { .. })
                 && self.launch.published_ports.is_empty()
+                && !self.provides_privately()
+                && (policy.cpu_percent.is_none() || policy.min_replicas == 0)
             || self.launch.has_exclusive_storage()
             || self.stateful()
         {
             return Err(Error::invalid(
-                "autoscaling requires a service without exclusive storage or volume claims; connection policies also require managed TCP publications",
+                "autoscaling requires a service without exclusive storage or volume claims; without a port or a private service, it also requires cpu_percent and min_replicas >= 1",
             ));
         }
         Ok(())
@@ -281,6 +283,13 @@ impl Template {
             ));
         }
         Ok(())
+    }
+
+    pub fn provides_privately(&self) -> bool {
+        self.launch
+            .private_network
+            .as_ref()
+            .is_some_and(|attachment| !attachment.provide.is_empty())
     }
 
     pub fn stateful(&self) -> bool {
@@ -387,15 +396,9 @@ impl Validate for Template {
 
         if let Some(http) = &self.http {
             http.validate()?;
-            if self.kind != Kind::Service
-                || launch.published_ports.is_empty()
-                || launch
-                    .published_ports
-                    .iter()
-                    .any(|port| !port.bind_address.is_loopback())
-            {
+            if self.kind != Kind::Service || launch.published_ports.is_empty() {
                 return Err(Error::invalid(
-                    "HTTP publications require a service with loopback bindings",
+                    "[http] requires a service with published ports",
                 ));
             }
         }
@@ -779,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn test_http_zero_policy_requires_local_http_publications_and_valid_limits() -> Result {
+    fn test_http_zero_policy_requires_http_publications_and_valid_limits() -> Result {
         let value = serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
             "http":{},"published_ports":["8080:80"],"egress":"none",
             "autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":1}}});
@@ -794,7 +797,6 @@ mod tests {
             serde_json::json!({"replicas":3}),
             serde_json::json!({"http":null}),
             serde_json::json!({"published_ports":[]}),
-            serde_json::json!({"published_ports":["0.0.0.0:8080:80"]}),
             serde_json::json!({"http":{"max_waiting":0}}),
             serde_json::json!({"http":{"body_bytes":4096,"buffer_bytes":2048}}),
             serde_json::json!({"autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":0}}}),
@@ -810,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum() -> Result {
+    fn test_zero_is_opt_in_and_connection_policies_need_published_ports() -> Result {
         assert_eq!(autoscale::Policy::default().min_replicas, 1);
         let value = serde_json::json!({
             "name":"workers", "kind":"service", "image":"prepared", "replicas":0, "egress":"none",
@@ -824,8 +826,9 @@ mod tests {
         let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
         policy.max_replicas = 2;
         policy.source = autoscale::Source::default();
-        spec.template.launch.published_ports = vec!["8080:80".parse()?];
         assert!(spec.validate().is_err());
+        spec.template.launch.published_ports = vec!["8080:80".parse()?];
+        spec.validate()?;
         Ok(())
     }
 
@@ -836,7 +839,6 @@ mod tests {
         )?;
         spec.validate()?;
         for patch in [
-            serde_json::json!({"min_replicas":0}),
             serde_json::json!({"min_replicas":3}),
             serde_json::json!({"max_replicas":MAX_REPLICAS + 1}),
             serde_json::json!({"source":{"kind":"connections","connections_per_replica":0}}),

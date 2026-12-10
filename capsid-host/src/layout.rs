@@ -199,7 +199,7 @@ directory! {
         lock = "serve.lock";
         stop = "stop.json";
         route = "route.json";
-        http_policy = "http-policy.json";
+        admission = "admission.json";
         ingress = "ingress";
     }
 

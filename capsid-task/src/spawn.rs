@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_host::systemd;
-use capsid_model::AttemptId;
+use capsid_model::{AttemptId, WorkloadId};
 
 use crate::Invocation;
 
@@ -16,6 +16,11 @@ pub enum Placement {
         attempt: AttemptId,
         memory_mib: u64,
         vcpus: u64,
+    },
+
+    // A transient systemd unit for the ports of a workload.
+    Publisher {
+        workload: WorkloadId,
     },
 
     // A child of this process, which the caller reaps.
@@ -36,6 +41,7 @@ pub fn spawn_helper(
             memory_mib,
             vcpus,
         } => systemd::run_command(attempt, memory_mib, vcpus, executable),
+        Placement::Publisher { workload } => systemd::run_publisher(workload, executable),
         Placement::Child => Command::new(executable),
     };
     command

@@ -1,4 +1,4 @@
-use hyper::header::{self, HeaderMap, HeaderName};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 
 use crate::error::{Error, Result};
 
@@ -28,14 +28,51 @@ pub fn requests_upgrade(headers: &HeaderMap, protocol: &str) -> bool {
     headers
         .get(header::UPGRADE)
         .is_some_and(|value| value == protocol)
-        && headers
-            .get(header::CONNECTION)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
+        && nominations(headers).any(names_upgrade)
+}
+
+// Removes an upgrade from the headers and returns its protocol, so that `strip`
+// accepts the rest and the next hop can ask for the upgrade itself.
+pub fn take_upgrade(headers: &mut HeaderMap) -> Option<HeaderValue> {
+    if !nominations(headers).any(names_upgrade) {
+        return None;
+    }
+
+    let protocol = headers.remove(header::UPGRADE)?;
+    let rest = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|value| {
+            let Ok(text) = value.to_str() else {
+                // For `strip` to reject.
+                return Some(value.clone());
+            };
+            let others: Vec<_> = text
+                .split(',')
+                .filter(|name| !names_upgrade(name))
+                .collect();
+            (!others.is_empty())
+                .then(|| HeaderValue::from_str(&others.join(",")).ok())
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    headers.remove(header::CONNECTION);
+    for value in rest {
+        headers.append(header::CONNECTION, value);
+    }
+    Some(protocol)
+}
+
+fn nominations(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+}
+
+fn names_upgrade(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("upgrade")
 }
 
 pub fn is_hop_by_hop(name: &str) -> bool {
@@ -79,7 +116,6 @@ pub fn strip(headers: &mut HeaderMap) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use hyper::header::HeaderValue;
 
     use super::*;
 
@@ -102,6 +138,26 @@ mod tests {
             HeaderValue::from_static("content-length"),
         );
         assert!(strip(&mut framing).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_an_upgrade_is_taken_only_when_connection_nominates_it() -> Result {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        assert!(take_upgrade(&mut headers).is_none());
+        headers.insert(
+            header::CONNECTION,
+            HeaderValue::from_static("x-trace, Upgrade"),
+        );
+        headers.insert("x-trace", HeaderValue::from_static("1"));
+        assert!(strip(&mut headers.clone()).is_err());
+        assert_eq!(
+            take_upgrade(&mut headers),
+            Some(HeaderValue::from_static("websocket"))
+        );
+        strip(&mut headers)?;
+        assert!(headers.is_empty());
         Ok(())
     }
 }

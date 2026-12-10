@@ -150,9 +150,18 @@ impl Round<'_> {
 
     // The replicas for a load, however many the policy allows.
     fn target(&self, measured: Measured) -> u16 {
-        let needed = measured
+        let policy = &self.control.policy;
+        let by_load = measured
             .total()
-            .div_ceil(u64::from(self.control.policy.source.per_replica()));
+            .div_ceil(u64::from(policy.source.per_replica()));
+        let by_cpu = match (measured.cpu_percent, policy.cpu_percent) {
+            // Even an idle replica uses some, which must not keep the last one.
+            (Some(used), Some(wanted)) if used > u64::from(wanted) => {
+                used.div_ceil(u64::from(wanted))
+            }
+            _ => 0,
+        };
+        let needed = by_load.max(by_cpu);
         // No policy allows more, and one past the limit still shows as too much.
         u16::try_from(needed).unwrap_or(MAX_REPLICAS + 1)
     }

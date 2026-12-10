@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, net::Ipv4Addr, num::NonZeroU16};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, ServiceId,
+    InstanceId, ServiceId, WorkloadId,
     error::{Error, Result},
     private_network::{CallRoute, Canary, Endpoint, HttpRule, Identity, Routes, ServeRoute},
 };
@@ -33,6 +33,9 @@ struct Backends {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canary: Option<Canary>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wakes: Option<WorkloadId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +110,7 @@ impl From<Routes> for Packed {
                     Backends {
                         endpoints: route.backends,
                         canary: route.canary,
+                        wakes: route.wakes,
                     },
                 ),
             })
@@ -145,7 +149,11 @@ impl TryFrom<Packed> for Routes {
             .calls
             .into_iter()
             .map(|call| {
-                let Backends { endpoints, canary } = at(&packed.backends, call.to)?;
+                let Backends {
+                    endpoints,
+                    canary,
+                    wakes,
+                } = at(&packed.backends, call.to)?;
                 Ok(CallRoute {
                     caller: call.caller,
                     address: call.address,
@@ -153,6 +161,7 @@ impl TryFrom<Packed> for Routes {
                     service: call.service,
                     backends: endpoints,
                     canary,
+                    wakes,
                 })
             })
             .collect::<Result<_>>()?;
@@ -212,6 +221,7 @@ mod tests {
                     service,
                     backends: backends.clone(),
                     canary: None,
+                    wakes: None,
                 })
                 .collect(),
             serves: backends
@@ -247,6 +257,7 @@ mod tests {
                 service: ServiceId::new(),
                 backends: endpoints(1),
                 canary: None,
+                wakes: None,
             }],
             serves: Vec::new(),
         });

@@ -10,16 +10,16 @@ use capsid_membership::{
 };
 use capsid_model::{
     AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId, cluster::Role,
-    publication::Tcp, time::BootId, versions,
+    time::BootId, versions,
 };
 use capsid_protocol::reason;
 use capsid_publication::{
-    TcpPorts,
+    ServicePorts,
     routing::{Backends, Endpoint, Routing, Upstream},
 };
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::time;
+use tokio::time::{self, Instant};
 
 use crate::{
     agent::{self, Agent},
@@ -30,6 +30,8 @@ use crate::{
 const MAX_SERVICE_BYTES: usize = 128;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+const WAITING_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +59,8 @@ pub struct ProxyStatus {
     pub bound: bool,
 
     pub connected: bool,
+
+    pub waiting: u32,
 
     pub connections: BTreeMap<AttemptId, u32>,
 
@@ -102,6 +106,7 @@ pub async fn release(root: &StateRoot) -> Result<()> {
     Network::finish(network, closed).await?;
     status.bound = false;
     status.connected = false;
+    status.waiting = 0;
     status.connections.clear();
     status.error = None;
     Ok(capsid_host::atomic_json(&root.proxy_status(), &status)?)
@@ -206,7 +211,7 @@ struct ServiceProxy<'a> {
     pending: Option<RoutePoll>,
     observation: Observation,
     routing: Routing,
-    publications: Option<TcpPorts>,
+    publications: Option<ServicePorts>,
     accepted: Option<RouteAssignment>,
     previous: Option<RouteAssignment>,
     status: ProxyStatus,
@@ -249,6 +254,7 @@ impl<'a> ServiceProxy<'a> {
             generation: None,
             bound: false,
             connected: false,
+            waiting: 0,
             connections: BTreeMap::new(),
             error: None,
         };
@@ -282,7 +288,7 @@ impl<'a> ServiceProxy<'a> {
                     return Ok(());
                 }
 
-                time::sleep(POLL_INTERVAL).await;
+                self.pause().await?;
             }
         };
         let result = tokio::select! {
@@ -292,8 +298,44 @@ impl<'a> ServiceProxy<'a> {
         self.close(result).await
     }
 
+    // Until the next poll, which comes at once when a connection starts to
+    // wait, so that the leader can wake the service.
+    async fn pause(&mut self) -> Result<()> {
+        let next = Instant::now() + POLL_INTERVAL;
+        while Instant::now() < next {
+            time::sleep(WAITING_INTERVAL).await;
+            if let Some(ports) = self.publications.as_mut()
+                && ports.counts()?.waiting > self.status.waiting
+            {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    // A failed acceptor is fatal; its consumed error must not become a ready route.
+    fn recount(&mut self) -> Result<()> {
+        let Some(ports) = self.publications.as_mut() else {
+            return Ok(());
+        };
+        let counts = ports.counts()?;
+        self.status.waiting = counts.waiting;
+        self.status.connections = counts.active;
+        if let Observation::Serving {
+            waiting,
+            connections,
+            ..
+        } = &mut self.observation
+        {
+            *waiting = self.status.waiting;
+            connections.clone_from(&self.status.connections);
+        }
+        Ok(())
+    }
+
     async fn tick(&mut self) -> Result<Next> {
         self.renew().await?;
+        self.recount()?;
         match self.poll().await {
             Ok(snapshot) => {
                 if matches!(self.accept(snapshot)?, Next::Stop) {
@@ -305,11 +347,6 @@ impl<'a> ServiceProxy<'a> {
                 self.status.connected = false;
                 self.status.error = Some(reason::of(&error));
             }
-        }
-
-        // A failed acceptor is fatal; its consumed error must not become a ready route.
-        if let Some(ports) = self.publications.as_mut() {
-            ports.check()?;
         }
 
         if self.accepted.is_some()
@@ -412,9 +449,12 @@ impl<'a> ServiceProxy<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         if self.publications.is_none() {
-            let mut ports = TcpPorts::bind(&self.definition.ports)?.limited(&Tcp::default())?;
-            ports.start_routed(self.routing.clone())?;
-            self.publications = Some(ports);
+            self.publications = Some(ServicePorts::bind(
+                &self.definition.ports,
+                snapshot.http.as_ref(),
+                &snapshot.tcp,
+                self.routing.clone(),
+            )?);
         }
 
         self.routing
@@ -424,12 +464,17 @@ impl<'a> ServiceProxy<'a> {
             .publications
             .as_mut()
             .ok_or_else(|| Error::internal("proxy listeners are missing"))?;
-        self.status.connections = ports.connections();
+        ports.admit(&snapshot.admission);
+        let counts = ports.counts()?;
+        self.status.waiting = counts.waiting;
+        self.status.connections = counts.active;
         self.status.generation = Some(snapshot.route.generation);
         self.status.bound = true;
         self.observation = Observation::Serving {
             epoch: snapshot.epoch,
             route: snapshot.route.clone(),
+            admission: snapshot.admission.generation,
+            waiting: self.status.waiting,
             connections: self.status.connections.clone(),
         };
         if self.status.connected {
@@ -449,6 +494,7 @@ impl<'a> ServiceProxy<'a> {
         // Listener drop joins every relay before releasing the durable controller barrier.
         drop(self.publications.take());
         self.status.bound = false;
+        self.status.waiting = 0;
         self.status.connections.clear();
         self.status.connected = false;
         self.save()?;

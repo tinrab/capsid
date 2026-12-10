@@ -2,7 +2,7 @@ pub mod queue;
 
 use std::fmt;
 
-use capsid_core::{named_enum, units::DAY_MS};
+use capsid_core::{named_enum, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -30,6 +30,11 @@ pub struct Policy {
 
     pub source: Source,
 
+    // How busy the CPUs of a replica should be. It can only add replicas to
+    // those that the source calls for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<u8>,
+
     pub scale_up_window_ms: u64,
 
     pub scale_down_window_ms: u64,
@@ -41,6 +46,7 @@ impl Default for Policy {
             min_replicas: 1,
             max_replicas: 2,
             source: Source::default(),
+            cpu_percent: None,
             scale_up_window_ms: 5_000,
             scale_down_window_ms: 60_000,
         }
@@ -54,10 +60,13 @@ impl Validate for Policy {
         }
 
         self.source.validate()?;
-        if self.min_replicas == 0 && matches!(self.source, Source::Connections { .. }) {
-            return Err(Error::invalid(
-                "connection policies require min_replicas >= 1; scale-to-zero requires an independent queue reporter or HTTP publications",
-            ));
+        if let Some(percent) = self.cpu_percent {
+            range::check("autoscale cpu_percent", percent, 1..=100)?;
+            if matches!(self.source, Source::Queue { .. }) {
+                return Err(Error::invalid(
+                    "cpu_percent does not go with a queue, whose workers stop only when they say that they are idle",
+                ));
+            }
         }
 
         if self.scale_up_window_ms > MAX_WINDOW_MS
@@ -170,6 +179,10 @@ pub struct Measured {
     pub waiting: u64,
 
     pub active: u64,
+
+    // Of all replicas together, so two busy ones have 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<u64>,
 }
 
 impl Measured {

@@ -48,7 +48,9 @@ const REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.sandbox.image') FROM sandbox_pools WHERE name IS NOT NULL
     UNION
     SELECT json_extract(record, '$.sandbox.image') FROM durable_classes
-    WHERE state <> 'removed'";
+    WHERE state <> 'removed'
+    UNION
+    SELECT image FROM image_names";
 
 const NODE_INSTANCES: &str = "
     SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";

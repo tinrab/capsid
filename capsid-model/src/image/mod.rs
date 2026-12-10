@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime,
-    worker::CleanupState,
+    project::Share, worker::CleanupState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +182,32 @@ pub struct Preparation {
     pub resolution: Option<ResolvedSource>,
 
     pub availability: Availability,
+}
+
+// A finished image under a name, as every controller knows it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedImage {
+    pub key: NameKey,
+
+    pub share: Share,
+
+    // What the preparation is found by when the same source comes again.
+    pub cache_key: String,
+
+    pub image: ContentDigest,
+
+    pub preparation: Preparation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameKey {
+    pub project: ProjectId,
+
+    pub name: String,
+
+    pub runtime: Runtime,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

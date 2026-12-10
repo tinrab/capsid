@@ -10,7 +10,7 @@ use std::{
 
 use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::net::{Framed, hop};
+use capsid_host::net::{self, Framed, hop};
 use capsid_model::{PublishedPort, publication::Failure};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
@@ -19,6 +19,7 @@ use hyper::{
     client::conn::http1,
     header::{self, HeaderValue},
     http::HeaderName,
+    upgrade::OnUpgrade,
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -27,11 +28,14 @@ use tokio::{
 };
 
 use crate::{
-    http::{Admission, Clock, Shared},
+    http::{Admitted, Clock, Shared},
     routing::Endpoint,
 };
 
 const ACTIVATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+// Seconds, for a client that was turned away.
+const RETRY_AFTER: &str = "5";
 
 type Driver = Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>>;
 
@@ -78,7 +82,7 @@ pub(crate) struct Streaming {
     incoming: Incoming,
     driver: Option<Driver>,
     deadline: Pin<Box<Sleep>>,
-    admission: Admission,
+    admission: Admitted,
     ended: bool,
 }
 
@@ -161,9 +165,11 @@ fn reject(shared: &Shared, status: StatusCode, failure: Failure) -> Response<Res
         failure.as_str().as_bytes(),
     ))));
     *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static(RETRY_AFTER));
+    }
     response
 }
 
@@ -187,10 +193,11 @@ async fn handle(
     clock: Clock,
     mut request: Request<Incoming>,
 ) -> Result<Response<ResponseBody>, Rejection> {
-    check_request(shared, &request)?;
+    let body = check_request(shared, &request)?;
+    let upgrade = Upgrade::requested(&mut request);
     let mut lease = shared
-        .admit()
-        .map_err(|status| (status, Failure::Admission))?;
+        .admit(body)
+        .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure))?;
     let limits = &shared.limits;
     *lock(&clock) = Instant::now()
         + Duration::from_millis(
@@ -220,45 +227,46 @@ async fn handle(
     let body = upload
         .into_body(&mut parts.headers)
         .map_err(|status| (status, Failure::RequestTrailers))?;
+    if let Some(upgrade) = &upgrade {
+        upgrade.announce(&mut parts.headers);
+    }
+
     let request = Request::from_parts(parts, body);
     time::timeout(
         limits.upstream_timeout(),
-        forward(endpoint, port, request, lease),
+        forward(endpoint, port, request, lease, upgrade),
     )
     .await
     .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, Failure::UpstreamTimeout))?
     .map_err(|_| (StatusCode::BAD_GATEWAY, Failure::UpstreamFailed))
 }
 
-fn check_request(shared: &Shared, request: &Request<Incoming>) -> Result<(), Rejection> {
+// The most bytes that the request's body can have.
+fn check_request(shared: &Shared, request: &Request<Incoming>) -> Result<u32, Rejection> {
     if request.version() != Version::HTTP_11 {
         return Err((StatusCode::HTTP_VERSION_NOT_SUPPORTED, Failure::HttpVersion));
     }
 
-    if request.method() == Method::CONNECT || request.headers().contains_key(header::UPGRADE) {
-        return Err((StatusCode::NOT_IMPLEMENTED, Failure::HttpUpgrade));
+    if request.method() == Method::CONNECT {
+        return Err((StatusCode::NOT_IMPLEMENTED, Failure::ConnectMethod));
     }
 
     if request.uri().scheme().is_some() || request.uri().authority().is_some() {
         return Err((StatusCode::BAD_REQUEST, Failure::OriginFormRequired));
     }
 
-    if request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > u64::from(shared.limits.body_bytes))
-    {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, Failure::BodyLimit));
+    match request.body().size_hint().exact().map(u32::try_from) {
+        // It is chunked, so it can have any length.
+        None => Ok(shared.limits.body_bytes),
+        Some(Ok(length)) if length <= shared.limits.body_bytes => Ok(length),
+        Some(_) => Err((StatusCode::PAYLOAD_TOO_LARGE, Failure::BodyLimit)),
     }
-    Ok(())
 }
 
 async fn select_target(
     shared: &Shared,
     binding: &PublishedPort,
-    lease: &mut Admission,
+    lease: &mut Admitted,
 ) -> Result<(Endpoint, NonZeroU16), Rejection> {
     let mut cursor = shared.cursor.fetch_add(1, Ordering::Relaxed);
     capsid_host::poll_until_async(
@@ -267,7 +275,7 @@ async fn select_target(
         || {
             let selected = lease
                 .select(binding, &mut cursor)
-                .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, Failure::ServiceUnavailable));
+                .map_err(|failure| (StatusCode::SERVICE_UNAVAILABLE, failure));
             async move { selected }
         },
     )
@@ -327,7 +335,8 @@ async fn forward(
     endpoint: Endpoint,
     port: NonZeroU16,
     request: Request<UploadBody>,
-    lease: Admission,
+    mut lease: Admitted,
+    upgrade: Option<Upgrade>,
 ) -> Result<Response<ResponseBody>> {
     let stream = endpoint
         .connect(port)
@@ -340,7 +349,7 @@ async fn forward(
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))
         .inspect_err(|error| lease.shared.stage_failure(Failure::HttpHandshake, error))?;
-    let mut driver: Driver = Box::pin(driver);
+    let mut driver: Driver = Box::pin(driver.with_upgrades());
     let reply = client.send_request(request);
     tokio::pin!(reply);
     let (response, finished) = tokio::select! {
@@ -370,10 +379,15 @@ async fn forward(
         lease.shared.stage_failure(failure, &error);
         error
     })?;
+    drop(lease.body.take());
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        return Err(Error::unsupported("upstream HTTP upgrade unsupported"));
+        let upgrade = upgrade
+            .ok_or_else(|| Error::internal("upstream switched protocols without being asked to"))?;
+        return upgrade.accept(response, driver, finished, lease);
     }
 
+    // A server may advertise a protocol in an ordinary response.
+    hop::take_upgrade(response.headers_mut());
     hop::strip(response.headers_mut())?;
     let (parts, incoming) = response.into_parts();
     let duration = lease.shared.limits.response_timeout();
@@ -390,4 +404,70 @@ async fn forward(
             ended: false,
         })),
     ))
+}
+
+// A request to speak another protocol on the connection, such as WebSocket.
+struct Upgrade {
+    protocol: HeaderValue,
+    client: OnUpgrade,
+}
+
+impl Upgrade {
+    fn requested(request: &mut Request<Incoming>) -> Option<Self> {
+        let protocol = hop::take_upgrade(request.headers_mut())?;
+        Some(Self {
+            protocol,
+            client: hyper::upgrade::on(request),
+        })
+    }
+
+    // The fields belong to one hop, so each hop writes its own.
+    fn announce(&self, headers: &mut HeaderMap) {
+        headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+        headers.insert(header::UPGRADE, self.protocol.clone());
+    }
+
+    // Answers the client, then carries bytes both ways. The connection counts
+    // as active until it ends.
+    fn accept(
+        mut self,
+        mut response: Response<Incoming>,
+        driver: Driver,
+        finished: bool,
+        mut lease: Admitted,
+    ) -> Result<Response<ResponseBody>> {
+        if let Some(protocol) = hop::take_upgrade(response.headers_mut()) {
+            self.protocol = protocol;
+        }
+
+        let upstream = hyper::upgrade::on(&mut response);
+        hop::strip(response.headers_mut())?;
+        self.announce(response.headers_mut());
+        // The limits on one exchange end with it.
+        lease.clock = None;
+        let client = self.client;
+        tokio::spawn(async move {
+            let driving = async {
+                if !finished {
+                    let _ = driver.await;
+                }
+            };
+            let relaying = async {
+                let (client, upstream) = tokio::try_join!(client, upstream)
+                    .map_err(|error| Error::internal("HTTP upgrade failed").with_source(error))?;
+                net::relay(&mut TokioIo::new(client), &mut TokioIo::new(upstream))
+                    .await
+                    .map_err(Error::from)
+            };
+            let (_, relayed) = tokio::join!(driving, relaying);
+            if relayed.is_err() {
+                lease.shared.failure(Failure::ConnectionClosed);
+            }
+        });
+        let (parts, _) = response.into_parts();
+        Ok(Response::from_parts(
+            parts,
+            ResponseBody::Fixed(Full::new(Bytes::new())),
+        ))
+    }
 }

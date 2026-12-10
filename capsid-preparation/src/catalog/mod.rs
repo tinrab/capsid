@@ -1,3 +1,5 @@
+mod names;
+
 use std::{collections::HashMap, io, path::Path, process::Child, time::Instant};
 
 use capsid_artifact::Roots;
@@ -23,6 +25,7 @@ use capsid_runtime::{Drivers, ManagementRuntime};
 use crate::{
     assets::Assets,
     builds::BuilderConcurrency,
+    catalog::names::NameSync,
     executor::Config,
     inspection, pull,
     turns::{admit, in_turns},
@@ -44,6 +47,7 @@ pub struct Controller {
     pub(crate) children: Vec<Child>,
     pub(crate) launches: HashMap<PreparationId, Instant>,
     pub(crate) concurrency: BuilderConcurrency,
+    names: NameSync,
 }
 
 impl Controller {
@@ -75,6 +79,7 @@ impl Controller {
             children: Vec::new(),
             launches: Default::default(),
             concurrency,
+            names: NameSync::default(),
         })
     }
 

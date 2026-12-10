@@ -447,6 +447,11 @@ test-scaling *args:
 test-remote *args:
     {{ python }} scripts/test_remote.py "$@"
 
+# Wake services from zero through proxies and the leader while they fail.
+[positional-arguments]
+test-service-zero *args:
+    {{ python }} scripts/test_service_zero.py "$@"
+
 # Exercise direct mTLS service ingress across enrolled workers.
 [positional-arguments]
 test-remote-ingress *args:

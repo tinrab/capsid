@@ -1931,6 +1931,7 @@ dependencies = [
  "capsid-publication",
  "capsid-store",
  "capsid-task",
+ "rustix 1.1.5",
  "serde_json",
  "tempfile",
  "uuid",

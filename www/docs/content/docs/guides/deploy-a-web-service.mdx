@@ -169,6 +169,39 @@ After 5 minutes it's no longer waited for.
 
 You can stop it for a while with `capsid workload autoscale pause web`.
 
+## Stop it when nobody uses it
+
+With `min_replicas = 0`, the last replica stops too after a quiet minute, and the service uses no memory on the workers.
+Its port stays open.
+The next connection starts a replica and waits for it, for up to a minute.
+
+Set a readiness check, so that the connection isn't passed on before your program listens.
+
+By default, Capsid sees only connections, and an open one keeps the service running.
+Silent ones are closed after 5 minutes, or sooner with `idle_timeout_ms` under `[tcp]`.
+
+If your service speaks HTTP, let it count requests instead:
+
+```toml
+[http]
+
+[autoscale]
+min_replicas = 0
+max_replicas = 8
+
+[autoscale.source]
+kind = "http"
+concurrency_per_replica = 4
+```
+
+A browser that keeps an idle connection open then doesn't keep the service running.
+An open WebSocket does.
+
+When no worker has room for a replica, the client gets a 503 at once, with `Retry-After`.
+
+Waking needs TCP and a leader.
+A UDP packet wakes nothing, and while the controllers elect a leader, connections wait.
+
 ## Remove
 
 ```sh

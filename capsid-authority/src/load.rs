@@ -6,13 +6,16 @@ use std::{
 
 use capsid_core::sync;
 use capsid_model::{
-    WorkloadId,
+    AttemptId, NodeId, WorkloadId,
     autoscale::Status,
-    load::{Load, Reporter},
+    load::{Calls, Load, Reporter, Usage},
 };
 
 // A few times the slowest reporter's interval.
 pub const FRESH: Duration = Duration::from_secs(5);
+
+// The same for what attempts use, which is measured over a longer time.
+const USAGE_FRESH: Duration = Duration::from_secs(15);
 
 // Orders the reports of one reporter: a restarted one counts as later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,6 +49,12 @@ impl Received {
 #[derive(Debug, Default)]
 pub struct Loads {
     services: Mutex<HashMap<WorkloadId, BTreeMap<Reporter, Received>>>,
+
+    // Private calls, by the worker that reported them.
+    calls: Mutex<HashMap<NodeId, (Calls, Instant)>>,
+
+    // What the attempts on each worker use.
+    usages: Mutex<HashMap<NodeId, (BTreeMap<AttemptId, Usage>, Instant)>>,
 
     // What the autoscaler made of them.
     statuses: Mutex<HashMap<WorkloadId, Status>>,
@@ -89,6 +98,40 @@ impl Loads {
         }
     }
 
+    // The session that carries them keeps the reports of a worker in order.
+    pub fn record_calls(&self, node: NodeId, calls: Calls, at: Instant) {
+        sync::lock(&self.calls).insert(node, (calls, at));
+    }
+
+    // The calls that a worker last reported, and how long ago.
+    pub fn calls(&self, node: NodeId, now: Instant) -> Option<(Calls, Duration)> {
+        let calls = sync::lock(&self.calls);
+        let (calls, at) = calls.get(&node)?;
+        Some((calls.clone(), now.saturating_duration_since(*at)))
+    }
+
+    pub fn waiting_calls(&self, workload: WorkloadId, now: Instant) -> u64 {
+        sync::lock(&self.calls)
+            .values()
+            .filter(|(_, at)| now.saturating_duration_since(*at) < FRESH)
+            .filter_map(|(calls, _)| calls.waiting.get(&workload))
+            .map(|count| u64::from(*count))
+            .sum()
+    }
+
+    pub fn record_usage(&self, node: NodeId, usage: BTreeMap<AttemptId, Usage>, at: Instant) {
+        sync::lock(&self.usages).insert(node, (usage, at));
+    }
+
+    // None for an attempt that its worker has not measured lately.
+    pub fn usage(&self, node: NodeId, attempt: AttemptId, now: Instant) -> Option<Usage> {
+        let usages = sync::lock(&self.usages);
+        let (usage, at) = usages.get(&node)?;
+        (now.saturating_duration_since(*at) < USAGE_FRESH)
+            .then(|| usage.get(&attempt).copied())
+            .flatten()
+    }
+
     pub fn status(&self, workload: WorkloadId) -> Option<Status> {
         sync::lock(&self.statuses).get(&workload).cloned()
     }
@@ -103,6 +146,8 @@ impl Loads {
 
     pub(crate) fn clear(&self) {
         sync::lock(&self.statuses).clear();
+        sync::lock(&self.calls).clear();
+        sync::lock(&self.usages).clear();
         sync::lock(&self.services).clear();
     }
 }

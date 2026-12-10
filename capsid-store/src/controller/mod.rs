@@ -13,6 +13,7 @@ mod egress;
 mod events;
 mod failure;
 mod identity;
+mod image_names;
 mod instances;
 mod issuers;
 mod job_groups;

@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS image_names (
     runtime TEXT NOT NULL,
     preparation TEXT NOT NULL REFERENCES preparations(id),
     share TEXT NOT NULL DEFAULT 'private',
+    -- Whether the cluster's store has had it.
+    published INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(project, name, runtime)
 );
 CREATE INDEX IF NOT EXISTS image_names_preparation ON image_names(preparation);

@@ -740,3 +740,65 @@ fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() 
     }
     Ok(())
 }
+
+#[test]
+fn test_only_a_caller_that_the_template_admits_can_wake_a_service() -> Result {
+    let mut store = testing::store()?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
+    let mut definition: Spec = serde_json::from_value(serde_json::json!({
+        "name":"database","kind":"service","image":"hello","egress":"none","replicas":0,
+        "private_network":{
+            "network":network.id,"provide":["db:5432"],"callers":["instance/friend"]
+        },
+        "autoscale":{"min_replicas":0,"max_replicas":2}
+    }))?;
+    let mut callers = Vec::new();
+    for name in ["friend", "stranger"] {
+        let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["application"],
+            "environment":{},"resources":capsid_model::Resources::default(),
+            "private_network":{"network":network.id,"allow":["db:5432"]}
+        }))?;
+        callers.push(
+            store
+                .create_instance(new_instance(RequestId::new(), spec))?
+                .instance,
+        );
+    }
+    let wakes = |store: &ControllerStore, caller: &Instance| -> Result<Option<WorkloadId>> {
+        Ok(store
+            .private_routes(caller.worker)?
+            .calls
+            .iter()
+            .find(|route| route.caller.instance == caller.id)
+            .ok_or("missing route")?
+            .wakes)
+    };
+    assert_eq!(wakes(&store, &callers[0])?, None);
+
+    let workload = store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition.clone())?,
+        UnixMillis::now(),
+    )?;
+    assert_eq!(wakes(&store, &callers[0])?, Some(workload.id));
+    assert_eq!(wakes(&store, &callers[1])?, None);
+
+    definition
+        .template
+        .launch
+        .private_network
+        .as_mut()
+        .ok_or("missing attachment")?
+        .callers
+        .clear();
+    store.deploy_workload(
+        RequestId::new(),
+        Valid::create(definition)?,
+        UnixMillis::now(),
+    )?;
+    assert_eq!(wakes(&store, &callers[1])?, Some(workload.id));
+    store.remove_workload("database", RequestId::new(), false, UnixMillis::now())?;
+    assert_eq!(wakes(&store, &callers[1])?, None);
+    Ok(())
+}

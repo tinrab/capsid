@@ -1,8 +1,11 @@
-use std::{error::Error as StdError, fmt, fs, io, str::FromStr, sync::OnceLock};
+use std::{
+    collections::HashMap, error::Error as StdError, fmt, fs, io, str::FromStr, sync::OnceLock,
+    time::Duration,
+};
 
 use uuid::Uuid;
 
-use crate::units::{KIB, MIB};
+use crate::units::{KIB, MIB, SECOND_MS};
 
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
@@ -16,7 +19,12 @@ const PARENT_FIELD: usize = 1;
 
 const FLAGS_FIELD: usize = 6;
 
+// Its own time in user and kernel mode, then that of the children it waited for.
+const CPU_FIELDS: [usize; 4] = [11, 12, 13, 14];
+
 const START_TICKS_FIELD: usize = 19;
+
+const RESIDENT_FIELD: usize = 21;
 
 const PF_KTHREAD: u64 = 0x0020_0000;
 
@@ -40,6 +48,10 @@ pub struct Stat {
     pub flags: u64,
 
     pub start_ticks: u64,
+
+    cpu_ticks: u64,
+
+    resident_pages: u64,
 }
 
 impl Stat {
@@ -60,6 +72,71 @@ impl Stat {
 // the PID.
 pub fn stat(pid: u32) -> io::Result<Stat> {
     parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat"))?)
+}
+
+// What a process and all below it have used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreeUsage {
+    cpu_ticks: u64,
+
+    resident_pages: u64,
+}
+
+impl TreeUsage {
+    pub fn cpu_time(&self) -> Duration {
+        let hertz = rustix::param::clock_ticks_per_second().max(1);
+        Duration::from_millis(self.cpu_ticks.saturating_mul(SECOND_MS) / hertz)
+    }
+
+    pub fn memory_bytes(&self) -> u64 {
+        u64::try_from(rustix::param::page_size())
+            .map_or(0, |page| self.resident_pages.saturating_mul(page))
+    }
+}
+
+// Every process there is at one moment.
+pub struct Processes {
+    stats: HashMap<u32, Stat>,
+    children: HashMap<u32, Vec<u32>>,
+}
+
+impl Processes {
+    pub fn read() -> io::Result<Self> {
+        let mut stats = HashMap::new();
+        for entry in fs::read_dir("/proc")? {
+            let name = entry?.file_name();
+            // One that ends meanwhile is left out.
+            if let Some(pid) = name.to_str().and_then(|name| name.parse().ok())
+                && let Ok(stat) = stat(pid)
+            {
+                stats.insert(pid, stat);
+            }
+        }
+
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (pid, stat) in &stats {
+            children.entry(stat.parent).or_default().push(*pid);
+        }
+        Ok(Self { stats, children })
+    }
+
+    // None if the process that started then is gone.
+    pub fn tree(&self, root: u32, start_ticks: u64) -> Option<TreeUsage> {
+        self.stats
+            .get(&root)
+            .filter(|stat| stat.start_ticks == start_ticks)?;
+        let mut usage = TreeUsage::default();
+        let mut pending = vec![root];
+        while let Some(pid) = pending.pop() {
+            if let Some(stat) = self.stats.get(&pid) {
+                usage.cpu_ticks = usage.cpu_ticks.saturating_add(stat.cpu_ticks);
+                usage.resident_pages = usage.resident_pages.saturating_add(stat.resident_pages);
+            }
+
+            pending.extend(self.children.get(&pid).into_iter().flatten());
+        }
+        Some(usage)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +177,13 @@ fn parse_stat(text: &str) -> io::Result<Stat> {
             .copied()
             .ok_or_else(|| malformed("process stat"))
     };
+    let mut cpu_ticks = 0_u64;
+    for index in CPU_FIELDS {
+        cpu_ticks = cpu_ticks.saturating_add(number(field(index)?, "process CPU time")?);
+    }
     Ok(Stat {
+        cpu_ticks,
+        resident_pages: number(field(RESIDENT_FIELD)?, "process memory")?,
         state: field(STATE_FIELD)?
             .chars()
             .next()
@@ -143,12 +226,15 @@ mod tests {
 
     #[test]
     fn test_stat_reads_fields_after_a_command_name_with_spaces_and_parentheses() -> Result {
-        let text = "42 (a (b) c) S 1 42 42 0 -1 2097152 9 10 11 12 13 14 15 16 17 18 19 20 21 22";
+        let text =
+            "42 (a (b) c) S 1 42 42 0 -1 2097152 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23";
         let stat = parse_stat(text)?;
         assert_eq!(stat.state, 'S');
         assert_eq!(stat.parent, 1);
         assert!(stat.kernel_thread());
         assert_eq!(stat.start_ticks, 21);
+        assert_eq!(stat.cpu_ticks, 13 + 14 + 15 + 16);
+        assert_eq!(stat.resident_pages, 23);
         assert!(!stat.exited() && !stat.stopped());
         Ok(())
     }
@@ -158,6 +244,21 @@ mod tests {
         assert!(!stat(process::id())?.exited());
         let missing = stat(u32::MAX).map(|_| ());
         assert!(missing.is_err_and(|error| error.kind() == io::ErrorKind::NotFound));
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_tree_holds_the_processes_below_its_root() -> Result {
+        let mut child = process::Command::new("sleep").arg("30").spawn()?;
+        let all = Processes::read()?;
+        let own = stat(process::id())?;
+        let usage = all.tree(process::id(), own.start_ticks);
+        let below = all.tree(child.id(), stat(child.id())?.start_ticks);
+        child.kill()?;
+        child.wait()?;
+        let (usage, below) = (usage.ok_or("no root")?, below.ok_or("no child")?);
+        assert!(usage.memory_bytes() > below.memory_bytes());
+        assert!(all.tree(process::id(), own.start_ticks + 1).is_none());
         Ok(())
     }
 
