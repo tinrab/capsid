@@ -1,5 +1,6 @@
 use std::{future::Future, sync::Arc};
 
+use capsid_artifact::payload;
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
 use capsid_database::target::Target;
@@ -18,7 +19,7 @@ use capsid_protocol::{
     network::PROXY_ADDRESS,
 };
 use capsid_store::{ControllerStore, EventFilter, Readable, Scope};
-use capsid_workload::functions;
+use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
@@ -29,7 +30,9 @@ use crate::{
 fn ends_call(operation: &GuestOperation) -> bool {
     matches!(
         operation,
-        GuestOperation::Function(FunctionOperation::Report(_))
+        GuestOperation::Function(
+            FunctionOperation::Report(_) | FunctionOperation::KeepPart { function: None, .. }
+        )
     )
 }
 
@@ -107,9 +110,10 @@ where
             GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
             // An issued credential wakes the secrets' waiters too.
             GuestOperation::Secrets(_) | GuestOperation::Credentials(_) => commits.secrets(),
-            GuestOperation::Function(FunctionOperation::Answers { function, .. }) => {
-                commits.calls(function)
-            }
+            GuestOperation::Function(
+                FunctionOperation::Answers { function, .. }
+                | FunctionOperation::Stream { function, .. },
+            ) => commits.calls(function),
             GuestOperation::Function(FunctionOperation::Next { .. }) => match asked {
                 Some(function) => commits.calls(function),
                 None => commits.changes(),
@@ -134,6 +138,7 @@ where
         let unchanged = match &reply {
             GuestReply::Next { next, .. } => matches!(next, Next::Wait),
             GuestReply::Answers(answers) => answers.is_empty(),
+            GuestReply::Stream(page) => page.ended.is_none(),
             GuestReply::Ledger(LedgerReply::Page(page)) => {
                 page.entries.is_empty() && page.snapshot.is_none()
             }
@@ -216,6 +221,34 @@ fn function(
                 &Readable::From(instance.project),
                 now,
             )?)
+        }
+        FunctionOperation::Stream { function, request } => {
+            let function = callable(store, instance, *function)?;
+            let readable = Readable::From(instance.project);
+            match functions::follow(root, store, function, request, &readable, now)? {
+                Step::Page(page) => GuestReply::Stream(page),
+                Step::Worker(place) => children::call_stream(root, store, place, request, now)?,
+            }
+        }
+        FunctionOperation::KeepPart { function, part } => {
+            match function {
+                Some(function) => {
+                    callable(store, instance, function.as_str())?;
+                }
+                None => {
+                    store.function_of(instance.id)?;
+                }
+            }
+            GuestReply::KeptPart(payload::keep_part(root, part)?)
+        }
+        FunctionOperation::ResultPart { function, request } => {
+            let function = callable(store, instance, *function)?;
+            let readable = Readable::From(instance.project);
+            let part = functions::result_part(root, store, function, request, &readable)?;
+            GuestReply::Part(part)
+        }
+        FunctionOperation::InputPart(request) => {
+            GuestReply::Part(functions::input_part(root, store, instance, request)?)
         }
         FunctionOperation::Cancel { function, request } => {
             let function = callable(store, instance, *function)?;

@@ -4,6 +4,7 @@ Both sides speak the same requests: the host through the daemon's API, and a
 sandbox through its local Capsid socket.
 """
 
+import base64
 import http.client
 import os
 import time
@@ -12,7 +13,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from capsid import guest
-from capsid.remote import _input, _outcome
+from capsid.remote import _input, _outcome, _unpickle
 
 if TYPE_CHECKING:
     from capsid.host import Cli
@@ -41,13 +42,18 @@ class Target(NamedTuple):
     method: str | None = None
     parameters: dict[str, str] | None = None
 
-    def call(self, args, kwargs):
-        call = {
+    def call(self, client, args, kwargs, stream=False):
+        def keep(part):
+            return request(client, "POST", f"/functions/{self.name}/parts", part)
+
+        call: dict[str, Any] = {
             "id": str(uuid.uuid4()),
-            "input": _input(args, kwargs, self.method),
+            "input": _input(args, kwargs, self.method, keep),
         }
         if self.parameters:
             call["parameters"] = self.parameters
+        if stream:
+            call["stream"] = True
         return call
 
 
@@ -156,7 +162,7 @@ class Call:
         if self._outcome is None:
             answers = self._answers(0)
             if answers:
-                self._outcome = _outcome(self.id, answers[0]["outcome"])
+                self._outcome = _ended(_client(self._cli), self.function, answers[0])
         return self._outcome is not None
 
     def cancel(self) -> None:
@@ -180,7 +186,7 @@ class Call:
                 wait = min(wait, max(0, deadline - time.monotonic()))
             answers = self._answers(wait)
             if answers:
-                return _outcome(self.id, answers[0]["outcome"])
+                return _ended(_client(self._cli), self.function, answers[0])
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError(f"{self.id} is still going after {timeout:g} s")
             if notices is not None:
@@ -195,8 +201,9 @@ def spawn(target, args, kwargs, keep, cli, *, batch=True) -> Call:
 
     Calls that someone waits for go before a `batch`.
     """
-    call = target.call(args, kwargs)
-    submitted = _submit(_client(cli), target.name, [call], keep, batch)
+    client = _client(cli)
+    call = target.call(client, args, kwargs)
+    submitted = _submit(client, target.name, [call], keep, batch)
     return Call(call["id"], function=submitted["function"], cli=cli)
 
 
@@ -212,6 +219,40 @@ def remote(target, args, kwargs, cli, shown=False) -> Any:
     return call.get()
 
 
+def stream(target, args, kwargs, cli, shown=False) -> Iterator[Any]:
+    """Yield what a call yields, while it runs."""
+    import json
+
+    client = _client(cli)
+    call = target.call(client, args, kwargs, stream=True)
+    function = _submit(client, target.name, [call], None, False)["function"]
+    notices = Notices(client, function) if shown else None
+    body = {"call": call["id"], "offset": 0}
+    rest, ended = b"", None
+    try:
+        while ended is None:
+            wait = WAIT_SECONDS if notices is None else NOTICE_SECONDS
+            body["wait_ms"] = guest._milliseconds(wait)
+            page = request(client, "POST", f"/functions/{function}/stream", body)
+            data = base64.b64decode(page.get("data", ""))
+            body |= {"offset": page["offset"], "attempt": page.get("attempt")}
+            ended = page.get("ended")
+            *lines, rest = (rest + data).split(b"\n")
+            for line in lines:
+                part = json.loads(line)
+                yield part["value"] if "value" in part else _unpickle(part["pickle"])
+            if not data and ended is None and notices is not None:
+                notices.show()
+        _, error = _ended(client, function, ended)
+        if error is not None:
+            raise error
+    finally:
+        if ended is None:
+            _cancel(client, function, [call["id"]])
+        else:
+            _answers(client, function, [], [call["id"]], 0)
+
+
 def each(target, inputs, order, return_exceptions, cli, shown=False) -> Iterator[Any]:
     """Send a call for each input, as many at a time as the function has use for."""
     client = _client(cli)
@@ -225,7 +266,9 @@ def each(target, inputs, order, return_exceptions, cli, shown=False) -> Iterator
     try:
         while True:
             while more and len(waiting) < window:
-                batch, held, more = _batch(target, inputs, held, window - len(waiting))
+                batch, held, more = _batch(
+                    client, target, inputs, held, window - len(waiting)
+                )
                 if not batch:
                     break
                 waiting.update((call["id"], index) for index, call in batch)
@@ -247,7 +290,7 @@ def each(target, inputs, order, return_exceptions, cli, shown=False) -> Iterator
             for answer in answers:
                 index = waiting.pop(answer["call"])
                 received.append(answer["call"])
-                ready[index] = _outcome(answer["call"], answer["outcome"])
+                ready[index] = _ended(client, function, answer)
 
             while ready:
                 index = following if order else next(iter(ready))
@@ -267,7 +310,7 @@ def each(target, inputs, order, return_exceptions, cli, shown=False) -> Iterator
                 _answers(client, function, [], received, 0)
 
 
-def _batch(target, inputs, held, room):
+def _batch(client, target, inputs, held, room):
     """The next calls that fit in one request, the one that didn't, and whether more may come."""
     batch, size = [], 0
     while len(batch) < min(room, MAX_BATCH):
@@ -276,8 +319,8 @@ def _batch(target, inputs, held, room):
                 index, item = next(inputs)
             except StopIteration:
                 return batch, None, False
-            held = index, target.call((item,), {})
-        size += len(held[1]["input"]["data"]) * 3 // 4
+            held = index, target.call(client, (item,), {})
+        size += len(held[1]["input"].get("data", "")) * 3 // 4
         if batch and size > MAX_BATCH_BYTES:
             break
         batch.append(held)
@@ -299,6 +342,16 @@ def _answers(client, function, calls, received, wait):
         "wait_ms": guest._milliseconds(wait),
     }
     return request(client, "POST", f"/functions/{function}/answers", body)
+
+
+def _ended(client, function, answer):
+    """What an ended call returned, or its exception, with all parts of a large value."""
+
+    def fetch(index):
+        body = {"call": answer["call"], "index": index}
+        return request(client, "POST", f"/functions/{function}/result", body)
+
+    return _outcome(answer["call"], answer.get("outcome"), fetch)
 
 
 def _cancel(client, function, calls):

@@ -114,6 +114,8 @@ class App:
         max_age: float | None = None,
         stop_grace: float | None = None,
         target_calls: int | None = None,
+        batch: int | None = None,
+        batch_wait: float = 0.1,
         warm: int = 0,
         max_sandboxes: int = 32,
         keep: float | None = None,
@@ -143,6 +145,11 @@ class App:
         Another sandbox starts once each has `target_calls`. One beyond the warm
         ones goes after `idle` seconds without a call, and one older than
         `max_age` seconds is replaced.
+
+        With `batch`, the function gets a list of up to that many arguments, one
+        from each call, at most `batch_wait` seconds after the first came. It
+        returns a list with a value for each, or an exception for those that
+        failed. Callers send and receive single values.
 
         `keep` is how many seconds the result of `spawn` stays: a day, or up to 7.
         `shared` lets projects below this one call the function.
@@ -175,8 +182,8 @@ class App:
         running = Running(
             timeout,
             retries,
-            reuse,
-            calls_per_sandbox,
+            reuse or batch is not None,
+            calls_per_sandbox if batch is None else max(batch, calls_per_sandbox),
             target_calls,
             warm,
             max_sandboxes,
@@ -185,6 +192,7 @@ class App:
             max_age,
             stop_grace,
             shared,
+            batch=None if batch is None else (batch, batch_wait),
         )
         scheduled = None
         if schedule is not None:
@@ -223,6 +231,8 @@ class App:
         max_age: float | None = None,
         stop_grace: float | None = None,
         target_calls: int | None = None,
+        batch: int | None = None,
+        batch_wait: float = 0.1,
         warm: int = 0,
         max_sandboxes: int = 32,
         keep: float | None = None,
@@ -256,7 +266,7 @@ class App:
             timeout,
             retries,
             True,
-            calls_per_sandbox,
+            calls_per_sandbox if batch is None else max(batch, calls_per_sandbox),
             target_calls,
             warm,
             max_sandboxes,
@@ -266,6 +276,7 @@ class App:
             stop_grace,
             shared,
             max_parameter_sets,
+            None if batch is None else (batch, batch_wait),
         )
 
         def declare(cls):
@@ -547,6 +558,9 @@ class App:
             "CAPSID_CALLS": str(running.calls_per_sandbox),
             "CAPSID_STOP_GRACE": str(grace),
         }
+        if running.batch is not None:
+            size, seconds = running.batch
+            environment["CAPSID_BATCH"] = f"{size}:{seconds}"
         if any(
             str(item).endswith(":new") for item in function.options.datasets.values()
         ):

@@ -77,6 +77,8 @@ class Running(NamedTuple):
     stop_grace: float | None
     shared: bool
     max_parameter_sets: int = 8
+    # The size of a batch, and how many seconds its first call waits.
+    batch: tuple[int, float] | None = None
 
 
 def _gpu(text):

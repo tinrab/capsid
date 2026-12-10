@@ -17,8 +17,8 @@ use capsid_model::{
     Resources, Validate,
     event::{Page as EventPage, Query as EventQuery},
     function::{
-        Answer, AnswersRequest, CancelRequest, Next, Payload, Report, SubmitRequest, Submitted,
-        Verdict,
+        Answer, AnswersRequest, CancelRequest, KeptPart, Next, Part, PartRequest, Payload, Report,
+        StreamPage, StreamPart, StreamRequest, SubmitRequest, Submitted, Verdict, Written,
     },
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
@@ -149,8 +149,14 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/calls/next", post(next_call))
         .route("/calls/setup-failed", post(setup_failed))
         .route("/calls/{call}", post(report_call))
+        .route("/calls/{call}/stream", post(write_stream))
+        .route("/calls/{call}/input/{index}", get(input_part))
+        .route("/call-parts", post(keep_result_part))
         .route("/functions/{function}/calls", post(submit_calls))
         .route("/functions/{function}/answers", post(call_answers))
+        .route("/functions/{function}/stream", post(read_stream))
+        .route("/functions/{function}/parts", post(keep_input_part))
+        .route("/functions/{function}/result", post(result_part))
         .route("/functions/{function}/cancel", post(cancel_calls))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
@@ -479,7 +485,107 @@ async fn report_call(
         payload,
         output_to: output_length(&context).await?,
     };
-    function(&context, FunctionOperation::Report(report)).await
+    let reply = function(&context, FunctionOperation::Report(report)).await?;
+    let attempt = context.attempt.instance.attempt;
+    context.gateway.streams.remove((attempt, call));
+    Ok(reply)
+}
+
+async fn write_stream(
+    State(context): State<Arc<Context>>,
+    Path(call): Path<CallId>,
+    body: Body,
+) -> Reply<Written> {
+    let part: StreamPart = json_body(body, MAX_CALLS_BYTES, "invalid part of a stream").await?;
+    part.validate()?;
+    let key = (context.attempt.instance.attempt, call);
+    let deadline = deadline(Some(part.wait_ms), Duration::ZERO);
+    let written = context
+        .gateway
+        .streams
+        .write(
+            &context.attempt,
+            key,
+            part.offset,
+            &part.data,
+            part.ends,
+            deadline,
+        )
+        .await?;
+    Ok(Json(written))
+}
+
+async fn input_part(
+    State(context): State<Arc<Context>>,
+    Path((call, index)): Path<(CallId, usize)>,
+) -> Reply<Part> {
+    let request = PartRequest { call, index };
+    function(&context, FunctionOperation::InputPart(request)).await
+}
+
+async fn keep_result_part(State(context): State<Arc<Context>>, body: Body) -> Reply<KeptPart> {
+    keep_part(&context, None, body).await
+}
+
+async fn keep_input_part(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<KeptPart> {
+    keep_part(&context, Some(name), body).await
+}
+
+async fn keep_part(context: &Context, name: Option<String>, body: Body) -> Reply<KeptPart> {
+    let part: Part = json_body(body, MAX_CALLS_BYTES, "invalid part of a value").await?;
+    part.validate()?;
+    let operation = FunctionOperation::KeepPart {
+        function: name,
+        part,
+    };
+    function(context, operation).await
+}
+
+async fn result_part(
+    State(context): State<Arc<Context>>,
+    Path(id): Path<FunctionId>,
+    body: Body,
+) -> Reply<Part> {
+    let request: PartRequest =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid request for a part").await?;
+    let operation = FunctionOperation::ResultPart {
+        function: id,
+        request,
+    };
+    function(&context, operation).await
+}
+
+async fn read_stream(
+    State(context): State<Arc<Context>>,
+    Path(id): Path<FunctionId>,
+    body: Body,
+) -> Reply<StreamPage> {
+    let request: StreamRequest =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid request for a stream").await?;
+    request.validate()?;
+    let deadline = deadline(Some(request.wait_ms), Duration::ZERO);
+    let context = &*context;
+    let page = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let operation = FunctionOperation::Stream {
+                function: id,
+                request: StreamRequest {
+                    wait_ms,
+                    ..request.clone()
+                },
+            };
+            ask::<StreamPage>(context, GuestOperation::Function(operation))
+        },
+        |page| !page.data.is_empty() || page.ended.is_some(),
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 async fn submit_calls(

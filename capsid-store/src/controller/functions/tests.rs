@@ -9,7 +9,7 @@ use capsid_model::{
     function::{
         Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, MAX_LOSSES, NewCall,
         Next, Outcome, PARAMETERS_VARIABLE, Parameters, Report, Runner, RunnerState, ScaleRequest,
-        Spec, Stored, SubmitRequest, Verdict, Work,
+        Spec, Stored, StreamRequest, SubmitRequest, Verdict, Work,
     },
     gpu,
     placement::Class,
@@ -76,6 +76,7 @@ impl Fixture {
     fn submit(&mut self, count: usize) -> Result<Vec<CallId>> {
         let calls: Vec<_> = (0..count)
             .map(|input| NewCall {
+                stream: false,
                 parameters: Default::default(),
                 id: CallId::new(),
                 input: stored(input.to_string().as_bytes()),
@@ -485,6 +486,7 @@ fn test_a_suspended_project_queues_no_calls() -> Result {
     // A caller that asks again for what it already sent gets its answer.
     let again = SubmitRequest {
         calls: vec![NewCall {
+            stream: false,
             parameters: Default::default(),
             id: queued[0],
             input: stored(b"0"),
@@ -506,6 +508,7 @@ fn create_project(store: &mut ControllerStore, path: &str, now: UnixMillis) -> R
 fn one_call() -> SubmitRequest<Stored> {
     SubmitRequest {
         calls: vec![NewCall {
+            stream: false,
             parameters: Default::default(),
             id: CallId::new(),
             input: stored(b"1"),
@@ -638,6 +641,7 @@ fn test_calls_that_someone_waits_for_go_before_batches() -> Result {
     fixture.store.submit_calls("square", &batch, fixture.now)?;
     let more = SubmitRequest {
         calls: vec![NewCall {
+            stream: false,
             parameters: Default::default(),
             id: batches[1],
             input: stored(b"2"),
@@ -833,6 +837,7 @@ fn test_each_set_of_parameters_has_its_own_sandboxes() -> Result {
     let send = |size: &str, fixture: &mut Fixture| -> Result<CallId> {
         let id = CallId::new();
         let call = NewCall {
+            stream: false,
             id,
             input: stored(b"1"),
             parameters: Parameters([("size".to_owned(), size.to_owned())].into()),
@@ -965,5 +970,73 @@ fn test_old_sandboxes_go_one_by_one_without_room_for_new_ones() -> Result {
         .filter(|state| **state == RunnerState::Retiring)
         .count();
     assert_eq!(retiring, 1, "{states:?}");
+    Ok(())
+}
+
+#[test]
+fn test_a_stream_starts_over_only_until_a_part_was_read() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.retries = 3)?;
+    let function = fixture.function.id;
+    let send = |fixture: &mut Fixture| -> Result<CallId> {
+        let id = CallId::new();
+        let request = SubmitRequest {
+            calls: vec![NewCall {
+                id,
+                input: stored(b"1"),
+                parameters: Parameters::default(),
+                stream: true,
+            }],
+            keep_ms: None,
+            batch: false,
+        };
+        fixture
+            .store
+            .submit_calls("square", &request, fixture.now)?;
+        Ok(id)
+    };
+    let follow = |fixture: &mut Fixture, call, attempt, offset| {
+        let request = StreamRequest {
+            call,
+            attempt,
+            offset,
+            wait_ms: 0,
+        };
+        fixture
+            .store
+            .follow_call(function, &request, &Readable::All, fixture.now)
+    };
+
+    let call = send(&mut fixture)?;
+    assert!(matches!(
+        follow(&mut fixture, call, None, 0)?,
+        Followed::Waiting
+    ));
+    let (_, first) = fixture.started()?;
+    fixture.take(&first, &[])?;
+    assert!(matches!(
+        follow(&mut fixture, call, None, 0)?,
+        Followed::Running(place) if place.attempt == first.attempt
+    ));
+    // Nobody has anything of it yet.
+    fixture.report(&first, call, Verdict::Raised)?;
+    assert!(fixture.call(call)?.state.unfinished());
+
+    fixture.now = fixture.now.after(60_000);
+    let (_, second) = fixture.started()?;
+    fixture.take(&second, &[])?;
+    follow(&mut fixture, call, Some(second.attempt), 4)?;
+    fixture.report(&second, call, Verdict::Raised)?;
+    assert!(matches!(fixture.outcome(call)?, Outcome::Raised { .. }));
+
+    // A reader with a part from a sandbox that was lost gets no other stream.
+    let call = send(&mut fixture)?;
+    let (_, third) = fixture.started()?;
+    fixture.take(&third, &[])?;
+    let lost = follow(&mut fixture, call, Some(first.attempt), 4)?;
+    assert!(matches!(lost, Followed::Ended(Some(_))));
+    assert!(matches!(
+        fixture.outcome(call)?,
+        Outcome::Failed { reason } if reason.contains("broke off")
+    ));
     Ok(())
 }

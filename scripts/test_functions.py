@@ -265,6 +265,17 @@ class Model:
         return open("/built").read().split()
 
     @capsid.method
+    def words(self, count, seconds=0):
+        for number in range(count):
+            yield f"w{number} "
+            time.sleep(seconds)
+
+    @capsid.method
+    def blocks(self, count):
+        for number in range(count):
+            yield bytes([number]) * 300_000
+
+    @capsid.method
     def stuck(self):
         while True:
             time.sleep(0.05)
@@ -283,6 +294,19 @@ class Broken:
     @capsid.method
     def run(self):
         return 1
+
+
+@app.function(**SMALL, timeout=120)
+def turned(data):
+    return data[::-1]
+
+
+@app.function(**SMALL, batch=8, batch_wait=1, max_sandboxes=1)
+def halves(numbers):
+    return [
+        [number // 2, len(numbers)] if number % 2 == 0 else ValueError(str(number))
+        for number in numbers
+    ]
 
 
 def train(text):
@@ -314,6 +338,22 @@ if __name__ == "__main__":
     seen["first"] = list(model.where.map([0.5] * 4))
     seen["built"] = model.built.remote()
     seen["large"] = Model(size="70b").where.remote()
+    arrived = []
+    for word in model.words.stream(4, 0.5):
+        arrived.append([word, time.monotonic()])
+    seen["words"] = [word for word, _ in arrived]
+    seen["spread"] = arrived[-1][1] - arrived[0][1]
+    blocks = []
+    for block in model.blocks.stream(12):
+        time.sleep(0.05)
+        blocks.append(len(block) == 300_000 and block[0])
+    seen["blocks"] = blocks
+    seen["halves"] = [
+        str(value) if isinstance(value, Exception) else value
+        for value in halves.map(range(16), return_exceptions=True)
+    ]
+    data = os.urandom(5_000_000)
+    seen["turned"] = turned.remote(data) == data[::-1]
     # One call ends at its timeout while another of the same sandbox goes on.
     stuck = model.stuck.spawn()
     beside = model.where.spawn(5)
@@ -648,6 +688,22 @@ def check_models(report, session, args):
         seen["large"][0] == "70b" and seen["large"][1] != sandbox,
     )
     report.check(
+        "a stream arrives while its call runs",
+        seen["words"] == ["w0 ", "w1 ", "w2 ", "w3 "] and seen["spread"] > 1,
+    )
+    report.check(
+        "a stream larger than its buffer waits for a slow reader",
+        seen["blocks"] == list(range(12)),
+    )
+    report.check("values of 5 MB go both ways", seen["turned"])
+    halves = seen["halves"]
+    report.check(
+        "calls of a batch have results of their own",
+        [value if type(value) is str else value[0] for value in halves]
+        == [str(n) if n % 2 else n // 2 for n in range(16)]
+        and max(value[1] for value in halves[::2]) > 1,
+    )
+    report.check(
         "a call that times out ends alone",
         seen["timeout"] and seen["beside"][1] == seen["after"][1] == sandbox,
     )
@@ -690,6 +746,31 @@ def check_models(report, session, args):
     }
     report.check("a call that takes too long moves to another sandbox")
     session.command("function", "cancel", call)
+
+    streamed = session.command(
+        "function", "call", name, "3", "--method", "words", "--stream", timeout=120
+    )
+    report.check("the CLI prints a stream", streamed == "w0 w1 w2 ")
+    broken = subprocess.Popen(
+        [str(session.capsid), "--socket", str(session.socket_path), "function", "call"]
+        + [name, "100", "0.1", "--method", "words", "--stream"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=session.environment,
+    )
+    first = broken.stdout.read(6)
+    [latest] = [
+        entry
+        for entry in session.json("function", "inspect", name)["calls"]
+        if entry["state"]["kind"] == "running"
+    ]
+    session.command("stop", latest["place"]["instance"], expected=None, timeout=60)
+    _, stderr = broken.communicate(timeout=120)
+    report["broken_stream"] = [first.decode(), stderr.decode()]
+    report.check(
+        "a stream that was read doesn't start over",
+        broken.returncode == 1 and b"broke off" in stderr,
+    )
 
     status, shown = interactive(
         session, "function", "shell", name, "--", "/bin/sh", "-c", "cat /built; ls"

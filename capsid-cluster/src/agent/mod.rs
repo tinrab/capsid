@@ -3,7 +3,7 @@ use std::{fs, num::NonZeroU64, process, time::Duration};
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::gateway as guest;
+use capsid_guest_gateway::{Streams, gateway as guest};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
@@ -569,7 +569,9 @@ impl Services {
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
         let workspace_gateway =
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
-        let guest_gateway = guest::Service::start(root.clone(), mode, link.clone());
+        let streams = Streams::default();
+        let guest_gateway =
+            guest::Service::start(root.clone(), mode, link.clone(), streams.clone());
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
@@ -588,7 +590,8 @@ impl Services {
             &calls,
             matches!(reach, Reach::Controller),
         )?;
-        let attachments = Attachments::start(root.clone(), link.clone(), worker.management());
+        let attachments =
+            Attachments::start(root.clone(), link.clone(), worker.management(), streams);
         let private = if reach.ingress() {
             Some(private_services::Gateway::start(
                 root.clone(),

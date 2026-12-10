@@ -17,8 +17,9 @@ use capsid_model::{
     api::route,
     function::{
         Answer, AnswersRequest, Call, CallState, CancelRequest, DeployRequest, Format, Function,
-        Inspection, MAX_WAIT_MS, NewCall, Outcome, Parameters, Payload, Place, RollbackRequest,
-        ScaleRequest, Spec, SubmitRequest, Submitted, Summary,
+        Inspection, MAX_WAIT_MS, NewCall, Outcome, Parameters, Part, PartRequest, Payload, Place,
+        RollbackRequest, ScaleRequest, Spec, StreamPage, StreamRequest, SubmitRequest, Submitted,
+        Summary,
     },
 };
 use capsid_protocol::GuestResult;
@@ -93,6 +94,13 @@ pub(crate) enum Command {
 
         #[arg(long = "arg", value_name = "NAME=JSON", help = "An argument by name")]
         named: Vec<String>,
+
+        #[arg(
+            long,
+            conflicts_with_all = ["detach", "keep"],
+            help = "Print what the function yields while it runs"
+        )]
+        stream: bool,
 
         #[arg(long, help = "The method to call, for a class of the Python SDK")]
         method: Option<String>,
@@ -205,6 +213,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             target,
             arguments,
             named,
+            stream,
             method,
             parameters,
             detach,
@@ -213,10 +222,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let input = Payload {
                 format: Format::Json,
                 data: input(&arguments, &named, method.as_deref())?,
+                parts: Vec::new(),
             };
             let id = CallId::new();
             let request = SubmitRequest {
                 calls: vec![NewCall {
+                    stream,
                     id,
                     input,
                     parameters: Parameters(parameters.into_iter().collect()),
@@ -227,6 +238,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let submitted: Submitted = client
                 .post(&route::function_calls(&target), &request)
                 .await?;
+            if stream {
+                return follow(client, submitted.function, id, output).await;
+            }
+
             if detach {
                 output.show(&json!({ "call": id }), |out| writeln!(out, "{id}"))?;
             } else {
@@ -358,7 +373,34 @@ async fn finish(
             break answer;
         }
     };
-    let Some(outcome) = answer.outcome else {
+    let outcome = match answer.outcome {
+        Some(outcome) => Some(complete(client, function, call, outcome).await?),
+        None => None,
+    };
+    show(outcome, output)
+}
+
+// Gets the parts of a large result.
+async fn complete(
+    client: &Client,
+    function: FunctionId,
+    call: CallId,
+    mut outcome: Outcome<Payload>,
+) -> Result<Outcome<Payload>> {
+    if let Outcome::Returned { value } | Outcome::Raised { error: value } = &mut outcome {
+        for index in 0..value.parts.len() {
+            let request = PartRequest { call, index };
+            let part: Part = client
+                .post(&route::function_result(function), &request)
+                .await?;
+            value.data.extend(part.data);
+        }
+    }
+    Ok(outcome)
+}
+
+fn show(outcome: Option<Outcome<Payload>>, output: Output) -> Result<ExitCode> {
+    let Some(outcome) = outcome else {
         return Err(Error::not_found("the result of the call has expired"));
     };
     match outcome {
@@ -398,6 +440,50 @@ async fn finish(
         ))),
         Outcome::Failed { reason } => Err(Error::conflict(format!("the call failed: {reason}"))),
         Outcome::Cancelled => Err(Error::conflict("the call was cancelled")),
+    }
+}
+
+// Prints the lines that the runner of an SDK sends: text as it is, and anything
+// else as JSON.
+async fn follow(
+    client: &Client,
+    function: FunctionId,
+    call: CallId,
+    output: Output,
+) -> Result<ExitCode> {
+    let path = route::function_stream(function);
+    let mut request = StreamRequest {
+        call,
+        attempt: None,
+        offset: 0,
+        wait_ms: MAX_WAIT_MS,
+    };
+    let mut rest = Vec::new();
+    let mut out = output::stdout();
+    loop {
+        let page: StreamPage = client.post(&path, &request).await?;
+        request.attempt = page.attempt;
+        request.offset = page.offset;
+        rest.extend_from_slice(&page.data);
+        while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = rest.drain(..=end).collect();
+            let part: Value = serde_json::from_slice(&line)?;
+            let value = part.get("value").ok_or_else(|| {
+                Error::unsupported("the function yields Python objects; read them in Python")
+            })?;
+            match value.as_str() {
+                Some(text) if !output.json => write!(out, "{text}")?,
+                _ => writeln!(out, "{value}")?,
+            }
+        }
+
+        out.flush()?;
+        if let Some(answer) = page.ended {
+            return match answer.outcome {
+                Some(Outcome::Returned { .. }) => Ok(ExitCode::SUCCESS),
+                outcome => show(outcome, output),
+            };
+        }
     }
 }
 

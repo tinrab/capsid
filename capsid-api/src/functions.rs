@@ -6,15 +6,18 @@ use axum::{
     handler::Handler as _,
     routing::{get, post},
 };
+use capsid_core::millis;
 use capsid_error::Result;
+use capsid_guest_gateway::children;
 use capsid_model::{
     CallId, RequestId,
     access::ObjectKind,
     admission::Operation,
     api::route,
     function::{
-        Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
-        MAX_BATCH_BYTES, RollbackRequest, ScaleRequest, SubmitRequest, Submitted, Summary,
+        Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection, KeptPart,
+        MAX_BATCH_BYTES, Part, PartRequest, RollbackRequest, ScaleRequest, StreamPage,
+        StreamRequest, SubmitRequest, Submitted, Summary,
     },
 };
 use tokio::time::{Instant, timeout_at};
@@ -25,6 +28,8 @@ use crate::{
     admission,
     control::functions as control,
 };
+
+const STREAM_INTERVAL: Duration = Duration::from_millis(500);
 
 // Inputs travel as base64, which adds a third, beside an ID each.
 const MAX_SUBMIT_BYTES: usize = 2 * MAX_BATCH_BYTES;
@@ -114,6 +119,71 @@ async fn answers(
     }
 }
 
+async fn stream(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<StreamRequest>,
+) -> Result<Json<StreamPage>> {
+    let caller = state.caller()?.clone();
+    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
+    loop {
+        let mut changes = state.commits.calls(function);
+        let step = state
+            .call(control::Follow {
+                function,
+                request: request.clone(),
+                readable: readable.clone(),
+            })
+            .await?;
+        let page = match step {
+            control::Followed::Page(page) => page,
+            control::Followed::Worker(target) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let request = StreamRequest {
+                    wait_ms: millis(left),
+                    ..request.clone()
+                };
+                children::read_stream(&state.cluster.attachments, target, &request).await?
+            }
+        };
+        if !page.data.is_empty() || page.ended.is_some() || Instant::now() >= deadline {
+            return Ok(Json(page));
+        }
+
+        // The worker answers at once at the end of a stream, and the call ends a
+        // moment later.
+        let retry = deadline.min(Instant::now() + STREAM_INTERVAL);
+        let _ = timeout_at(retry, changes.changed()).await;
+    }
+}
+
+async fn keep_part(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(part): Json<Part>,
+) -> Result<Json<KeptPart>> {
+    let caller = state.caller()?.clone();
+    state.call(control::Find { target, caller }).await?;
+    state.reply(control::KeepPart { part }).await
+}
+
+async fn result_part(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<PartRequest>,
+) -> Result<Json<Part>> {
+    let caller = state.caller()?.clone();
+    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    state
+        .reply(control::ResultPart {
+            function,
+            request,
+            readable,
+        })
+        .await
+}
+
 async fn cancel(
     state: ApiState,
     Path(target): Path<String>,
@@ -154,6 +224,13 @@ pub(crate) fn routes() -> Routes {
             post(submit.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
         )
         .route(route::FUNCTION_ANSWERS, callable(), post(answers))
+        .route(route::FUNCTION_STREAM, callable(), post(stream))
+        .route(
+            route::FUNCTION_PARTS,
+            callable(),
+            post(keep_part.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
+        )
+        .route(route::FUNCTION_RESULT, callable(), post(result_part))
         .route(route::FUNCTION_CANCEL, callable(), post(cancel))
         .route(route::CALL, function_call(), get(find_call))
 }

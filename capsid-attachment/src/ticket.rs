@@ -4,8 +4,8 @@ use capsid_cluster_protocol::{Call, Route};
 use capsid_core::Category;
 use capsid_error::Error;
 use capsid_model::{
-    AttemptId, Instance, InstanceId, NodeId, ProjectId, RequestId, TicketId, WorkspaceAttachmentId,
-    WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
+    AttemptId, CallId, Instance, InstanceId, NodeId, ProjectId, RequestId, TicketId,
+    WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{
@@ -14,7 +14,8 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const MAX_LOG_WAIT: Duration = Duration::from_secs(5);
+// How long a worker waits for more output, which is less than its reply may take.
+pub const MAX_LOG_WAIT: Duration = Duration::from_secs(2);
 
 pub const MAX_TICKET_BYTES: usize = 32 * 1024;
 
@@ -90,6 +91,12 @@ pub enum Operation {
     Result {
         offset: u64,
     },
+    // What a call has yielded past `offset`, after at most `wait_ms`.
+    Stream {
+        call: CallId,
+        offset: u64,
+        wait_ms: u64,
+    },
     Attach {
         exec_id: String,
         offset: u64,
@@ -122,7 +129,7 @@ impl Operation {
             Self::WorkspaceStorage { .. } => Access::WorkspaceStorage,
             Self::WorkspaceClient { .. } => Access::WorkspaceClient,
             Self::Tcp { port } => Access::Tcp(*port),
-            Self::Logs { .. } | Self::Result { .. } => Access::Logs,
+            Self::Logs { .. } | Self::Result { .. } | Self::Stream { .. } => Access::Logs,
             Self::ManagedCopy { .. } => Access::Management,
             _ => Access::Application,
         }

@@ -37,6 +37,9 @@ pub const MAX_INLINE_BYTES: usize = 4096;
 
 pub const MAX_PAYLOAD_BYTES: usize = MAX_RESULT_BYTES;
 
+// So a value has at most 100 MiB.
+pub const MAX_PARTS: usize = 100;
+
 // The inputs of one request, and the results of one answer.
 pub const MAX_BATCH_BYTES: usize = MAX_PAYLOAD_BYTES + MAX_PAYLOAD_BYTES / 4;
 
@@ -80,6 +83,9 @@ const MAX_PARAMETER_SETS: u16 = 256;
 
 // The part of a traceback that says why a setup failed.
 pub const MAX_SETUP_ERROR_BYTES: usize = 8 * 1024;
+
+// How much of a stream a worker holds for a reader that is behind.
+pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
 
 // What a sandbox that has parameters finds in its environment, as JSON.
 pub const PARAMETERS_VARIABLE: &str = "CAPSID_PARAMETERS";
@@ -291,7 +297,7 @@ impl Validate for Spec {
 
         if let Some(schedule) = &self.schedule {
             schedule.slots()?;
-            if schedule.input.data.len() > MAX_INLINE_BYTES {
+            if schedule.input.data.len() > MAX_INLINE_BYTES || !schedule.input.parts.is_empty() {
                 return Err(Error::invalid(
                     "the input of a schedule holds at most 4 KiB",
                 ));
@@ -332,16 +338,62 @@ named_enum! {
 pub struct Payload {
     pub format: Format,
 
+    #[serde(
+        default,
+        with = "capsid_core::encoding",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub data: Vec<u8>,
+
+    // In place of `data`, the parts of a larger value, which were sent before.
+    // Each but the last has `MAX_PAYLOAD_BYTES`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<ContentDigest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
     #[serde(with = "capsid_core::encoding")]
     pub data: Vec<u8>,
+}
+
+impl Validate for Part {
+    fn validate(&self) -> Result<()> {
+        if self.data.is_empty() || self.data.len() > MAX_PAYLOAD_BYTES {
+            return Err(Error::invalid("a part of a value has 1 byte to 1 MiB"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptPart {
+    pub digest: ContentDigest,
+}
+
+// Asks for one part of what a call returned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartRequest {
+    pub call: CallId,
+
+    pub index: usize,
 }
 
 impl Validate for Payload {
     fn validate(&self) -> Result<()> {
         if self.data.len() > MAX_PAYLOAD_BYTES {
             return Err(Error::invalid(
-                "the input or result of a call holds at most 1 MiB; put larger data in a bundle, a volume, or object storage",
+                "the input or result of a call holds at most 1 MiB; send a larger one in parts",
             ));
+        }
+
+        if !self.parts.is_empty() && !self.data.is_empty() || self.parts.len() > MAX_PARTS {
+            return Err(Error::invalid(format!(
+                "a value has data or at most {MAX_PARTS} parts"
+            )));
         }
         Ok(())
     }
@@ -362,6 +414,8 @@ pub enum Content {
     Inline(#[serde(with = "capsid_core::encoding")] Vec<u8>),
 
     File(ContentDigest),
+
+    Parts(Vec<ContentDigest>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -693,6 +747,13 @@ pub struct Call {
     #[serde(default, skip_serializing_if = "Parameters::is_empty")]
     pub parameters: Parameters,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stream: bool,
+
+    // Someone has a part of the stream, so the call can't start over.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub read: bool,
+
     pub state: CallState,
 
     // Attempts that the function itself failed, and those that its sandbox did.
@@ -722,6 +783,10 @@ pub struct NewCall<P = Payload> {
 
     #[serde(default, skip_serializing_if = "Parameters::is_empty")]
     pub parameters: Parameters,
+
+    // The caller reads what the call yields while it runs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stream: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -848,6 +913,95 @@ pub struct Work<P = Payload> {
     pub input: P,
 
     pub timeout_ms: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stream: bool,
+}
+
+// Asks for what a call has yielded past `offset`, and says that the caller has
+// what came before.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamRequest {
+    pub call: CallId,
+
+    // The attempt that the earlier parts came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<AttemptId>,
+
+    #[serde(default)]
+    pub offset: u64,
+
+    #[serde(default)]
+    pub wait_ms: u64,
+}
+
+impl Validate for StreamRequest {
+    fn validate(&self) -> Result<()> {
+        range::check("wait_ms", self.wait_ms, 0..=MAX_WAIT_MS)?;
+        if self.offset > 0 && self.attempt.is_none() {
+            return Err(Error::invalid(
+                "name the attempt that the stream goes on from",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<AttemptId>,
+
+    // Where the next request goes on.
+    pub offset: u64,
+
+    #[serde(
+        default,
+        with = "capsid_core::encoding",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub data: Vec<u8>,
+
+    // How the call ended; nothing follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Answer>,
+}
+
+// A part of a stream that a sandbox sends.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamPart {
+    pub offset: u64,
+
+    #[serde(default, with = "capsid_core::encoding")]
+    pub data: Vec<u8>,
+
+    #[serde(default)]
+    pub ends: bool,
+
+    #[serde(default)]
+    pub wait_ms: u64,
+}
+
+impl Validate for StreamPart {
+    fn validate(&self) -> Result<()> {
+        if self.data.len() > MAX_STREAM_BYTES {
+            return Err(Error::invalid("a part of a stream has at most 1 MiB"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Written {
+    // How far the worker has the stream.
+    pub offset: u64,
+
+    // Whether it took the part, and at the end, whether the reader has it all.
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

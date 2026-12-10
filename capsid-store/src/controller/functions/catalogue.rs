@@ -440,6 +440,7 @@ impl ControllerStore {
             let call = NewCall {
                 id: CallId::new(),
                 parameters: Parameters::default(),
+                stream: false,
                 input: Stored {
                     format: schedule.input.format,
                     content: Content::Inline(schedule.input.data.clone()),

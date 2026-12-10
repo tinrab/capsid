@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
-    is_default, named_enum,
+    is_default, len_u64, named_enum,
     units::{KIB, MIB},
 };
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,7 @@ named_enum! {
         DatasetMib = "dataset_mib",
         WorkloadReplicas = "workload_replicas",
         FunctionSandboxes = "function_sandboxes",
+        FunctionValueMib = "function_value_mib",
         FunctionWarm = "function_warm",
         FunctionTimeoutMs = "function_timeout_ms",
         FunctionSetupTimeoutMs = "function_setup_timeout_ms",
@@ -84,6 +85,7 @@ impl Ceiling {
             Self::DatasetMib => MAX_DATASET_MIB,
             Self::WorkloadReplicas => u64::from(workload::MAX_REPLICAS),
             Self::FunctionSandboxes | Self::FunctionWarm => u64::from(function::MAX_SANDBOXES),
+            Self::FunctionValueMib => len_u64(function::MAX_PARTS),
             Self::FunctionTimeoutMs => function::MAX_TIMEOUT_MS,
             Self::FunctionSetupTimeoutMs => function::MAX_SETUP_TIMEOUT_MS,
             Self::FunctionIdleMs => function::MAX_IDLE_MS,
@@ -117,6 +119,7 @@ impl Ceiling {
             | Self::DatasetMib
             | Self::WorkloadReplicas
             | Self::FunctionSandboxes
+            | Self::FunctionValueMib
             | Self::JobAttempts
             | Self::ScriptCpuMs
             | Self::ScriptWallMs => 1,
@@ -886,6 +889,11 @@ impl Terms {
         self.check(Ceiling::FunctionTimeoutMs, spec.timeout_ms)?;
         self.check(Ceiling::FunctionSetupTimeoutMs, spec.setup_timeout_ms)?;
         self.check(Ceiling::FunctionIdleMs, spec.idle_ms)
+    }
+
+    // Small values have no parts and are always allowed.
+    pub fn check_function_value(&self, parts: usize) -> Result<()> {
+        self.check(Ceiling::FunctionValueMib, len_u64(parts))
     }
 
     pub fn check_function_scale(&self, warm: u16, max_sandboxes: u16) -> Result<()> {

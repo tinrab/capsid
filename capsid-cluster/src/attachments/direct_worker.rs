@@ -9,6 +9,7 @@ use capsid_attachment::{
 };
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::Streams;
 use capsid_host::{
     StateRoot,
     net::{self, read_frame},
@@ -41,6 +42,7 @@ pub struct Context {
     pub current: watch::Receiver<Option<WorkerSession>>,
     pub management: ManagementHandle,
     pub link: MemberLink,
+    pub streams: Streams,
 }
 
 async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
@@ -157,11 +159,16 @@ where
     request.action = Action::Check;
     let disconnect_on_fin = !matches!(&ticket.operation, Operation::Tcp { .. });
     let work = async {
-        answer(&root, session, ticket, stream, context.management)
-            .await
-            .map_err(|error| {
-                Error::failure(error.category(), "serving attachment").with_source(error)
-            })
+        answer(
+            &root,
+            session,
+            ticket,
+            stream,
+            context.management,
+            context.streams,
+        )
+        .await
+        .map_err(|error| Error::failure(error.category(), "serving attachment").with_source(error))
     };
     let monitor = async {
         loop {

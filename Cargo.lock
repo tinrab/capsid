@@ -1268,6 +1268,7 @@ name = "capsid-guest-gateway"
 version = "0.1.0-alpha.2"
 dependencies = [
  "axum",
+ "capsid-artifact",
  "capsid-attachment",
  "capsid-attempt",
  "capsid-authority",

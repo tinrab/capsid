@@ -14,7 +14,9 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, Interruption};
 
-pub use self::calls::{answers, next, report, set_up_failed, submit};
+pub use self::calls::{
+    Step, answers, follow, input_part, next, report, result_part, set_up_failed, submit,
+};
 use crate::updates;
 
 const START_BACKOFF: Backoff = Backoff {

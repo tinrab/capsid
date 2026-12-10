@@ -192,6 +192,9 @@ routes! {
         FUNCTION_REMOVE, function_remove = "/v1/functions/{target}/remove" (target);
         FUNCTION_CALLS, function_calls = "/v1/functions/{target}/calls" (target);
         FUNCTION_ANSWERS, function_answers = "/v1/functions/{target}/answers" (target);
+        FUNCTION_STREAM, function_stream = "/v1/functions/{target}/stream" (target);
+        FUNCTION_PARTS, function_parts = "/v1/functions/{target}/parts" (target);
+        FUNCTION_RESULT, function_result = "/v1/functions/{target}/result" (target);
         FUNCTION_CANCEL, function_cancel = "/v1/functions/{target}/cancel" (target);
         CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);

@@ -61,6 +61,29 @@ Later runs use the image that it made.
 
 While a call waits, the program prints the reason, such as a GPU that isn't free.
 
+## Show the answer while it's written
+
+A method that yields can be read while it runs:
+
+```python
+    @capsid.method
+    def tell(self, question):
+        from threading import Thread
+
+        from transformers import TextIteratorStreamer
+
+        streamer = TextIteratorStreamer(self.pipe.tokenizer, skip_prompt=True)
+        messages = [{"role": "user", "content": question}]
+        options = {"max_new_tokens": 200, "streamer": streamer}
+        Thread(target=self.pipe, args=(messages,), kwargs=options).start()
+        yield from streamer
+```
+
+```python
+for text in Chat().tell.stream("What is a microVM?"):
+    print(text, end="", flush=True)
+```
+
 ## Keep it running
 
 Replace `app.run()` with `app.deploy()`.

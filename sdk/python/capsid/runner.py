@@ -26,8 +26,7 @@ import time
 from pathlib import Path
 
 from capsid import cls as classes
-from capsid import guest
-from capsid.remote import MAX_PAYLOAD_BYTES
+from capsid import guest, remote
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -39,6 +38,7 @@ REPORT_SECONDS = 600
 # Kept free at the end of the grace to give back calls.
 HAND_BACK_SECONDS = 2
 MAX_TEXT = 64 * 1024
+STREAM_BYTES = 256 * 1024
 
 
 class _Unpickler(pickle.Unpickler):
@@ -72,7 +72,7 @@ def _load(reference):
     return getattr(value, "function", value), script
 
 
-def _request(path, body, seconds, until=lambda: None):
+def _request(path, body, seconds, until=lambda: None, method="POST"):
     """Ask Capsid, again while the host sets up the sandbox or the controllers pick a leader.
 
     It gives up after `seconds`, or at the time that `until` returns by then.
@@ -80,7 +80,7 @@ def _request(path, body, seconds, until=lambda: None):
     deadline = None if seconds is None else time.monotonic() + seconds
     while True:
         try:
-            return guest._client(None).call("POST", path, body=body)
+            return guest._client(None).call(method, path, body=body)
         except guest.CapsidError as error:
             if error.status < 500:
                 raise
@@ -94,12 +94,20 @@ def _request(path, body, seconds, until=lambda: None):
 
 
 def _payload(format, data):
-    if len(data) > MAX_PAYLOAD_BYTES:
-        raise ValueError(
-            f"a function returns at most {MAX_PAYLOAD_BYTES} bytes, and this is "
-            f"{len(data)}; put larger data in a volume or object storage"
-        )
-    return {"format": format, "data": base64.b64encode(data).decode()}
+    def keep(part):
+        return _request("/call-parts", part, REPORT_SECONDS)
+
+    return remote._payload(format, data, keep)
+
+
+def _bytes(work):
+    """The input of a call."""
+
+    def fetch(index):
+        path = f"/calls/{work['call']}/input/{index}"
+        return _request(path, None, REPORT_SECONDS, method="GET")
+
+    return remote._data(work["input"], fetch)
 
 
 def _plain(value):
@@ -121,8 +129,7 @@ def _returned(format, value):
     try:
         if _plain(value):
             data = json.dumps(value, ensure_ascii=False).encode()
-            if len(data) <= MAX_PAYLOAD_BYTES:
-                return _payload("json", data)
+            return _payload("json", data)
     except (RecursionError, ValueError):
         pass
     return _payload(format, pickle.dumps(value))
@@ -141,7 +148,7 @@ def _described(error, with_exception):
             exception = base64.b64encode(pickle.dumps(error)).decode()
         except Exception:
             exception = ""
-        if 0 < len(exception) < MAX_PAYLOAD_BYTES // 2:
+        if 0 < len(exception) < remote.MAX_PAYLOAD_BYTES // 2:
             described["exception"] = exception
     return _payload("json", json.dumps(described).encode())
 
@@ -163,6 +170,47 @@ class _Ended(BaseException):
 
 class _Stopped(BaseException):
     """Raised in the main thread when it waits for a call and the sandbox stops."""
+
+
+class _Stream:
+    """What a call yields, sent to the worker as lines of JSON.
+
+    The worker holds it for the caller, and takes no more when that is behind.
+    """
+
+    def __init__(self, call, deadline):
+        self.path = f"/calls/{call}/stream"
+        self.deadline = deadline
+        self.offset = 0
+
+    def send(self, value):
+        line = {"value": value} if _plain(value) else {"pickle": _pickled(value)}
+        data = json.dumps(line).encode() + b"\n"
+        for start in range(0, len(data), STREAM_BYTES):
+            self._send(data[start : start + STREAM_BYTES], False)
+
+    def close(self):
+        """Wait until the caller has everything."""
+        self._send(b"", True)
+
+    def _send(self, data, ends):
+        body = {
+            "offset": self.offset,
+            "data": base64.b64encode(data).decode(),
+            "ends": ends,
+        }
+        while True:
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise _Ended
+            body["wait_ms"] = min(WAIT_MS, round(left * 1000))
+            if _request(self.path, body, left)["done"]:
+                break
+        self.offset += len(data)
+
+
+def _pickled(value):
+    return base64.b64encode(pickle.dumps(value)).decode()
 
 
 class _Alarm:
@@ -238,6 +286,7 @@ class Runner:
         self.holding = {}
         # Calls that ended and whose reports are on their way.
         self.reporting = set()
+        self.concluded = lambda: None
         self.succeeded = False
 
     def set_up(self):
@@ -307,6 +356,34 @@ class Runner:
         finally:
             self.waiting = False
 
+    def _drain(self, work, value, deadline):
+        """Run a generator: what it yields is streamed, or returned as a list."""
+        if hasattr(value, "__anext__"):
+            value = self._synchronous(value, deadline)
+        elif not hasattr(value, "__next__"):
+            if not work.get("stream"):
+                return value
+            value = iter((value,))
+        if not work.get("stream"):
+            return list(value)
+        stream = _Stream(work["call"], deadline)
+        for part in value:
+            stream.send(part)
+        stream.close()
+        return None
+
+    def _synchronous(self, generator, deadline):
+        async def following():
+            return await anext(generator)
+
+        while True:
+            future = self._submit(following())
+            _wait(future, deadline)
+            try:
+                yield future.result()
+            except StopAsyncIteration:
+                return
+
     def run(self, work):
         """Run one call, and return how it ended."""
         format = work["input"]["format"]
@@ -329,13 +406,14 @@ class Runner:
             self.alarm = alarm
         try:
             try:
-                data = base64.b64decode(work["input"]["data"])
+                data = _bytes(work)
                 args, kwargs, method = _arguments(format, data, self.script)
                 value = self._target(method)(*args, **kwargs)
                 if hasattr(value, "__await__"):
                     future = self._submit(value)
                     _wait(future, deadline)
                     value = future.result()
+                value = self._drain(work, value, deadline)
             finally:
                 self.alarm = None
                 alarm.clear()
@@ -360,6 +438,11 @@ class Runner:
         with self.lock:
             self.holding[call] = work
         verdict, payload = self.run(work)
+        self.conclude(work, verdict, payload)
+
+    def conclude(self, work, verdict, payload):
+        """Report a call that ended, unless it was given back."""
+        call = work["call"]
         sys.stdout.flush()
         sys.stderr.flush()
         with self.lock:
@@ -377,6 +460,7 @@ class Runner:
         finally:
             with self.lock:
                 self.reporting.discard(call)
+            self.concluded()
 
     def report(self, call, verdict, payload, seconds):
         body = {"verdict": verdict}
@@ -420,8 +504,107 @@ def _one_by_one(runner):
             runner.finish(answer["call"])
 
 
+class _Mixed(Exception):
+    """A batch has calls of several methods."""
+
+
+class _Batches:
+    """Hands a function several calls at once.
+
+    A batch starts when it is full, or `seconds` after its first call came. If
+    the function fails for a batch, each of its calls runs again alone, so only
+    those that can't succeed fail.
+    """
+
+    def __init__(self, runner, size, seconds):
+        self.runner = runner
+        self.size = size
+        self.seconds = seconds
+        self.waiting = []
+        self.changed = threading.Condition()
+
+    def add(self, work):
+        with self.changed:
+            self.waiting.append((time.monotonic(), work))
+            self.changed.notify_all()
+
+    def run(self):
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.waiting)
+                ready = self.waiting[0][0] + self.seconds
+                self.changed.wait_for(
+                    lambda: len(self.waiting) >= self.size,
+                    max(0, ready - time.monotonic()),
+                )
+                batch = [work for _, work in self.waiting[: self.size]]
+                del self.waiting[: self.size]
+            self._finish(batch)
+
+    def _finish(self, batch):
+        try:
+            ended = self._call(batch)
+        except _Mixed:
+            # Each batch is for one method of a class.
+            groups = {}
+            for work in batch:
+                data = _bytes(work)
+                *_, method = _arguments(
+                    work["input"]["format"], data, self.runner.script
+                )
+                groups.setdefault(method, []).append(work)
+            for group in groups.values():
+                self._finish(group)
+            return
+        except BaseException as error:
+            if len(batch) > 1:
+                for work in batch:
+                    self._finish([work])
+                return
+            format = batch[0]["input"]["format"]
+            ended = [("raised", _described(error, format == "pickle"))]
+        for work, (verdict, payload) in zip(batch, ended, strict=True):
+            self.runner.conclude(work, verdict, payload)
+
+    def _call(self, batch):
+        items, formats, methods = [], [], set()
+        for work in batch:
+            format = work["input"]["format"]
+            data = _bytes(work)
+            args, kwargs, method = _arguments(format, data, self.runner.script)
+            if len(args) != 1 or kwargs:
+                raise TypeError("a call of a batch function has exactly one argument")
+            items.append(args[0])
+            formats.append(format)
+            methods.add(method)
+        if len(methods) > 1:
+            raise _Mixed
+        values = self.runner._target(method)(items)
+        if hasattr(values, "__await__"):
+            values = self.runner._submit(values).result()
+        values = list(values)
+        if len(values) != len(items):
+            raise ValueError(
+                f"the function returned {len(values)} values for a batch of {len(items)}"
+            )
+        return [
+            ("raised", _described(value, format == "pickle"))
+            if isinstance(value, BaseException)
+            else ("returned", _returned(format, value))
+            for value, format in zip(values, formats, strict=True)
+        ]
+
+
 def _together(runner, most):
+    batches = None
+    if os.environ.get("CAPSID_BATCH"):
+        size, seconds = os.environ["CAPSID_BATCH"].split(":")
+        batches = _Batches(runner, int(size), float(seconds))
+        threading.Thread(target=batches.run, daemon=True).start()
     slots = threading.Semaphore(most)
+    if batches is not None:
+        # A slot is free once its call was reported.
+        runner.concluded = slots.release
 
     def finish(work):
         try:
@@ -445,7 +628,10 @@ def _together(runner, most):
         work = answer["call"]
         with runner.lock:
             runner.holding[work["call"]] = work
-        threading.Thread(target=finish, args=(work,), daemon=True).start()
+        if batches is None:
+            threading.Thread(target=finish, args=(work,), daemon=True).start()
+        else:
+            batches.add(work)
 
 
 def main():
@@ -471,7 +657,7 @@ def main():
     most = int(os.environ.get("CAPSID_CALLS", "1"))
     status = 0
     try:
-        if most == 1:
+        if most == 1 and not os.environ.get("CAPSID_BATCH"):
             _one_by_one(runner)
         else:
             _together(runner, most)

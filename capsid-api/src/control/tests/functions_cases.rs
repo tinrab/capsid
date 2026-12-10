@@ -61,9 +61,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     target: target.clone(),
                     request: function::SubmitRequest {
                         calls: vec![function::NewCall {
+                            stream: false,
                             parameters: Default::default(),
                             id: CallId::new(),
                             input: function::Payload {
+                                parts: Vec::new(),
                                 format: function::Format::Json,
                                 data: b"{}".to_vec(),
                             },
@@ -76,7 +78,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             ),
         );
         cases.hidden(
-            &[route::FUNCTION_ANSWERS, route::FUNCTION_CANCEL],
+            &[
+                route::FUNCTION_ANSWERS,
+                route::FUNCTION_STREAM,
+                route::FUNCTION_PARTS,
+                route::FUNCTION_RESULT,
+                route::FUNCTION_CANCEL,
+            ],
             dispatch(
                 functions::Find {
                     target,

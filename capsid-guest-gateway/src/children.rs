@@ -4,17 +4,19 @@ use capsid_attachment::{
     Broker, Operation, Target,
     selection::{Purpose, Selection, select},
 };
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, RequestId,
+    function::{Place, StreamPage, StreamRequest},
     job::State,
     logs::LogStream,
     time::UnixMillis,
     workload::{Inspection, Workload},
 };
 use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
-use capsid_store::{ChildDefinition, ControllerStore};
+use capsid_store::{ChildDefinition, ControllerStore, Scope};
 use capsid_workload::inspect;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +40,11 @@ pub enum Attachment {
     Result {
         target: Target,
         offset: u64,
+    },
+
+    Stream {
+        target: Target,
+        request: StreamRequest,
     },
 }
 
@@ -130,6 +137,59 @@ fn child_logs(
     }
 }
 
+pub(crate) fn call_stream(
+    root: &StateRoot,
+    store: &mut ControllerStore,
+    place: Place,
+    request: &StreamRequest,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    // The function may belong to a project above the caller's.
+    let scope = store.scope();
+    store.set_scope(Scope::All);
+    let selected = stream_target(root, store, place, now);
+    store.set_scope(scope);
+    Ok(GuestReply::Attach(Box::new(Attachment::Stream {
+        target: selected?,
+        request: request.clone(),
+    })))
+}
+
+pub fn stream_target(
+    root: &StateRoot,
+    store: &ControllerStore,
+    place: Place,
+    now: UnixMillis,
+) -> Result<Target> {
+    let attempt = Some(place.attempt);
+    match select(root, store, place.instance, attempt, Purpose::Result, now)? {
+        Selection::Worker { target } => Ok(target),
+        Selection::Complete { .. } => Err(Error::internal("a stream selection is never complete")),
+    }
+}
+
+// Reads what the worker has of a stream.
+pub async fn read_stream(
+    broker: &Arc<Broker>,
+    target: Target,
+    request: &StreamRequest,
+) -> Result<StreamPage> {
+    let attempt = target.attempt;
+    let StreamRequest {
+        call,
+        offset,
+        wait_ms,
+        ..
+    } = *request;
+    let data = broker.stream(target, call, offset, wait_ms).await?;
+    Ok(StreamPage {
+        attempt: Some(attempt),
+        offset: offset + len_u64(data.len()),
+        data,
+        ended: None,
+    })
+}
+
 fn child_result(
     root: &StateRoot,
     store: &ControllerStore,
@@ -218,6 +278,9 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
             };
             exec(broker.request(target, operation).await?, attempt)
         }
+        Attachment::Stream { target, request } => Ok(GuestReply::Stream(
+            read_stream(broker, target, &request).await?,
+        )),
         Attachment::Result { target, offset } => Ok(GuestReply::Result(
             broker.request(target, Operation::Result { offset }).await?,
         )),

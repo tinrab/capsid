@@ -64,7 +64,7 @@ pub use dispatch::RecoveryOwnership;
 pub use durables::ClassSource;
 pub use events::EventFilter;
 pub use failure::WorkerPresence;
-pub use functions::{Interruption, Readable};
+pub use functions::{Followed, Interruption, Readable};
 pub use issuers::{CredentialStep, CredentialWork};
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;

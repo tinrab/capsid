@@ -17,7 +17,7 @@ use hyper_util::{
 };
 use tokio::{net::UnixStream, sync::watch};
 
-use crate::{GuestCall, GuestOperation, GuestReply, calls::GuestCallRequest};
+use crate::{GuestCall, GuestOperation, GuestReply, Streams, calls::GuestCallRequest};
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
@@ -53,12 +53,13 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode, link: MemberLink) -> Self {
+    pub fn start(root: StateRoot, mode: RuntimeMode, link: MemberLink, streams: Streams) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
             link,
             session: current,
+            streams,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
         Self {
@@ -87,6 +88,7 @@ struct Gateway {
     root: StateRoot,
     link: MemberLink,
     session: watch::Receiver<Option<WorkerSession>>,
+    streams: Streams,
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose

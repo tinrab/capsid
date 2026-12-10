@@ -294,6 +294,14 @@ pub enum GuestResult {
 
     NoResult,
 
+    // A part of a call's stream, as a worker has it.
+    Stream {
+        offset: u64,
+
+        #[serde(with = "encoding")]
+        bytes: Vec<u8>,
+    },
+
     Accepted,
 
     Error {

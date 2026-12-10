@@ -97,6 +97,9 @@ The sandboxes of a function use these two:
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                |
 | `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, or `handed_back` for another sandbox to run. The last two have no `payload` |
+| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                              |
+| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                 |
+| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                  |
 | `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                             |
 
 ## Child sandboxes

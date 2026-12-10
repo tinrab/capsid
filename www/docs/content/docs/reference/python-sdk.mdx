@@ -68,6 +68,8 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 | `reuse`             | `False`                                                | Let a sandbox take another call after its first                                                                       |
 | `calls_per_sandbox` | 1                                                      | Calls at the same time in a sandbox, each in a thread, or in one event loop if the function is `async`. Needs `reuse` |
 | `target_calls`      | `calls_per_sandbox`                                    | Calls in each sandbox before another one starts                                                                       |
+| `batch`             | none                                                   | Give the function a list with the arguments of up to this many calls                                                  |
+| `batch_wait`        | 0.1                                                    | Seconds that the first call of a batch waits for others                                                               |
 | `idle`              | 60                                                     | Seconds that a sandbox without calls stays                                                                            |
 | `max_age`           | no limit                                               | Seconds until a sandbox with `reuse` is replaced                                                                      |
 | `stop_grace`        | 10                                                     | Seconds to finish when a sandbox has to stop                                                                          |
@@ -87,14 +89,47 @@ The function can then be called in these ways:
 | ---------------------------------------------------- | ------------------------------------------------------------------- |
 | `f(x)`                                               | Runs it here, as usual                                              |
 | `f.remote(x)`                                        | Runs it in a sandbox, and returns the value or raises the exception |
+| `f.stream(x)`                                        | Runs a generator, and yields its values as they come                |
 | `f.spawn(x)`                                         | Starts it and returns a `Call` at once                              |
 | `f.map(inputs, order=True, return_exceptions=False)` | Calls it for each input, and yields the results                     |
 
 `f.deployed_name` is its name in `capsid function ls`.
-Arguments and results can have up to 1 MiB each.
+Arguments and results can have up to 100 MiB each.
 
 `Function.lookup(app, name)` finds a function that's deployed.
 It has `remote`, `spawn`, and `map`.
+
+#### Streams
+
+```python
+@app.function()
+def count(number):
+    for value in range(number):
+        yield value
+
+
+for value in count.stream(3):
+    print(value)
+```
+
+If you leave the loop early, the call is cancelled.
+`count.remote(3)` returns a list instead.
+
+#### Batches
+
+```python
+@app.function(batch=32, batch_wait=0.05, gpu="any")
+def embed(texts):
+    return model.encode(texts)
+
+
+vector = embed.remote("one text")
+```
+
+Callers still send one value and get one back.
+The function returns a list with a result for each, and can put an exception in the place of one.
+If it raises for the whole batch, each call runs again alone, so one bad input doesn't fail the others.
+The calls can't be streams.
 
 ### `@app.cls(...)`
 

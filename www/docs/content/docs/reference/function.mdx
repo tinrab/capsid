@@ -58,7 +58,7 @@ With `--lease 10m`, the function goes away unless you deploy it again within 10 
 | ------------------------------------- | ------------------------------------------------------ |
 | Functions in a cluster                | 1,024                                                  |
 | Calls that haven't finished           | 100,000 in a cluster, a quarter of them in one project |
-| The arguments or the result of a call | 1 MiB                                                  |
+| The arguments or the result of a call | 100 MiB                                                |
 | Calls in one request                  | 256                                                    |
 | How long a result stays               | 1 day, or up to 7 if the caller asks                   |
 
@@ -104,6 +104,15 @@ In that time it can still report its calls, or hand them back for another sandbo
 
 Without `reuse`, a function can mount a [new version](/docs/concepts/datasets) of a dataset.
 The version is published when the program ends with status 0.
+
+### Streams
+
+A caller can ask for a stream, and then reads what the program writes while the call runs.
+The worker holds up to 1 MiB that the caller hasn't read, or 4 MiB for all calls of a sandbox.
+When that's full, the program waits.
+
+Until the caller has read something, a failed call runs again as usual.
+After that, it fails.
 
 ### Which call goes first
 

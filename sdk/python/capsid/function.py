@@ -31,6 +31,14 @@ class Remote:
         """Run one call in a sandbox, and return its value or raise its exception."""
         return call.remote(self._target, args, kwargs, self._cli, self._shown)
 
+    def stream(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        """Run one call of a generator, and yield its parts as they come.
+
+        The sandbox waits when this program takes the parts slowly. Leaving the
+        loop early cancels the call.
+        """
+        return call.stream(self._target, args, kwargs, self._cli, self._shown)
+
     def spawn(self, *args: Any, **kwargs: Any) -> Call:
         """Start one call and return its `Call` without waiting for it.
 

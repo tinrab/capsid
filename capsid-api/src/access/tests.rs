@@ -83,6 +83,9 @@ fn test_routes_need_the_action_their_method_implies() {
     for pattern in [
         route::FUNCTION_CALLS,
         route::FUNCTION_ANSWERS,
+        route::FUNCTION_STREAM,
+        route::FUNCTION_PARTS,
+        route::FUNCTION_RESULT,
         route::FUNCTION_CANCEL,
     ] {
         assert_eq!(

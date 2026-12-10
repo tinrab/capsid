@@ -394,6 +394,7 @@ impl World {
             "square",
             &function::SubmitRequest {
                 calls: vec![function::NewCall {
+                    stream: false,
                     parameters: Default::default(),
                     id: call,
                     input: function::Stored {

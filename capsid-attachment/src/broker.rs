@@ -5,11 +5,12 @@ use std::{
 };
 
 use capsid_cluster_protocol::Claim;
-use capsid_core::sync;
+use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    NodeId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
+    CallId, NodeId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
+    function::MAX_STREAM_BYTES,
 };
 use capsid_placement::node::Report;
 use capsid_protocol::GuestResult;
@@ -238,6 +239,46 @@ impl Broker {
         };
         let mut channel = self.open(target, operation).await?;
         capsid_host::with_deadline(REPLY_TIMEOUT, waiting, channel.result()).await?
+    }
+
+    // Reads what the worker has of a call's stream past `offset`.
+    pub async fn stream(
+        self: &Arc<Self>,
+        target: Target,
+        call: CallId,
+        offset: u64,
+        wait_ms: u64,
+    ) -> Result<Vec<u8>> {
+        let operation = Operation::Stream {
+            call,
+            offset,
+            wait_ms,
+        };
+        let mut channel = self.open(target, operation).await?;
+        let mut data = Vec::new();
+        loop {
+            let frame = capsid_host::with_deadline(
+                REPLY_TIMEOUT,
+                "remote stream response",
+                channel.result(),
+            )
+            .await??;
+            match frame {
+                GuestResult::Stream { bytes, .. } if bytes.is_empty() => return Ok(data),
+                GuestResult::Stream { offset: at, bytes }
+                    if at == offset + len_u64(data.len())
+                        && data.len() + bytes.len() <= MAX_STREAM_BYTES =>
+                {
+                    data.extend(bytes);
+                }
+                GuestResult::Error { category, message } => {
+                    return Err(Error::failure(category, message));
+                }
+                _ => {
+                    return Err(Error::internal("worker sent an invalid stream response"));
+                }
+            }
+        }
     }
 
     pub fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<Ticket>> {

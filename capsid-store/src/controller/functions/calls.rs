@@ -8,8 +8,8 @@ use capsid_model::{
     function::{
         Call, CallState, Content, Counts, DEFAULT_KEEP_MS, EXPIRED_RETENTION_MS, Function,
         MAX_LOSSES, MAX_START_FAILURES, MAX_UNFINISHED_CALLS, NewCall, Next, Outcome, Pace,
-        Parameters, Place, Report, Revision, Runner, RunnerState, State, Stored, SubmitRequest,
-        Submitted, Verdict, Work,
+        Parameters, Place, Report, Revision, Runner, RunnerState, State, Stored, StreamRequest,
+        SubmitRequest, Submitted, Verdict, Work,
     },
     project::{Measure, queue_refusal, queue_share},
     time::{Backoff, UnixMillis},
@@ -145,10 +145,22 @@ fn find_call(connection: &Connection, scope: Scope, id: CallId) -> Result<Call> 
     )
 }
 
-fn file(stored: &Stored) -> Option<String> {
+// The files that hold a value, with spaces between them.
+fn files(stored: &Stored) -> Option<String> {
     match &stored.content {
         Content::Inline(_) => None,
         Content::File(digest) => Some(digest.to_string()),
+        Content::Parts(parts) => {
+            let parts: Vec<String> = parts.iter().map(ToString::to_string).collect();
+            Some(parts.join(" "))
+        }
+    }
+}
+
+fn parts(stored: &Stored) -> usize {
+    match &stored.content {
+        Content::Inline(_) | Content::File(_) => 0,
+        Content::Parts(parts) => parts.len(),
     }
 }
 
@@ -166,7 +178,7 @@ fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
         } => (
             finished_at.after(call.keep_ms),
             None,
-            outcome.payload().and_then(file),
+            outcome.payload().and_then(files),
         ),
         CallState::Expired { expired_at } => (expired_at.after(EXPIRED_RETENTION_MS), None, None),
     };
@@ -178,7 +190,7 @@ fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
             call.state.name(),
             due,
             runner,
-            call.input.as_ref().and_then(file),
+            call.input.as_ref().and_then(files),
             result,
             records::encode(call)?
         ],
@@ -202,6 +214,16 @@ fn requeue(tx: &Connection, mut call: Call, now: UnixMillis) -> Result<()> {
         not_before: Some(now.after(RETRY.delay_ms(attempts.max(1)))),
     };
     save(tx, &call, 0)
+}
+
+// What a caller that reads a stream finds.
+pub enum Followed {
+    Waiting,
+
+    Running(Place),
+
+    // Without a call, its result expired.
+    Ended(Option<Box<Call>>),
 }
 
 // The calls and sandboxes that belong together.
@@ -270,6 +292,8 @@ pub(crate) fn insert(
         },
         scheduled: matches!(sender, Sender::Schedule),
         parameters: new.parameters.clone(),
+        stream: new.stream,
+        read: false,
         state: CallState::Queued { not_before: None },
         errors: 0,
         losses: 0,
@@ -284,7 +308,7 @@ pub(crate) fn insert(
             call.function,
             call.project,
             call.revision,
-            file(&new.input),
+            files(&new.input),
             records::encode(&call)?,
             !matches!(sender, Sender::Caller { batch: false, .. }),
             records::encode(&call.parameters)?
@@ -512,6 +536,9 @@ impl ControllerStore {
             quota::check_starts(&tx, function.project)?;
             let terms = terms_for(&tx, function.project, self.home)?;
             quota::check_budgets(&tx, &terms, Measure::drawn_by_calls)?;
+            for call in &new {
+                terms.check_function_value(parts(&call.input))?;
+            }
             if from != function.project {
                 quota::check_starts(&tx, from)?;
             }
@@ -544,6 +571,58 @@ impl ControllerStore {
 
     pub fn find_call(&self, id: CallId) -> Result<Call> {
         find_call(&self.connection, self.scope, id)
+    }
+
+    // Where the stream of a call goes on. Once a caller comes back for more, it has
+    // a part, so the call doesn't start over after that.
+    pub fn follow_call(
+        &mut self,
+        function: FunctionId,
+        request: &StreamRequest,
+        readable: &Readable,
+        now: UnixMillis,
+    ) -> Result<Followed> {
+        let tx = self.connection.write()?;
+        let found: Option<Call> =
+            records::get(&tx, CALL, params![request.call, Scope::All.glob()])?;
+        let Some(mut call) =
+            found.filter(|call| call.function == function && readable.includes(call))
+        else {
+            return Ok(Followed::Ended(None));
+        };
+        if !call.stream {
+            return Err(StoreError::conflict("the call was not sent as a stream"));
+        }
+
+        if !call.state.unfinished() {
+            return Ok(Followed::Ended(Some(Box::new(call))));
+        }
+
+        let place = call
+            .place
+            .filter(|_| matches!(call.state, CallState::Running { .. }));
+        if request.offset > 0 {
+            if place.map(|place| place.attempt) != request.attempt {
+                let outcome = broken("its sandbox was lost");
+                cancel(&tx, &[call.clone()], now)?;
+                finish(&tx, call, outcome, now)?;
+                tx.commit()?;
+                let ended = records::get(
+                    &self.connection,
+                    CALL,
+                    params![request.call, Scope::All.glob()],
+                )?;
+                return Ok(Followed::Ended(ended.map(Box::new)));
+            }
+
+            if !call.read {
+                call.read = true;
+                let timeout_ms = revision(&tx, call.function, call.revision)?.spec.timeout_ms;
+                save(&tx, &call, timeout_ms)?;
+                tx.commit()?;
+            }
+        }
+        Ok(place.map_or(Followed::Waiting, Followed::Running))
     }
 
     // The calls among `ids` that ended. One that nobody knows any more counts as
@@ -743,6 +822,7 @@ impl ControllerStore {
         }
 
         let payload = report.payload.clone();
+        terms_for(&tx, call.project, None)?.check_function_value(parts(&payload))?;
         match report.verdict {
             Verdict::Returned => {
                 let mut function = find(&tx, call.function)?;
@@ -761,7 +841,7 @@ impl ControllerStore {
                 let cause = Interruption::Lost("its sandbox was stopped".to_owned());
                 interrupt(&tx, call, &cause, now)?;
             }
-            Verdict::Raised if call.errors < current.spec.retries => {
+            Verdict::Raised if call.errors < current.spec.retries && !call.read => {
                 call.errors += 1;
                 requeue(&tx, call, now)?;
             }
@@ -775,6 +855,14 @@ impl ControllerStore {
             release(&tx, runner, &current, instance.attempt, now)?;
         }
         tx.commit()
+    }
+
+    // A call that the sandbox runs.
+    pub fn held_call(&self, attempt: AttemptId, id: CallId) -> Result<Call> {
+        on_runner(&self.connection, attempt)?
+            .into_iter()
+            .find(|call| call.id == id)
+            .ok_or_else(|| StoreError::denied("the sandbox doesn't run that call"))
     }
 
     // Whether a sandbox that takes no more calls still has some.
@@ -888,7 +976,8 @@ impl ControllerStore {
     // The files that hold an input or a result.
     pub fn call_files(&self) -> Result<BTreeSet<ContentDigest>> {
         Ok(records::values::<String>(&self.connection, FILES, [])?
-            .into_iter()
+            .iter()
+            .flat_map(|files| files.split(' '))
             .filter_map(|digest| digest.parse().ok())
             .collect())
     }
@@ -903,6 +992,7 @@ fn work(call: &Call, timeout_ms: u64) -> Result<Work<Stored>> {
             .clone()
             .ok_or_else(|| StoreError::corrupt("a running call has no input"))?,
         timeout_ms,
+        stream: call.stream,
     })
 }
 
@@ -933,6 +1023,19 @@ fn interrupt(tx: &Connection, mut call: Call, cause: &Interruption, now: UnixMil
     };
     match outcome {
         Some(outcome) => finish(tx, call, outcome, now),
+        None if call.read => {
+            let reason = match cause {
+                Interruption::Lost(reason) | Interruption::Crashed(reason) => reason.clone(),
+                Interruption::TimedOut => "it took too long".to_owned(),
+            };
+            finish(tx, call, broken(&reason), now)
+        }
         None => requeue(tx, call, now),
+    }
+}
+
+fn broken(reason: &str) -> Outcome {
+    Outcome::Failed {
+        reason: format!("its stream broke off after a part was read: {reason}"),
     }
 }

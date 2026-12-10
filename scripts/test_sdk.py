@@ -86,8 +86,8 @@ def total(sizes):
 
 
 @app.function()
-def large():
-    return bytes(2 << 20)
+def large(mib):
+    return bytes(mib << 20)
 
 
 @app.function()
@@ -163,9 +163,43 @@ class Model:
         while True:
             time.sleep(0.01)
 
+    @capsid.method
+    def count(self, number):
+        for value in range(number):
+            yield value
+        yield {1, 2}
+
+    @capsid.method
+    async def count_async(self, number):
+        for value in range(number):
+            await asyncio.sleep(0.001)
+            yield "x" * value
+
     @capsid.exit
     def close(self):
         print("closed", flush=True)
+
+
+@app.cls(batch=4)
+class Pairs:
+    @capsid.method
+    def double(self, numbers):
+        return [[number * 2, len(numbers)] for number in numbers]
+
+    @capsid.method
+    def triple(self, numbers):
+        return [[number * 3, len(numbers)] for number in numbers]
+
+
+@app.function(batch=4, batch_wait=0.2)
+def halves(numbers):
+    print(f"batch of {len(numbers)}", flush=True)
+    if 13 in numbers:
+        raise ValueError("13 is bad")
+    return [
+        ValueError(f"{number} is odd") if number % 2 else number // 2
+        for number in numbers
+    ]
 
 
 @app.cls()
@@ -304,6 +338,7 @@ class Daemon:
         self.calls = {}
         self.attempts = []
         self.refusals = 0
+        self.parts = {}
         self.changed = threading.Condition()
         self.server = Server(state / "api.sock", self.answer)
 
@@ -327,6 +362,14 @@ class Daemon:
         _, target, action = parts
         if action == "answers":
             return 200, self.answers(body)
+        if action == "stream":
+            return 200, self.stream(body)
+        if action == "parts":
+            return 200, self.keep(body)
+        if action == "result":
+            outcome = self.calls[body["call"]]["outcome"]
+            digest = outcome["value"]["parts"][body["index"]]
+            return 200, {"data": self.parts[digest]}
         if action == "cancel":
             for call in body["calls"]:
                 self.finish(call, {"kind": "cancelled"})
@@ -340,10 +383,48 @@ class Daemon:
             return 200, self.submit(function, body)
         return 200, {"name": target}
 
+    def keep(self, body):
+        digest = hashlib.sha256(body["data"].encode()).hexdigest()
+        self.parts[digest] = body["data"]
+        return {"digest": digest}
+
+    def stream(self, body):
+        with self.changed:
+            call = self.calls[body["call"]]
+            call["confirmed"] = body["offset"]
+            self.changed.notify_all()
+            self.changed.wait_for(
+                lambda: len(call["written"]) > body["offset"] or call["outcome"],
+                body["wait_ms"] / 1000,
+            )
+            # Parts are cut anywhere.
+            data = call["written"][body["offset"] : body["offset"] + 7]
+            page = {"offset": body["offset"] + len(data), "attempt": "1"}
+            page["data"] = base64.b64encode(data).decode()
+            if not data and call["outcome"]:
+                page["ended"] = {"call": body["call"], "outcome": call["outcome"]}
+            return page
+
+    def write(self, call, body):
+        with self.changed:
+            call = self.calls[call]
+            call["written"] += base64.b64decode(body["data"])
+            self.changed.notify_all()
+            done = not body["ends"] or self.changed.wait_for(
+                lambda: call["confirmed"] == len(call["written"]), 5
+            )
+            return {"offset": len(call["written"]), "done": bool(done)}
+
     def submit(self, function, body):
         for new in body["calls"]:
             record = {"id": new["id"], "function": function["id"]}
-            self.calls[new["id"]] = {"record": record, "outcome": None, **body}
+            self.calls[new["id"]] = {
+                "record": record,
+                "outcome": None,
+                "written": b"",
+                "confirmed": 0,
+                **body,
+            }
             threading.Thread(
                 target=self.run, args=(function["spec"], new), daemon=True
             ).start()
@@ -393,7 +474,15 @@ class Daemon:
                     return 200, "stop"
                 told.append(None)
                 work = {"call": new["id"], "attempt": number, "input": new["input"]}
+                work["stream"] = new.get("stream", False)
                 return 200, {"call": {**work, "timeout_ms": spec["timeout_ms"]}}
+            if path == f"calls/{new['id']}/stream":
+                return 200, self.write(new["id"], body)
+            if path.startswith(f"calls/{new['id']}/input/"):
+                digest = new["input"]["parts"][int(path.split("/")[-1])]
+                return 200, {"data": self.parts[digest]}
+            if path == "call-parts":
+                return 200, self.keep(body)
             if path == f"calls/{new['id']}":
                 told.append(body)
                 return 200, None
@@ -514,10 +603,15 @@ class Sdk(unittest.TestCase):
         data = os.urandom(512 * 1024)
         with tasks.app.run():
             self.assertEqual(tasks.size.remote(data), len(data))
-            with self.assertRaisesRegex(ValueError, "arguments of a call"):
-                tasks.size.remote(bytes(2 << 20))
-            with self.assertRaisesRegex(ValueError, "returns at most"):
-                tasks.large.remote()
+            # Larger ones travel in parts.
+            data = os.urandom(5 << 19)
+            self.assertEqual(tasks.size.remote(data), len(data))
+            self.assertEqual(len(self.daemon.parts), 3)
+            self.assertEqual(tasks.large.remote(3), bytes(3 << 20))
+            with self.assertRaisesRegex(ValueError, "at most 100 MiB"):
+                tasks.size.remote(bytes(101 << 20))
+            with self.assertRaisesRegex(ValueError, "at most 100 MiB"):
+                tasks.large.remote(101)
 
     def test_a_failed_call_runs_again_up_to_its_retries(self):
         tasks = self.module("tasks", TASKS)
@@ -749,7 +843,7 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(TypeError):
             classes.Model(color="red")
 
-    def runner(self, name, calls, *, together=1, grace=2, timeout=60):
+    def runner(self, name, calls, *, together=1, grace=2, timeout=60, batch=""):
         """A runner that gets `calls`, each a method and its arguments."""
         from capsid.remote import _input
 
@@ -789,6 +883,7 @@ class Sdk(unittest.TestCase):
                 "CAPSID_FUNCTION": f"{classes.__name__}:{name}",
                 "CAPSID_CALLS": str(together),
                 "CAPSID_STOP_GRACE": str(grace),
+                "CAPSID_BATCH": batch,
             },
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -837,6 +932,43 @@ class Sdk(unittest.TestCase):
                     self.assertEqual(reports["1"]["verdict"], "returned")
                 sys.modules.pop("classes")
                 (self.directory / "guest").unlink()
+
+    def test_a_generator_streams_or_returns_a_list(self):
+        classes = self.module("classes", CLASSES)
+        with classes.app.run():
+            model = classes.Model()
+            self.assertEqual(list(model.count.stream(3)), [0, 1, 2, {1, 2}])
+            self.assertEqual(model.count.remote(2), [0, 1, {1, 2}])
+            self.assertEqual(list(model.count_async.stream(3)), ["", "x", "xx"])
+            self.assertEqual(list(model.describe.stream("a")), [["7b", 2, "a"]])
+            with self.assertRaises(TypeError):
+                list(model.describe.stream())
+
+    def test_a_batch_has_one_result_for_each_call(self):
+        calls = [(None, number) for number in (2, 3, 4, 6, 8, 13, 10)]
+        process, _, reports = self.runner("halves", calls, together=8, batch="4:0.2")
+        output, errors = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 0, errors)
+        verdicts = [reports[str(n)]["verdict"] for n in range(len(calls))]
+        expected = ["returned"] * 7
+        expected[1] = expected[5] = "raised"
+        self.assertEqual(verdicts, expected)
+        self.assertEqual(
+            base64.b64decode(reports["6"]["payload"]["data"]), b"5", reports["6"]
+        )
+        sizes = [int(line.split()[-1]) for line in output.splitlines()]
+        # The second batch has the bad call, so its calls run again alone.
+        self.assertEqual(sizes, [4, 3, 1, 1, 1])
+
+    def test_a_batch_is_for_one_method(self):
+        calls = [("double", 1), ("triple", 1), ("double", 2), ("triple", 2)]
+        process, _, reports = self.runner("Pairs", calls, together=4, batch="4:1")
+        _, errors = process.communicate(timeout=20)
+        values = [
+            json.loads(base64.b64decode(reports[str(n)]["payload"]["data"]))
+            for n in range(4)
+        ]
+        self.assertEqual(values, [[2, 2], [3, 2], [4, 2], [6, 2]], errors)
 
     def test_a_failed_setup_is_reported_with_its_traceback(self):
         process, _, reports = self.runner("Broken", [("run",)])
