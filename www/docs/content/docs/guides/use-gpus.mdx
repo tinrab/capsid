@@ -55,6 +55,11 @@ If you only run code you trust, `--accept-gpu-driver VERSION` skips the first tw
 With `docker`, there are no such checks, because a container shares the host's kernel anyway.
 A stopped Docker container keeps its GPU until you remove it, and one under gVisor gives it back when it stops.
 
+## What has been tried
+
+GPUs have been tested on a host with one, under gVisor and Docker, without the jailer.
+Sandboxes with several GPUs, and GPUs in jailed sandboxes, haven't been tried on real hardware yet.
+
 ## Let a project use them
 
 Projects other than `default` can't use GPUs until their profile says so:
