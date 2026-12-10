@@ -208,6 +208,7 @@ def native_guest(root, report, options):
     brokered = options.brokered
     prepared = prepared or REPO / "fixtures/hello/prepared.json"
     docker = options.runtime == "docker"
+    container = options.runtime != "firecracker"
     mode = "jailed" if options.jailed else "diagnostic"
     proxy = "172.30.0.1:3128"
     state = root / "s"
@@ -216,8 +217,6 @@ def native_guest(root, report, options):
     daemon_args = ["--dns-upstream", "1.2.3.53"]
     if docker:
         daemon_args += ["--docker-socket", "/var/run/docker.sock"]
-    if options.isolation == "gvisor":
-        daemon_args += ["--gvisor-runtime", options.gvisor_runtime]
     if broker:
         daemon_args += ["--seal-file", str(key_path)]
     session = CliSession(
@@ -248,15 +247,15 @@ def native_guest(root, report, options):
                 check=True,
                 timeout=10,
             )
-        if docker:
+        if container:
             session.guest_assets = REPO / "fixtures/builder/builder.json"
         session.start()
-        if docker:
+        if container:
             session.command(
                 "image",
                 "import",
                 "--runtime",
-                "docker",
+                options.runtime,
                 "--name",
                 "hello",
                 REPO / "fixtures/oci/hello.oci.tar",
@@ -578,13 +577,11 @@ def native_guest(root, report, options):
                 *(
                     [
                         "--runtime",
-                        "docker",
-                        "--isolation",
-                        options.isolation,
+                        options.runtime,
                         "--entrypoint",
                         "",
                     ]
-                    if docker
+                    if container
                     else ["--prepared", prepared]
                 ),
                 "--egress-policy",
@@ -595,7 +592,7 @@ def native_guest(root, report, options):
                 "512",
                 "--writable-mib",
                 "128",
-                *(["hello"] if docker else []),
+                *(["hello"] if container else []),
                 "--",
                 *argv,
             ],
@@ -1080,7 +1077,6 @@ def native_guest(root, report, options):
             if broker
             else f"{mode}_{options.runtime}_restricted_http",
             "runtime": options.runtime,
-            "isolation": options.isolation,
             "vms_started": 1,
             "jailed_qualified": options.jailed,
             "execution": "enrolled_libp2p"
@@ -1508,12 +1504,8 @@ def main():
     parser.add_argument("--vm", action="store_true")
     parser.add_argument("--broker", action="store_true")
     parser.add_argument(
-        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+        "--runtime", choices=["firecracker", "gvisor", "docker"], default="firecracker"
     )
-    parser.add_argument(
-        "--isolation", choices=["standard", "gvisor"], default="standard"
-    )
-    parser.add_argument("--gvisor-runtime", default="runsc")
     parser.add_argument(
         "--jailed",
         action="store_true",
@@ -1718,10 +1710,6 @@ def main():
                 *(["--broker"] if args.broker else []),
                 "--runtime",
                 args.runtime,
-                "--isolation",
-                args.isolation,
-                "--gvisor-runtime",
-                args.gvisor_runtime,
                 *(["--jailed"] if args.jailed else []),
                 *(["--brokered"] if args.brokered else []),
                 *(["--agents", str(args.agents)] if args.agents else []),

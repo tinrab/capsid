@@ -281,15 +281,15 @@ vm-build:
 vm *args:
     {{ python }} scripts/vm.py "$@"
 
-# Run hostile code under gVisor and check the host stays out of reach; --isolation standard documents runc.
+# Run hostile code under gVisor and check the host stays out of reach; --runtime docker documents a plain container.
 [positional-arguments]
 test-gvisor *args:
     {{ python }} scripts/test_gvisor.py "$@"
 
-# Run instances as Docker containers through the CLI and a Docker-enabled daemon.
+# Run instances in containers through the CLI and daemon; --runtime is docker or gvisor.
 [positional-arguments]
-test-docker *args:
-    {{ python }} scripts/test_docker.py "$@"
+test-containers *args:
+    {{ python }} scripts/test_containers.py "$@"
 
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]

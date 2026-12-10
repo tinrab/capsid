@@ -131,9 +131,9 @@ impl Worker {
             let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
             if path.extension().is_some()
                 || self.root.images().join(name).try_exists()?
-                || instances
-                    .iter()
-                    .any(|instance| instance.spec.image.hex() == name)
+                || instances.iter().any(|instance| {
+                    instance.observed != ObservedState::Removed && instance.spec.image.hex() == name
+                })
             {
                 continue;
             }

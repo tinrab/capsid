@@ -155,12 +155,13 @@ HOST = [
 
 DOCKER = ["--runtime", "docker"]
 
-GVISOR = ["--isolation", "gvisor"]
+GVISOR = ["--runtime", "gvisor"]
 
 ROOT = [
-    ("docker-gvisor", "root", "test_docker.py", GVISOR),
+    ("containers-docker-jailed", "root", "test_containers.py", DOCKER),
+    ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
-    ("egress-docker-gvisor", "root", "test_egress.py", DOCKER + GVISOR),
+    ("egress-gvisor", "root", "test_egress.py", GVISOR),
     (
         "restricted-network-docker",
         "root",
@@ -168,10 +169,10 @@ ROOT = [
         ["--vm", "--broker", *DOCKER],
     ),
     (
-        "restricted-network-docker-gvisor",
+        "restricted-network-gvisor-jailed",
         "root",
         "test_restricted_network.py",
-        ["--vm", "--broker", *DOCKER, *GVISOR],
+        ["--vm", "--broker", "--jailed", *GVISOR],
     ),
     (
         "brokered-network-docker",
@@ -187,6 +188,8 @@ ROOT = [
         "test_guest_protocol.py",
         [],
     ),
+    ("guest-protocol-gvisor", "root", "test_guest_protocol.py", GVISOR),
+    ("guest-protocol-docker", "root", "test_guest_protocol.py", DOCKER),
     (
         "guest-protocol-enrolled",
         "root",

@@ -95,14 +95,12 @@ def lab(args):
         "capsid-er-",
         real_internet_tested=False,
         runtime=args.runtime,
-        isolation=args.isolation,
     ) as report:
         root = report.root
         report["guest_assets"] = json.loads(args.assets.read_bytes())
         docker = args.runtime == "docker"
-        runtime = (
-            ["--runtime", "docker", "--isolation", args.isolation] if docker else []
-        )
+        container = args.runtime != "firecracker"
+        runtime = ["--runtime", args.runtime] if container else []
         processes = []
         world = None
 
@@ -130,11 +128,6 @@ def lab(args):
                 "--egress-deny",
                 "93.184.216.37",
                 *(["--docker-socket", args.docker_socket] if docker else []),
-                *(
-                    ["--gvisor-runtime", args.gvisor_runtime]
-                    if args.isolation == "gvisor"
-                    else []
-                ),
             ),
             default_egress=None,
         )
@@ -219,12 +212,12 @@ def lab(args):
                 (args.report_dir / name).unlink()
             report.check("denied_destinations_have_live_positive_controls")
             session.start()
-            if docker:
+            if container:
                 session.command(
                     "image",
                     "import",
                     "--runtime",
-                    "docker",
+                    args.runtime,
                     args.layout.parent / f"{args.layout.name}.oci.tar",
                     "--name",
                     "hello",
@@ -462,6 +455,10 @@ def lab(args):
                 ).stdout.strip()
                 assert mode == "none", mode
                 assert f"capsid-{isolated['id']}-net" not in holders(root)
+            elif container:
+                bundle = root / "attempts" / isolated["attempt"] / "gvisor/bundle"
+                spaces = json.loads((bundle / "config.json").read_text())["linux"]
+                assert {"type": "network"} in spaces["namespaces"], spaces
             else:
                 config = json.loads(
                     (
@@ -529,7 +526,7 @@ def lab(args):
             assert not alive(snapshot["runtime"]["process"])
             report.check("worker_collects_orphan_network_only_after_vmm_termination")
             names = ["isolated", "second", "net"]
-            if docker:
+            if container:
                 names += private_service(session, runtime, report)
             for name in names:
                 session.command("stop", name)
@@ -647,12 +644,8 @@ def main():
         return 0
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument(
-        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+        "--runtime", choices=["firecracker", "gvisor", "docker"], default="firecracker"
     )
-    parser.add_argument(
-        "--isolation", choices=["standard", "gvisor"], default="standard"
-    )
-    parser.add_argument("--gvisor-runtime", default="runsc")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -676,10 +669,6 @@ def main():
                 args.report_dir,
                 "--runtime",
                 args.runtime,
-                "--isolation",
-                args.isolation,
-                "--gvisor-runtime",
-                args.gvisor_runtime,
                 "--docker-socket",
                 args.docker_socket,
             ],

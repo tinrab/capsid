@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run instances in Docker containers through the Capsid CLI and daemon.
+"""Run instances in containers through the Capsid CLI and daemon.
 
-With `--isolation gvisor`, every instance runs under the daemon's gVisor
-runtime, which must pass its startup probe.
+`--runtime` chooses Docker or gVisor. The suite runs jailed as root and
+unjailed otherwise; an unjailed gVisor instance mounts no volumes.
 """
 
 import fcntl
@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
-from acceptance_process import kill
+from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
@@ -84,13 +84,11 @@ def container_volumes(root):
     return set(output.split())
 
 
-def launch(session, *argv, expected=0, timeout=300, isolation="standard"):
+def launch(session, *argv, expected=0, timeout=300, runtime="docker"):
     return session.execute(
         "run",
         "--runtime",
-        "docker",
-        "--isolation",
-        isolation,
+        runtime,
         "--egress",
         "none",
         *argv,
@@ -99,9 +97,14 @@ def launch(session, *argv, expected=0, timeout=300, isolation="standard"):
     )
 
 
-def running(name, session):
-    """Whether the instance's container is running."""
-    container = f"capsid-{session.inspect(name)['id']}"
+def running(name, session, root):
+    """Whether the instance's container or sandbox is running."""
+    instance = session.inspect(name)
+    if instance["spec"]["runtime"] == "gvisor":
+        status = root / "attempts" / instance["attempt"] / "status.json"
+        record = json.loads(status.read_text())["runtime"].get("process")
+        return record is not None and bool(process(record))
+    container = f"capsid-{instance['id']}"
     output = subprocess.run(
         ["docker", "inspect", "--format", "{{.State.Running}}", container],
         capture_output=True,
@@ -171,30 +174,25 @@ def fetch(endpoint):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
-    parser.add_argument(
-        "--isolation", choices=["standard", "gvisor"], default="standard"
-    )
-    parser.add_argument(
-        "--gvisor-runtime",
-        default="runsc",
-        help="the Docker runtime for gVisor; runc checks only Capsid's plumbing",
-    )
-    parser.add_argument("--gvisor-gpu-runtime", default="runsc-nvidia")
+    parser.add_argument("--runtime", choices=["docker", "gvisor"], default="docker")
     parser.add_argument(
         "--gpu",
         action="store_true",
         help="also check GPU assignment; needs a GPU and a CDI spec",
     )
     args = parser.parse_args()
-    gvisor = args.isolation == "gvisor"
-    before = containers()
+    gvisor = args.runtime == "gvisor"
+    jailed = os.geteuid() == 0
+    before = set() if gvisor else containers()
     # Docker bind-mounts state below this root, so the daemon must see it.
-    with suite(args, "capsid-docker-", requires=None) as report:
+    with suite(
+        args, "capsid-ct-", requires=None, runtime=args.runtime, jailed=jailed
+    ) as report:
         base = report.root
 
         @report.defer
         def remove_leaked():
-            leaked = containers() - before
+            leaked = set() if gvisor else containers() - before
             if leaked:
                 subprocess.run(["docker", "rm", "-f", *leaked], check=False)
             report["leaked_containers"] = sorted(leaked)
@@ -208,19 +206,12 @@ def main():
             args.capsid,
             root,
             report.directory,
-            diagnostic_unjailed=True,
+            diagnostic_unjailed=not jailed,
             guest_assets=args.assets,
             daemon_args=[
-                "--docker-socket",
-                args.docker_socket,
+                *([] if gvisor else ["--docker-socket", args.docker_socket]),
                 "--seal-file",
                 key,
-                *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
-                *(
-                    ["--gvisor-gpu-runtime", args.gvisor_gpu_runtime]
-                    if gvisor and args.gpu
-                    else []
-                ),
             ],
         )
         report.defer(session.stop_daemon)
@@ -232,34 +223,14 @@ def main():
         )
 
         def run(session, *argv, **options):
-            return launch(session, *argv, isolation=args.isolation, **options)
+            return launch(session, *argv, runtime=args.runtime, **options)
 
         session.start()
-        if gvisor:
-            node = session.json("node", "inspect")
-            assert "gvisor" in node["capabilities"], node
-            report.check("gvisor_runtime_passes_its_probe")
-        refused = session.execute(
-            "run",
-            "--runtime",
-            "firecracker",
-            "--isolation",
-            "gvisor",
-            "--rm",
-            IMAGE,
-            "--",
-            "true",
-            expected=None,
-        )
-        assert refused.returncode != 0, refused
-        assert "gvisor isolation requires the docker runtime" in refused.stderr, refused
-        report.check("firecracker_refuses_gvisor_isolation")
-
-        session.command("pull", "--runtime", "docker", IMAGE, timeout=600)
-        report.check("image_pulls_and_loads_into_docker")
+        session.command("pull", "--runtime", args.runtime, IMAGE, timeout=600)
+        report.check("image_pulls_for_the_runtime")
 
         if args.gpu:
-            session.command("pull", "--runtime", "docker", GPU_IMAGE, timeout=600)
+            session.command("pull", "--runtime", args.runtime, GPU_IMAGE, timeout=600)
             listed = run(
                 session, "--rm", "--gpus", "1", GPU_IMAGE, "--", "nvidia-smi", "-L"
             )
@@ -288,9 +259,7 @@ def main():
                     session.socket_path,
                     "run",
                     "--runtime",
-                    "docker",
-                    "--isolation",
-                    args.isolation,
+                    args.runtime,
                     "--egress",
                     "none",
                     "-d",
@@ -357,28 +326,29 @@ def main():
         assert "secret-ok" in result.stdout, result
         report.check("secret_environment_reaches_the_container")
 
-        session.command(
-            "volume", "create", "data", "--size", "64MiB", "--runtime", "docker"
-        )
-        mount = "volume=data,target=/data,mode=rw"
-        run(
-            session,
-            "--rm",
-            "--mount",
-            mount,
-            IMAGE,
-            "--",
-            "/bin/sh",
-            "-c",
-            "echo persisted > /data/value",
-        )
-        result = run(
-            session, "--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value"
-        )
-        assert result.stdout.strip() == "persisted", result
-        session.command("volume", "rm", "data", timeout=120)
-        session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
-        report.check("docker_volumes_outlive_their_containers")
+        if jailed or not gvisor:
+            session.command(
+                "volume", "create", "data", "--size", "64MiB", "--runtime", args.runtime
+            )
+            mount = "volume=data,target=/data,mode=rw"
+            run(
+                session,
+                "--rm",
+                "--mount",
+                mount,
+                IMAGE,
+                "--",
+                "/bin/sh",
+                "-c",
+                "echo persisted > /data/value",
+            )
+            result = run(
+                session, "--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value"
+            )
+            assert result.stdout.strip() == "persisted", result
+            session.command("volume", "rm", "data", timeout=120)
+            session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
+            report.check("volumes_outlive_their_containers")
 
         endpoint = free_endpoint()
         server = (
@@ -405,14 +375,13 @@ def main():
         report.check("published_port_reaches_the_container")
 
         listed = session.command("ps")
-        runtime = "docker+gvisor" if gvisor else "docker"
         assert any(
             line.split("\t")[0] == "web"
             and line.split("\t")[1] in ("running", "ready")
-            and line.split("\t")[2] == runtime
+            and line.split("\t")[2] == args.runtime
             for line in listed.splitlines()
         ), listed
-        if gvisor and args.gvisor_runtime != "runc":
+        if gvisor:
             kernel = session.command("exec", "web", "--", "dmesg")
             assert "Starting gVisor" in kernel, kernel
             report.check("instances_run_on_the_gvisor_kernel")
@@ -462,7 +431,7 @@ def main():
         attempt = session.inspect("web")["attempt"]
         status = json.loads((root / "attempts" / attempt / "status.json").read_text())
         assert kill(status["supervisor"])
-        session.wait(lambda: not running("web", session), timeout=60)
+        session.wait(lambda: not running("web", session, root), timeout=60)
         session.wait(
             lambda: observed(session, "web") not in ("running", "pending"), timeout=60
         )
@@ -485,22 +454,35 @@ def main():
         session.wait(lambda: session.inspect("flaky")["attempt"] != first, timeout=120)
         report.check("failed_containers_restart_by_policy")
 
-        owned = container_volumes(root.resolve())
-        assert owned, "the containers mount no docker volumes"
+        instances = [session.inspect(name)["id"] for name in ("web", "flaky")]
+        owned = set() if gvisor else container_volumes(root.resolve())
+        assert gvisor or owned, "the containers mount no docker volumes"
         for name in ("web", "flaky"):
             session.command("stop", name, timeout=120)
             session.command("rm", name, timeout=120)
-        session.wait(lambda: not (containers() - before), timeout=60)
-        session.wait(lambda: not (owned & volumes()), timeout=60)
-        report.check("removal_deletes_the_container_and_its_volumes")
+        if not gvisor:
+            session.wait(lambda: not (containers() - before), timeout=60)
+            session.wait(lambda: not (owned & volumes()), timeout=60)
+        session.wait(
+            lambda: not any((root / "instances" / id).exists() for id in instances),
+            timeout=60,
+        )
+        report.check("removal_deletes_the_instance_and_its_files")
 
         manifest = session.json("image", "inspect", IMAGE)
         manifest = manifest["preparation"]["state"]["image"]["manifest"]
         session.command("image", "prune", "--all", timeout=120)
         session.stop_daemon()
         session.start()
-        session.wait(lambda: not image_loaded(manifest), timeout=60)
-        report.check("pruned_images_leave_docker")
+        if gvisor:
+            unpacked = root / "gvisor-images"
+            session.wait(
+                lambda: not any(entry.is_dir() for entry in unpacked.iterdir()),
+                timeout=60,
+            )
+        else:
+            session.wait(lambda: not image_loaded(manifest), timeout=60)
+        report.check("pruned_images_leave_the_runtime")
         report.succeed()
 
 

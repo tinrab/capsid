@@ -13,7 +13,7 @@ use capsid_core::{files, poll_until};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::Owners;
-use capsid_model::AttemptId;
+use capsid_model::{AttemptId, RuntimeMode};
 use capsid_network::NetworkLease;
 use capsid_runtime::{
     DiskSource, Gvisor, LaunchSpec, Launcher, RuntimeConfig,
@@ -21,7 +21,6 @@ use capsid_runtime::{
     host,
 };
 use capsid_task::{Invocation, Task};
-use rustix::process::geteuid;
 
 use crate::host::read_config;
 
@@ -130,10 +129,9 @@ fn namespace(path: &Path) -> Result<u64, IoError> {
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
-    let owners = if geteuid().is_root() {
-        Owners::Kept
-    } else {
-        Owners::Dropped
+    let owners = match config.mode {
+        RuntimeMode::Jailed => Owners::Kept,
+        RuntimeMode::DiagnosticUnjailed => Owners::Dropped,
     };
     Ok(host::unpack(
         &image.archive,
