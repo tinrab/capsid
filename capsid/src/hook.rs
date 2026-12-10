@@ -20,7 +20,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates or changes an admission hook: a script or an HTTPS endpoint that sees each deploy, create, or run in this project and the projects below it, and may refuse it or, with --mode mutate, change its spec"
+        about = "Creates or changes an admission hook: a script or an HTTPS endpoint that sees each deploy, create, or run, and each function and pool deployed, in this project and the projects below it, and may refuse it or, with --mode mutate, change its spec"
     )]
     Set {
         name: Name,
@@ -39,8 +39,8 @@ pub(crate) enum Command {
         #[arg(
             long = "on",
             value_delimiter = ',',
-            default_value = "deploy,create,run",
-            help = "The requests the hook sees, separated by commas: deploy, create, and run"
+            default_value = "deploy,create,run,function,pool",
+            help = "The requests the hook sees, separated by commas: deploy, create, run, and the deploys of a function or a pool"
         )]
         operations: Vec<Operation>,
 

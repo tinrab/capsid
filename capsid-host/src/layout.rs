@@ -84,6 +84,8 @@ directory! {
         docker_gpus_lock = "docker-gpus.lock";
         // Images unpacked for gVisor, one directory for each prepared image.
         gvisor_images = "gvisor-images";
+        // A mark for each instance whose files were made, kept apart from them.
+        stored_instances = "stored-instances";
         conversions = "conversions";
         preparations = "preparations";
         publishers = "publishers";
@@ -246,6 +248,12 @@ impl StateRoot {
 
     pub fn instance(&self, id: InstanceId) -> InstanceDir {
         InstanceDir(self.instances().join(id.to_string()))
+    }
+
+    // Exists once the instance's own files do, so that an attempt that finds
+    // them missing can tell lost files from files that were never made.
+    pub fn stored_instance(&self, id: InstanceId) -> PathBuf {
+        self.stored_instances().join(id.to_string())
     }
 
     // The jailer places each chroot under `<chroot base>/<binary name>/<id>`.

@@ -155,7 +155,7 @@ impl Worker {
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,
-            require_existing_disk: instance.previous_attempt.is_some(),
+            require_existing_disk: self.root.stored_instance(instance.id).try_exists()?,
             purpose: Purpose::Application,
             network: self.network.clone(),
             project: instance.project,

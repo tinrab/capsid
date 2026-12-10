@@ -164,6 +164,12 @@ fn check_open(path: &[Project], adds: bool, home: Option<ProjectId>) -> Result<(
     Ok(())
 }
 
+// Refuses work for a project that starts nothing, such as a call that no
+// sandbox would take.
+pub(crate) fn check_starts(connection: &Connection, project: ProjectId) -> Result<()> {
+    check_open(&path_to(connection, project)?, true, None)
+}
+
 // A project being purged admits nothing, so that its contents only shrink.
 pub(crate) fn check_removal(project: &Project) -> Result<()> {
     if project.removal.is_some() {

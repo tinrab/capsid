@@ -34,6 +34,8 @@ named_enum! {
         Deploy = "deploy",
         Create = "create",
         Run = "run",
+        Function = "function",
+        Pool = "pool",
     }
 }
 

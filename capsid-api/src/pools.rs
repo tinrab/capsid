@@ -6,6 +6,7 @@ use axum::{
 use capsid_error::Result;
 use capsid_model::{
     access::ObjectKind,
+    admission::Operation,
     api::{ClaimRelease, route},
     pool::{ChangeRequest, Claim, ClaimRequest, DeployRequest, Inspection, Pool, RenewRequest},
 };
@@ -13,10 +14,22 @@ use capsid_model::{
 use crate::{
     ApiState,
     access::{Routes, collection, pool_claim, record},
+    admission,
     control::pools as control,
 };
 
-async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<Json<Inspection>> {
+async fn deploy(
+    state: ApiState,
+    Json(mut request): Json<DeployRequest>,
+) -> Result<Json<Inspection>> {
+    request.spec = admission::admit(
+        &state,
+        Operation::Pool,
+        request.request_id,
+        request.spec.name.to_string(),
+        request.spec,
+    )
+    .await?;
     state.reply(control::Deploy { request }).await
 }
 

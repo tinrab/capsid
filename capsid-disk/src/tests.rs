@@ -457,3 +457,22 @@ fn test_failed_spawn_releases_without_claiming_an_unknown_vm() -> Result {
     next.release()?;
     Ok(())
 }
+
+#[test]
+fn test_a_volume_stays_claimed_while_an_adopted_process_lives() -> Result {
+    let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
+    let disk = Disk::Volume(VolumeId::new());
+    let mut container = Command::new("sleep").arg("60").spawn()?;
+    let mut first = DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
+    first.adopt(container.id())?;
+    assert!(first.release().is_err());
+    let second = DiskClaims::acquire(&state, vec![disk], AttemptId::new());
+    assert!(second.is_err_and(|error| error.is_busy()));
+    container.kill()?;
+    container.wait()?;
+    first.release()?;
+    drop(first);
+    DiskClaims::acquire(&state, vec![disk], AttemptId::new())?.release()?;
+    Ok(())
+}

@@ -20,6 +20,7 @@ use crate::{
     controller::{
         ControllerStore,
         functions::{find, retire, revision, runners, update},
+        projects::quota,
     },
     named,
     scope::{Scope, in_scope},
@@ -363,6 +364,10 @@ impl ControllerStore {
                     ));
                 }
             }
+        }
+
+        if !new.is_empty() {
+            quota::check_starts(&tx, function.project)?;
         }
 
         admit(&tx, function.project, len_u64(new.len()))?;

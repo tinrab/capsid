@@ -346,6 +346,39 @@ def main():
                 session, "--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value"
             )
             assert result.stdout.strip() == "persisted", result
+            run(
+                session,
+                "-d",
+                "--name",
+                "writer",
+                "--mount",
+                mount,
+                IMAGE,
+                "--",
+                "sleep",
+                "600",
+            )
+            second = run(
+                session,
+                "--name",
+                "second-writer",
+                "--mount",
+                mount,
+                IMAGE,
+                "--",
+                "true",
+                expected=None,
+            )
+            assert second.returncode != 0, second
+            session.command("stop", "writer", timeout=120)
+            # The refused attempt left no files, so starting again makes them.
+            session.command("start", "second-writer", timeout=120)
+            session.wait(
+                lambda: observed(session, "second-writer") == "stopped", timeout=60
+            )
+            for name in ("writer", "second-writer"):
+                session.command("rm", name, timeout=120)
+            report.check("one_container_writes_a_volume_at_a_time")
             session.command("volume", "rm", "data", timeout=120)
             session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
             report.check("volumes_outlive_their_containers")

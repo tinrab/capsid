@@ -275,6 +275,7 @@ impl Worker {
             root.instances(),
             root.jails(),
             root.gvisor_images(),
+            root.stored_instances(),
         ] {
             files::private_directory(&directory)?;
         }

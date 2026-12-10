@@ -365,6 +365,7 @@ impl Attempt<'_> {
         fault::point(self.state, "supervisor_preparation", self.id())?;
         startup::record(self.directory, self.id(), startup::Boundary::Preparation)?;
         self.prepare(disk.as_mut())
+            .and_then(|()| self.mark_stored())
             .map_err(Ending::PreparationFailed)?;
         if self.stop_requested()? {
             return Err(Ending::Stopped);
@@ -449,6 +450,16 @@ impl Attempt<'_> {
             }
             RuntimeConfig::Host(_) => host::prepare(self.state, self.config, &self.config.launch()),
         }
+    }
+
+    fn mark_stored(&self) -> Result<()> {
+        let mark = self.state.stored_instance(self.config.instance);
+        if !mark.try_exists()? {
+            files::private_directory(&self.state.stored_instances())?;
+            File::create(&mark)?.sync_all()?;
+            capsid_host::sync_directory(self.state.stored_instances())?;
+        }
+        Ok(())
     }
 
     fn prepare_vm(&mut self, claims: &mut DiskClaims) -> Result<()> {
@@ -592,7 +603,11 @@ impl Attempt<'_> {
                     network.attach_container(holder, self.config.launch().network)?;
                 }
 
-                Ok(Process::Container(engine.start(instance, networked)?))
+                let container = engine.start(instance, networked)?;
+                if let Some(disk) = disk {
+                    disk.adopt(container.id())?;
+                }
+                Ok(Process::Container(container))
             }
             RuntimeConfig::Host(_) => Ok(Process::Child(
                 host::command(self.state, self.id()).spawn()?,
@@ -703,7 +718,7 @@ impl Attempt<'_> {
     }
 
     fn release_disks(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
-        if disk.is_some() {
+        if disk.is_some() && !matches!(self.config.runtime, RuntimeConfig::Docker(_)) {
             firecracker::flush(
                 &self.state.instance(self.config.instance).private_disk(),
                 &volume_backings(self.state, self.config),
@@ -749,11 +764,28 @@ fn claim_disks(state: &StateRoot, config: &SupervisorConfig) -> Result<Option<Di
                 .collect();
             DiskClaims::acquire(state, disks, config.attempt).map(Some)
         }
-        // A container has no host disk files, and its instance has one container;
-        // a host-runtime or unjailed gVisor instance has one directory.
-        (RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_), _) => {
-            Ok(None)
+        // Docker would let two containers write to one volume. They may read it
+        // together.
+        (RuntimeConfig::Docker(_), _) => {
+            let mut written = config
+                .spec
+                .mounts
+                .iter()
+                .filter(|mount| !mount.read_only)
+                .map(|mount| Disk::Volume(mount.volume))
+                .peekable();
+            if written.peek().is_none() {
+                return Ok(None);
+            }
+
+            // Recovery finds an attempt's claims by its instance's disk.
+            let disks = iter::once(Disk::Instance(config.instance))
+                .chain(written)
+                .collect();
+            DiskClaims::acquire(state, disks, config.attempt).map(Some)
         }
+        // The instance has one directory of its own and no volumes.
+        (RuntimeConfig::Gvisor(_) | RuntimeConfig::Host(_), _) => Ok(None),
     }
 }
 

@@ -8,8 +8,9 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
-    CallId,
+    CallId, RequestId,
     access::ObjectKind,
+    admission::Operation,
     api::route,
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
@@ -21,13 +22,24 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     ApiState,
     access::{Routes, collection, function_call, record},
+    admission,
     control::functions as control,
 };
 
 // Inputs travel as base64, which adds a third, beside an ID each.
 const MAX_SUBMIT_BYTES: usize = 2 * MAX_BATCH_BYTES;
 
-async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<Json<Function>> {
+async fn deploy(state: ApiState, Json(mut request): Json<DeployRequest>) -> Result<Json<Function>> {
+    // A function's deploy has no request ID: deploying the same spec again
+    // changes nothing.
+    request.spec = admission::admit(
+        &state,
+        Operation::Function,
+        RequestId::new(),
+        request.spec.name.to_string(),
+        request.spec,
+    )
+    .await?;
     state.reply(control::Deploy { request }).await
 }
 

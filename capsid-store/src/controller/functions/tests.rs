@@ -435,3 +435,41 @@ fn test_a_reused_sandbox_makes_room_for_a_project_that_has_less() -> Result {
     assert_eq!(fixture.runner(&runner)?, RunnerState::Retiring);
     Ok(())
 }
+
+#[test]
+fn test_a_suspended_project_queues_no_calls() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    let team = serde_json::from_value(serde_json::json!({
+        "request_id": RequestId::new(), "path": "team",
+    }))?;
+    let team = store.create_project(&team, now)?.id;
+    store.set_scope(Scope::Project(team));
+    let (request, sandbox) = definition(|_| {})?;
+    let function = store.deploy_function(&request, ContentDigest::of(b"manifest"), sandbox, now)?;
+    let mut fixture = Fixture {
+        store,
+        function,
+        now,
+    };
+    let queued = fixture.submit(1)?;
+    fixture.store.set_scope(Scope::All);
+    fixture.store.suspend_project(team, now, None)?;
+    fixture.store.set_scope(Scope::Project(team));
+    let refusal = fixture
+        .submit(1)
+        .err()
+        .ok_or("a suspended project queued a call")?;
+    assert!(refusal.to_string().contains("suspended"), "{refusal}");
+
+    // A caller that asks again for what it already sent gets its answer.
+    let again = SubmitRequest {
+        calls: vec![NewCall {
+            id: queued[0],
+            input: stored(b"0"),
+        }],
+        keep_ms: None,
+    };
+    fixture.store.submit_calls("square", &again, now)?;
+    Ok(())
+}

@@ -204,7 +204,7 @@ impl Worker {
         self.admit_resources(
             &instance.spec,
             reserved,
-            if instance.previous_attempt.is_some() {
+            if self.root.stored_instance(instance.id).try_exists()? {
                 0
             } else {
                 u64::from(instance.spec.resources.writable_mib)

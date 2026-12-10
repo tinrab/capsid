@@ -1,6 +1,7 @@
 use std::fs;
 
 use capsid_attempt::Snapshot;
+use capsid_core::IgnoreNotFound;
 use capsid_disk::{self as disk, Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -59,9 +60,11 @@ impl Worker {
             fs::remove_dir_all(private)?;
         }
 
+        fs::remove_file(self.root.stored_instance(instance.id)).ignore_not_found()?;
         for parent in [
             self.root.attempts(),
             self.root.instances(),
+            self.root.stored_instances(),
             self.root.firecracker_jails(),
         ] {
             if parent.exists() {
