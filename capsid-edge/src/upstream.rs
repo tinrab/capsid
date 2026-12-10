@@ -1,0 +1,31 @@
+use std::{num::NonZeroU16, pin::Pin, sync::Arc};
+
+use capsid_client::Attachment;
+use capsid_error::Result;
+use capsid_model::{WorkloadId, edge::Table, private_network::Endpoint};
+use tokio::sync::watch;
+
+pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Connected>> + Send + 'a>>;
+
+// Counts a request as waiting until it is dropped.
+pub type Waiting = Box<dyn Send + Sync>;
+
+pub enum Connected {
+    // Carries the guest's forwarding frames.
+    Open(Attachment),
+
+    // The replica has as many requests as it takes, some from other edges.
+    Full,
+}
+
+// The way to the replicas; the cluster implements it, so the edge doesn't
+// depend on the cluster.
+pub trait Upstream: Send + Sync + 'static {
+    // The current table, which changes without a restart.
+    fn table(&self) -> watch::Receiver<Arc<Table>>;
+
+    fn connect(&self, backend: Endpoint, port: NonZeroU16) -> Connecting<'_>;
+
+    // Tells the controller that a request waits for a replica of the service.
+    fn wait(&self, workload: WorkloadId) -> Waiting;
+}

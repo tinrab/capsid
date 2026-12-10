@@ -335,7 +335,11 @@ impl ControllerStore {
                 );
             }
         }
-        Ok(Table { routes, keys })
+        Ok(Table {
+            routes,
+            keys,
+            identity: self.identity_jwks()?,
+        })
     }
 
     // The ports on one worker that edges may reach. If several routes name a

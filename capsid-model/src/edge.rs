@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ApiKeyId, FunctionId, Name, ProjectId, RequestId, RouteId, Validate, WorkloadId,
     error::{Error, Result},
+    identity::Jwks,
     private_network::{Canary, Endpoint},
     time::UnixMillis,
 };
@@ -23,9 +24,6 @@ use crate::{
 pub const MAX_ROUTES: u64 = 4096;
 
 pub const MAX_API_KEYS: u64 = 16_384;
-
-// Names the caller to the replica. The edge removes what a client sent.
-pub const CALLER_HEADER: &str = "capsid-caller";
 
 // Sets a key apart from an API token and from an identity token.
 pub const KEY_PREFIX: &str = "csk_";
@@ -417,6 +415,9 @@ pub struct Table {
 
     // By the SHA-256 digest of the secret.
     pub keys: BTreeMap<String, TableKey>,
+
+    // What signs the identity tokens of sandboxes.
+    pub identity: Jwks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -530,6 +531,7 @@ mod tests {
                 route("b.example", "/v1/models")?,
             ],
             keys: BTreeMap::new(),
+            identity: Jwks::default(),
         };
         let found = |host, path| table.find(host, path).map(|route| route.path.as_str());
         assert_eq!(found("a.example", "/v1/models"), Some("/v1"));

@@ -11,6 +11,7 @@ mod not_found;
 mod poll;
 pub mod procfs;
 pub mod range;
+pub mod rates;
 mod report;
 mod scratch;
 mod sql;

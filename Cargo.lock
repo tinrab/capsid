@@ -1141,6 +1141,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-edge"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "capsid-client",
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-identity",
+ "capsid-model",
+ "capsid-protocol",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
 name = "capsid-egress"
 version = "0.1.0-alpha.2"
 dependencies = [

@@ -1,0 +1,36 @@
+[package]
+name = "capsid-edge"
+description = "The HTTP entrance of Capsid, with host names, TLS, API keys, and routing to replicas."
+version = "0.1.0-alpha.2"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-edge"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "gateway", "proxy", "http", "tls"]
+categories = ["network-programming"]
+include.workspace = true
+
+[dependencies]
+capsid-client.workspace = true
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-identity.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["server-auto", "service", "tokio"] }
+rustls.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

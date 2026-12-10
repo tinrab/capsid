@@ -1,0 +1,515 @@
+use std::{
+    collections::HashMap,
+    num::NonZeroU16,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+};
+
+use capsid_core::{sync::lock, testing::Result};
+use capsid_host::net::Framed;
+use capsid_model::{
+    ApiKeyId, AttemptId, InstanceId, NodeId, ProjectId, RouteId, WorkloadId,
+    edge::{Access, Destination, KEY_PREFIX, KeyGrant, Limits, Table, TableKey, TableRoute},
+    private_network::Endpoint,
+};
+use capsid_protocol::ContentDigest;
+use http_body_util::{BodyExt as _, Full};
+use hyper::{Request, Response, body::Incoming, server::conn::http1};
+use tokio::{
+    io::{self, AsyncReadExt as _, AsyncWriteExt as _},
+    sync::{Notify, watch},
+    time::Instant,
+};
+
+use super::*;
+use crate::{Connected, Connecting, Waiting};
+
+const SECRET: &str = "csk_test";
+
+// Each replica answers with its number and the request as it saw it. One for
+// `/hold` answers only once `released` is notified.
+struct Fake {
+    table: watch::Sender<Arc<Table>>,
+    replicas: Mutex<HashMap<AttemptId, u32>>,
+    released: Arc<Notify>,
+    held: Arc<AtomicU32>,
+    waiting: Arc<AtomicU32>,
+    // Replicas whose slots other edges have taken.
+    full: Mutex<Vec<AttemptId>>,
+}
+
+struct Counted(Arc<AtomicU32>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Upstream for Fake {
+    fn table(&self) -> watch::Receiver<Arc<Table>> {
+        self.table.subscribe()
+    }
+
+    fn connect(&self, backend: Endpoint, _port: NonZeroU16) -> Connecting<'_> {
+        Box::pin(async move {
+            if lock(&self.full).contains(&backend.attempt) {
+                return Ok(Connected::Full);
+            }
+
+            let number = lock(&self.replicas)
+                .get(&backend.attempt)
+                .copied()
+                .ok_or_else(|| Error::denied("the replica is gone"))?;
+            let (near, far) = io::duplex(1 << 16);
+            let (released, held) = (Arc::clone(&self.released), Arc::clone(&self.held));
+            tokio::spawn(async move {
+                let (reader, writer) = io::split(far);
+                let service = service_fn(move |request| {
+                    let (released, held) = (Arc::clone(&released), Arc::clone(&held));
+                    async move { Ok::<_, hyper::Error>(echo(number, &released, &held, request).await) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(Framed::new(reader, writer)), service)
+                    .await;
+            });
+            Ok(Connected::Open(Box::new(near)))
+        })
+    }
+
+    fn wait(&self, _workload: WorkloadId) -> Waiting {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        Box::new(Counted(Arc::clone(&self.waiting)))
+    }
+}
+
+async fn echo(
+    number: u32,
+    released: &Notify,
+    held: &AtomicU32,
+    request: Request<Incoming>,
+) -> Response<Full<hyper::body::Bytes>> {
+    let (parts, body) = request.into_parts();
+    let size = body.collect().await.map_or(0, |body| body.to_bytes().len());
+    if parts.uri.path() == "/hold" {
+        held.fetch_add(1, Ordering::SeqCst);
+        released.notified().await;
+    }
+
+    let mut text = format!("replica {number}\n{} {}\n", parts.method, parts.uri);
+    for (name, value) in &parts.headers {
+        text += &format!("{name}: {}\n", String::from_utf8_lossy(value.as_bytes()));
+    }
+    text += &format!("body {size}\n");
+    Response::new(Full::new(text.into()))
+}
+
+struct World {
+    edge: Edge,
+    fake: Arc<Fake>,
+    project: ProjectId,
+}
+
+impl World {
+    async fn create(replicas: u32, limits: Limits) -> Result<Self> {
+        let project = ProjectId::new();
+        let backends: Vec<Endpoint> = (0..replicas).map(|_| endpoint()).collect();
+        let numbered = backends.iter().map(|backend| backend.attempt).zip(0..);
+        let route = TableRoute {
+            id: RouteId::new(),
+            project,
+            name: "web".parse()?,
+            host: "web.example".into(),
+            path: "/".into(),
+            access: Access::Key,
+            sticky_header: Some("x-conversation".into()),
+            limits,
+            to: Destination::Service {
+                workload: WorkloadId::new(),
+                port: NonZeroU16::MIN,
+                backends: backends.clone(),
+                canary: None,
+                wakes: true,
+            },
+        };
+        let open = TableRoute {
+            id: RouteId::new(),
+            name: "open".parse()?,
+            host: "open.example".into(),
+            access: Access::Public,
+            ..route.clone()
+        };
+        let foreign = TableRoute {
+            id: RouteId::new(),
+            project: ProjectId::new(),
+            host: "other.example".into(),
+            ..route.clone()
+        };
+        let table = Table {
+            routes: vec![route, open, foreign],
+            keys: [(digest(SECRET), key(project, KeyGrant::default())?)].into(),
+            ..Table::default()
+        };
+        let fake = Arc::new(Fake {
+            table: watch::Sender::new(Arc::new(table)),
+            replicas: Mutex::new(numbered.collect()),
+            released: Arc::default(),
+            held: Arc::default(),
+            waiting: Arc::default(),
+            full: Mutex::default(),
+        });
+        let listen = Listen {
+            address: "127.0.0.1:0".parse()?,
+            certificates: None,
+        };
+        let upstream: Arc<dyn Upstream> = Arc::<Fake>::clone(&fake);
+        Ok(Self {
+            edge: Edge::start(&listen, upstream).await?,
+            fake,
+            project,
+        })
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Table)) {
+        self.fake
+            .table
+            .send_modify(|table| change(Arc::make_mut(table)));
+    }
+
+    async fn open(&self, request: &str) -> Result<TcpStream> {
+        let mut stream = TcpStream::connect(self.edge.address()).await?;
+        stream.write_all(request.as_bytes()).await?;
+        Ok(stream)
+    }
+
+    async fn send(&self, request: &str) -> Result<String> {
+        read(self.open(request).await?).await
+    }
+
+    async fn get(&self, host: &str, path: &str, headers: &str) -> Result<String> {
+        self.send(&get(host, path, headers)).await
+    }
+
+    async fn until_held(&self, count: u32) {
+        while self.fake.held.load(Ordering::SeqCst) != count {
+            time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn until_waiting(&self, count: u32) {
+        while self.fake.waiting.load(Ordering::SeqCst) != count {
+            time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+fn get(host: &str, path: &str, headers: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n{headers}\r\n")
+}
+
+async fn read(mut stream: TcpStream) -> Result<String> {
+    let mut answer = String::new();
+    time::timeout(Duration::from_secs(10), stream.read_to_string(&mut answer)).await??;
+    Ok(answer)
+}
+
+fn endpoint() -> Endpoint {
+    Endpoint {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        node: NodeId::new(),
+    }
+}
+
+fn digest(secret: &str) -> String {
+    ContentDigest::of(secret.as_bytes()).hex().to_owned()
+}
+
+fn key(project: ProjectId, grant: KeyGrant) -> Result<TableKey> {
+    Ok(TableKey {
+        id: ApiKeyId::new(),
+        project,
+        name: "app".parse()?,
+        grant,
+    })
+}
+
+fn bearer(secret: &str) -> String {
+    format!("authorization: Bearer {secret}\r\n")
+}
+
+fn status(answer: &str) -> &str {
+    answer.get(9..12).unwrap_or(answer)
+}
+
+#[tokio::test]
+async fn test_a_route_lets_in_only_keys_of_its_project() -> Result {
+    assert!(SECRET.starts_with(KEY_PREFIX));
+    let world = World::create(1, Limits::default()).await?;
+    let good = bearer(SECRET);
+    let answer = world.get("web.example", "/a?b=c", &good).await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(answer.contains("GET /a?b=c\n"), "{answer}");
+    assert!(answer.contains("capsid-caller: key=app\n"), "{answer}");
+    assert!(!answer.contains("authorization"), "{answer}");
+
+    for (host, headers) in [
+        ("web.example", String::new()),
+        ("web.example", bearer("csk_wrong")),
+        ("web.example", bearer("not.a.token")),
+        ("web.example", format!("{good}{good}")),
+        ("other.example", good.clone()),
+    ] {
+        let answer = world.get(host, "/", &headers).await?;
+        assert_eq!(status(&answer), "401", "{host} {headers}: {answer}");
+    }
+    let nowhere = world.get("nowhere.example", "/", &good).await?;
+    assert_eq!(status(&nowhere), "404");
+
+    // A removed key stops with the next table.
+    world.change(|table| table.keys.clear());
+    let answer = world.get("web.example", "/", &good).await?;
+    assert_eq!(status(&answer), "401");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_key_has_routes_and_a_rate() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let narrow = KeyGrant {
+        routes: ["open".parse()?].into(),
+        ..KeyGrant::default()
+    };
+    let slow = KeyGrant {
+        requests_per_minute: 1.try_into().ok(),
+        ..KeyGrant::default()
+    };
+    let (narrow, slow) = (key(world.project, narrow)?, key(world.project, slow)?);
+    world.change(|table| {
+        table.keys.insert(digest("csk_narrow"), narrow);
+        table.keys.insert(digest("csk_slow"), slow);
+    });
+    let refused = world.get("web.example", "/", &bearer("csk_narrow")).await?;
+    assert_eq!(status(&refused), "401");
+    let first = world.get("web.example", "/", &bearer("csk_slow")).await?;
+    assert_eq!(status(&first), "200");
+    let second = world.get("web.example", "/", &bearer("csk_slow")).await?;
+    assert_eq!(status(&second), "429");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let own = bearer("the-services-own");
+    let forged = "Capsid-Caller: key=admin\r\ncapsid_caller: key=admin\r\nx-forwarded-for: 1.1.1.1\r\nforwarded: for=1.1.1.1\r\n";
+    let answer = world
+        .get("open.example", "/", &format!("{own}{forged}"))
+        .await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(answer.contains("authorization: Bearer the-services-own\n"));
+    assert!(!answer.contains("admin"), "{answer}");
+    assert!(!answer.contains("1.1.1.1"), "{answer}");
+    assert!(answer.contains("x-forwarded-for: 127.0.0.1\n"), "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_request_that_could_mean_two_things_is_refused() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let requests = [
+        "GET / HTTP/1.1\r\nhost: open.example\r\nhost: web.example\r\n\r\n".to_owned(),
+        "GET http://web.example/ HTTP/1.1\r\nhost: open.example\r\n\r\n".to_owned(),
+        "GET / HTTP/1.1\r\n\r\n".to_owned(),
+        "GET / HTTP/1.0\r\nhost: open.example\r\n\r\n".to_owned(),
+        "CONNECT open.example:80 HTTP/1.1\r\nhost: open.example\r\n\r\n".to_owned(),
+        get("open.example", "/a/../b", ""),
+        get("open.example", "/a%2fb", ""),
+        get("open.example", "/", "connection: host\r\n"),
+        "POST / HTTP/1.1\r\nhost: open.example\r\ncontent-length: 1\r\ncontent-length: 2\r\n\r\nab"
+            .to_owned(),
+    ];
+    for request in requests {
+        let answer = world.send(&request).await?;
+        assert!(
+            answer.starts_with("HTTP/1.") && status(&answer) == "400",
+            "{request}: {answer}"
+        );
+    }
+
+    // A length beside chunks is the way to smuggle a second request. The edge
+    // writes the framing itself, so the replica sees one.
+    let both = "POST /one HTTP/1.1\r\nhost: open.example\r\nconnection: close\r\ncontent-length: 4\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\nGET /two HTTP/1.1\r\nhost: web.example\r\n\r\n";
+    let answer = world.send(both).await?;
+    assert!(!answer.contains("/two"), "{answer}");
+    let large = format!("x-large: {}\r\n", "a".repeat(64 * 1024));
+    let answer = world.get("open.example", "/", &large).await?;
+    assert_eq!(status(&answer), "431", "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_body_streams_up_to_its_limit() -> Result {
+    let limits = Limits {
+        body_mib: 1,
+        ..Limits::default()
+    };
+    let world = World::create(1, limits).await?;
+    let post = |length: usize| {
+        format!(
+            "POST / HTTP/1.1\r\nhost: open.example\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n"
+        )
+    };
+    let mib = 1 << 20;
+    let answer = world.send(&(post(mib) + &"a".repeat(mib))).await?;
+    assert!(
+        answer.contains(&format!("body {mib}\n")),
+        "{}",
+        status(&answer)
+    );
+    assert_eq!(status(&world.send(&post(mib + 1)).await?), "413");
+
+    let mut chunked = world
+        .open("POST / HTTP/1.1\r\nhost: open.example\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n")
+        .await?;
+    let chunk = format!("{:x}\r\n{}\r\n", mib / 2, "a".repeat(mib / 2));
+    for _ in 0..3 {
+        // The edge may have answered already.
+        let _ = chunked.write_all(chunk.as_bytes()).await;
+    }
+    let mut answer = [0; 12];
+    chunked.read_exact(&mut answer).await?;
+    assert_eq!(&answer[9..], b"413");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_replica_gets_no_more_than_its_limit_and_the_rest_wait() -> Result {
+    let limits = Limits {
+        max_concurrency: 1,
+        max_waiting: 1,
+        ..Limits::default()
+    };
+    let world = World::create(2, limits).await?;
+    let hold = get("open.example", "/hold", "");
+    let first = world.open(&hold).await?;
+    let second = world.open(&hold).await?;
+    world.until_held(2).await;
+    let third = world.open(&get("open.example", "/third", "")).await?;
+    world.until_waiting(1).await;
+    let fourth = world.get("open.example", "/", "").await?;
+    assert_eq!(status(&fourth), "503", "{fourth}");
+
+    world.fake.released.notify_one();
+    let third = read(third).await?;
+    assert!(third.contains("GET /third\n"), "{third}");
+    world.until_waiting(0).await;
+    world.fake.released.notify_one();
+    let mut replicas =
+        [read(first).await?, read(second).await?].map(|answer| answer.contains("replica 0\n"));
+    replicas.sort_unstable();
+    assert_eq!(replicas, [false, true]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_client_that_leaves_frees_its_slot() -> Result {
+    let limits = Limits {
+        max_concurrency: 1,
+        ..Limits::default()
+    };
+    let world = World::create(1, limits).await?;
+    let gone = world.open(&get("open.example", "/hold", "")).await?;
+    world.until_held(1).await;
+    drop(gone);
+    let next = world.get("open.example", "/next", "").await?;
+    assert_eq!(status(&next), "200", "{next}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_silence_ends_a_request() -> Result {
+    let limits = Limits {
+        max_concurrency: 1,
+        idle_timeout_ms: 200,
+        ..Limits::default()
+    };
+    let world = World::create(1, limits).await?;
+    let started = Instant::now();
+    let silent = world.get("open.example", "/hold", "").await?;
+    assert_eq!(status(&silent), "504", "{silent}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let next = world.get("open.example", "/", "").await?;
+    assert_eq!(status(&next), "200", "{next}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_request_waits_for_a_replica_to_start() -> Result {
+    let world = World::create(0, Limits::default()).await?;
+    let waiting = world.open(&get("open.example", "/", "")).await?;
+    world.until_waiting(1).await;
+    let backend = endpoint();
+    lock(&world.fake.replicas).insert(backend.attempt, 7);
+    world.change(|table| {
+        for route in &mut table.routes {
+            if let Destination::Service { backends, .. } = &mut route.to {
+                backends.push(backend);
+            }
+        }
+    });
+    let answer = read(waiting).await?;
+    assert!(answer.contains("replica 7\n"), "{answer}");
+
+    // A service that can't be woken answers at once.
+    world.change(|table| {
+        for route in &mut table.routes {
+            if let Destination::Service {
+                backends, wakes, ..
+            } = &mut route.to
+            {
+                backends.clear();
+                *wakes = false;
+            }
+        }
+    });
+    let answer = world.get("open.example", "/", "").await?;
+    assert_eq!(status(&answer), "503");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_conversation_stays_at_its_replica_while_that_has_room() -> Result {
+    let world = World::create(4, Limits::default()).await?;
+    let replica = |answer: &str| {
+        answer
+            .lines()
+            .find(|line| line.starts_with("replica "))
+            .map(str::to_owned)
+    };
+    let header = "x-conversation: one\r\n";
+    let home = replica(&world.get("open.example", "/", header).await?);
+    for _ in 0..10 {
+        let answer = world.get("open.example", "/", header).await?;
+        assert_eq!(replica(&answer), home);
+    }
+
+    // Another edge fills it.
+    let number: u32 = home
+        .as_deref()
+        .and_then(|line| line.strip_prefix("replica "))
+        .ok_or("no replica")?
+        .parse()?;
+    let taken: Vec<AttemptId> = lock(&world.fake.replicas)
+        .iter()
+        .filter(|(_, at)| **at == number)
+        .map(|(attempt, _)| *attempt)
+        .collect();
+    *lock(&world.fake.full) = taken;
+    let answer = world.get("open.example", "/", header).await?;
+    assert_eq!(status(&answer), "200");
+    assert_ne!(replica(&answer), home);
+    Ok(())
+}

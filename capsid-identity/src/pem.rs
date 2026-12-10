@@ -24,6 +24,6 @@ pub(crate) fn roots(pem: &str) -> Result<RootCertStore> {
     Ok(roots)
 }
 
-pub(crate) fn key(pem: &str) -> Result<PrivateKeyDer<'static>> {
+pub fn key(pem: &str) -> Result<PrivateKeyDer<'static>> {
     Ok(PrivateKeyDer::from_pem_slice(pem.as_bytes())?)
 }

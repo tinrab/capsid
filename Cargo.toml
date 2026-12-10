@@ -22,6 +22,7 @@ members = [
     "capsid-database",
     "capsid-dataset",
     "capsid-disk",
+    "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
     "capsid-error",
@@ -86,6 +87,7 @@ default-members = [
     "capsid-database",
     "capsid-dataset",
     "capsid-disk",
+    "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
     "capsid-error",
@@ -174,6 +176,7 @@ capsid-fault = { version = "0.1.0-alpha.2", path = "capsid-fault" }
 capsid-error = { version = "0.1.0-alpha.2", path = "capsid-error" }
 capsid-daemon = { version = "0.1.0-alpha.2", path = "capsid-daemon" }
 capsid-client = { version = "0.1.0-alpha.2", path = "capsid-client" }
+capsid-edge = { version = "0.1.0-alpha.2", path = "capsid-edge" }
 capsid-egress = { version = "0.1.0-alpha.2", path = "capsid-egress" }
 capsid-file = { version = "0.1.0-alpha.2", path = "capsid-file" }
 capsid-guest = { version = "0.1.0-alpha.2", path = "capsid-guest" }
