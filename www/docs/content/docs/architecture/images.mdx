@@ -74,7 +74,7 @@ While it does, `capsid inspect` says that the worker is fetching the image.
 
 Cached images may take half of the filesystem, or what you set with `--image-storage`, such as `--image-storage 500GiB`.
 A worker that needs room removes the images that no instance on it uses, starting with the one that was unused for the longest.
-A controller keeps its images until you run `capsid cache prune`.
+A controller keeps its images until you run `capsid image prune`.
 The scheduler counts the disk that an image still needs on a worker.
 
 ## How commit works
@@ -85,7 +85,8 @@ Your changes are all in the instance's writable files, since the image's files a
 The guest agent pauses the sandbox's processes, reads those files, and sends the changes to the host as one more layer.
 The daemon adds the layer to the original image's archive and prepares the result like any other image.
 
-That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned, or if another controller prepared it.
+That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned.
+The other controllers keep copies of the archives of named images, so commit also works after another controller takes over.
 
 ## Limits
 

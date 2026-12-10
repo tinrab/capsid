@@ -21,7 +21,10 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::{MIB, mib}};
+use capsid_core::{
+    Category, ErrorReport, IgnoreNotFound, files,
+    units::{MIB, mib},
+};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
 use capsid_model::{InstanceId, PendingReason, VolumeId};
 use capsid_protocol::{
