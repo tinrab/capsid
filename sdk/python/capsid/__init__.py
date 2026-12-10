@@ -2,7 +2,8 @@
 
 from capsid.app import App
 from capsid.bundle import BundleError
-from capsid.function import Call, ClusterCall, Function
+from capsid.call import Call
+from capsid.function import Function
 from capsid.guest import (
     CapsidError,
     Child,
@@ -30,7 +31,6 @@ __all__ = [
     "Call",
     "CapsidError",
     "Checkpoint",
-    "ClusterCall",
     "Child",
     "Cli",
     "CliError",

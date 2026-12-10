@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, future::Future, io::Write, mem, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, io::Write, mem, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -7,8 +7,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
+use capsid_attempt::local_channel;
 use capsid_authority::MAX_READ_WAIT;
-use capsid_core::{IgnoreNotFound as _, files, millis};
+use capsid_core::{files, millis};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -31,7 +32,7 @@ use capsid_model::{
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
 };
 use capsid_protocol::{
-    ContentDigest, GuestResult,
+    ContentDigest, GuestAction, GuestResult,
     guest::{LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER},
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -40,6 +41,7 @@ use capsid_protocol::{
         self, CredentialValues, CredentialsRequest, SecretValues, SecretsRequest, credentials,
     },
 };
+use capsid_runtime::label;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     task,
@@ -58,6 +60,8 @@ use crate::{
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
+
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // The inputs of a batch or one result, in base64 with their IDs.
 const MAX_CALLS_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
@@ -396,15 +400,23 @@ struct NextParameters {
 }
 
 // How much the application has written, which says where the output of a call
-// starts and ends.
-fn output_length(context: &Context) -> Result<u64> {
-    let directory = context
-        .gateway
-        .root
-        .attempt(context.attempt.instance.attempt);
-    Ok(fs::metadata(directory.log(LogStream::Application))
-        .ignore_not_found()?
-        .map_or(0, |metadata| metadata.len()))
+// starts and ends. The host's copy of it comes later.
+async fn output_length(context: &Context) -> Result<u64> {
+    let root = context.gateway.root.clone();
+    let instance = context.attempt.instance.clone();
+    let answer = task::spawn_blocking(move || -> Result<_> {
+        Ok(local_channel(&root, &instance)?.request_timeout(
+            instance.attempt,
+            label::LOGS,
+            GuestAction::Logs { offset: u64::MAX },
+            OUTPUT_TIMEOUT,
+        )?)
+    })
+    .await??;
+    match answer {
+        GuestResult::Logs { next_offset, .. } => Ok(next_offset),
+        _ => Err(Error::internal("unexpected log response")),
+    }
 }
 
 async fn next_call(State(context): State<Arc<Context>>, body: Body) -> Reply<Next> {
@@ -420,7 +432,7 @@ async fn next_call(State(context): State<Arc<Context>>, body: Body) -> Reply<Nex
             async move {
                 let operation = FunctionOperation::Next {
                     holding,
-                    output_from: output_length(context)?,
+                    output_from: output_length(context).await?,
                     wait_ms,
                 };
                 ask::<Next>(context, GuestOperation::Function(operation)).await
@@ -451,7 +463,7 @@ async fn report_call(
         call,
         verdict,
         payload,
-        output_to: output_length(&context)?,
+        output_to: output_length(&context).await?,
     };
     function(&context, FunctionOperation::Report(report)).await
 }

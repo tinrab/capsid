@@ -32,47 +32,70 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 
 ### `App(name="app", ...)`
 
-| Argument   | Default               | Meaning                                                                |
-| ---------- | --------------------- | ---------------------------------------------------------------------- |
-| `image`    | `python:VERSION-slim` | The image for all functions, for your Python's version                 |
-| `packages` | none                  | Packages to install with pip                                           |
-| `cluster`  | `False`               | Run calls as members of [job groups](/docs/guides/run-a-batch-of-jobs) |
-| `labels`   | none                  | Labels the workers that run calls must have                            |
-| `cli`      | `Cli()`               | How to reach Capsid                                                    |
+| Argument   | Default               | Meaning                                                           |
+| ---------- | --------------------- | ----------------------------------------------------------------- |
+| `image`    | `python:VERSION-slim` | The image for all functions, for your Python's version            |
+| `packages` | none                  | Packages to install with pip                                      |
+| `labels`   | none                  | Labels the workers that run calls must have                       |
+| `calls`    | none                  | Functions of other apps that this one may call from its sandboxes |
+| `cli`      | `Cli()`               | How to reach Capsid                                               |
 
-| Method             | Does                                                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| `app.run()`        | A `with` block. It uploads your code, and makes remote calls possible inside                          |
-| `app.deploy()`     | Deploys web endpoints and scheduled functions, and returns the URLs. They stay when your program ends |
-| `App.lookup(name)` | The URLs of an app that's deployed                                                                    |
+| Method             | Does                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `app.run()`        | A `with` block. The app is deployed while it runs, under names of its own and without schedules |
+| `app.deploy()`     | Deploys the app to stay, and returns the URLs of its web endpoints                              |
+| `App.lookup(name)` | The URLs of an app that's deployed                                                              |
 
 ### `@app.function(...)`
 
-| Argument       | Default   | Meaning                                                                       |
-| -------------- | --------- | ----------------------------------------------------------------------------- |
-| `image`        | the app's | Another image                                                                 |
-| `packages`     | none      | More packages, added to the app's                                             |
-| `cpus`         | 1         |                                                                               |
-| `memory_mib`   | 512       |                                                                               |
-| `writable_mib` | 2,048     |                                                                               |
-| `timeout`      | none      | Seconds until a call is stopped                                               |
-| `retries`      | 0         | How often to run a failed call again, in a new sandbox                        |
-| `egress`       | `"none"`  | `"public"` for internet access                                                |
-| `env`          | none      | Variables                                                                     |
-| `secrets`      | none      | Variables from secrets, such as `{"API_KEY": "api-key"}`                      |
-| `warm`         | 0         | Sandboxes to keep ready while `app.run()` is open                             |
-| `schedule`     | none      | A cron expression, for `app.deploy()`                                         |
-| `timezone`     | UTC       | For the schedule                                                              |
-| `concurrency`  | `"skip"`  | If the last scheduled run is still going: `"skip"`, `"queue"`, or `"replace"` |
+| Argument            | Default   | Meaning                                                                        |
+| ------------------- | --------- | ------------------------------------------------------------------------------ |
+| `image`             | the app's | Another image                                                                  |
+| `packages`          | none      | More packages, added to the app's                                              |
+| `cpus`              | 1         |                                                                                |
+| `memory_mib`        | 512       |                                                                                |
+| `writable_mib`      | 2,048     |                                                                                |
+| `egress`            | `"none"`  | `"public"` for internet access                                                 |
+| `env`               | none      | Variables                                                                      |
+| `secrets`           | none      | Variables from secrets, such as `{"API_KEY": "api-key"}`                       |
+| `timeout`           | 300       | Seconds until an attempt is stopped                                            |
+| `retries`           | 0         | How often to run a failed call again, up to 10                                 |
+| `reuse`             | `False`   | Let a sandbox take another call after its first                                |
+| `calls_per_sandbox` | 1         | Calls at the same time in a sandbox, each in a thread. Needs `reuse`           |
+| `warm`              | 0         | Sandboxes to keep waiting for calls                                            |
+| `max_sandboxes`     | 32        | The most at one time, up to 256                                                |
+| `keep`              | a day     | Seconds that the result of `spawn` stays, up to 7 days                         |
+| `schedule`          | none      | A cron expression, for `app.deploy()`                                          |
+| `timezone`          | UTC       | For the schedule                                                               |
+| `concurrency`       | `"skip"`  | If the last scheduled call is still going: `"skip"`, `"queue"`, or `"replace"` |
+
+[Function](/docs/reference/function) explains when sandboxes start, and what counts as a retry.
 
 The function can then be called in these ways:
 
-| Call                                       | Does                                                                    |
-| ------------------------------------------ | ----------------------------------------------------------------------- |
-| `f(x)`                                     | Runs it here, as usual                                                  |
-| `f.remote(x)`                              | Runs it in a new sandbox, and returns the value or raises the exception |
-| `f.spawn(x)`                               | Starts it and returns a call with `get()`, `cancel()`, and `logs()`     |
-| `f.map(inputs, concurrency=8, order=True)` | Calls it for each input, and yields the results                         |
+| Call                                                 | Does                                                                |
+| ---------------------------------------------------- | ------------------------------------------------------------------- |
+| `f(x)`                                               | Runs it here, as usual                                              |
+| `f.remote(x)`                                        | Runs it in a sandbox, and returns the value or raises the exception |
+| `f.spawn(x)`                                         | Starts it and returns a `Call` at once                              |
+| `f.map(inputs, order=True, return_exceptions=False)` | Calls it for each input, and yields the results                     |
+
+`f.deployed_name` is its name in `capsid function ls`.
+Arguments and results can have up to 1 MiB each.
+
+`Function.lookup(app, name)` finds a function that's deployed.
+It has `remote`, `spawn`, and `map`.
+
+### `Call(id, function=...)`
+
+`f.spawn()` returns one, and you can make one from an ID that you kept.
+
+| Method              | Does                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `get(timeout=None)` | Waits for the value, or raises the exception. `TimeoutError` after `timeout` seconds |
+| `done()`            | Whether it has ended                                                                 |
+| `cancel()`          | Stops it                                                                             |
+| `logs()`            | What it has printed. Not from inside a sandbox                                       |
 
 ### `@app.web(...)`
 
@@ -84,10 +107,10 @@ Turns a function that serves HTTP into a service.
 | `path`      | `"/"`      | A path that answers when it's ready                                |
 | `replicas`  | 1          |                                                                    |
 | `host_port` | a free one | The port on the host. Set it if the daemon runs on another machine |
-| `children`  | 0          | How many of the app's functions each replica can call at once      |
 
-It also takes `image`, `packages`, `cpus`, `memory_mib`, `writable_mib` (1,024 by default), `egress`, and `env`.
+It also takes `image`, `packages`, `cpus`, `memory_mib`, `writable_mib` (1,024 by default), `egress`, `env`, and `secrets`.
 After `app.run()` or `app.deploy()`, the address is in `f.url`.
+It can call the app's functions.
 
 ## Sandboxes
 
@@ -172,11 +195,21 @@ A `Ledger` has `append(data)`, `read(start)`, `follow(start)`, and `snapshot(ind
 `Cli(binary, socket, context, credentials, project)` says which `capsid` program and which daemon to use.
 All arguments are optional, and you can pass it as `cli=` to `App` and `Sandbox`.
 
-| Exception      | Raised when                                                     |
-| -------------- | --------------------------------------------------------------- |
-| `SandboxError` | A sandbox couldn't start, or the daemon refused something       |
-| `ExecError`    | A command failed and you used `check=True`                      |
-| `CliError`     | The `capsid` command failed                                     |
-| `RemoteError`  | A remote call failed, and its exception can't be raised here    |
-| `BundleError`  | Your code can't be uploaded                                     |
-| `CapsidError`  | The guest API refused a request. It has `status` and `category` |
+| Exception      | Raised when                                                                   |
+| -------------- | ----------------------------------------------------------------------------- |
+| `SandboxError` | A sandbox couldn't start, or the daemon refused something                     |
+| `ExecError`    | A command failed and you used `check=True`                                    |
+| `CliError`     | The `capsid` command failed                                                   |
+| `RemoteError`  | A remote call failed, and its exception can't be raised here. `kind` says why |
+| `BundleError`  | Your code can't be uploaded                                                   |
+| `CapsidError`  | The guest API refused a request. It has `status` and `category`               |
+
+The `kind` of a `RemoteError` is the name of the exception's type, or one of these:
+
+| Kind                     | Meaning                                                       |
+| ------------------------ | ------------------------------------------------------------- |
+| `capsid.Failed`          | The call couldn't run, for example because no sandbox started |
+| `capsid.Cancelled`       | Someone cancelled it, or removed the function                 |
+| `capsid.Expired`         | Its result isn't kept any more                                |
+| `capsid.VersionMismatch` | The image has another Python version than your program        |
+| `capsid.ImageBuild`      | The packages couldn't be installed                            |

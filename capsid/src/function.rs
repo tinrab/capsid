@@ -3,10 +3,10 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::millis;
+use capsid_core::{len_u64, millis, units::SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    CallId, FunctionId, Selector,
+    AttemptId, CallId, FunctionId, Selector,
     api::route,
     function::{
         Answer, AnswersRequest, Call, CallState, CancelRequest, DeployRequest, Format, Function,
@@ -17,12 +17,18 @@ use capsid_model::{
 use capsid_protocol::GuestResult;
 use clap::Subcommand;
 use serde_json::{Map, Value, json};
+use tokio::time::sleep;
 
 use crate::{
     cli::{PlacementArgs, TargetArgs, parse},
+    conversion::to_usize,
     definition::read_definition,
     output::{self, Output, Table},
 };
+
+const COPY_WAIT_MS: u64 = 2 * SECOND_MS;
+
+const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -74,6 +80,13 @@ pub(crate) enum Command {
     #[command(about = "Print what a call wrote")]
     Logs {
         call: CallId,
+
+        #[arg(
+            short = 'f',
+            long,
+            help = "Wait for the call to start, and go on until it ends"
+        )]
+        follow: bool,
     },
 
     #[command(about = "Stop a call")]
@@ -137,7 +150,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let record: Call = client.get(&route::call(call)).await?;
             return finish(client, record.function, call, output).await;
         }
-        Command::Logs { call } => logs(client, call).await?,
+        Command::Logs { call, follow } => logs(client, call, follow).await?,
         Command::Cancel { call } => {
             let record: Call = client.get(&route::call(call)).await?;
             let request = CancelRequest {
@@ -262,26 +275,47 @@ async fn finish(
     }
 }
 
-async fn logs(client: &Client, call: CallId) -> Result<()> {
-    let record: Call = client.get(&route::call(call)).await?;
-    let Some(place) = record.place else {
-        return match record.state {
-            CallState::Queued { .. } => Err(Error::conflict("the call has not started yet")),
-            _ => Err(Error::not_found("the call ended before it started")),
-        };
-    };
+async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
+    // Another attempt at the call writes to another sandbox.
+    let mut printed: Option<(AttemptId, u64)> = None;
+    loop {
+        let record: Call = client.get(&route::call(call)).await?;
+        let unfinished = record.state.unfinished();
+        if let Some(place) = record.place {
+            let offset = match printed {
+                Some((attempt, offset)) if attempt == place.attempt => offset,
+                _ => place.output_from,
+            };
+            printed = Some((place.attempt, print_output(client, place, offset).await?));
+        } else if !follow {
+            return match record.state {
+                CallState::Queued { .. } => Err(Error::conflict("the call has not started yet")),
+                _ => Err(Error::not_found("the call ended before it started")),
+            };
+        }
+
+        if !follow || !unfinished {
+            return Ok(());
+        }
+        sleep(FOLLOW_INTERVAL).await;
+    }
+}
+
+// Prints a call's output from an offset, and returns where it goes on.
+async fn print_output(client: &Client, place: Place, mut offset: u64) -> Result<u64> {
     let Place {
         instance,
         attempt,
-        output_from,
         output_to,
+        ..
     } = place;
-    let mut offset = output_from;
+    // The host copies the output a moment after the call ended.
+    let wait_ms = output_to.map_or(0, |_| COPY_WAIT_MS);
     let mut out = output::stdout();
     while output_to.is_none_or(|end| offset < end) {
         let page: GuestResult = client
             .get(&format!(
-                "{}?offset={offset}&serial=false&attempt={attempt}&wait_ms=0",
+                "{}?offset={offset}&serial=false&attempt={attempt}&wait_ms={wait_ms}",
                 route::instance_logs(instance)
             ))
             .await?;
@@ -297,12 +331,10 @@ async fn logs(client: &Client, call: CallId) -> Result<()> {
 
         // Another call of the same sandbox wrote what follows.
         let beyond = output_to.map_or(0, |end| next_offset.saturating_sub(end));
-        let kept = bytes
-            .len()
-            .saturating_sub(usize::try_from(beyond).unwrap_or_default());
-        out.write_all(&bytes[..kept])?;
+        let kept = len_u64(bytes.len()).saturating_sub(beyond);
+        out.write_all(&bytes[..to_usize(kept, "output length")?])?;
         offset = next_offset;
     }
     out.flush()?;
-    Ok(())
+    Ok(offset)
 }

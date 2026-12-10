@@ -84,7 +84,10 @@ fn counted(limit: Limit) -> Option<&'static str> {
         Limit::Functions => count_named!("functions"),
         Limit::DurableClasses => count_named!("durable_classes"),
         Limit::Scripts => count_named!("scripts"),
-        Limit::Workloads => count_named!("workloads"),
+        Limit::Workloads => concat!(
+            count_named!("workloads"),
+            " AND id NOT IN (SELECT workload FROM job_group_members)"
+        ),
         Limit::JobGroups => count_named!("job_groups"),
         Limit::Workspaces => count_named!("workspaces"),
         // A cluster token has no project and counts only toward the cluster.

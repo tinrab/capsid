@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Check the Python SDK against a fake `capsid` binary that runs calls as local processes.
+"""Check the Python SDK against a fake Capsid that runs calls as local processes.
 
-The fake keeps its state in `FAKE_CAPSID_STATE`, copies pushed bundles there,
-maps bundle targets to those copies, and serves `/v1/result` on a Unix socket,
-so the real runner and the real host code run end to end without a daemon.
+`Daemon` serves the function API on a Unix socket, and starts the real runner
+for each call with a guest socket of its own, so the host code and the runner
+run end to end without a daemon. The fake `capsid` binary hands out that socket
+for `capsid api`, keeps its state in `FAKE_CAPSID_STATE`, and copies pushed
+bundles there.
 """
 
+import base64
 import hashlib
 import http.server
 import json
@@ -29,7 +32,8 @@ SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))
 
 import capsid  # noqa: E402
-from capsid import function, options  # noqa: E402
+from capsid import app as app_module  # noqa: E402
+from capsid import endpoint, options  # noqa: E402
 
 TASKS = """
 import os
@@ -76,6 +80,16 @@ def slow():
 
 
 @app.function()
+def total(sizes):
+    return add.remote(sum(size.map([b"x" * count for count in sizes])), 100)
+
+
+@app.function()
+def large():
+    return bytes(2 << 20)
+
+
+@app.function()
 def point(x, y):
     return Point(x, y)
 
@@ -83,17 +97,6 @@ def point(x, y):
 @app.function()
 def unsent():
     os._exit(3)
-"""
-
-WARM = """
-import capsid
-
-app = capsid.App("warm")
-
-
-@app.function(warm=2, env={"MODE": "warm"})
-def add(left, right):
-    return left + right
 """
 
 PACKAGES = """
@@ -138,38 +141,26 @@ def fake(argv):
     with (state / "calls.jsonl").open("a") as calls:
         calls.write(json.dumps(argv) + "\n")
     command, rest = argv[0], argv[1:]
+    if command == "api":
+        print(state / "api.sock", flush=True)
+        sys.stdin.read()
+        return 0
     if command == "bundle" and rest[0] == "push":
         return push(state, Path(rest[1]))
     if command == "image" and rest[0] == "ls":
         print(json.dumps(images(state)))
         return 0
-    if command == "commit":
-        names = images(state) + [{"name": rest[1]}]
+    if command in ("commit", "pull"):
+        names = images(state) + [{"name": rest[-1]}]
         (state / "images.json").write_text(json.dumps(names))
-        return 0
-    if command == "run":
-        return run(state, rest)
-    if command == "exec":
-        return exec_(state, rest)
-    if command == "limits":
-        print(json.dumps({"pool_members": 256}))
-        return 0
-    if command == "pool":
-        return pool(state, rest)
-    if command == "logs":
-        sys.stdout.write((state / "runs" / rest[-1] / "output").read_text())
-        return 0
-    if command == "result":
-        path = state / "runs" / rest[0] / "result"
-        if not path.exists():
-            print("capsid: attempt has posted no result", file=sys.stderr)
-            return 1
-        sys.stdout.buffer.write(path.read_bytes())
         return 0
     if command == "inspect":
         print(json.dumps({"name": rest[0], "observed": {"kind": "running"}}))
         return 0
-    if command in ("rm", "stop", "pull"):
+    if command == "exec":
+        print(json.dumps({"kind": "exit", "outcome": {"kind": "code", "value": 0}}))
+        return 0
+    if command in ("run", "rm", "stop"):
         return 0
     print(f"capsid: fake has no {command}", file=sys.stderr)
     return 2
@@ -195,132 +186,182 @@ def push(state, source):
     return 0
 
 
-def parse(options):
-    values = {"--bundle": [], "--env": [], "--secret-env": []}
-    named, index = {}, 0
-    while index < len(options):
-        option = options[index]
-        if not option.startswith("--"):
-            index += 1
-            continue
-        if option in values:
-            values[option].append(options[index + 1])
-        else:
-            named[option] = options[index + 1]
-        index += 2
-    return values, named
-
-
-def run(state, argv):
-    split = argv.index("--")
-    values, named = parse(argv[:split])
-    command = argv[split + 1 :]
-    directory = state / "runs" / named["--name"]
-    directory.mkdir(parents=True)
-    # A detached package builder, which the SDK execs in and commits.
-    if "--workdir" not in named:
-        (directory / "output").write_text("prepared\n")
-        (directory / "status").write_text("0")
-        return 0
-    return execute(state, directory, values, named["--workdir"], command)
-
-
-def execute(state, directory, values, workdir, command):
-    targets = {}
-    for value in values["--bundle"]:
-        identity, _, target = value.partition(":/")
-        targets["/" + target] = state / "bundles" / identity.removeprefix("sha256:")
-
-    def local(value):
-        for target in sorted(targets, key=len, reverse=True):
-            value = value.replace(target, str(targets[target]))
-        return value
-
-    environment = {"PATH": os.environ["PATH"], "CAPSID_SOCKET": str(directory / "s")}
-    for value in values["--env"]:
-        key, _, setting = value.partition("=")
-        environment[key] = local(setting)
-    server = Results(str(directory / "s"), Handler)
-    server.result = directory / "result"
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    process = subprocess.run(
-        [sys.executable, *command[1:]],
-        cwd=local(workdir),
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    server.shutdown()
-    output = process.stdout + process.stderr
-    (directory / "output").write_text(output)
-    (directory / "status").write_text(str(process.returncode))
-    sys.stdout.write(output)
-    return process.returncode
-
-
-def pool(state, argv):
-    action, rest = argv[0], argv[1:]
-    if action == "deploy":
-        definition = tomllib.loads(Path(rest[0]).read_text())
-        (state / "pools").mkdir(exist_ok=True)
-        (state / "pools" / definition["name"]).write_text(json.dumps(definition))
-        return 0
-    if action == "claim":
-        _, named = parse(rest)
-        if os.environ.get("FAKE_POOL_BUSY"):
-            print(
-                "capsid: claim remains pending; inspect its request ID", file=sys.stderr
-            )
-            return 1
-        instance = str(uuid.uuid4())
-        (state / "members").mkdir(exist_ok=True)
-        (state / "members" / instance).write_text(rest[0])
-        selection = {"instance": instance, "attempt": str(uuid.uuid4())}
-        claim = {
-            "id": named["--request-id"],
-            "state": {"kind": "active", "selection": selection},
-        }
-        print(json.dumps(claim))
-        return 0
-    return 0
-
-
-def exec_(state, argv):
-    split = argv.index("--")
-    values, named = parse(argv[:split])
-    command = argv[split + 1 :]
-    instance = argv[0]
-    # A package install in a sandbox that the SDK then commits.
-    if "--workdir" not in named:
-        print(json.dumps({"kind": "exit", "outcome": {"kind": "code", "value": 0}}))
-        return 0
-    assert (state / "members" / instance).exists(), instance
-    directory = state / "runs" / instance
-    directory.mkdir(parents=True)
-    return execute(state, directory, values, named["--workdir"], command)
-
-
-class Results(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, path, answer):
+        super().__init__(str(path), Handler)
+        self.answer = answer
+        threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def address_string(self):
-        return "guest"
+        return "local"
 
     def log_message(self, *_):
         pass
 
     def do_POST(self):
-        assert self.path == "/v1/result", self.path
-        body = self.rfile.read(int(self.headers["content-length"]))
-        self.server.result.write_bytes(body)
-        reply = json.dumps({"size_bytes": len(body)}).encode()
-        self.send_response(200)
-        self.send_header("content-length", str(len(reply)))
+        length = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(length) or b"null")
+        status, reply = self.server.answer(self.path.removeprefix("/v1/"), body)
+        data = json.dumps(reply).encode()
+        self.send_response(status)
+        self.send_header("content-length", str(len(data)))
         self.end_headers()
-        self.wfile.write(reply)
+        self.wfile.write(data)
+
+    do_GET = do_POST
+
+
+def missing(what):
+    return 404, {"category": "not_found", "error": f"no {what}"}
+
+
+class Daemon:
+    """The function API, with a process for each attempt at a call."""
+
+    def __init__(self, state):
+        self.state = state
+        self.functions = {}
+        self.removed = {}
+        self.calls = {}
+        self.attempts = []
+        self.refusals = 0
+        self.changed = threading.Condition()
+        self.server = Server(state / "api.sock", self.answer)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def answer(self, path, body):
+        with self.changed:
+            if self.refusals:
+                self.refusals -= 1
+                return 503, {"category": "busy", "error": "no controller leads"}
+        parts = path.split("/")
+        if path == "functions":
+            name = body["spec"]["name"]
+            self.functions[name] = {"id": str(uuid.uuid4()), **body}
+            return 200, {"name": name}
+        if parts[0] == "calls":
+            call = self.calls.get(parts[1])
+            return (200, call["record"]) if call else missing("call")
+        _, target, action = parts
+        if action == "answers":
+            return 200, self.answers(body)
+        if action == "cancel":
+            for call in body["calls"]:
+                self.finish(call, {"kind": "cancelled"})
+            return 200, None
+        function = self.functions.get(target)
+        if function is None:
+            return missing("function")
+        if action == "remove":
+            self.removed[target] = self.functions.pop(target)
+        if action == "calls":
+            return 200, self.submit(function, body)
+        return 200, {"name": target}
+
+    def submit(self, function, body):
+        for new in body["calls"]:
+            record = {"id": new["id"], "function": function["id"]}
+            self.calls[new["id"]] = {"record": record, "outcome": None, **body}
+            threading.Thread(
+                target=self.run, args=(function["spec"], new), daemon=True
+            ).start()
+        return {"function": function["id"], "revision": 1, "window": 3}
+
+    def finish(self, call, outcome):
+        with self.changed:
+            if self.calls[call]["outcome"] is None:
+                self.calls[call]["outcome"] = outcome
+                self.changed.notify_all()
+
+    def answers(self, body):
+        with self.changed:
+            for call in body["received"]:
+                self.calls.pop(call, None)
+
+            def ended():
+                return [
+                    call
+                    for call in body["calls"]
+                    if call not in self.calls or self.calls[call]["outcome"]
+                ]
+
+            if body["calls"]:
+                self.changed.wait_for(ended, body["wait_ms"] / 1000)
+            return [
+                {"call": call, "outcome": self.calls.get(call, {}).get("outcome")}
+                for call in ended()
+            ]
+
+    def run(self, spec, new):
+        outcome = None
+        for attempt in range(spec["retries"] + 1):
+            outcome, final = self.attempt(spec, new, attempt + 1)
+            if final:
+                break
+        self.finish(new["id"], outcome)
+
+    def attempt(self, spec, new, number):
+        directory = Path(tempfile.mkdtemp(dir=self.state))
+        self.attempts.append(spec["name"])
+        told = []
+
+        def answer(path, body):
+            if path == "calls/next":
+                if told:
+                    return 200, "stop"
+                told.append(None)
+                work = {"call": new["id"], "attempt": number, "input": new["input"]}
+                return 200, {"call": {**work, "timeout_ms": spec["timeout_ms"]}}
+            if path == f"calls/{new['id']}":
+                told.append(body)
+                return 200, None
+            called = path.split("/")[1]
+            allowed = called in spec["functions"] or path.endswith(
+                ("/answers", "/cancel")
+            )
+            return self.answer(path, body) if allowed else missing("function")
+
+        server = Server(directory / "s", answer)
+        [mount] = spec["bundles"]
+        code = self.state / "bundles" / mount["bundle"].removeprefix("sha256:")
+        environment = {
+            name: value.replace(mount["target"], str(code))
+            for name, value in spec["environment"].items()
+        }
+        environment |= {
+            "PATH": os.environ["PATH"],
+            "CAPSID_SOCKET": str(directory / "s"),
+        }
+        try:
+            process = subprocess.run(
+                [sys.executable, *spec["argv"][1:]],
+                cwd=code,
+                env=environment,
+                capture_output=True,
+                timeout=spec["timeout_ms"] / 1000 if spec["timeout_ms"] < 1000 else 60,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {"kind": "timed_out", "timeout_ms": spec["timeout_ms"]}, False
+        finally:
+            server.shutdown()
+            server.server_close()
+        if len(told) < 2:
+            reason = f"its sandbox exited with {process.returncode}"
+            return {"kind": "failed", "reason": reason}, False
+        report = told[1]
+        if report["verdict"] == "returned":
+            return {"kind": "returned", "value": report["payload"]}, True
+        raised = {"kind": "raised", "error": report["payload"]}
+        return raised, report["verdict"] == "fatal"
 
 
 class Sdk(unittest.TestCase):
@@ -328,6 +369,7 @@ class Sdk(unittest.TestCase):
         self.directory = Path(tempfile.mkdtemp(prefix="capsid-sdk-"))
         self.state = self.directory / "state"
         self.state.mkdir()
+        self.daemon = Daemon(self.state)
         binary = self.directory / "capsid"
         binary.write_text(
             f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" '
@@ -341,8 +383,15 @@ class Sdk(unittest.TestCase):
         self.saved = dict(os.environ)
         os.environ.update(self.environment)
         sys.path.insert(0, str(self.project))
+        self.cli = capsid.Cli()
+        capsid.Cli._default = self.cli
 
     def tearDown(self):
+        if self.cli._api is not None:
+            self.cli._api.stdin.close()
+            self.cli._api.stdout.close()
+            self.cli._api.wait()
+        self.daemon.close()
         sys.path.remove(str(self.project))
         for module in ("tasks", "packages"):
             sys.modules.pop(module, None)
@@ -354,20 +403,27 @@ class Sdk(unittest.TestCase):
         (self.project / f"{name}.py").write_text(textwrap.dedent(source))
         return __import__(name)
 
-    def calls(self):
+    def commands(self):
         lines = (self.state / "calls.jsonl").read_text().splitlines()
         return [json.loads(line) for line in lines]
 
-    def test_a_remote_call_returns_the_value_and_removes_its_sandbox(self):
+    def test_a_remote_call_returns_the_value_and_the_function_goes(self):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
             self.assertEqual(tasks.add.remote(2, 3), 5)
+            name = tasks.add.deployed_name
+            self.assertRegex(name, "^tests-add-[0-9a-f]{8}$")
+            self.assertIn(name, self.daemon.functions)
         self.assertEqual(tasks.add(2, 3), 5)
-        commands = [call[0] for call in self.calls()]
-        self.assertEqual(commands, ["bundle", "run", "result", "rm"])
-        run = self.calls()[1]
-        self.assertIn("docker.io/library/python:", " ".join(run))
-        self.assertIn("CAPSID_FUNCTION=tasks:add", run)
+        self.assertEqual(self.daemon.functions, {})
+        spec = self.daemon.removed[name]["spec"]
+        self.assertTrue(self.daemon.removed[name]["lease_ms"])
+        self.assertEqual(spec["image"], options.DEFAULT_IMAGE)
+        self.assertEqual(spec["environment"]["CAPSID_FUNCTION"], "tasks:add")
+        # The result of `remote` is gone once its caller has it.
+        self.assertEqual(self.daemon.calls, {})
+        commands = [command[0] for command in self.commands()]
+        self.assertEqual(commands, ["bundle", "image", "pull", "api"])
 
     def test_a_remote_exception_is_raised_with_its_remote_traceback(self):
         tasks = self.module("tasks", TASKS)
@@ -377,17 +433,17 @@ class Sdk(unittest.TestCase):
         notes = "".join(getattr(raised.exception, "__notes__", []))
         self.assertIn("raise ValueError(message)", notes)
 
-    def test_large_arguments_travel_in_a_second_bundle(self):
+    def test_arguments_and_results_have_a_limit(self):
         tasks = self.module("tasks", TASKS)
-        data = os.urandom(64 * 1024)
+        data = os.urandom(512 * 1024)
         with tasks.app.run():
             self.assertEqual(tasks.size.remote(data), len(data))
-            self.assertEqual(tasks.size.remote(b"small"), 5)
-        runs = [call for call in self.calls() if call[0] == "run"]
-        self.assertEqual(runs[0].count("--bundle"), 2)
-        self.assertEqual(runs[1].count("--bundle"), 1)
+            with self.assertRaisesRegex(ValueError, "arguments of a call"):
+                tasks.size.remote(bytes(2 << 20))
+            with self.assertRaisesRegex(ValueError, "returns at most"):
+                tasks.large.remote()
 
-    def test_retries_rerun_a_failed_call_in_a_new_sandbox(self):
+    def test_a_failed_call_runs_again_up_to_its_retries(self):
         tasks = self.module("tasks", TASKS)
         counter = self.directory / "counter"
         with tasks.app.run():
@@ -395,33 +451,29 @@ class Sdk(unittest.TestCase):
             counter.unlink()
             with self.assertRaises(RuntimeError):
                 tasks.flaky.remote(str(counter), 3)
-        names = [call[2] for call in self.calls() if call[0] == "run"]
-        self.assertEqual(len(set(names)), 6)
+        self.assertEqual(len(self.daemon.attempts), 6)
 
-    def test_a_call_past_its_timeout_is_stopped(self):
+    def test_ends_without_a_value_say_why(self):
         tasks = self.module("tasks", TASKS)
-        with tasks.app.run(), self.assertRaises(TimeoutError):
-            tasks.slow.remote()
-        self.assertIn("stop", [call[0] for call in self.calls()])
-
-    def test_a_call_that_posts_nothing_reports_its_exit(self):
-        tasks = self.module("tasks", TASKS)
-        with tasks.app.run(), self.assertRaises(capsid.RemoteError) as raised:
-            tasks.unsent.remote()
-        self.assertEqual(raised.exception.kind, "capsid.NoResult")
+        with tasks.app.run():
+            with self.assertRaisesRegex(TimeoutError, "longer than 0.5 s"):
+                tasks.slow.remote()
+            with self.assertRaises(capsid.RemoteError) as raised:
+                tasks.unsent.remote()
+        self.assertEqual(raised.exception.kind, "capsid.Failed")
+        self.assertIn("exited with 3", str(raised.exception))
 
     def test_a_different_python_minor_version_is_refused_without_retries(self):
         tasks = self.module("tasks", TASKS)
-        saved = function.PYTHON
-        function.PYTHON = "3.0"
+        saved = app_module.PYTHON
+        app_module.PYTHON = "3.0"
         try:
             with tasks.app.run(), self.assertRaises(capsid.RemoteError) as raised:
                 tasks.flaky.remote(str(self.directory / "counter"), 0)
         finally:
-            function.PYTHON = saved
+            app_module.PYTHON = saved
         self.assertEqual(raised.exception.kind, "capsid.VersionMismatch")
-        self.assertIn("same minor version", str(raised.exception))
-        self.assertEqual([call[0] for call in self.calls()].count("run"), 1)
+        self.assertEqual(len(self.daemon.attempts), 1)
 
     def test_spawn_map_and_classes_from_the_module(self):
         tasks = self.module("tasks", TASKS)
@@ -429,99 +481,122 @@ class Sdk(unittest.TestCase):
             call = tasks.add.spawn(4, 5)
             self.assertEqual(call.get(), 9)
             self.assertEqual(call.get(), 9)
-            sizes = tasks.size.map([b"a", b"bb", b"ccc"], concurrency=2)
-            self.assertEqual(list(sizes), [1, 2, 3])
+            again = capsid.Call(call.id)
+            self.assertEqual(again.get(timeout=5), 9)
+            self.assertTrue(again.done())
+            sizes = tasks.size.map(b"x" * count for count in range(10))
+            self.assertEqual(list(sizes), list(range(10)))
             unordered = tasks.size.map([b"a", b"bb", b"ccc"], order=False)
             self.assertEqual(sorted(unordered), [1, 2, 3])
+            self.assertEqual(list(tasks.size.map([])), [])
             point = tasks.point.remote(1, 2)
             self.assertEqual((type(point), point.x, point.y), (tasks.Point, 1, 2))
+        self.assertEqual(list(self.daemon.calls), [call.id])
 
-    def test_warm_calls_run_in_claimed_pool_members(self):
-        tasks = self.module("tasks", WARM)
-        with tasks.app.run():
-            self.assertEqual(tasks.add.remote(1, 2), 3)
-            self.assertEqual(tasks.add.spawn(3, 4).get(), 7)
-        calls = self.calls()
-        commands = [call[0] for call in calls]
-        self.assertEqual(commands.count("exec"), 2)
-        self.assertNotIn(
-            "CAPSID_FUNCTION=tasks:add",
-            [part for c in calls if c[0] == "run" for part in c],
-        )
-        released = [call for call in calls if call[:2] == ["pool", "release"]]
-        self.assertEqual(len(released), 2)
-        self.assertIn(["pool", "deploy"], [call[:2] for call in calls])
-        self.assertIn(["pool", "rm"], [call[:2] for call in calls])
-        # Without packages a pool runs the function's image, which the app
-        # pulls since pools never do; nothing is committed.
-        self.assertIn(["pull", options.DEFAULT_IMAGE], calls)
-        self.assertNotIn("commit", commands)
-        [pool] = (self.state / "pools").iterdir()
-        self.assertEqual(json.loads(pool.read_text())["image"], options.DEFAULT_IMAGE)
-
-    def test_a_busy_pool_falls_back_to_a_cold_run(self):
-        os.environ["FAKE_POOL_BUSY"] = "1"
-        tasks = self.module("tasks", WARM)
-        with tasks.app.run():
-            self.assertEqual(tasks.add.remote(1, 2), 3)
-        calls = self.calls()
-        self.assertIn(["pool", "cancel"], [call[:2] for call in calls])
-        cold = [
-            call
-            for call in calls
-            if call[0] == "run" and "CAPSID_FUNCTION=tasks:add" in call
-        ]
-        self.assertEqual(len(cold), 1)
-        self.assertIn(options.DEFAULT_IMAGE, cold[0])
-
-    def test_calls_outside_app_run_are_refused(self):
+    def test_a_map_ends_at_the_first_exception_or_yields_it(self):
         tasks = self.module("tasks", TASKS)
-        with self.assertRaises(RuntimeError):
+        with tasks.app.run():
+            results = list(tasks.size.map([b"a", 3, b"bb"], return_exceptions=True))
+            self.assertEqual([results[0], results[2]], [1, 2])
+            self.assertIsInstance(results[1], TypeError)
+            with self.assertRaises(TypeError):
+                list(tasks.size.map([3, *[b"a"] * 8]))
+        outcomes = [call["outcome"]["kind"] for call in self.daemon.calls.values()]
+        self.assertNotIn(None, outcomes)
+
+    def test_cancel_and_a_timeout_of_the_caller(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run():
+            call = tasks.slow.spawn()
+            with self.assertRaisesRegex(TimeoutError, "still going"):
+                call.get(timeout=0.05)
+            call.cancel()
+            with self.assertRaises(capsid.RemoteError) as raised:
+                call.get()
+        self.assertEqual(raised.exception.kind, "capsid.Cancelled")
+
+    def test_functions_call_functions_from_their_sandbox(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run():
+            self.assertEqual(tasks.total.remote([1, 2, 3]), 106)
+
+    def test_requests_go_again_while_no_controller_leads(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run():
+            self.daemon.refusals = 2
+            self.assertEqual(tasks.add.remote(1, 2), 3)
+
+    def test_deployed_functions_are_called_by_name(self):
+        tasks = self.module("tasks", TASKS)
+        with self.assertRaisesRegex(RuntimeError, "deploy the app first"):
             tasks.add.remote(1, 2)
+        tasks.app.deploy()
+        self.assertNotIn("lease_ms", self.daemon.functions["tests-add"])
+        found = capsid.Function.lookup("tests", "add")
+        self.assertEqual(found.remote(20, 3), 23)
+        with self.assertRaises(TypeError):
+            found(1, 2)
+        with self.assertRaises(capsid.CapsidError):
+            capsid.Function.lookup("tests", "absent").remote()
 
-    def test_cluster_apps_refuse_warm_pools(self):
-        app = capsid.App("cluster", cluster=True, packages=["six==1.17.0"])
-        app.function(egress="none")(len)
-        app = capsid.App("cluster", cluster=True)
+    def test_json_calls_come_back_as_json(self):
+        tasks = self.module("tasks", TASKS)
+        tasks.app.deploy()
+        arguments = json.dumps({"args": [1], "kwargs": {"right": 2}}).encode()
+        payload = {"format": "json", "data": base64.b64encode(arguments).decode()}
+        call = str(uuid.uuid4())
+        body = {"calls": [{"id": call, "input": payload}]}
+        self.cli.client().call("POST", "/functions/tests-add/calls", body=body)
+        self.assertEqual(capsid.Call(call).get(), 3)
+        value = self.daemon.calls[call]["outcome"]["value"]
+        self.assertEqual(
+            (value["format"], base64.b64decode(value["data"])), ("json", b"3")
+        )
+
+    def test_options_reach_the_function_and_schedules_only_stay(self):
+        app = capsid.App("nightly", labels={"pool": "batch"}, cli=self.cli)
+        other = capsid.Function.lookup("other", "helper")
+        app.calls = (other,)
+        module = self.module("tasks", TASKS)
+        app.function(
+            schedule="0 3 * * *",
+            timezone="Europe/Paris",
+            reuse=True,
+            calls_per_sandbox=4,
+            warm=1,
+            secrets={"KEY": "api-key"},
+        )(module.add.function)
+        with app.run():
+            [temporary] = self.daemon.functions.values()
+            self.assertNotIn("schedule", temporary["spec"])
+        app.deploy()
+        spec = self.daemon.functions["nightly-add"]["spec"]
+        self.assertEqual(
+            spec["schedule"],
+            {"cron": "0 3 * * *", "timezone": "Europe/Paris", "concurrency": "skip"},
+        )
+        self.assertEqual(spec["functions"], ["nightly-add", "other-helper"])
+        self.assertEqual(spec["placement"], {"labels": {"pool": "batch"}})
+        self.assertEqual(spec["secrets"], {"environment": {"KEY": "api-key"}})
+        self.assertEqual(
+            (spec["reuse"], spec["calls_per_sandbox"], spec["warm"]), (True, 4, 1)
+        )
+        self.assertEqual(spec["environment"]["CAPSID_CALLS"], "4")
         with self.assertRaises(ValueError):
-            app.function(warm=1)(len)
+            app.function(timezone="UTC")
 
-    def test_a_cluster_member_is_a_job_that_starts_from_its_package_image(self):
-        import tomllib
-
-        definitions = []
-
-        class Recorder:
-            def json(self, *argv, timeout=None):
-                if argv[:2] == ("job-group", "submit"):
-                    definitions.append(tomllib.loads(Path(argv[3]).read_text()))
-                return {}
-
-        app = capsid.App(
-            "cluster",
-            cluster=True,
-            labels={"pool": "batch"},
-            packages=["six==1.17.0"],
-            cli=Recorder(),
+    def test_an_endpoint_is_a_service_that_may_call_the_functions(self):
+        module = self.module("tasks", TASKS)
+        declared = module.app.web(port=9000, env={"QUOTED": 'a "b"'})(
+            module.add.function
         )
-        declared = app.function(retries=2, timeout=30)(len)
-        app._images[declared.options.source] = "py-0123456789abcdef"
-        group = function._Group(declared, 4)
-        code = "sha256:" + "a" * 64
-        group.submit([f"{code}:/srv/capsid"], {"CAPSID_FUNCTION": "tasks:size"})
-        [definition] = definitions
-        self.assertEqual(definition["kind"], "job")
-        self.assertEqual(definition["image"], "py-0123456789abcdef")
-        self.assertEqual(definition["argv"], options.RUNNER)
-        self.assertEqual(
-            definition["bundles"], [{"bundle": code, "target": "/srv/capsid"}]
-        )
-        self.assertEqual(definition["environment"]["CAPSID_FUNCTION"], "tasks:size")
-        self.assertEqual(definition["placement"], {"labels": {"pool": "batch"}})
-        self.assertEqual(
-            (definition["job"]["max_attempts"], definition["job"]["timeout_ms"]),
-            (3, 30000),
-        )
+        module.app._prepare()
+        definition = tomllib.loads(declared._definition(8123))
+        self.assertIsInstance(declared, endpoint.Endpoint)
+        self.assertEqual(definition["kind"], "service")
+        self.assertEqual(definition["published_ports"], ["127.0.0.1:8123:9000"])
+        self.assertEqual(definition["environment"]["QUOTED"], 'a "b"')
+        self.assertIn("tests-size", definition["functions"])
 
     def test_unchanged_code_keeps_its_bundle_and_skips_unwanted_files(self):
         tasks = self.module("tasks", TASKS)
@@ -542,26 +617,18 @@ class Sdk(unittest.TestCase):
         packages = self.module("packages", PACKAGES)
         with packages.app.run():
             self.assertEqual(packages.version.remote(), "installed")
-        with packages.app.run():
-            self.assertEqual(packages.version.remote(), "installed")
-        calls = self.calls()
-        commits = [call for call in calls if call[0] == "commit"]
+        packages.app.deploy()
+        commands = self.commands()
+        commits = [command for command in commands if command[0] == "commit"]
         self.assertEqual(len(commits), 1)
         builder = commits[0][1]
-        install = next(call for call in calls if "pip" in call)
+        install = next(command for command in commands if "pip" in command)
         self.assertEqual(install[:2], ["exec", builder])
         self.assertEqual(install[-2:], ["pkg-a==1", "pkg-b==2"])
-        self.assertIn(["stop", builder], calls)
-        self.assertIn(["rm", builder], calls)
-        # The builder runs detached; each call is a cold run of the committed image.
-        runs = [call for call in calls if call[0] == "run" and "-d" not in call]
-        self.assertEqual(len(runs), 2)
-        self.assertTrue(all(call[3] == commits[0][2] for call in runs))
-
-    def test_deploying_an_app_builds_its_package_image(self):
-        packages = self.module("packages", PACKAGES)
-        self.assertEqual(packages.app.deploy(), {})
-        self.assertEqual(len([call for call in self.calls() if call[0] == "commit"]), 1)
+        self.assertIn(["stop", builder], commands)
+        self.assertIn(["rm", builder], commands)
+        spec = self.daemon.functions["packages-version"]["spec"]
+        self.assertEqual(spec["image"], commits[0][2])
 
     def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
         script = self.project / "script.py"

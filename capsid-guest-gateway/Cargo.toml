@@ -27,6 +27,7 @@ capsid-host.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
+capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-worker.workspace = true
 capsid-workload.workspace = true

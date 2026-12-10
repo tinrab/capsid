@@ -1,0 +1,242 @@
+"""Calls of deployed functions, from the host and from inside a sandbox.
+
+Both sides speak the same requests: the host through the daemon's API, and a
+sandbox through its local Capsid socket.
+"""
+
+import http.client
+import os
+import time
+import uuid
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
+
+from capsid import guest
+from capsid.remote import _input, _outcome
+
+if TYPE_CHECKING:
+    from capsid.host import Cli
+
+# These match `capsid_model::function`.
+MAX_BATCH = 256
+MAX_BATCH_BYTES = 5 << 18
+WAIT_SECONDS = 20
+
+# How long a request is sent again while the controllers pick a leader.
+RETRY_SECONDS = 120
+RETRY_INTERVAL = 0.5
+# 421 comes from a controller that no longer leads, and 502 from `capsid api`
+# when it reaches none.
+PASSING = (421, 502, 503, 504)
+
+
+def in_sandbox() -> bool:
+    return "CAPSID_SOCKET" in os.environ or os.path.exists(guest.SOCKET)
+
+
+def _client(cli: "Cli | None") -> guest.Client:
+    if cli is None and in_sandbox():
+        return guest._client(None)
+    if cli is None:
+        from capsid.host import Cli
+
+        cli = Cli.default()
+    return cli.client()
+
+
+def request(client: guest.Client, method: str, path: str, body: Any = None) -> Any:
+    """Send a request that may arrive twice until a controller answers it."""
+    deadline = time.monotonic() + RETRY_SECONDS
+    while True:
+        try:
+            return client.call(method, path, body=body)
+        except guest.CapsidError as error:
+            if error.status not in PASSING or time.monotonic() > deadline:
+                raise
+        except (OSError, http.client.HTTPException):
+            if time.monotonic() > deadline:
+                raise
+        time.sleep(RETRY_INTERVAL)
+
+
+class Call:
+    """One call of a function.
+
+    `Call(id)` finds a call from any process on the host. A sandbox also needs
+    the `function` of the call, which `spawn` sets.
+    """
+
+    def __init__(
+        self, id: str, *, function: str | None = None, cli: "Cli | None" = None
+    ) -> None:
+        self.id = str(id)
+        self._function = function
+        self._cli = cli
+        self._outcome: tuple[Any, BaseException | None] | None = None
+
+    def __repr__(self) -> str:
+        return f"Call({self.id!r})"
+
+    @property
+    def function(self) -> str:
+        """The ID of the function that the call belongs to."""
+        if self._function is None:
+            if self._cli is None and in_sandbox():
+                raise ValueError("inside a sandbox, pass the call's `function` too")
+            found = request(_client(self._cli), "GET", f"/calls/{self.id}")
+            self._function = found["function"]
+        return self._function
+
+    def get(self, timeout: float | None = None) -> Any:
+        """Wait for the call, and return its value or raise its exception.
+
+        After `timeout` seconds it raises `TimeoutError`, and the call goes on.
+        """
+        if self._outcome is None:
+            self._outcome = self._wait(timeout)
+        value, error = self._outcome
+        if error is not None:
+            raise error
+        return value
+
+    def done(self) -> bool:
+        """Whether the call has ended."""
+        if self._outcome is None:
+            answers = self._answers(0)
+            if answers:
+                self._outcome = _outcome(self.id, answers[0]["outcome"])
+        return self._outcome is not None
+
+    def cancel(self) -> None:
+        """Stop the call."""
+        _cancel(_client(self._cli), self.function, [self.id])
+
+    def logs(self) -> str:
+        """What the call wrote so far; only on the host."""
+        if self._cli is None and in_sandbox():
+            raise RuntimeError("a sandbox can't read the output of a call")
+        from capsid.host import Cli
+
+        cli = self._cli or Cli.default()
+        return cli.output("function", "logs", self.id).decode(errors="replace")
+
+    def _wait(self, timeout):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            wait = WAIT_SECONDS
+            if deadline is not None:
+                wait = min(wait, max(0, deadline - time.monotonic()))
+            answers = self._answers(wait)
+            if answers:
+                return _outcome(self.id, answers[0]["outcome"])
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"{self.id} is still going after {timeout:g} s")
+
+    def _answers(self, wait):
+        return _answers(_client(self._cli), self.function, [self.id], [], wait)
+
+
+def spawn(target, args, kwargs, keep, cli) -> Call:
+    """Start a call whose result stays for `keep` seconds, or a day."""
+    call = str(uuid.uuid4())
+    calls = [{"id": call, "input": _input(args, kwargs)}]
+    submitted = _submit(_client(cli), target, calls, keep)
+    return Call(call, function=submitted["function"], cli=cli)
+
+
+def remote(target, args, kwargs, cli) -> Any:
+    call = spawn(target, args, kwargs, None, cli)
+    try:
+        call._outcome = call._wait(None)
+    except BaseException:
+        call.cancel()
+        raise
+    _answers(_client(cli), call.function, [], [call.id], 0)
+    return call.get()
+
+
+def each(target, inputs, order, return_exceptions, cli) -> Iterator[Any]:
+    """Send a call for each input, as many at a time as the function has use for."""
+    client = _client(cli)
+    inputs = enumerate(inputs)
+    waiting: dict[str, int] = {}
+    ready: dict[int, tuple[Any, BaseException | None]] = {}
+    received: list[str] = []
+    function, window, following = None, MAX_BATCH, 0
+    held, more = None, True
+    try:
+        while True:
+            while more and len(waiting) < window:
+                batch, held, more = _batch(inputs, held, window - len(waiting))
+                if not batch:
+                    break
+                waiting.update((call["id"], index) for index, call in batch)
+                calls = [call for _, call in batch]
+                submitted = _submit(client, target, calls, None)
+                # A redeployed function keeps its ID.
+                function, window = submitted["function"], submitted["window"]
+
+            if not waiting:
+                return
+            asked = list(waiting)[:MAX_BATCH]
+            answers = _answers(client, function, asked, received, WAIT_SECONDS)
+            received = []
+            for answer in answers:
+                index = waiting.pop(answer["call"])
+                received.append(answer["call"])
+                ready[index] = _outcome(answer["call"], answer["outcome"])
+
+            while ready:
+                index = following if order else next(iter(ready))
+                if index not in ready:
+                    break
+                following += 1
+                value, error = ready.pop(index)
+                if error is not None and not return_exceptions:
+                    raise error
+                yield value if error is None else error
+    finally:
+        if function is not None:
+            open_calls = list(waiting)
+            for start in range(0, len(open_calls), MAX_BATCH):
+                _cancel(client, function, open_calls[start : start + MAX_BATCH])
+            if received:
+                _answers(client, function, [], received, 0)
+
+
+def _batch(inputs, held, room):
+    """The next calls that fit in one request, the one that didn't, and whether more may come."""
+    batch, size = [], 0
+    while len(batch) < min(room, MAX_BATCH):
+        if held is None:
+            try:
+                index, item = next(inputs)
+            except StopIteration:
+                return batch, None, False
+            held = index, {"id": str(uuid.uuid4()), "input": _input((item,), {})}
+        size += len(held[1]["input"]["data"]) * 3 // 4
+        if batch and size > MAX_BATCH_BYTES:
+            break
+        batch.append(held)
+        held = None
+    return batch, held, True
+
+
+def _submit(client, target, calls, keep):
+    body = {"calls": calls}
+    if keep is not None:
+        body["keep_ms"] = guest._milliseconds(keep)
+    return request(client, "POST", f"/functions/{target}/calls", body)
+
+
+def _answers(client, function, calls, received, wait):
+    body = {
+        "calls": calls,
+        "received": received,
+        "wait_ms": guest._milliseconds(wait),
+    }
+    return request(client, "POST", f"/functions/{function}/answers", body)
+
+
+def _cancel(client, function, calls):
+    request(client, "POST", f"/functions/{function}/cancel", {"calls": calls})

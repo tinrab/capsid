@@ -46,21 +46,44 @@ impl Step<'_> {
         Ok(store.manually_stopped(self.instance)? || self.instance.desired == DesiredState::Absent)
     }
 
+    // The old execution may still run, or have finished. A job that retries
+    // has agreed to run more than once, so it goes on elsewhere; any other waits
+    // for its worker or for an operator.
     fn lose_worker(
         &self,
-        store: &mut ControllerStore,
+        context: &mut Context<'_>,
         attempt: AttemptId,
+        attempts: u16,
         loss: Retirement,
         started: UnixMillis,
     ) -> Result<()> {
         let mut next = self.run.clone();
+        next.attempts = attempts;
+        let failure = Outcome::Failed {
+            category: None,
+            attempt: Some(attempt),
+            reason: WORKER_GONE.into(),
+        };
+        if self.settings.permits_retry(&failure, attempts) && !self.stop_requested(context.store)? {
+            next.last_failure = Some(failure);
+            next.unavailability = None;
+            next.state = State::Pending;
+            if context
+                .store
+                .replace_lost_job(self.run, &next, loss.clone(), context.wall)?
+            {
+                return Ok(());
+            }
+            next.last_failure.clone_from(&self.run.last_failure);
+        }
+
         next.unavailability = Some(Uncertainty { attempt, loss });
         next.state = State::Unknown {
             attempt,
             reason: WORKER_UNAVAILABLE.into(),
             started,
         };
-        store.observe_job(self.run, &next)?;
+        context.store.observe_job(self.run, &next)?;
         Ok(())
     }
 
@@ -100,6 +123,8 @@ impl Step<'_> {
         )
     }
 }
+
+const WORKER_GONE: &str = "its worker went away";
 
 const WORKER_UNAVAILABLE: &str =
     "worker unavailable; execution and application outcome remain uncertain";
@@ -216,21 +241,18 @@ fn prepare(context: &mut Context<'_>, step: &Step<'_>, attempt: AttemptId) -> Re
     }
 
     // A later startup stage, result, or loss of observation may represent
-    // application execution. Charge it once; uncertainty never selects a retry.
+    // application execution. Charge it once.
     let mut next = run.clone();
     next.attempts = next
         .attempts
         .checked_add(1)
         .ok_or_else(|| Error::conflict("job attempt counter exhausted"))?;
     let started = context.wall;
-    next.state = if let Some(loss) = loss {
-        next.unavailability = Some(Uncertainty { attempt, loss });
-        State::Unknown {
-            attempt,
-            reason: WORKER_UNAVAILABLE.into(),
-            started,
-        }
-    } else if let ObservedState::Unknown { reason } = &instance.observed {
+    if let Some(loss) = loss {
+        return step.lose_worker(context, attempt, next.attempts, loss, started);
+    }
+
+    next.state = if let ObservedState::Unknown { reason } = &instance.observed {
         State::Unknown {
             attempt,
             reason: reason.clone(),
@@ -261,7 +283,7 @@ fn observe_execution(
     }
 
     if let Some(loss) = context.store.worker_unavailable(instance.worker)? {
-        step.lose_worker(context.store, attempt, loss, started)?;
+        step.lose_worker(context, attempt, run.attempts, loss, started)?;
         return Ok(true);
     }
 

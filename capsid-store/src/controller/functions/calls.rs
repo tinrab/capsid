@@ -463,6 +463,13 @@ impl ControllerStore {
             return Ok(Next::Stop);
         }
 
+        let crowded = runner.state != RunnerState::Starting && {
+            let stopping = runners::list(&self.connection, runner.function)?
+                .iter()
+                .filter(|runner| !runner.live())
+                .count();
+            self.gives_way(instance, stopping, now)
+        };
         let waiting =
             self.connection
                 .query_row(NEXT, params![runner.function, runner.revision, now], |_| {
@@ -471,9 +478,12 @@ impl ControllerStore {
         let undelivered = on_runner(&self.connection, instance.attempt)?
             .into_iter()
             .any(|call| !holding.contains(&call.id));
-        let old = runner
-            .ready_at
-            .is_some_and(|at| at.after(MAX_SANDBOX_AGE_MS).reached_by(now));
+        // A sandbox that takes one call after another would keep its place
+        // forever, so it makes room between two calls.
+        let old = crowded
+            || runner
+                .ready_at
+                .is_some_and(|at| at.after(MAX_SANDBOX_AGE_MS).reached_by(now));
         if runner.state != RunnerState::Starting
             && !undelivered
             && !old

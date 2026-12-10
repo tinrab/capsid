@@ -1263,6 +1263,7 @@ dependencies = [
  "capsid-model",
  "capsid-placement",
  "capsid-protocol",
+ "capsid-runtime",
  "capsid-store",
  "capsid-worker",
  "capsid-workload",

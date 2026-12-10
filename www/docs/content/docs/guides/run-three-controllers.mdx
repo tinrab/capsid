@@ -65,7 +65,7 @@ MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
 ```
 
 One of them is the leader, and makes all changes.
-If you run a command that changes something on another controller, it's refused, and the message names the leader.
+If you run a command that changes something or uses images on another controller, it's refused, and the message names the leader.
 
 To not have to care, use a token.
 With `--server`, its credentials file lists all controllers, and the CLI finds the leader by itself:
@@ -95,6 +95,10 @@ MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
 
 The workers find the new leader, and instances don't notice.
 Start the old one again, and it follows.
+
+The new leader knows the names of all images, and workers still have the files that they need to start them.
+The original archives stay on the controller that pulled or imported them, though.
+If `capsid commit`, `capsid image export`, or `capsid image push` says that the archive is missing, pull or import the image again.
 
 ## Give services a fixed address
 

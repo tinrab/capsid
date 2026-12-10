@@ -4,12 +4,13 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     Valid, job,
+    project::Limit,
     time::UnixMillis,
     workload::{self, Kind},
 };
 
 use crate::{
-    controller::job_groups::*,
+    controller::{job_groups::*, projects::usage},
     scope::Scope,
     testing::{self, valid_name},
 };
@@ -482,7 +483,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         Valid::create(job("first")?)?,
         UnixMillis::now(),
     )?;
-    for index in 1..group::MAX_MEMBERS {
+    for index in 1..group::MAX_UNFINISHED {
         store.submit_group_job(
             "batch",
             RequestId::new(),
@@ -505,10 +506,13 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         receipts::get::<Request>(&store.connection, Scope::All, RequestKind::JobGroup, excess)?
             .is_none()
     );
-    assert_eq!(len_u64(store.list_workloads()?.len()), group::MAX_MEMBERS);
+    assert_eq!(
+        len_u64(store.list_workloads()?.len()),
+        group::MAX_UNFINISHED
+    );
     assert_eq!(
         len_u64(store.inspect_job_group("batch")?.members.len()),
-        group::MAX_MEMBERS
+        group::MAX_UNFINISHED
     );
     assert_eq!(
         store.submit_group_job(
@@ -520,6 +524,34 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         original
     );
     assert_eq!(store.list_instances()?, []);
+    Ok(())
+}
+
+#[test]
+fn test_finished_members_leave_room_and_no_member_counts_as_a_workload() -> Result {
+    let mut store = testing::store()?;
+    let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
+    submit(&mut store, &group, usize::try_from(group::MAX_UNFINISHED)?)?;
+    let spec = Valid::create(job("more")?)?;
+    let more = |store: &mut ControllerStore| {
+        store.submit_group_job("batch", RequestId::new(), spec.clone(), UnixMillis::now())
+    };
+    let full = more(&mut store).err().ok_or("the group took another job")?;
+    assert!(full.to_string().contains("unfinished jobs"), "{full}");
+
+    let member = &store.list_group_memberships()?[0];
+    let workload = store.find_workload(member.workload)?;
+    let mut run = store.find_job_run(workload.id, workload.job.ok_or("missing run")?)?;
+    run.state = job::State::Finished {
+        result: job::Outcome::Cancelled { attempt: None },
+    };
+    let tx = store.connection.write()?;
+    jobs::update_run(&tx, &run)?;
+    tx.commit()?;
+    more(&mut store)?;
+
+    let used = usage::count(&store.connection, Scope::All, Limit::Workloads)?;
+    assert_eq!(used, 0);
     Ok(())
 }
 

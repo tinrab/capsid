@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
-        workloads::{self, deploy, owner, revision},
+        workloads::{self, Owner, deploy, owner, revision},
     },
     receipts::{self, RequestKind},
 };
@@ -267,7 +267,15 @@ impl ControllerStore {
             }
         }
 
-        let workload = deploy(&tx, &by, parent.project, request_id, spec, wall)?;
+        let workload = deploy(
+            &tx,
+            &by,
+            parent.project,
+            request_id,
+            spec,
+            Owner::Project,
+            wall,
+        )?;
         records::execute(&tx, INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })

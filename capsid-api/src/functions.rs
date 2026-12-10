@@ -2,7 +2,8 @@ use std::{mem, time::Duration};
 
 use axum::{
     Json,
-    extract::Path,
+    extract::{DefaultBodyLimit, Path},
+    handler::Handler as _,
     routing::{get, post},
 };
 use capsid_error::Result;
@@ -12,7 +13,7 @@ use capsid_model::{
     api::route,
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection,
-        SubmitRequest, Submitted, Summary,
+        MAX_BATCH_BYTES, SubmitRequest, Submitted, Summary,
     },
 };
 use tokio::time::{Instant, timeout_at};
@@ -22,6 +23,9 @@ use crate::{
     access::{Routes, collection, function_call, record},
     control::functions as control,
 };
+
+// Inputs travel as base64, which adds a third, beside an ID each.
+const MAX_SUBMIT_BYTES: usize = 2 * MAX_BATCH_BYTES;
 
 async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<Json<Function>> {
     state.reply(control::Deploy { request }).await
@@ -98,7 +102,11 @@ pub(crate) fn routes() -> Routes {
         .route(route::FUNCTION, function(), get(inspect))
         .route(route::FUNCTION_RENEW, function(), post(renew))
         .route(route::FUNCTION_REMOVE, function(), post(remove))
-        .route(route::FUNCTION_CALLS, function().act(), post(submit))
+        .route(
+            route::FUNCTION_CALLS,
+            function().act(),
+            post(submit.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
+        )
         .route(route::FUNCTION_ANSWERS, function().output(), post(answers))
         .route(route::FUNCTION_CANCEL, function().act(), post(cancel))
         .route(route::CALL, function_call(), get(find_call))

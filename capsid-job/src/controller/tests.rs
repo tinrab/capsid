@@ -34,6 +34,12 @@ fn boot_at(millis: u64) -> UnixMillis {
 
 impl Fixture {
     fn create() -> Result<Self> {
+        Self::with(serde_json::json!({
+            "retry":"on_failure", "max_attempts":3, "backoff_ms":100, "timeout_ms":100
+        }))
+    }
+
+    fn with(job: serde_json::Value) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = StateRoot::new(root.path().join("node"));
         let mut core = testing::core(&state)?;
@@ -60,7 +66,7 @@ impl Fixture {
         let spec: workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
             "egress":EgressPolicy::Restricted(policy.reference),
-            "job":{"retry":"on_failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}
+            "job":job
         }))?;
         let workload =
             store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
@@ -293,8 +299,60 @@ fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() ->
 }
 
 #[test]
-fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Result {
+fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_removal() -> Result {
     let mut fixture = Fixture::create()?;
+    fixture.poll(1000)?;
+    fixture.observe(ObservedState::Running {
+        application_ready: true,
+        readiness: None,
+        sidecars: Vec::new(),
+    })?;
+    fixture.poll(1000)?;
+    let report = WorkerPresence {
+        node: fixture.instance.worker,
+        online: false,
+        reported: true,
+    };
+    for millis in [1000, 31000] {
+        fixture.core.store.observe_worker_availability(
+            1,
+            boot_at(millis),
+            slice::from_ref(&report),
+        )?;
+    }
+
+    fixture.poll(31000)?;
+    let moved = fixture.run()?;
+    assert_eq!(moved.state, State::Pending);
+    assert_eq!(moved.attempts, 1);
+    assert!(moved.last_failure.is_some());
+    let workload = fixture.core.store.find_workload("batch")?;
+    let next = workload.job_replica().ok_or("the job has no replica")?;
+    assert_eq!(next.state, WorkloadState::Pending);
+    assert_ne!(next.run_request, fixture.workload.replicas[0].run_request);
+    let old = &workload.replicas[0];
+    assert_eq!(old.id, fixture.workload.replicas[0].id);
+    assert!(old.failure.is_some());
+    assert!(matches!(old.state, WorkloadState::Retiring { .. }));
+
+    // The old execution's end says nothing about the new one.
+    fixture.observe(ObservedState::Stopped {
+        outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
+    })?;
+    fixture.core.store.service_request(
+        fixture.instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+    )?;
+    fixture.workload = workload;
+    fixture.poll(32000)?;
+    assert_eq!(fixture.run()?, moved);
+    Ok(())
+}
+
+#[test]
+fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Result {
+    let mut fixture = Fixture::with(serde_json::json!({"timeout_ms":100}))?;
     fixture.poll(1000)?;
     let mut report = WorkerPresence {
         node: fixture.instance.worker,

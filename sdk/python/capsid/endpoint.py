@@ -5,30 +5,21 @@ import functools
 import json
 import time
 
-from capsid.host import CliError
 from capsid.options import (
     ANSWER_INTERVAL,
-    CODE,
     DEPLOY_TIMEOUT,
-    PYTHON,
-    RUNNER,
     STOP_TIMEOUT,
+    _deployed_name,
     _free_port,
-    _image_name,
-    _placement,
     _published_url,
-    _workload_stem,
 )
 
 
 class Endpoint:
     """A web endpoint declared with `@app.web`; `.url` is set once it is deployed."""
 
-    def __init__(
-        self, app, function, options, port, path, replicas, host_port, children
-    ):
+    def __init__(self, app, function, options, port, path, replicas, host_port):
         self.app = app
-        self.children = children
         self.function = function
         self.options = options
         self.port = port
@@ -43,7 +34,7 @@ class Endpoint:
 
     @property
     def workload(self):
-        return _workload_stem(self.app.name, self.__name__)
+        return _deployed_name(self.app.name, self.__name__)
 
     def _deploy(self):
         import tempfile
@@ -83,6 +74,8 @@ class Endpoint:
             time.sleep(ANSWER_INTERVAL)
 
     def _remove(self):
+        from capsid.host import CliError
+
         if self.url is None:
             return
         with contextlib.suppress(CliError):
@@ -90,51 +83,23 @@ class Endpoint:
         self.url = None
 
     def _definition(self, host_port):
-        from capsid import bundle
-
-        app, options = self.app, self.options
-        _, reference = bundle.reference(self.function)
-        environment = {
-            **options.environment,
-            "CAPSID_FUNCTION": reference,
-            "CAPSID_SERVE": "1",
-            "CAPSID_CODE_BUNDLE": app._code,
-            "CAPSID_PYTHON": PYTHON,
-            "PYTHONPATH": f"{CODE}/{bundle.SDK}:{CODE}",
-            "PYTHONUNBUFFERED": "1",
+        launch = self.app._launch(self, {"CAPSID_SERVE": "1"})
+        launch |= {
+            "name": self.workload,
+            "kind": "service",
+            "replicas": self.replicas,
+            "published_ports": [f"127.0.0.1:{host_port}:{self.port}"],
+            "readiness": {"kind": "http", "port": self.port, "path": self.path},
         }
-        lines = [
-            f"name = {json.dumps(self.workload)}",
-            'kind = "service"',
-            f"image = {json.dumps(app._image(options))}",
-            f"replicas = {self.replicas}",
-            f"egress = {json.dumps(options.egress)}",
-            f"argv = {json.dumps(RUNNER)}",
-            f"working_directory = {json.dumps(CODE)}",
-            f"published_ports = {json.dumps([f'127.0.0.1:{host_port}:{self.port}'])}",
-            "[environment]",
-            *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in environment.items()),
-            "[[bundles]]",
-            f"bundle = {json.dumps(app._code)}",
-            f"target = {json.dumps(CODE)}",
-            "[resources]",
-            f"vcpus = {options.cpus}",
-            f"memory_mib = {options.memory_mib}",
-            f"writable_mib = {options.writable_mib}",
-            "[readiness]",
-            'kind = "http"',
-            f"port = {self.port}",
-            f"path = {json.dumps(self.path)}",
-        ]
-        functions = [function.options for function in app.functions.values()]
-        if self.children and functions:
-            images = sorted({_image_name(f) for f in functions})
-            lines += [
-                "[children]",
-                f"max = {self.children}",
-                f"vcpus = {self.children * max(f.cpus for f in functions)}",
-                f"memory_mib = {self.children * max(f.memory_mib for f in functions)}",
-                f"images = {json.dumps(images)}",
-            ]
-        lines += _placement(app.labels)
-        return "\n".join(lines) + "\n"
+        return "".join(f"{key} = {_toml(value)}\n" for key, value in launch.items())
+
+
+def _toml(value):
+    """A value in TOML, with tables inline."""
+    if isinstance(value, dict):
+        entries = (f"{json.dumps(key)} = {_toml(item)}" for key, item in value.items())
+        return "{ " + ", ".join(entries) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_toml, value)) + "]"
+    # JSON's strings, whole numbers, and booleans read the same in TOML.
+    return json.dumps(value)

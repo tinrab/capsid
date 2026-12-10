@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub use self::calls::Interruption;
-pub(crate) use self::runners::{idle, launch_source, owning_runner, retire};
+pub(crate) use self::runners::{idle, launch_source, owning_runner, retire, starting};
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 
@@ -55,7 +55,7 @@ fn update(connection: &Connection, function: &Function) -> Result<()> {
         UPDATE_FUNCTION,
         params![
             function.id,
-            (function.state != State::Removed).then_some(&function.name),
+            (function.state == State::Active).then_some(&function.name),
             records::encode(function)?
         ],
         Resource::Function,

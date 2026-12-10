@@ -28,6 +28,7 @@ app = capsid.App("scraper")
     egress="public",
     timeout=60,
     retries=1,
+    max_sandboxes=4,
 )
 def scrape(url):
     import httpx
@@ -50,7 +51,7 @@ if __name__ == "__main__":
         "https://firecracker-microvm.github.io",
     ]
     with app.run():
-        for result in scrape.map(urls, concurrency=4):
+        for result in scrape.map(urls):
             print(result)
 ```
 
@@ -69,7 +70,7 @@ The first run takes longer, because it installs the packages into an image.
 - `packages` are installed in the sandbox, not on your machine. That's why the function imports them inside.
 - `egress="public"` allows the internet, but not your private network.
 - `timeout` and `retries` apply to each call. A retry gets a new VM.
-- `concurrency=4` runs up to four calls at once. The results come in the order of your list, or as they finish with `order=False`.
+- `max_sandboxes=4` runs up to four calls at once. The results come in the order of your list, or as they finish with `order=False`.
 
 Return plain data, like strings and numbers.
 The result is sent back with `pickle`, so objects from a package that you don't have installed can't be read.
@@ -98,6 +99,7 @@ with app.run():
 `remote` waits for the result.
 `spawn` returns at once, and you get the result later.
 
+To let other programs call it, [deploy it](/docs/guides/deploy-python-functions).
 To run it every night, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).
 
 ## Pages that need a browser

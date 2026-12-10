@@ -31,6 +31,10 @@ const OWNING: &str = "
     JOIN instances i ON i.creation_request = r.request
     WHERE i.id = ?1";
 
+const STOP_REQUESTED: &str = "
+    SELECT EXISTS(SELECT 1 FROM operations
+        WHERE instance = ?1 AND json_extract(record, '$.action') IN ('stop', 'remove'))";
+
 const INSERT: &str = "
     INSERT INTO function_runners (request, function, revision, state, record)
     VALUES (?1, ?2, ?3, ?4, ?5)";
@@ -78,6 +82,23 @@ pub(crate) fn owning_runner(
 // other work.
 pub(crate) fn idle(connection: &Connection, instance: InstanceId) -> Result<Option<Runner>> {
     Ok(owning_runner(connection, instance)?.filter(|runner| runner.state == RunnerState::Idle))
+}
+
+// The name of the function that a run starts a sandbox for, and whether calls
+// wait for one.
+pub(crate) fn starting(
+    connection: &Connection,
+    request: RequestId,
+    now: UnixMillis,
+) -> Result<Option<(String, bool)>> {
+    let Some(runner) = records::get::<Runner>(connection, RUNNER, [request])? else {
+        return Ok(None);
+    };
+    let queued = calls::queued(connection, runner.function, now)?
+        .into_iter()
+        .any(|(revision, calls)| revision == runner.revision && calls > 0);
+    let function = find(connection, runner.function)?;
+    Ok(Some((function.name.to_string(), queued)))
 }
 
 pub(crate) fn instance(connection: &Connection, runner: &Runner) -> Result<Option<Instance>> {
@@ -368,5 +389,11 @@ impl ControllerStore {
 
     pub fn runner_instance(&self, runner: &Runner) -> Result<Option<Instance>> {
         instance(&self.connection, runner)
+    }
+
+    // Whether someone stopped the instance, such as an operator, a drain, or
+    // more urgent work.
+    pub fn stop_requested(&self, instance: InstanceId) -> Result<bool> {
+        records::exists(&self.connection, STOP_REQUESTED, [instance])
     }
 }

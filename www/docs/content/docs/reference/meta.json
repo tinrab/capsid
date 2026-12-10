@@ -9,6 +9,7 @@
     "manifest",
     "durable-class",
     "pool",
+    "function",
     "script",
     "egress-policy",
     "---Projects---",

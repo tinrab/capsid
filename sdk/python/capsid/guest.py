@@ -67,9 +67,11 @@ class Client:
     def __init__(self, socket_path: str | None = None, timeout: float = 45) -> None:
         self.socket_path = socket_path or os.environ.get("CAPSID_SOCKET", SOCKET)
         self.timeout = timeout
+        # A sandbox without the socket has the API on its loopback address.
+        self._fallback = socket_path is None
 
     def _connection(self):
-        if os.path.exists(self.socket_path):
+        if not self._fallback or os.path.exists(self.socket_path):
             return _UnixConnection(self.socket_path, self.timeout)
         return http.client.HTTPConnection(*LOOPBACK, timeout=self.timeout)
 
@@ -100,17 +102,22 @@ class Client:
         try:
             connection.request(method, target, body=payload, headers=headers)
             response = connection.getresponse()
-            reply = json.loads(response.read() or b"null")
+            data = response.read()
         finally:
             connection.close()
         if response.status != 200:
-            reply = reply if isinstance(reply, dict) else {}
+            try:
+                reply = json.loads(data)
+            except ValueError:
+                reply = None
+            if not isinstance(reply, dict):
+                reply = {"error": data.decode(errors="replace")}
             raise CapsidError(
                 response.status,
                 reply.get("category", "internal"),
-                reply.get("error", "Capsid request failed"),
+                reply.get("error") or "Capsid request failed",
             )
-        return reply
+        return json.loads(data or b"null")
 
 
 _default = None

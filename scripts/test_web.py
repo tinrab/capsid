@@ -3,14 +3,13 @@
 
 The suite writes a small project that imports the SDK from `sdk/python` and
 drives it against a disposable daemon: `app.run()` deploys an endpoint as a
-service with two replicas, the endpoint calls an app function as child jobs
-of its sandbox, the endpoint keeps answering after one replica
-stops, the service is gone when the block exits, `app.deploy()` leaves it
+service with two replicas, the endpoint calls a function of the app, it keeps
+answering after one replica stops, the service is gone when the block exits, `app.deploy()` leaves it
 running after the script ends, `App.lookup` finds its URL from another
 process, and a redeploy with changed code serves the new code at the same URL.
-`--packages` instead has the endpoint call a function with pip packages, whose
-child job starts from the image the app commits with those packages; building
-it needs public egress, so run it in the test VM.
+`--packages` instead has the endpoint call a function with pip packages, which
+starts from the image the app commits with them; building it needs public
+egress, so run it in the test VM.
 """
 
 import json
@@ -42,7 +41,6 @@ import capsid
 CLUSTER = bool(os.environ.get("TEST_CLUSTER"))
 app = capsid.App(
     "site",
-    cluster=CLUSTER,
     labels={{"pool": "functions"}} if CLUSTER else None,
     cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")),
 )
@@ -76,7 +74,6 @@ if PACKAGES:
     replicas=2,
     memory_mib=256,
     writable_mib=256,
-    children=2,
 )
 def serve():
     instance = capsid.identity()["instance"]
@@ -271,7 +268,7 @@ def main():
             ran = script("packaged", PACKAGED)
             report["packaged"] = ran
             report.check(
-                "an endpoint calls a function with packages as a child from its committed image",
+                "an endpoint calls a function with packages, which starts from their image",
                 ran["packaged"]["version"] == "1.17.0"
                 and ran["packaged"]["instance"] not in ran["replicas"],
             )
@@ -291,7 +288,7 @@ def main():
             )
         squared = ran["squared"]
         report.check(
-            "an endpoint calls an app function and maps over it as child jobs",
+            "an endpoint calls a function of its app and maps over it",
             squared["one"]["value"] == 49
             and [item["value"] for item in squared["many"]] == [1, 4, 9]
             and squared["one"]["instance"] not in ran["replicas"],
@@ -328,6 +325,7 @@ def main():
         )
 
         session.command("workload", "rm", "site-serve", timeout=120)
+        session.command("function", "rm", "site-square")
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         report.check("no endpoint outlives the suite")

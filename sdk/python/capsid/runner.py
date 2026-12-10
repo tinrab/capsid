@@ -1,28 +1,35 @@
-"""Run one remote function call inside a sandbox: `python3 -m capsid.runner`.
+"""Run the calls of a function inside a sandbox: `python3 -m capsid.runner`.
 
-The caller sets `CAPSID_FUNCTION` to `module:qualname` or `script.py:qualname`,
-`CAPSID_PYTHON` to its own `major.minor`, and passes pickled `(args, kwargs)` in
-`CAPSID_ARGUMENTS` (base64) or in the file `CAPSID_ARGUMENTS_FILE`. The runner
-posts a JSON envelope through `/result` and exits 0 when the call returned.
+`CAPSID_FUNCTION` is the function, as `module:qualname` or `script.py:qualname`,
+and `CAPSID_PYTHON` the `major.minor` of the Python that deployed it. The runner
+asks for a call, runs it, reports how it ended, and asks for the next, until
+Capsid says that the sandbox has done its part. `CAPSID_CALLS` is how many calls
+it runs at the same time, each in its own thread.
 """
 
 import base64
+import http.client
 import importlib
 import io
 import json
 import os
 import pickle
 import sys
+import threading
 import time
 from pathlib import Path
 
 from capsid import guest
+from capsid.remote import MAX_PAYLOAD_BYTES
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
 SCRIPT_MODULE = "__capsid_main__"
-POST_ATTEMPTS = 40
-POST_INTERVAL = 0.25
+WAIT_MS = 30_000
+RETRY_INTERVAL = 0.25
+# A report is worth more than the sandbox's time: without it the call runs again.
+REPORT_SECONDS = 600
+MAX_TEXT = 64 * 1024
 
 
 class _Unpickler(pickle.Unpickler):
@@ -56,87 +63,173 @@ def _load(reference):
     return getattr(value, "function", value), script
 
 
-def _arguments():
-    encoded = os.environ.get("CAPSID_ARGUMENTS")
-    if encoded is not None:
-        return base64.b64decode(encoded)
-    return Path(os.environ["CAPSID_ARGUMENTS_FILE"]).read_bytes()
+def _request(path, body, seconds):
+    """Ask Capsid, again while the host sets up the sandbox or the controllers pick a leader."""
+    deadline = None if seconds is None else time.monotonic() + seconds
+    while True:
+        try:
+            return guest._client(None).call("POST", path, body=body)
+        except guest.CapsidError as error:
+            if error.status < 500:
+                raise
+            failure = error
+        except (OSError, http.client.HTTPException) as error:
+            failure = error
+        if deadline is not None and time.monotonic() > deadline:
+            raise failure
+        time.sleep(RETRY_INTERVAL)
 
 
-def _failure(error):
+def _payload(format, data):
+    if len(data) > MAX_PAYLOAD_BYTES:
+        raise ValueError(
+            f"a function returns at most {MAX_PAYLOAD_BYTES} bytes, and this is "
+            f"{len(data)}; put larger data in a volume or object storage"
+        )
+    return {"format": format, "data": base64.b64encode(data).decode()}
+
+
+def _described(error, with_exception):
     import traceback
 
-    envelope = {
-        "ok": False,
+    described = {
         "type": f"{type(error).__module__}.{type(error).__qualname__}",
-        "message": str(error),
-        "traceback": "".join(traceback.format_exception(error)),
-        "exception": None,
+        "message": str(error)[:MAX_TEXT],
+        "traceback": "".join(traceback.format_exception(error))[-MAX_TEXT:],
     }
-    try:
-        envelope["exception"] = base64.b64encode(pickle.dumps(error)).decode()
-    except Exception:
-        pass
-    return envelope
-
-
-def _post(envelope):
-    data = json.dumps(envelope).encode()
-    for attempt in range(POST_ATTEMPTS):
+    if with_exception:
         try:
-            guest.result(data)
-            return
-        except OSError:
-            # The host binds the guest API shortly after the guest boots.
-            if attempt == POST_ATTEMPTS - 1:
+            exception = base64.b64encode(pickle.dumps(error)).decode()
+        except Exception:
+            exception = ""
+        if 0 < len(exception) < MAX_PAYLOAD_BYTES // 2:
+            described["exception"] = exception
+    return _payload("json", json.dumps(described).encode())
+
+
+def _arguments(format, data, script):
+    if format == "pickle":
+        return _Unpickler(data, script).load()
+    if not data:
+        return (), {}
+    described = json.loads(data)
+    return described.get("args", []), described.get("kwargs", {})
+
+
+class Runner:
+    def __init__(self):
+        self.loaded = None
+        self.failure = None
+        # A function whose module fails to import says so in each call, where
+        # the caller sees it.
+        try:
+            self.loaded = _load(os.environ["CAPSID_FUNCTION"])
+        except BaseException as error:
+            self.failure = error
+
+    def run(self, work):
+        """Run one call, and return how it ended."""
+        format = work["input"]["format"]
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        expected = os.environ.get("CAPSID_PYTHON", version)
+        if format == "pickle" and version != expected:
+            mismatch = {
+                "type": "capsid.VersionMismatch",
+                "message": f"the app was deployed with Python {expected} and the image "
+                f"runs {version}; pickled arguments need the same minor version, so "
+                f"pick an image with Python {expected}",
+            }
+            return "fatal", _payload("json", json.dumps(mismatch).encode())
+
+        try:
+            if self.failure is not None:
+                raise self.failure
+            function, script = self.loaded
+            data = base64.b64decode(work["input"]["data"])
+            args, kwargs = _arguments(format, data, script)
+            value = function(*args, **kwargs)
+        except BaseException as error:
+            return "raised", _described(error, format == "pickle")
+
+        try:
+            encoded = (
+                pickle.dumps(value)
+                if format == "pickle"
+                else json.dumps(value).encode()
+            )
+            return "returned", _payload(format, encoded)
+        except Exception as error:
+            # Another attempt would return the same.
+            return "fatal", _described(error, format == "pickle")
+
+    def finish(self, work):
+        verdict, payload = self.run(work)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        body = {"verdict": verdict, "payload": payload}
+        try:
+            _request(f"/calls/{work['call']}", body, REPORT_SECONDS)
+        except guest.CapsidError as error:
+            # The call was cancelled, or went to another sandbox meanwhile.
+            if error.category not in ("conflict", "not_found"):
                 raise
-            time.sleep(POST_INTERVAL)
 
 
-def serve():
-    # A web endpoint runs its server until the sandbox stops; it takes no
-    # arguments and posts no result.
-    function, _ = _load(os.environ["CAPSID_FUNCTION"])
-    function()
-    return 0
+def _next(holding):
+    return _request("/calls/next", {"holding": holding, "wait_ms": WAIT_MS}, None)
+
+
+def _one_by_one(runner):
+    while True:
+        answer = _next([])
+        if answer == "stop":
+            return
+        if answer != "wait":
+            runner.finish(answer["call"])
+
+
+def _together(runner, most):
+    slots = threading.Semaphore(most)
+    holding = set()
+    lock = threading.Lock()
+
+    def finish(work):
+        try:
+            runner.finish(work)
+        finally:
+            with lock:
+                holding.discard(work["call"])
+            slots.release()
+
+    while True:
+        slots.acquire()
+        with lock:
+            held = sorted(holding)
+        answer = _next(held)
+        if answer == "stop":
+            return
+        if answer == "wait":
+            slots.release()
+            continue
+        work = answer["call"]
+        with lock:
+            holding.add(work["call"])
+        threading.Thread(target=finish, args=(work,)).start()
 
 
 def main():
     if os.environ.get("CAPSID_SERVE"):
-        return serve()
-    version = f"{sys.version_info.major}.{sys.version_info.minor}"
-    expected = os.environ.get("CAPSID_PYTHON")
-    if expected != version:
-        _post(
-            {
-                "ok": False,
-                "type": "capsid.VersionMismatch",
-                "message": f"the caller runs Python {expected} and the image runs {version}; "
-                "pickled arguments need the same minor version, so pick an image with "
-                f"Python {expected}",
-                "traceback": "",
-                "exception": None,
-            }
-        )
-        return 2
+        # A web endpoint runs its server until the sandbox stops.
+        function, _ = _load(os.environ["CAPSID_FUNCTION"])
+        function()
+        return 0
 
-    try:
-        function, script = _load(os.environ["CAPSID_FUNCTION"])
-        args, kwargs = _Unpickler(_arguments(), script).load()
-        value = function(*args, **kwargs)
-        envelope = {
-            "ok": True,
-            "value": base64.b64encode(pickle.dumps(value)).decode(),
-        }
-    except BaseException as error:
-        _post(_failure(error))
-        return 1
-    try:
-        _post(envelope)
-    except guest.CapsidError as error:
-        # Usually the 1 MiB limit; the caller still learns why.
-        _post(_failure(error))
-        return 1
+    most = int(os.environ.get("CAPSID_CALLS", "1"))
+    runner = Runner()
+    if most == 1:
+        _one_by_one(runner)
+    else:
+        _together(runner, most)
     return 0
 
 

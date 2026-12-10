@@ -14,6 +14,7 @@ use capsid_model::{
     cluster::Endpoint,
     time::UnixMillis,
 };
+use capsid_protocol::ContentDigest;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -125,8 +126,10 @@ async fn answering(
                     break;
                 }
                 request.extend_from_slice(&buffer[..read]);
-                // Requests in this test carry a JSON body after the headers.
-                if request.ends_with(b"}") {
+                // Other requests carry a JSON body after the headers.
+                if request.ends_with(b"}")
+                    || request.starts_with(b"GET") && request.ends_with(b"\r\n\r\n")
+                {
                     break;
                 }
             }
@@ -181,5 +184,34 @@ async fn test_a_refused_change_moves_to_the_leader_the_follower_names() -> Resul
     assert_eq!(first_requests.load(Ordering::SeqCst), 1);
     assert_eq!(second_requests.load(Ordering::SeqCst), 0);
     assert_eq!(leader_requests.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_upload_finds_the_leader_before_it_streams() -> Result {
+    let leader_node = NodeId::new();
+    let endpoint = Endpoint::try_from("127.0.0.1:7000".parse::<SocketAddr>()?)?;
+    let identity = capsid_identity::bootstrap(leader_node, Some(endpoint), UnixMillis::now())?;
+    let healthy = response(
+        "200 OK",
+        &format!("{FOLLOWER_HEADER}: 127.0.0.1:7000\r\n{LEADER_NODE_HEADER}: {leader_node}\r\n"),
+        "{}",
+    );
+    let (follower, follower_requests) = answering(&identity, NodeId::new(), healthy).await?;
+    let (leader, leader_requests) =
+        answering(&identity, leader_node, response("200 OK", "", "{}")).await?;
+    let client = Client::https(&credentials(
+        identity.info.ca_certificate.clone(),
+        vec![follower, leader],
+    ))?;
+
+    let content = br#"{"a":1}"#;
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), content)?;
+    client
+        .upload_artifact(&ContentDigest::of(content), file.path(), 7)
+        .await?;
+    assert_eq!(follower_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(leader_requests.load(Ordering::SeqCst), 1);
     Ok(())
 }

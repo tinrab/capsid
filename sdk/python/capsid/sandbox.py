@@ -208,7 +208,7 @@ class Sandbox:
         sandbox even if this process dies. It runs on a worker that has every
         label of `labels`, or on `node`.
         """
-        cli = cli or Cli()
+        cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
         command: list[object] = ["run", "-d", "--name", name]
         command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
@@ -239,7 +239,7 @@ class Sandbox:
         cls, name: str, *, workdir: str | None = None, cli: Cli | None = None
     ) -> Self:
         """Reopen a running sandbox by name, from this or another process."""
-        sandbox = cls(cli or Cli(), name, workdir)
+        sandbox = cls(cli or Cli.default(), name, workdir)
         sandbox._wait_running(timeout=0)
         return sandbox
 

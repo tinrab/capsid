@@ -1,9 +1,9 @@
 ---
 title: Elasticity
-description: How Capsid keeps sandboxes waiting in a pool, hands each one to a single caller, and lets the replicas of a service follow its load.
+description: How Capsid keeps sandboxes waiting in a pool, hands each one to a single caller, and lets services and functions follow their load.
 ---
 
-Capsid changes how much runs in two ways: pools start sandboxes before anyone asks, and autoscaling gives a service as many replicas as it needs.
+Capsid changes how much runs in three ways: pools start sandboxes before anyone asks, autoscaling gives a service as many replicas as it needs, and functions get a sandbox for each call.
 
 Starting a sandbox takes time, and a caller may not want to wait.
 With a pool, it's already there.
@@ -130,3 +130,45 @@ For other services nothing is read: the bytes stay in the socket until there's a
 
 Requests can be held without a leader, and the next leader finds them in the first reports.
 They only run out of time if that takes more than a minute.
+
+## Calls of a function
+
+A pool hands out a sandbox, and the caller works in it.
+With a [function](/docs/concepts/functions), it's the other way around: the caller leaves the work in the store, and a sandbox comes to get it.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant L as Leader
+    participant S as Sandbox
+    C->>L: call, with an ID
+    L->>L: commit the call
+    L->>S: start
+    S->>L: next call?
+    L->>L: commit who has it
+    L-->>S: the arguments
+    S->>L: the result
+    L->>L: commit the result
+    C->>L: answers?
+    L-->>C: the result
+```
+
+The leader never sends anything to a sandbox, so it doesn't have to know where to reach one, or whether it's still listening.
+A sandbox asks through its worker, as for everything in the [guest API](/docs/reference/guest-api), and the request waits at the leader until there's a call.
+
+The caller makes up the ID of a call.
+If the connection breaks, it sends the same call again, and nothing runs twice for that reason.
+
+A call belongs to one sandbox at a time.
+When the leader gives up on a sandbox, the call goes back to the queue, and a late result from the first one is refused.
+So a call may run twice, but it has one result.
+
+Arguments and results up to 4 KiB are in the record.
+Larger ones are files on the controllers, named by their digest, so the replicated log stays small.
+
+The number of sandboxes follows the queue.
+Nothing is measured and there's no window, because the queue already says how much there is to do.
+The leader starts at most 16 for a function at a time, and the rest of the queue goes to sandboxes as they become free.
+
+When sandboxes don't start, the leader waits longer after each failure, and after 5 in a row it fails the calls that wait.
+A caller then gets the reason instead of waiting for something that won't happen.

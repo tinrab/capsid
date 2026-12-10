@@ -251,7 +251,7 @@ fn compose(
 pub(crate) fn routes() -> Routes {
     Routes::new().route(
         route::INSTANCE_COMMIT,
-        record(ObjectKind::Instance).exec(),
+        record(ObjectKind::Instance).exec().on_leader(),
         post(commit),
     )
 }

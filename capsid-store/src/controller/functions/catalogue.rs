@@ -26,9 +26,9 @@ use crate::{
 const LIST: &str = concat!(
     "
     SELECT record FROM functions
-    WHERE name IS NOT NULL AND ",
+    WHERE json_extract(record, '$.state') <> 'removed' AND (",
     in_scope!("?1"),
-    "
+    ")
     ORDER BY rowid"
 );
 
@@ -175,12 +175,6 @@ impl ControllerStore {
         });
         let existing: Option<Function> = records::get(&tx, NAMED, params![&spec.name, project])?;
         let function = if let Some(mut function) = existing {
-            if function.state != State::Active {
-                return Err(StoreError::conflict(
-                    "a function of this name is still being removed",
-                ));
-            }
-
             let old = revision(&tx, function.id, function.revision)?;
             function.schedule = scheduled(spec, Some((&old.spec, &function)), now)?;
             if !same_sandbox(&old, spec, &manifest, &sandbox) {
@@ -257,6 +251,7 @@ impl ControllerStore {
     }
 
     // Cancels the calls that have yet to finish; results stay until they expire.
+    // The name is free at once, while the sandboxes are still stopping.
     pub fn remove_function(
         &mut self,
         target: impl Into<Target<FunctionId>>,

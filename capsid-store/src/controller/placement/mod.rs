@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
@@ -7,7 +7,7 @@ use capsid_model::{
     ProjectId, RequestId, VolumeMount, WorkloadId,
     cluster::Labels,
     event::Detail,
-    placement::{Refusal, Rules},
+    placement::{Class, Kind, Refusal, Rules},
     restart::{Origin, Phase},
     time::UnixMillis,
     volume,
@@ -28,6 +28,7 @@ use crate::controller::{
     job_groups, management, pools,
     projects::{policy, within},
     volumes::{self},
+    waiting::{self, Entry, LONG_WAIT_MS, Purpose, Queue, Shares},
     workloads::{self, budget, scaling},
 };
 
@@ -52,8 +53,8 @@ const LIVE_INSTANCES: &str = "SELECT record FROM instances WHERE state <> 'remov
 
 const WORKER_IMAGES: &str = "SELECT DISTINCT worker, image FROM instances";
 
-// Room on a worker kept for the instance that preempted others there, so that
-// no other placement takes it while the victims stop.
+// Room on a worker kept for an instance that preempted others there, or that
+// waited long, so that no other placement takes it while instances stop.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hold {
@@ -68,10 +69,16 @@ struct Hold {
 // and the instances whose stop would make room.
 pub(crate) enum Placed<T = NodeId> {
     Worker(T),
-    Refused {
-        refusal: Refusal,
-        preemption: Option<Preemption>,
-    },
+    Refused(Box<Refused>),
+}
+
+pub(crate) struct Refused {
+    pub(crate) entry: Option<Entry>,
+    pub(crate) shares: Shares,
+    pub(crate) refusal: Refusal,
+    pub(crate) preemption: Option<Preemption>,
+    // A worker to keep free for the instance, which waited long.
+    pub(crate) reservation: Option<NodeId>,
 }
 
 // Where a plan puts one replica, or why it cannot, with the instances it
@@ -137,6 +144,7 @@ impl Subject<'_> {
             rules: self.rules,
             tolerate,
             avoid,
+            nodes: None,
             yields: false,
         }
     }
@@ -169,16 +177,19 @@ pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
         || failure::unavailable(connection, node)?.is_some())
 }
 
-// The worker for a new instance. A refusal for lack of room names the
-// instances of a lower priority whose stop would make it, unless the
-// request already holds a worker for an earlier preemption.
-pub(crate) fn select<'a>(
+// The worker for a new instance among `allowed`, with room left for what goes
+// before it. A refusal for lack of room names the instances of a lower priority
+// whose stop would make it, unless the request already holds a worker.
+pub(crate) fn select(
     connection: &Connection,
+    queue: &Queue,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
-    candidates: impl IntoIterator<Item = &'a Candidate>,
+    candidates: &[Candidate],
+    allowed: BTreeSet<NodeId>,
 ) -> Result<Placed> {
+    let now = UnixMillis::now();
     let subject = Subject {
         project,
         request: Some(request),
@@ -186,47 +197,111 @@ pub(crate) fn select<'a>(
         restarting: None,
         rules: &spec.placement,
     };
-    let demand = Demand::from(spec);
     let Prepared {
         mut inputs,
         tolerate,
         avoid,
     } = subject.prepare(connection, &spec.mounts, candidates)?;
-    let mut placing = subject.request(&demand, &tolerate, &avoid);
-    if let Some(pool) = pools::member_pool(connection, request)? {
+    let pool = pools::member_pool(connection, request)?;
+    if let Some(pool) = pool {
         inputs.siblings = Some(pools::by_worker(connection, pool)?);
-        placing.yields = true;
     }
 
+    let purpose = waiting::purpose(connection, request, &spec.name, now)?;
+    let waits = purpose.is_some();
+    let mut entry = Entry {
+        request,
+        project,
+        purpose: purpose.unwrap_or_else(|| Purpose {
+            kind: Kind::Run,
+            name: spec.name.to_string(),
+            class: Class::Urgent,
+        }),
+        demand: Demand::from(spec),
+        rules: spec.placement.clone(),
+        tolerate,
+        avoid,
+        workload: subject.workload,
+        storage_node: inputs.storage_node,
+        nodes: allowed,
+        since: queue.since(request).unwrap_or(now),
+        refusal: Refusal::new(Vec::new()),
+    };
+    let shares = Shares::of_inputs(&inputs);
+    let holds = records::exists(connection, HOLDING, params![request, now])?;
+    // A worker that is kept for this request is its own.
+    if !holds {
+        queue.reserve_ahead(&entry, &shares, &mut inputs, now);
+    }
+
+    let placing = entry.request();
     let refusal = match placement::score(&inputs, &placing) {
         Ok(worker) => return Ok(Placed::Worker(worker)),
         Err(refusal) => refusal,
     };
-    let held = records::exists(connection, HOLDING, params![request, UnixMillis::now()])?;
-    let preemption = if held {
-        None
-    } else {
+    let (mut preemption, mut reservation) = (None, None);
+    if !holds {
         spare(connection, project, &mut inputs)?;
-        placement::preempt(&inputs, &placing)
-    };
-    Ok(Placed::Refused {
+        preemption = placement::preempt(&inputs, &placing);
+        if preemption.is_none()
+            && waits
+            && entry.purpose.class != Class::Spare
+            && entry.since.after(LONG_WAIT_MS).reached_by(now)
+        {
+            reservation = placement::reserve(&inputs, &placing, &ending(connection, &inputs)?);
+        }
+    }
+
+    entry.refusal = refusal.clone();
+    Ok(Placed::Refused(Box::new(Refused {
+        entry: waits.then_some(entry),
+        shares,
         refusal,
         preemption,
-    })
+        reservation,
+    })))
+}
+
+// The residents that leave on their own: jobs, the sandboxes of functions and
+// pools, those with a lifetime, and what stops already.
+fn ending(connection: &Connection, inputs: &Inputs<'_>) -> Result<BTreeSet<InstanceId>> {
+    let mut ending = BTreeSet::new();
+    for id in inputs.residents.iter().filter_map(|resident| resident.id) {
+        let instance = instances::find(connection, id)?;
+        if instance.desired != DesiredState::Running
+            || instance.spec.lifetime_ms.is_some()
+            || workloads::owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
+            || functions::owning_runner(connection, id)?.is_some()
+            || pools::owning_member(connection, id)?.is_some()
+        {
+            ending.insert(id);
+        }
+    }
+    Ok(ending)
 }
 
 // The worker `select` picks for an instance of the default project, with a
 // refusal as the error it becomes.
 #[cfg(test)]
-pub(crate) fn select_worker<'a>(
+pub(crate) fn select_worker(
     connection: &Connection,
     request: RequestId,
     spec: &InstanceSpec,
-    candidates: impl IntoIterator<Item = &'a Candidate>,
+    candidates: &[Candidate],
 ) -> Result<NodeId> {
-    match select(connection, ProjectId::DEFAULT, request, spec, candidates)? {
+    let nodes = candidates.iter().map(|candidate| candidate.node).collect();
+    let project = ProjectId::DEFAULT;
+    match select(
+        connection,
+        &Queue::default(),
+        project,
+        request,
+        spec,
+        candidates,
+        nodes,
+    )? {
         Placed::Worker(worker) => Ok(worker),
-        Placed::Refused { refusal, .. } => Err(StoreError::unplaced(refusal)),
+        Placed::Refused(refused) => Err(StoreError::unplaced(refused.refusal)),
     }
 }
 
@@ -244,6 +319,31 @@ fn spare(connection: &Connection, project: ProjectId, inputs: &mut Inputs<'_>) -
     Ok(())
 }
 
+// Keeps room on `node` for `request`.
+pub(crate) fn hold(
+    tx: &Connection,
+    project: ProjectId,
+    request: RequestId,
+    spec: &InstanceSpec,
+    node: NodeId,
+) -> Result<()> {
+    let now = UnixMillis::now();
+    let hold = Hold {
+        request,
+        node,
+        project,
+        demand: Demand::from(spec),
+        expires_at: now.after(HOLD_MS),
+    };
+    records::execute(tx, RELEASE, params![request, now])?;
+    records::execute(
+        tx,
+        INSERT_HOLD,
+        params![request, node, hold.expires_at, records::encode(&hold)?],
+    )?;
+    Ok(())
+}
+
 // Holds the worker for `request` and stops the victims: a service replica
 // retires and its workload starts another, and any other instance stops.
 pub(crate) fn preempt(
@@ -254,24 +354,7 @@ pub(crate) fn preempt(
     preemption: &Preemption,
 ) -> Result<()> {
     let now = UnixMillis::now();
-    let hold = Hold {
-        request,
-        node: preemption.node,
-        project,
-        demand: Demand::from(spec),
-        expires_at: now.after(HOLD_MS),
-    };
-    records::execute(tx, RELEASE, params![request, now])?;
-    records::execute(
-        tx,
-        INSERT_HOLD,
-        params![
-            request,
-            preemption.node,
-            hold.expires_at,
-            records::encode(&hold)?
-        ],
-    )?;
+    hold(tx, project, request, spec, preemption.node)?;
     let reason = format!(
         "preempted for {} of priority {}",
         spec.name,
@@ -594,7 +677,7 @@ fn budgeted(
     let Some(workload) = workloads::owner(connection, instance.id)? else {
         return Ok(None);
     };
-    if let Entry::Vacant(entry) = spare.entry(workload.id) {
+    if let btree_map::Entry::Vacant(entry) = spare.entry(workload.id) {
         let Some(allowance) = budget::allowance(connection, &workload)? else {
             return Ok(None);
         };

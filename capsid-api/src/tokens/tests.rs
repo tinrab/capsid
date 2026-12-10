@@ -156,6 +156,7 @@ fn test_a_write_to_a_name_the_project_lacks_is_checked_as_a_create() -> Result {
     let check = |verb| Check {
         action: Action::new(ObjectKind::Secret, verb),
         cluster: false,
+        leader: false,
         object: Some(Param::Record(ObjectKind::Secret)),
     };
     let secret = Param::Record(ObjectKind::Secret);

@@ -70,6 +70,9 @@ pub(crate) struct Check {
     // Checked on the cluster, whatever project the request selects.
     pub cluster: bool,
 
+    // Served only by the leading controller.
+    pub leader: bool,
+
     pub object: Option<Param>,
 }
 
@@ -97,6 +100,8 @@ pub(crate) struct Entry {
     object: Option<Param>,
 
     cluster: bool,
+
+    leader: bool,
 }
 
 const fn on(kind: ObjectKind, object: Option<Param>) -> Entry {
@@ -105,6 +110,7 @@ const fn on(kind: ObjectKind, object: Option<Param>) -> Entry {
         class: Class::Plain,
         object,
         cluster: false,
+        leader: false,
     }
 }
 
@@ -158,6 +164,15 @@ impl Entry {
         }
     }
 
+    // A route to what only the leader has: the image catalog with its builds,
+    // pulls, and archives, and the queue of what waits for room.
+    pub(crate) const fn on_leader(self) -> Self {
+        Self {
+            leader: true,
+            ..self
+        }
+    }
+
     fn rule(self, read: bool) -> Rule {
         let verb = match (self.class, read) {
             (Class::Plain, true) => Verb::Read,
@@ -169,6 +184,7 @@ impl Entry {
         Rule::Act(Check {
             action: Action::new(self.kind, verb),
             cluster: self.cluster,
+            leader: self.leader,
             object: self.object,
         })
     }
@@ -378,6 +394,10 @@ pub(crate) async fn authenticate(
         let authorized =
             authorize(&state, &leadership, transport, &headers, rule, target, list).await?;
         state.rates.admit(&authorized.caller)?;
+        if matches!(rule, Rule::Act(check) if check.leader) && leadership.follows() {
+            return Err(Error::not_leader(leadership.leader_address()));
+        }
+
         Ok(Some(authorized))
     };
     let filter = match admitted.await {

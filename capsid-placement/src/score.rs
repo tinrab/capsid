@@ -28,7 +28,7 @@ pub struct Candidate {
 
 // What placement reads of an instance: a resolved spec, or the launch of a
 // revision whose image a plan has not resolved.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Demand {
     pub resources: Resources,
@@ -104,8 +104,17 @@ pub struct Request<'a> {
     pub tolerate: &'a Labels,
     // The workloads its rules avoid, by ID.
     pub avoid: &'a [WorkloadId],
+    // The workers it may run on; `None` for all of them.
+    pub nodes: Option<&'a BTreeSet<NodeId>>,
     // Whether this is a pool's member, which displaces no other pool's.
     pub yields: bool,
+}
+
+impl Request<'_> {
+    fn allows(&self, node: &Node<'_>) -> bool {
+        self.nodes
+            .is_none_or(|nodes| nodes.contains(&node.candidate.node))
+    }
 }
 
 pub struct Node<'a> {
@@ -129,7 +138,8 @@ pub enum Standing {
     // Holds no resources now, such as a job group's member waiting its turn.
     Dormant,
 
-    // Room held for an instance that preempted others, not yet placed.
+    // Room kept for an instance that is yet to be placed: it preempted others,
+    // waited long, or goes first.
     Held,
 }
 
@@ -181,7 +191,7 @@ type Load = (bool, bool, u64);
 pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refusal> {
     let mut choices = Vec::new();
     let mut rejected = Vec::new();
-    for node in &inputs.nodes {
+    for node in inputs.nodes.iter().filter(|node| request.allows(node)) {
         match evaluate(inputs, node, request, &[]) {
             Ok(rank) => choices.push(rank),
             Err(rejection) => rejected.push(WorkerRejection {
@@ -204,7 +214,7 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Refus
 // The caller marks as displaceable only the residents the request may stop.
 pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption> {
     let mut found: Option<((usize, usize, Priority, NodeId), Preemption)> = None;
-    for node in &inputs.nodes {
+    for node in inputs.nodes.iter().filter(|node| request.allows(node)) {
         if !matches!(
             evaluate(inputs, node, request, &[]),
             Err(Rejection::Capacity { .. })
@@ -281,6 +291,50 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
         }
     }
     found.map(|(_, preemption)| preemption)
+}
+
+// The worker to keep free for a request that waited long: one that takes it
+// once the `ending` instances there are done, where the fewest CPUs have to
+// become free. At most half of the workers are kept free at a time.
+pub fn reserve(
+    inputs: &Inputs<'_>,
+    request: &Request<'_>,
+    ending: &BTreeSet<InstanceId>,
+) -> Option<NodeId> {
+    let kept: BTreeSet<NodeId> = inputs
+        .residents
+        .iter()
+        .filter(|resident| resident.standing == Standing::Held)
+        .map(|resident| resident.worker)
+        .collect();
+    if kept.len() >= inputs.nodes.len().div_ceil(2) {
+        return None;
+    }
+
+    inputs
+        .nodes
+        .iter()
+        .filter(|node| request.allows(node) && !kept.contains(&node.candidate.node))
+        .filter_map(|node| {
+            let leaving: Vec<&Resident> = inputs
+                .residents
+                .iter()
+                .filter(|resident| {
+                    resident.worker == node.candidate.node
+                        && resident.id.is_some_and(|id| ending.contains(&id))
+                })
+                .collect();
+            let excluded: Vec<InstanceId> =
+                leaving.iter().filter_map(|resident| resident.id).collect();
+            evaluate(inputs, node, request, &excluded).ok()?;
+            let vcpus: u64 = leaving
+                .iter()
+                .map(|resident| u64::from(resident.demand.resources.vcpus))
+                .sum();
+            Some((vcpus, node.candidate.node))
+        })
+        .min()
+        .map(|(_, node)| node)
 }
 
 // The rank of a worker that may take the request once `excluded` stop, or
@@ -617,10 +671,15 @@ fn load(
             .saturating_add(node.reserved.disk_bytes),
     };
     let mut held = Usage::default();
+    // What the worker reports as available lacks the memory of those that stop.
+    let mut freed_mib = 0_u64;
     for resident in &inputs.residents {
-        if resident.worker != node.candidate.node
-            || resident.id.is_some_and(|id| excluded.contains(&id))
-        {
+        if resident.worker != node.candidate.node {
+            continue;
+        }
+
+        if resident.id.is_some_and(|id| excluded.contains(&id)) {
+            freed_mib = freed_mib.saturating_add(memory(&resident.demand));
             continue;
         }
 
@@ -638,6 +697,10 @@ fn load(
         );
     }
 
+    let available_mib = capacity
+        .memory_available_mib
+        .saturating_add(freed_mib)
+        .min(capacity.memory_total_mib);
     let short = |usage: &Usage| {
         // Available disk already excludes allocated backing. Charging complete
         // allocations again is conservative while reports contain no
@@ -653,7 +716,7 @@ fn load(
         } else if usage.gpus > len_u64(capacity.gpus) {
             Some(Resource::Gpus)
         } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
-            || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(demand))
+            || !Reservations::default().fits_memory(available_mib, memory(demand))
         {
             Some(Resource::Memory)
         } else if !reservations.fits_disk(capacity.storage_available_bytes, 0) {

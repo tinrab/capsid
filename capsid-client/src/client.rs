@@ -36,7 +36,7 @@ use tokio_util::io::ReaderStream;
 use crate::{
     Attachment, Delegate, Error, Result,
     conversion::to_u32,
-    exchange,
+    exchange::{self, Reply},
     https::{self, Credentials},
     ssh,
 };
@@ -325,6 +325,7 @@ impl Client {
             Ok((file, digest, length))
         })
         .await??;
+        self.seek_leader().await?;
         let body = StreamBody::new(ReaderStream::new(File::from_std(file)).map_ok(Frame::data))
             .boxed_unsync();
         self.send(Method::PUT, &route::artifact(&digest), body, length)
@@ -352,6 +353,7 @@ impl Client {
     }
 
     async fn receive_archive(&self, name: &str, partial: &Path) -> Result<ContentDigest> {
+        self.seek_leader().await?;
         let request = exchange::build(
             self.request(Method::GET, &route::image_archive(name)),
             Full::new(Bytes::new()),
@@ -413,6 +415,28 @@ impl Client {
             .await
             .result
             .map(|reply| reply.bytes)
+    }
+
+    // Moves to the leading controller before a request that cannot be sent
+    // twice, such as one that streams its body.
+    async fn seek_leader(&self) -> Result<()> {
+        let Endpoint::Https(https) = &self.endpoint else {
+            return Ok(());
+        };
+        for _ in 1..https.servers() {
+            let request = exchange::build(
+                self.request(Method::GET, route::HEALTH),
+                Full::new(Bytes::new()),
+            )?;
+            let reply =
+                with_deadline(CONTROL_TIMEOUT, "daemon health", self.exchange(request)).await??;
+            if !reply.response.headers().contains_key(api::FOLLOWER_HEADER) {
+                break;
+            }
+
+            https.follow(leader_node(&reply));
+        }
+        Ok(())
     }
 
     // Sends a buffered request, and again to the next controller each time a
@@ -528,13 +552,7 @@ impl Client {
                     if follower.is_some()
                         && let Endpoint::Https(https) = &self.endpoint
                     {
-                        let leader = reply
-                            .response
-                            .headers()
-                            .get(api::LEADER_NODE_HEADER)
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| value.parse::<NodeId>().ok());
-                        https.follow(leader);
+                        https.follow(leader_node(&reply));
                         *refused_by_follower = true;
                     }
                     return Err(reply.rejection().await);
@@ -665,6 +683,7 @@ impl Client {
         length: u64,
     ) -> Result<()> {
         let file = File::open(path).await?;
+        self.seek_leader().await?;
         let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
         self.send(Method::PUT, &route::artifact(digest), body, length)
             .await?;
@@ -678,6 +697,15 @@ impl Client {
             .await?;
         Ok(id)
     }
+}
+
+fn leader_node(reply: &Reply) -> Option<NodeId> {
+    reply
+        .response
+        .headers()
+        .get(api::LEADER_NODE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
 }
 
 fn header_error(error: InvalidHeaderValue) -> Error {

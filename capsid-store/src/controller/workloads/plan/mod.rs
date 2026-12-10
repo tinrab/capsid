@@ -18,7 +18,7 @@ use crate::controller::{
     workload_sources,
     workloads::{
         created,
-        deploy::{admit_replicas, deploy, existing},
+        deploy::{Owner, admit_replicas, deploy, existing},
         revision, system,
     },
 };
@@ -49,7 +49,15 @@ impl ControllerStore {
             ),
             None => Vec::new(),
         };
-        let mut after = deploy(&tx, &by, project, RequestId::new(), spec, wall)?;
+        let mut after = deploy(
+            &tx,
+            &by,
+            project,
+            RequestId::new(),
+            spec,
+            Owner::Project,
+            wall,
+        )?;
         if after.system {
             system::follow_workers(&tx, &mut after, candidates)?;
         }

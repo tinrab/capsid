@@ -1,4 +1,4 @@
-"""Remote Python functions over Capsid runs, committed images, pools, and bundles.
+"""Python functions that run in Capsid sandboxes.
 
     import capsid
 
@@ -13,48 +13,45 @@
         with app.run():
             print(norm.remote([3, 4]))
 
-Each call gets a fresh sandbox: a new run from the function's image, or from
-an image committed with its packages installed, with the caller's code
-delivered as a bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in
-a pool, and a call claims one, runs in it, and releases it for destruction.
-
-The cluster places each call on one of its workers, only on those with the
-app's `labels`. With `cluster=True`, calls run as members of job groups, which
-the controller limits and retries.
+`app.run()` deploys the app's functions for as long as the block runs, and
+`app.deploy()` deploys them to stay, so that other programs call them through
+`capsid.Function.lookup("example", "norm")`. The cluster starts sandboxes as
+calls come, and each call gets a fresh one unless the function has `reuse=True`.
 """
 
 import contextlib
-import json
+import os
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from capsid.call import in_sandbox, request
 from capsid.endpoint import Endpoint
-from capsid.function import Function, _Group
-from capsid.host import Cli, CliError
+from capsid.function import Function
 from capsid.options import (
     BUILD_TIMEOUT,
+    CODE,
     DEFAULT_IMAGE,
-    IDLE,
     LEASE_SECONDS,
     PIP_INSTALL,
-    STOP_TIMEOUT,
+    PYTHON,
+    RENEW_SECONDS,
+    RUNNER,
     Options,
-    _name,
+    Running,
+    _deployed_name,
     _package_image_name,
-    _placement,
     _published_url,
-    _workload_stem,
 )
 from capsid.remote import RemoteError
-from capsid.sandbox import ExecError, Sandbox
-from capsid.schedule import Schedule
+
+if TYPE_CHECKING:
+    from capsid.host import Cli
 
 
 class App:
-    """A set of functions whose calls run in Capsid sandboxes."""
+    """A set of functions and web endpoints that share their code."""
 
     def __init__(
         self,
@@ -62,25 +59,36 @@ class App:
         *,
         image: str = DEFAULT_IMAGE,
         packages: Iterable[str] = (),
-        cluster: bool = False,
         labels: Mapping[str, str] | None = None,
-        cli: Cli | None = None,
+        calls: Iterable[Function] = (),
+        cli: "Cli | None" = None,
     ) -> None:
-        """Calls run only on workers that carry `labels`. `cluster=True` runs them as members of job groups."""
+        """Its sandboxes run only on workers that carry `labels`.
+
+        They may call every function of the app, and of other apps those in `calls`.
+        """
         self.name = name
         self.image = image
         self.packages = tuple(packages)
-        self.cluster = cluster
         self.labels = dict(labels or {})
-        self.cli = cli or Cli()
+        self.calls = tuple(calls)
         self.functions: dict[str, Function] = {}
         self.endpoints: dict[str, Endpoint] = {}
+        self._cli = cli
         self._code: str | None = None
+        self._ready = False
+        # What the names of a temporary app end in.
+        self._run: str | None = None
         # The committed image that holds each source's packages.
         self._images: dict[tuple[str, tuple[str, ...]], str] = {}
-        self._pools: dict[str, str] = {}
-        self._removals: list[threading.Thread] = []
-        self._groups: list[_Group] = []
+
+    @property
+    def cli(self) -> "Cli":
+        if self._cli is None:
+            from capsid.host import Cli
+
+            self._cli = Cli.default()
+        return self._cli
 
     def function(
         self,
@@ -90,12 +98,16 @@ class App:
         cpus: int = 1,
         memory_mib: int = 512,
         writable_mib: int = 2048,
-        timeout: float | None = None,
-        retries: int = 0,
         egress: str = "none",
         env: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
+        timeout: float = 300,
+        retries: int = 0,
+        reuse: bool = False,
+        calls_per_sandbox: int = 1,
         warm: int = 0,
+        max_sandboxes: int = 32,
+        keep: float | None = None,
         schedule: str | None = None,
         timezone: str | None = None,
         concurrency: str = "skip",
@@ -104,49 +116,44 @@ class App:
 
         `image` replaces the app's image, and `packages` add to the app's.
         Packages are installed with pip into an image committed once per
-        image, Python version, and package list. `retries` reruns a failed
-        call in a new sandbox, and `timeout` (seconds) stops a call that runs
-        longer. `secrets` maps environment names to secrets of the project,
-        by name (`NAME`, or `NAME@REVISION` to keep one revision).
-        `warm` keeps that many sandboxes booted while `app.run()` is open.
+        image, Python version, and package list. `secrets` maps environment
+        names to secrets of the project, by name (`NAME`, or `NAME@REVISION` to
+        keep one revision).
+
+        An attempt at a call takes at most `timeout` seconds, and a call that
+        failed runs again up to `retries` times. A lost worker costs no retry.
+
+        At most `max_sandboxes` run at the same time, and `warm` of them wait
+        for calls that have yet to come. With `reuse`, a sandbox takes another
+        call after its first, and `calls_per_sandbox` at the same time, each in
+        its own thread.
+
+        `keep` is how many seconds the result of `spawn` stays: a day, or up to 7.
 
         `schedule` is a cron pattern, with an optional leading seconds field;
-        `app.deploy()` deploys the function as a job that the controller runs
-        with no arguments at each slot in `timezone` (UTC by default). Deploying
-        runs it once. `concurrency` says what a slot does while the last run
-        is still going: `skip` it, `queue` one run after it, or `replace` it.
+        once `app.deploy()` deployed the function, the cluster calls it with no
+        arguments at each slot in `timezone` (UTC by default). `concurrency`
+        says what a slot does while the last scheduled call is still going:
+        `skip` it, `queue` one call after it, or `replace` it.
         """
+        if concurrency not in ("skip", "queue", "replace"):
+            raise ValueError("concurrency takes 'skip', 'queue', or 'replace'")
         if schedule is None and (timezone or concurrency != "skip"):
             raise ValueError("timezone and concurrency apply only with a schedule")
-        if warm < 0:
-            raise ValueError("warm takes 0 or more sandboxes")
-        if warm and secrets:
-            raise ValueError(
-                "warm sandboxes take no secrets; Capsid pools have none yet"
-            )
-        packages = tuple(sorted({*self.packages, *packages}))
-        if self.cluster and warm:
-            raise ValueError(
-                "cluster functions take no warm pools: a job group starts its own sandboxes"
-            )
-        options = Options(
-            image=image or self.image,
-            packages=packages,
-            cpus=cpus,
-            memory_mib=memory_mib,
-            writable_mib=writable_mib,
-            timeout=timeout,
-            retries=retries,
-            egress=egress,
-            environment=dict(env or {}),
-            secrets=dict(secrets or {}),
-            warm=warm,
+        options = self._options(
+            image, packages, cpus, memory_mib, writable_mib, egress, env, secrets
         )
-
-        scheduled = schedule and Schedule(schedule, timezone, concurrency)
+        running = Running(
+            timeout, retries, reuse, calls_per_sandbox, warm, max_sandboxes
+        )
+        scheduled = None
+        if schedule is not None:
+            scheduled = {"cron": schedule, "concurrency": concurrency}
+            if timezone:
+                scheduled["timezone"] = timezone
 
         def declare(function):
-            declared = Function(self, function, options, scheduled)
+            declared = Function(self, function, options, running, scheduled, keep)
             self.functions[function.__qualname__] = declared
             return declared
 
@@ -159,7 +166,6 @@ class App:
         path: str = "/",
         replicas: int = 1,
         host_port: int | None = None,
-        children: int = 0,
         image: str | None = None,
         packages: Iterable[str] = (),
         cpus: int = 1,
@@ -167,35 +173,25 @@ class App:
         writable_mib: int = 1024,
         egress: str = "none",
         env: Mapping[str, str] | None = None,
+        secrets: Mapping[str, str] | None = None,
     ) -> Callable[[Callable[..., Any]], Endpoint]:
         """Declare a web endpoint: a function that serves HTTP on `port` and does not return.
 
         `app.run()` deploys it as a service of `replicas` sandboxes behind one
         host port, ready once `path` answers, and removes it on exit;
         `app.deploy()` keeps it. `host_port` defaults to a free port on this
-        host, so pass one when the daemon runs elsewhere. With `children`, each
-        replica can run that many calls of the app's functions at once, as
-        child jobs of its sandbox.
+        host, so pass one when the daemon runs elsewhere. The endpoint calls
+        the app's functions as any other program does.
         """
         if replicas < 1:
             raise ValueError("replicas takes 1 or more")
-        options = Options(
-            image=image or self.image,
-            packages=tuple(sorted({*self.packages, *packages})),
-            cpus=cpus,
-            memory_mib=memory_mib,
-            writable_mib=writable_mib,
-            timeout=None,
-            retries=0,
-            egress=egress,
-            environment=dict(env or {}),
-            secrets={},
-            warm=0,
+        options = self._options(
+            image, packages, cpus, memory_mib, writable_mib, egress, env, secrets
         )
 
         def declare(function):
             endpoint = Endpoint(
-                self, function, options, port, path, replicas, host_port, children
+                self, function, options, port, path, replicas, host_port
             )
             self.endpoints[function.__qualname__] = endpoint
             return endpoint
@@ -203,24 +199,26 @@ class App:
         return declare
 
     def deploy(self) -> dict[str, str]:
-        """Push the code and deploy the web endpoints and scheduled functions.
+        """Push the code, and deploy the functions and web endpoints to stay.
 
-        Both keep running after this process. Returns the endpoint URLs by
-        function name.
+        Calls that are on their way finish with the code they were sent to.
+        Returns the endpoint URLs by function name.
         """
-        self._prepare_code()
+        self._prepare()
+        for function in self.functions.values():
+            self._deploy(function)
+        self._ready = True
         for endpoint in self.endpoints.values():
             endpoint._deploy()
-        for function in self.functions.values():
-            if function.schedule:
-                function._deploy_schedule()
         return {name: endpoint.url for name, endpoint in self.endpoints.items()}
 
     @classmethod
-    def lookup(cls, name: str, *, cli: Cli | None = None) -> dict[str, str]:
+    def lookup(cls, name: str, *, cli: "Cli | None" = None) -> dict[str, str]:
         """The URLs of a deployed app's web endpoints, by function name."""
-        cli = cli or Cli()
-        prefix = _workload_stem(name, "")
+        from capsid.host import Cli
+
+        cli = cli or Cli.default()
+        prefix = _deployed_name(name, "") + "-"
         urls = {}
         for workload in cli.json("workload", "ls"):
             if workload["state"]["kind"] != "active" or not workload["name"].startswith(
@@ -232,7 +230,90 @@ class App:
                 urls[workload["name"][len(prefix) :]] = url
         return urls
 
-    def _prepare_code(self):
+    @contextlib.contextmanager
+    def run(self) -> Iterator["App"]:
+        """Deploy the app for as long as the block runs, under names of its own.
+
+        Functions lose their calls and go when the block ends, or two minutes
+        after this process died. Schedules stay off.
+        """
+        self._run = uuid.uuid4().hex[:8]
+        ended = threading.Event()
+        renewal = threading.Thread(target=self._renew, args=(ended,), daemon=True)
+        try:
+            self._prepare()
+            renewal.start()
+            for function in self.functions.values():
+                self._deploy(function)
+            self._ready = True
+            for endpoint in self.endpoints.values():
+                endpoint._deploy()
+            yield self
+        finally:
+            ended.set()
+            for endpoint in self.endpoints.values():
+                endpoint._remove()
+            if renewal.ident is not None:
+                renewal.join()
+            self._remove()
+            self._ready = False
+            self._run = self._code = None
+            self._images = {}
+
+    def _renew(self, ended):
+        from capsid.guest import CapsidError
+
+        while not ended.wait(RENEW_SECONDS):
+            for function in self.functions.values():
+                # One that is yet to be deployed has nothing to renew, and the
+                # next round comes before a lease ends.
+                with contextlib.suppress(CapsidError, OSError):
+                    self.cli.client().call(
+                        "POST", f"/functions/{self._name(function)}/renew"
+                    )
+
+    def _remove(self):
+        from capsid.guest import CapsidError
+        from capsid.host import CliError
+
+        for function in self.functions.values():
+            with contextlib.suppress(CapsidError, CliError, OSError):
+                path = f"/functions/{self._name(function)}/remove"
+                request(self.cli.client(), "POST", path)
+
+    def _name(self, function):
+        return _deployed_name(self.name, function.__name__, self._run)
+
+    def _deployed(self, function):
+        if in_sandbox():
+            # The sandbox imports the app's module without running the app.
+            run = None
+            if os.environ.get("CAPSID_APP") == self.name:
+                run = os.environ.get("CAPSID_RUN")
+            return _deployed_name(self.name, function.__name__, run)
+        if not self._ready:
+            raise RuntimeError(
+                "deploy the app first, with `with app.run():` or `app.deploy()`; "
+                "`capsid.Function.lookup` finds what another program deployed"
+            )
+        return self._name(function)
+
+    def _options(
+        self, image, packages, cpus, memory_mib, writable_mib, egress, env, secrets
+    ):
+        return Options(
+            image=image or self.image,
+            packages=tuple(sorted({*self.packages, *packages})),
+            cpus=cpus,
+            memory_mib=memory_mib,
+            writable_mib=writable_mib,
+            egress=egress,
+            environment=dict(env or {}),
+            secrets=dict(secrets or {}),
+        )
+
+    def _prepare(self):
+        """Push the code, and make every image ready to start from."""
         from capsid import bundle
 
         declared = [*self.functions.values(), *self.endpoints.values()]
@@ -243,51 +324,27 @@ class App:
                 + ", ".join(sorted(map(str, roots)))
             )
         if roots:
-            root = roots.pop()
-            self._code = self._push(lambda target: bundle.stage(root, target))
-        for item in declared:
-            options = item.options
-            if options.packages and options.source not in self._images:
-                self._images[options.source] = self._package_image(options)
+            self._code = self._push(roots.pop())
+        for options in {
+            item.options.source: item.options for item in declared
+        }.values():
+            self._images[options.source] = self._image(options)
 
-    @contextlib.contextmanager
-    def run(self) -> Iterator["App"]:
-        """Push the code, build package images, deploy endpoints, fill warm pools, and allow remote calls."""
-        try:
-            self._prepare_code()
-            for declared in self.functions.values():
-                if declared.options.warm:
-                    self._pools[declared.__qualname__] = self._pool(declared)
-            for endpoint in self.endpoints.values():
-                endpoint._deploy()
-            yield self
-        finally:
-            for endpoint in self.endpoints.values():
-                endpoint._remove()
-            for group in self._groups:
-                group.close()
-            self._groups = []
-            for removal in self._removals:
-                removal.join()
-            for pool in self._pools.values():
-                with contextlib.suppress(CliError):
-                    self.cli.output("pool", "rm", pool, timeout=STOP_TIMEOUT)
-            self._removals = []
-            self._code = None
-            self._images = {}
-            self._pools = {}
-
-    def _push(self, stage):
+    def _push(self, root):
         import tempfile
+        from pathlib import Path
+
+        from capsid import bundle
 
         with tempfile.TemporaryDirectory(prefix="capsid-bundle-") as directory:
-            stage(Path(directory))
+            bundle.stage(root, Path(directory))
             return self.cli.json("bundle", "push", directory)["id"]
 
     def _image(self, options):
-        return self._images.get(options.source, options.image)
-
-    def _package_image(self, options):
+        if not options.packages:
+            if not self._has_image(options.image):
+                self.cli.output("pull", options.image, timeout=BUILD_TIMEOUT)
+            return options.image
         name = _package_image_name(options)
         if not self._has_image(name):
             self._build(name, options)
@@ -299,6 +356,9 @@ class App:
     # Installs the packages in a sandbox of the function's image and commits
     # the sandbox as the image the function's calls start from.
     def _build(self, name, options):
+        from capsid.host import CliError
+        from capsid.sandbox import ExecError, Sandbox
+
         try:
             with Sandbox.create(
                 options.image,
@@ -321,48 +381,61 @@ class App:
                     f"preparing {options.image} with {list(options.packages)} failed: {error}",
                 ) from error
 
-    def _pool(self, declared):
-        options = declared.options
-        most = self.cli.limits()["pool_members"]
-        if options.warm > most:
-            raise ValueError(f"warm takes at most {most} sandboxes")
-        # Pools never pull, so a function without packages pulls its image
-        # here, as a package build does through its builder.
-        if not options.packages:
-            self.cli.output("pull", options.image, timeout=BUILD_TIMEOUT)
-        # Pool names stay reserved after removal, so each `app.run()` takes a new one.
-        name = _name(self.name, declared.__name__)
-        definition = "\n".join(
-            [
-                f"name = {json.dumps(name)}",
-                f"image = {json.dumps(self._image(options))}",
-                f"ready = {options.warm}",
-                f"max_total = {min(most, 2 * options.warm)}",
-                # A call that finds no member runs in a sandbox of its own.
-                'on_empty = "wait"',
-                f"lease_ms = {LEASE_SECONDS * 1000}",
-                f"max_lease_ms = {LEASE_SECONDS * 1000}",
-                f"egress = {json.dumps(options.egress)}",
-                f"argv = {json.dumps(IDLE)}",
-                "[environment]",
-                *(
-                    f"{json.dumps(k)} = {json.dumps(v)}"
-                    for k, v in options.environment.items()
-                ),
-                "[resources]",
-                f"vcpus = {options.cpus}",
-                f"memory_mib = {options.memory_mib}",
-                f"writable_mib = {options.writable_mib}",
-                *_placement(self.labels),
-                "",
-            ]
-        )
-        import tempfile
+    def _launch(self, declared, environment):
+        """What a sandbox of a function or an endpoint runs, as the API and manifests have it."""
+        from capsid import bundle
 
-        with tempfile.NamedTemporaryFile(
-            "w", prefix="capsid-pool-", suffix=".toml"
-        ) as file:
-            file.write(definition)
-            file.flush()
-            self.cli.output("pool", "deploy", file.name)
-        return name
+        options = declared.options
+        _, reference = bundle.reference(declared.function)
+        environment = {
+            **options.environment,
+            **environment,
+            "CAPSID_APP": self.name,
+            "CAPSID_FUNCTION": reference,
+            "CAPSID_PYTHON": PYTHON,
+            "PYTHONPATH": f"{CODE}/{bundle.SDK}:{CODE}",
+            "PYTHONUNBUFFERED": "1",
+        }
+        if self._run is not None:
+            environment["CAPSID_RUN"] = self._run
+        callable_names = {self._name(function) for function in self.functions.values()}
+        callable_names.update(function.deployed_name for function in self.calls)
+        launch = {
+            "image": self._images[options.source],
+            "argv": RUNNER,
+            "working_directory": CODE,
+            "environment": environment,
+            "bundles": [{"bundle": self._code, "target": CODE}],
+            "functions": sorted(callable_names),
+            "egress": options.egress,
+            "resources": {
+                "vcpus": options.cpus,
+                "memory_mib": options.memory_mib,
+                "writable_mib": options.writable_mib,
+            },
+        }
+        if options.secrets:
+            launch["secrets"] = {"environment": options.secrets}
+        if self.labels:
+            launch["placement"] = {"labels": self.labels}
+        return launch
+
+    def _deploy(self, function):
+        running = function.running
+        spec = self._launch(
+            function, {"CAPSID_CALLS": str(running.calls_per_sandbox)}
+        ) | {
+            "name": self._name(function),
+            "timeout_ms": round(running.timeout * 1000),
+            "retries": running.retries,
+            "reuse": running.reuse,
+            "calls_per_sandbox": running.calls_per_sandbox,
+            "warm": running.warm,
+            "max_sandboxes": running.max_sandboxes,
+        }
+        body = {"spec": spec}
+        if self._run is not None:
+            body["lease_ms"] = LEASE_SECONDS * 1000
+        elif function.schedule:
+            spec["schedule"] = function.schedule
+        request(self.cli.client(), "POST", "/functions", body)

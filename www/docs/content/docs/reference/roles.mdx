@@ -24,17 +24,17 @@ You can't change or remove these.
 
 An action is a kind and a verb, such as `instance.exec`.
 
-| Verb     | Allows                                                                                             |
-| -------- | -------------------------------------------------------------------------------------------------- |
-| `read`   | Listing and inspecting                                                                             |
-| `write`  | Creating, changing, and removing                                                                   |
-| `output` | Logs, results, and command output, which often contain secrets                                     |
-| `exec`   | Running commands, copying files, and forwarding ports                                              |
-| `act`    | Running the [actions](/docs/reference/manifest#actions) that a workload declares, and nothing else |
+| Verb     | Allows                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `read`   | Listing and inspecting                                                                                                    |
+| `write`  | Creating, changing, and removing                                                                                          |
+| `output` | Logs, results, and command output, which often contain secrets                                                            |
+| `exec`   | Running commands, copying files, and forwarding ports                                                                     |
+| `act`    | Running the [actions](/docs/reference/manifest#actions) that a workload declares, or calling a function, and nothing else |
 
 The kinds are:
 
-- **In a project:** `instance`, `workload`, `job_group`, `pool`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `workspace`, `secret`, `egress`
+- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `workspace`, `secret`, `egress`
 - **To manage it:** `project`, `token`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
 - **For the whole cluster:** `cluster`, `metrics`
 
@@ -59,7 +59,7 @@ It belongs to the project you create it in, and you can grant it there and below
 | `project` or `project/NAME` | That project, and the ones below it |
 | `instance/web`, for example | That one object                     |
 
-You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `workspace`, and `secret`.
+You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `workspace`, and `secret`.
 A token with grants only on some objects sees only those in lists.
 
 You can't give away more than you have.

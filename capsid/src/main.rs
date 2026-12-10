@@ -29,6 +29,7 @@ mod membership;
 mod node;
 mod output;
 mod peer;
+mod pending;
 mod pool;
 mod private_network;
 mod profile;

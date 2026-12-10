@@ -234,6 +234,10 @@ impl ControllerStore {
                 }
 
                 for replica in &mut workload.replicas {
+                    if replica.failure.is_some() {
+                        continue;
+                    }
+
                     replica.state = ReplicaState::Failed {
                         reason: "group cancelled before application creation".into(),
                     };

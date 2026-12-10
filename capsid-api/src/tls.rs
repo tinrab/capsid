@@ -36,7 +36,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
-const IDENTITY_POLL: Duration = Duration::from_secs(2);
+const IDENTITY_POLL: Duration = Duration::from_secs(1);
 
 // A failing accept, such as one out of descriptors, waits this long before
 // the next instead of spinning.

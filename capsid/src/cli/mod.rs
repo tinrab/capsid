@@ -11,8 +11,8 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bundle, checkpoint, cluster, context, daemon, doctor, durable, egress,
     events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger, limits,
-    node, output::Output, peer, pool, private_network, profile, project, proxy, recovery, registry,
-    script, secret, service, session, ssh, token, usage, volume, workload, workspace,
+    node, output::Output, peer, pending, pool, private_network, profile, project, proxy, recovery,
+    registry, script, secret, service, session, ssh, token, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -222,6 +222,9 @@ pub(crate) enum DaemonCommands {
     )]
     Api,
 
+    #[command(about = "List what waits for room on a worker, in the order in which it starts")]
+    Pending,
+
     #[command(about = "Show the limits of this daemon's cluster")]
     Limits,
 
@@ -269,6 +272,7 @@ impl DaemonCommands {
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
             Self::Api => api::run(client.clone()).await,
+            Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,
             Self::Usage(args) => usage::run(args, client, output).await,
         }

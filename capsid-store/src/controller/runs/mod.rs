@@ -6,12 +6,11 @@ use capsid_model::{
     access::Principal,
     api::Creation,
     execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
-    placement::Refusal,
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
     time::UnixMillis,
 };
-use capsid_placement::{Candidate, Preemption};
+use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -22,10 +21,11 @@ use crate::{
             get_intent, insert_instance, insert_operation, update_instance, update_intent,
         },
         job_groups, ledgers,
-        placement::{self, Placed},
+        placement::{self, Placed, Refused},
         pools, private_network,
         projects::{self, policy, quota},
         volumes::{resolve_mounts, validate_placed_mounts},
+        waiting::Queue,
         workloads, workspaces,
     },
     scope::{Scope, in_scope},
@@ -379,29 +379,44 @@ impl ControllerStore {
             home: self.home,
             actor: self.actor.clone(),
         };
+        let waiting = &mut self.waiting;
         let tx = self.connection.write()?;
         let mut creations = Vec::new();
         let mut changed = false;
         for new in instances {
-            match creator.create(&tx, new)? {
+            let request = new.request;
+            let outcome = creator.create(&tx, waiting, new);
+            // What is refused for another reason than room keeps none from others.
+            if !matches!(outcome, Ok(Outcome::Refused(_))) {
+                waiting.forget(request);
+            }
+
+            match outcome? {
                 Outcome::Replayed(creation) => creations.push(creation),
                 Outcome::Created(creation) => {
                     creations.push(creation);
                     changed = true;
                 }
-                Outcome::Refused(refused) => {
+                Outcome::Refused(unplaced) => {
                     // The refusal rolls the creations back; the preemption
                     // commits on its own, and a later try takes the held worker.
                     drop(tx);
-                    if let Some(preemption) = refused.preemption {
+                    let Unplaced {
+                        project,
+                        spec,
+                        refused,
+                    } = *unplaced;
+                    if let Some(entry) = refused.entry {
+                        waiting.refused(entry, refused.shares);
+                    }
+
+                    if let Some(preemption) = &refused.preemption {
                         let tx = self.connection.write()?;
-                        placement::preempt(
-                            &tx,
-                            refused.project,
-                            refused.request,
-                            &refused.spec,
-                            &preemption,
-                        )?;
+                        placement::preempt(&tx, project, request, &spec, preemption)?;
+                        tx.commit()?;
+                    } else if let Some(node) = refused.reservation {
+                        let tx = self.connection.write()?;
+                        placement::hold(&tx, project, request, &spec, node)?;
                         tx.commit()?;
                     }
                     return Err(StoreError::unplaced(refused.refusal));
@@ -421,15 +436,13 @@ enum Outcome {
 
     Created(Creation),
 
-    Refused(Box<Refused>),
+    Refused(Box<Unplaced>),
 }
 
-struct Refused {
+struct Unplaced {
     project: ProjectId,
-    request: RequestId,
     spec: InstanceSpec,
-    refusal: Refusal,
-    preemption: Option<Preemption>,
+    refused: Refused,
 }
 
 // Who creates instances, and the projects they may name.
@@ -440,7 +453,7 @@ struct Creator {
 }
 
 impl Creator {
-    fn create(&self, tx: &Connection, new: NewInstance<'_>) -> Result<Outcome> {
+    fn create(&self, tx: &Connection, queue: &Queue, new: NewInstance<'_>) -> Result<Outcome> {
         let NewInstance {
             request,
             mut spec,
@@ -474,18 +487,16 @@ impl Creator {
             take_name(tx, source, id, &spec)?;
         }
 
-        let worker = match place(tx, project, request, &spec, placement)? {
+        let worker = match place(tx, queue, project, request, &spec, placement)? {
             Placed::Worker(worker) => worker,
-            Placed::Refused {
-                refusal,
-                preemption,
-            } => {
-                return Ok(Outcome::Refused(Box::new(Refused {
+            Placed::Refused(mut refused) => {
+                if replaces.is_some() {
+                    refused.preemption = None;
+                }
+                return Ok(Outcome::Refused(Box::new(Unplaced {
                     project,
-                    request,
                     spec,
-                    refusal,
-                    preemption: preemption.filter(|_| replaces.is_none()),
+                    refused: *refused,
                 })));
             }
         };
@@ -630,6 +641,7 @@ fn record_creation(
 
 fn place(
     tx: &Connection,
+    queue: &Queue,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
@@ -638,27 +650,24 @@ fn place(
     let target = placement.target().or(spec.placement.node);
     let worker = match (placement.candidates(), target) {
         (None, Some(target)) => target,
-        (candidates, _) => match placement::select(
-            tx,
-            project,
-            request,
-            spec,
-            policy::placement(tx, project, candidates.unwrap_or_default(), target)?
+        (candidates, _) => {
+            let candidates = candidates.unwrap_or_default();
+            let allowed = policy::placement(tx, project, candidates, target)?
                 .into_iter()
-                .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
-        )? {
-            Placed::Worker(worker) => worker,
-            Placed::Refused {
-                refusal,
-                preemption,
-            } => {
-                return Ok(Placed::Refused {
-                    refusal,
+                .map(|candidate| candidate.node)
+                .filter(|node| target.is_none_or(|target| *node == target))
+                .collect();
+            match placement::select(tx, queue, project, request, spec, candidates, allowed)? {
+                Placed::Worker(worker) => worker,
+                Placed::Refused(mut refused) => {
                     // A worker named outright is not one to make room on.
-                    preemption: preemption.filter(|_| target.is_none()),
-                });
+                    if target.is_some() {
+                        refused.preemption = None;
+                    }
+                    return Ok(Placed::Refused(refused));
+                }
             }
-        },
+        }
     };
     placement::admit_node(tx, worker)?;
     records::ensure_capacity(tx, ACTIVE_ON_WORKER, [worker], ACTIVE_CAPACITY, || {

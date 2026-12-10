@@ -4,5 +4,5 @@ mod score;
 
 pub use score::{
     Candidate, Demand, Inputs, Node, Preemption, Request, Resident, Standing, covers, labels_match,
-    preempt, score,
+    preempt, reserve, score,
 };

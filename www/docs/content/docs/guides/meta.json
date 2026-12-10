@@ -18,6 +18,7 @@
     "run-a-database",
     "schedule-cron-jobs",
     "run-a-batch-of-jobs",
+    "deploy-python-functions",
     "run-javascript-handlers",
     "build-a-web-scraper",
     "find-out-why-it-wont-start",

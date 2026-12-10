@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Run scheduled jobs declared with `@app.function(schedule=...)` in real Firecracker guests.
+"""Run scheduled functions declared with `@app.function(schedule=...)` in real Firecracker guests.
 
 The suite writes a small project that imports the SDK from `sdk/python`,
 deploys it with `app.deploy()` against a disposable daemon, and watches the
-controller start runs: a job due every few seconds runs again and again, a
-slow job with `concurrency = "skip"` drops the slots that come while it runs,
-an endless one with `replace` is stopped at each slot,
-`capsid workload retry` starts a run at once, and a redeploy replaces the job
-and runs the new code.
+controller call the functions: one that is due every few seconds runs again and
+again, a slow one with `concurrency = "skip"` drops the slots that come while it
+runs, an endless one with `replace` is stopped at each slot, and a redeploy
+keeps the schedule and runs the new code.
 """
 
 import os
@@ -104,37 +103,37 @@ def main():
             (output / f"deploy-{version}.log").write_text(result.stdout + result.stderr)
             assert result.returncode == 0, result.stderr[-4000:]
 
+        def inspect(name):
+            return session.json("function", "inspect", name)
+
         def schedule(name):
-            return session.json("workload", "inspect", name)["workload"].get("schedule")
+            return inspect(name)["function"].get("schedule") or {}
 
-        def runs(name):
-            return session.json("workload", "runs", name)
-
-        def finished(run):
-            return run["state"]["kind"] == "finished"
-
-        def logs(name):
-            replicas = session.json("workload", "inspect", name)["replicas"]
-            instance = replicas[0]["instance"]
-            return (
-                session.command("logs", instance["id"], timeout=30) if instance else ""
-            )
+        def outcomes(name):
+            """How the scheduled calls ended, the latest first."""
+            return [
+                call["state"]["outcome"]["kind"]
+                for call in inspect(name)["calls"]
+                if call["state"]["kind"] == "finished"
+            ]
 
         session.start()
         session.command("pull", args.image, timeout=900)
         project.mkdir()
 
         deploy("v1")
-        started = time.monotonic()
-        session.wait(lambda: (schedule("timer-tick") or {}).get("started", 0) >= 2, 120)
-        report["tick_seconds"] = round(time.monotonic() - started, 3)
-        session.wait(lambda: all(finished(run) for run in runs("timer-tick")), 60)
-        tick_runs = runs("timer-tick")
-        report["tick_runs"] = len(tick_runs)
         report.check(
-            "a scheduled job runs at its slots after the deploy run",
-            len(tick_runs) >= 3
-            and all(run["state"]["result"]["kind"] == "exited" for run in tick_runs),
+            "deploying a scheduled function doesn't run it",
+            schedule("timer-slow").get("started", 0) <= 1,
+        )
+        started = time.monotonic()
+        session.wait(lambda: len(outcomes("timer-tick")) >= 3, 120)
+        report["tick_seconds"] = round(time.monotonic() - started, 3)
+        calls = inspect("timer-tick")["calls"]
+        report.check(
+            "a scheduled function is called at its slots",
+            set(outcomes("timer-tick")) == {"returned"}
+            and all(call["scheduled"] for call in calls),
         )
         state = schedule("timer-tick")
         report.check(
@@ -142,56 +141,50 @@ def main():
             state["next_slot"] > state["last_slot"],
         )
 
-        session.wait(lambda: (schedule("timer-slow") or {}).get("skipped", 0) >= 3, 120)
+        session.wait(lambda: schedule("timer-slow").get("skipped", 0) >= 3, 120)
         slow = schedule("timer-slow")
         report["slow"] = slow
+        calls = inspect("timer-slow")["calls"]
         report.check(
-            "skip drops slots that come while the last run is still going",
-            slow["skipped"] >= 3 and len(runs("timer-slow")) <= slow["started"] + 1,
+            "skip drops slots that come while the last call is still going",
+            len(calls) == slow["started"]
+            and sum(call["state"]["kind"] != "finished" for call in calls) <= 1,
         )
+        session.command("function", "rm", "timer-slow")
 
-        session.command("workload", "rm", "timer-slow", timeout=120)
-
-        session.wait(
-            lambda: (schedule("timer-endless") or {}).get("started", 0) >= 2, 180
-        )
-        endless = runs("timer-endless")
-        report["endless"] = [run["state"] for run in endless]
+        session.wait(lambda: len(outcomes("timer-endless")) >= 2, 180)
+        report["endless"] = outcomes("timer-endless")
         report.check(
-            "replace stops a run that is still going when the next slot comes",
-            len(endless) >= 3
-            and all(finished(run) for run in endless[:-1])
-            and not any(
-                finished(run) and run["state"]["result"]["kind"] == "exited"
-                for run in endless
-            ),
+            "replace stops a call that is still going when the next slot comes",
+            set(report["endless"]) == {"cancelled"},
         )
-        session.command("workload", "rm", "timer-endless", timeout=120)
-        session.wait(lambda: finished(runs("timer-tick")[-1]), 60)
-        before = len(runs("timer-tick"))
-        session.command("workload", "retry", "timer-tick", "--detach", timeout=60)
-        report.check(
-            "capsid workload retry starts a run at once",
-            len(runs("timer-tick")) == before + 1,
-        )
+        session.command("function", "rm", "timer-endless")
 
         deploy("v2")
-        session.wait(lambda: "tick v2" in logs("timer-tick"), 120)
-        report.check("a redeploy replaces the job and runs the new code")
+
+        def latest():
+            for call in inspect("timer-tick")["calls"]:
+                if call["state"]["kind"] == "finished":
+                    return session.command("function", "logs", call["id"], timeout=30)
+            return ""
+
+        session.wait(lambda: "tick v2" in latest(), 120)
+        report.check(
+            "a redeploy keeps the schedule and runs the new code",
+            schedule("timer-tick")["started"] > state["started"],
+        )
 
         # The v2 deploy declared `slow` and `endless` again.
-        session.command("workload", "rm", "timer-tick", timeout=120)
-        session.command("workload", "rm", "timer-slow", timeout=120)
-        session.command("workload", "rm", "timer-endless", timeout=120)
+        for name in ("timer-tick", "timer-slow", "timer-endless"):
+            session.command("function", "rm", name)
 
         def gone():
             report["remaining"] = session.json("ps")
-            report["workloads"] = session.json("workload", "ls")
-            return report["remaining"] == []
+            return report["remaining"] == [] and session.json("function", "ls") == []
 
         session.wait(gone, 120)
         session.wait(lambda: terminal(root), 60)
-        report.check("no scheduled job outlives the suite")
+        report.check("no scheduled call outlives its function")
         report.succeed()
 
 

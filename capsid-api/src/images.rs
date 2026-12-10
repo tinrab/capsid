@@ -310,59 +310,63 @@ pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(
             route::IMAGE_IMPORTS,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             post(import_image),
         )
         .route(
             route::IMAGE_ARCHIVE,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             get(export_archive),
         )
         .route(
             route::IMAGE_PUSHES,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             post(push_image),
         )
         .route(
             route::IMAGE_CATALOG,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             get(image_list),
         )
         .route(
             route::IMAGE,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             get(image_inspect),
         )
         .route(
             route::IMAGE_SHARES,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             post(share_image),
         )
         .route(
             route::IMAGE_PULLS,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             post(pull_image),
         )
         .route(
             route::IMAGE_PULL,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             get(pull_status),
         )
         .route(
             route::IMAGE_PREPARATION,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             get(preparation),
         )
-        .route(route::CACHE_PRUNES, CLUSTER_WIDE, post(prune))
-        .route(route::CACHE_PRUNE, CLUSTER_WIDE, get(prune_status))
+        .route(route::CACHE_PRUNES, CLUSTER_WIDE.on_leader(), post(prune))
+        .route(
+            route::CACHE_PRUNE,
+            CLUSTER_WIDE.on_leader(),
+            get(prune_status),
+        )
         .route(
             route::ARTIFACT,
-            collection(ObjectKind::Artifact),
+            collection(ObjectKind::Artifact).on_leader(),
             put(upload),
         )
         .route(
             route::PREPARED_IMAGE,
-            collection(ObjectKind::Image),
+            collection(ObjectKind::Image).on_leader(),
             post(import),
         )
 }

@@ -226,9 +226,13 @@ fn declare(
     by: &Requester,
     project: ProjectId,
     spec: &Spec,
+    owner: Owner,
     wall: UnixMillis,
 ) -> Result<Workload> {
-    quota::admit_record(tx, by.home, project, Limit::Workloads)?;
+    if owner == Owner::Project {
+        quota::admit_record(tx, by.home, project, Limit::Workloads)?;
+    }
+
     let mut workload = Workload {
         created_by: by.actor.clone(),
         project,
@@ -261,12 +265,22 @@ fn declare(
     Ok(workload)
 }
 
+// What a new workload counts toward.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Project,
+
+    // The group has its own limit on members.
+    JobGroup,
+}
+
 pub(crate) fn deploy(
     tx: &Connection,
     by: &Requester,
     project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
+    owner: Owner,
     wall: UnixMillis,
 ) -> Result<Workload> {
     let spec = spec.into_inner();
@@ -278,7 +292,7 @@ pub(crate) fn deploy(
     let mut workload =
         match named::find_named::<Workload>(tx, Scope::Project(project), &spec.template.name) {
             Ok(old) => redeclare(tx, old, &spec)?,
-            Err(error) if error.is_not_found() => declare(tx, by, project, &spec, wall)?,
+            Err(error) if error.is_not_found() => declare(tx, by, project, &spec, owner, wall)?,
             Err(error) => return Err(error),
         };
 
@@ -451,7 +465,7 @@ impl ControllerStore {
             admit_replicas(&tx, self.home, project, &spec, before.as_ref())?;
         }
 
-        let workload = deploy(&tx, &by, project, id, spec, wall)?;
+        let workload = deploy(&tx, &by, project, id, spec, Owner::Project, wall)?;
         tx.commit()?;
         Ok(workload)
     }

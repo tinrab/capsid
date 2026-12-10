@@ -41,6 +41,7 @@ mod scripts;
 mod secrets;
 mod tokens;
 mod volumes;
+mod waiting;
 mod workload_sources;
 mod workloads;
 mod workspaces;
@@ -85,6 +86,8 @@ pub struct ControllerStore {
 
     // Who sent the request being served; new records name it as their creator.
     pub(crate) actor: Option<Principal>,
+
+    pub(crate) waiting: waiting::Queue,
 }
 
 impl ControllerStore {
@@ -122,6 +125,7 @@ impl ControllerStore {
             scope: Scope::All,
             home: None,
             actor: None,
+            waiting: waiting::Queue::default(),
         })
     }
 

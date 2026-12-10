@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    CallId, Instance, InstanceSpec, NamedCreation, ObservedState,
+    CallId, DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind,
+    RequestId, RunSpec,
     function::{
         Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, IDLE_MS, MAX_LOSSES,
         NewCall, Next, Outcome, Report, Runner, RunnerState, Spec, Stored, SubmitRequest, Verdict,
@@ -14,7 +15,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    ControllerStore,
+    ControllerStore, NewInstance, Scope,
     controller::functions::*,
     testing::{self, image_id, new_instance},
 };
@@ -301,6 +302,28 @@ fn test_warm_sandboxes_wait_and_a_call_keeps_its_revision() -> Result {
 }
 
 #[test]
+fn test_a_crash_is_told_from_a_requested_stop() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.warm = 2)?;
+    let added = fixture.size()?;
+    let (crashed, stopped) = (fixture.start(&added[0])?, fixture.start(&added[1])?);
+    fixture
+        .store
+        .request_operation(stopped.id, RequestId::new(), OperationKind::Stop)?;
+    for instance in [&crashed, &stopped] {
+        fixture.store.observe_instance(
+            instance.id,
+            instance.attempt,
+            ObservedState::Stopped { outcome: None },
+        )?;
+        let desired = fixture.store.find_instance(instance.id)?.desired;
+        assert_eq!(desired, DesiredState::Stopped);
+    }
+    assert!(!fixture.store.stop_requested(crashed.id)?);
+    assert!(fixture.store.stop_requested(stopped.id)?);
+    Ok(())
+}
+
+#[test]
 fn test_a_late_call_takes_its_sandbox_with_it() -> Result {
     let mut fixture = Fixture::create(|spec| spec.timeout_ms = 1000)?;
     let id = fixture.submit(1)?[0];
@@ -341,11 +364,23 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
             )
             .is_err()
     );
+    // The name is free before the old sandboxes are gone.
+    let (request, sandbox) = definition(|_| {})?;
+    let manifest = ContentDigest::of(b"manifest");
+    let next = fixture
+        .store
+        .deploy_function(&request, manifest, sandbox, fixture.now)?;
+    assert_ne!(next.id, fixture.function.id);
+    fixture.store.remove_function(next.id, fixture.now)?;
+    fixture.store.finish_function_removal(next.id)?;
     for runner in fixture.store.function_runners(fixture.function.id)? {
         fixture.store.forget_runner(&runner)?;
     }
     fixture.store.finish_function_removal(fixture.function.id)?;
-    assert!(fixture.store.list_functions()?.is_empty());
+    for scope in [Scope::All, Scope::Project(fixture.function.project)] {
+        fixture.store.set_scope(scope);
+        assert!(fixture.store.list_functions()?.is_empty());
+    }
 
     // The results outlive the function.
     let wanted = ids.iter().copied().collect();
@@ -357,5 +392,46 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
     fixture.now = fixture.now.after(DEFAULT_KEEP_MS);
     fixture.store.expire_calls(fixture.now)?;
     assert_eq!(fixture.call(ids[0])?.state.name(), "expired");
+    Ok(())
+}
+
+#[test]
+fn test_a_reused_sandbox_makes_room_for_a_project_that_has_less() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.reuse = true)?;
+    let ids = fixture.submit(3)?;
+    let (runner, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+
+    let mut worker = testing::candidate(instance.worker);
+    worker.report.capacity.vcpus = 1;
+    let store = &mut fixture.store;
+    let team = serde_json::from_value(serde_json::json!({
+        "request_id": RequestId::new(), "path": "team",
+    }))?;
+    let team = store.create_project(&team, fixture.now)?.id;
+    store.set_scope(Scope::Project(team));
+    let spec = testing::small_spec("other");
+    let run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name": "other", "image": "test", "resources": spec.resources, "egress": spec.egress,
+    }))?;
+    let named = NamedCreation {
+        run,
+        manifest: ContentDigest::of(b"manifest"),
+    };
+    let request = RequestId::new();
+    let source = RunSource::Resolved {
+        manifest: named.manifest.clone(),
+        spec: Box::new(spec.clone()),
+    };
+    store.begin_run(request, named.run.clone(), source)?;
+    store.set_scope(Scope::All);
+    let new = NewInstance::new(request, spec)
+        .run(named)
+        .scheduled(std::slice::from_ref(&worker));
+    assert!(store.create_instance(new).is_err());
+
+    fixture.report(&instance, ids[0], Verdict::Returned)?;
+    assert!(matches!(fixture.next(&instance, &[])?, Next::Stop));
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Retiring);
     Ok(())
 }

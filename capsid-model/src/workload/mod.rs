@@ -686,8 +686,13 @@ impl Workload {
         self.job.is_none()
     }
 
+    // The replica that a job runs in. Others are on workers that went away, and
+    // wait there to be removed.
     pub fn job_replica(&self) -> Option<&Replica> {
-        (self.job.is_some() && self.replicas.len() == 1).then(|| &self.replicas[0])
+        self.job?;
+        self.replicas
+            .iter()
+            .find(|replica| replica.failure.is_none())
     }
 }
 

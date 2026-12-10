@@ -265,8 +265,6 @@ def restore_unknown(lab):
         group,
         "unknown-held",
         "echo held-start; while [ ! -e /tmp/release ]; do sleep 0.1; done; sleep 2; echo held-done",
-        retry="on_failure",
-        attempts=2,
         timeout_ms=180000,
     )
     lab.submit(group, "unknown-peer", "echo peer-done")
@@ -314,6 +312,46 @@ def restore_unknown(lab):
     lab.check(
         "reconnected_unknown_attempt_is_not_retried_and_its_known_exit_releases_the_next_job"
     )
+
+
+def move_off_lost_worker(lab):
+    # A second VM may run while the first can't be reached.
+    group = lab.create("moved", concurrency=2)["group"]["id"]
+    lab.submit(
+        group,
+        "moved-held",
+        "echo held-start; while [ ! -e /tmp/release ]; do sleep 0.1; done",
+        retry="on_failure",
+        attempts=2,
+        timeout_ms=180000,
+    )
+    (original,) = lab.running(group, 1)["members"]
+    index = next(
+        index
+        for index, worker in enumerate(lab.workers)
+        if worker.node == original["worker"]
+    )
+
+    def moved():
+        (member,) = lab.inspect(group)["members"]
+        running = member["run"]["state"]["kind"] == "watching"
+        return member if running and member["worker"] != original["worker"] else None
+
+    with lab.network.worker_partition(index):
+        current = lab.wait(moved, timeout=90)
+        assert current["run"]["attempts"] == 2 and current["admitted"], current
+        assert process(lab.monitor.seen[original["attempt"]])
+    lab.online()
+    lab.wait(lambda: not process(lab.monitor.seen[original["attempt"]]), timeout=60)
+    (after,) = lab.running(group, 1)["members"]
+    assert after["attempt"] == current["attempt"], after
+    lab.session.command(
+        "exec", after["instance"], "--", "/bin/touch", "/tmp/release", timeout=60
+    )
+    lab.wait(lambda: lab.inspect(group)["progress"] == "succeeded", timeout=120)
+    lab.report["moved"] = lab.inspect(group)
+    remove(lab, group)
+    lab.check("a_retrying_job_moves_off_a_lost_worker_that_later_stops_the_old_one")
 
 
 def repeated_batches(lab):

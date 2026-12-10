@@ -1,13 +1,10 @@
-"""How an app's functions map onto Capsid: their options, the paths and limits
-the host and the sandbox share, workload names, and lookups through the CLI."""
+"""How an app's functions map onto Capsid: their options, the paths that the host
+and the sandbox share, and the names that the cluster has for them."""
 
 import json
-import os
 import re
 import sys
-import uuid
-
-from capsid.host import CliError
+from typing import NamedTuple
 
 # The sandbox imports this module too, whenever the caller's module creates
 # its `App`, and each standard module costs several times more there than on
@@ -16,28 +13,9 @@ from capsid.host import CliError
 PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 DEFAULT_IMAGE = f"docker.io/library/python:{PYTHON}-slim"
 CODE = "/srv/capsid"
-ARGUMENTS = "/srv/capsid-call"
 RUNNER = ["python3", "-m", "capsid.runner"]
-# A fresh VM reads every module from disk; the idle process of a warm sandbox
-# imports what a call will need, so the call finds them in the page cache.
-IDLE = [
-    "python3",
-    "-c",
-    "import base64, contextlib, functools, http.client, io, json, pathlib, pickle, "
-    "re, socket, threading, time, traceback, urllib.parse, uuid\n"
-    "while True: time.sleep(3600)",
-]
-# A base64 value must fit one environment value of 4096 bytes.
-MAX_INLINE_ARGUMENTS = 4000
-
-CHILD_SLOT_TIMEOUT = 600
-
-CHILD_SLOT_INTERVAL = 0.2
 
 ANSWER_INTERVAL = 0.2
-# Matches `capsid_model::pool::MAX_WAIT_MS`.
-CLAIM_WAIT_SECONDS = 20
-LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
 # Each step of a package build: booting the builder, pip, and the commit.
 BUILD_TIMEOUT = 420
@@ -52,68 +30,59 @@ PIP_INSTALL = [
     "--root-user-action=ignore",
 ]
 DEPLOY_TIMEOUT = 600
-GROUP_POLL_SECONDS = 0.5
+
+# A temporary app is gone this long after its program stopped without a word.
+LEASE_SECONDS = 120
+RENEW_SECONDS = 20
+
+MAX_NAME = 63
 
 
-class Options:
-    def __init__(
-        self,
-        image,
-        packages,
-        cpus,
-        memory_mib,
-        writable_mib,
-        timeout,
-        retries,
-        egress,
-        environment,
-        secrets,
-        warm,
-    ):
-        self.image = image
-        self.packages = packages
-        self.cpus = cpus
-        self.memory_mib = memory_mib
-        self.writable_mib = writable_mib
-        self.timeout = timeout
-        self.retries = retries
-        self.egress = egress
-        self.environment = environment
-        self.secrets = secrets
-        self.warm = warm
+class Options(NamedTuple):
+    image: str
+    packages: tuple[str, ...]
+    cpus: int
+    memory_mib: int
+    writable_mib: int
+    egress: str
+    environment: dict[str, str]
+    secrets: dict[str, str]
 
     @property
     def source(self):
         return self.image, self.packages
 
 
-def _image_name(options):
-    return _package_image_name(options) if options.packages else options.image
+class Running(NamedTuple):
+    """How the calls of a function run."""
+
+    timeout: float
+    retries: int
+    reuse: bool
+    calls_per_sandbox: int
+    warm: int
+    max_sandboxes: int
 
 
 def _package_image_name(options):
     import hashlib
 
-    # Named by what it holds, so a second run and a call from inside an
-    # endpoint find the same image.
+    # Named by what it holds, so a second run finds the same image.
     key = json.dumps([options.image, PYTHON, list(options.packages)])
     return "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-def _workload_stem(app, function):
+def _deployed_name(app, function, run=None):
+    """The cluster's name for a function or an endpoint, and for one of a temporary app."""
     stem = re.sub(r"[^a-z0-9-]+", "-", f"{app}-{function}".lower()).strip("-")
-    return f"{stem[:63]}-" if not function else stem[:63]
-
-
-def _exists(cli, workload):
-    try:
-        inspection = cli.json("workload", "inspect", workload)
-    except CliError:
-        return False
-    return inspection["workload"]["state"]["kind"] == "active"
+    if run is None:
+        return stem[:MAX_NAME].rstrip("-")
+    return f"{stem[: MAX_NAME - 1 - len(run)].rstrip('-')}-{run}"
 
 
 def _published_url(cli, workload):
+    from capsid.host import CliError
+
     try:
         inspection = cli.json("workload", "inspect", workload)
     except CliError:
@@ -133,27 +102,3 @@ def _free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
-
-
-def _in_sandbox(app):
-    # The endpoint's sandbox imports the app module without running the app,
-    # so its code bundle comes from the environment.
-    return app._code is None and "CAPSID_CODE_BUNDLE" in os.environ
-
-
-def _placement(labels):
-    if not labels:
-        return []
-    return [
-        "[placement.labels]",
-        *(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in labels.items()),
-    ]
-
-
-def _flags(flag, values):
-    return [part for value in values for part in (flag, value)]
-
-
-def _name(app, function):
-    stem = re.sub(r"[^a-z0-9-]+", "-", f"{app}-{function}".lower()).strip("-")[:40]
-    return f"{stem or 'call'}-{uuid.uuid4().hex[:12]}"

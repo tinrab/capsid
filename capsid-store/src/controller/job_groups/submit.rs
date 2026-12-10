@@ -14,7 +14,7 @@ use crate::{
         events,
         job_groups::{INSERT_MEMBER, Request, find, insert_receipt, next_order},
         projects::quota,
-        workloads,
+        workloads::{self, Owner},
     },
     named,
     receipts::{self, RequestKind},
@@ -28,7 +28,15 @@ const INSERT_JOB_GROUP: &str = "
     INSERT INTO job_groups (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
-const COUNT_JOB_GROUP_MEMBERS: &str = "
+// A removed member's place is free at once, though the reaper keeps its row
+// for the retention.
+const UNFINISHED: &str = "
+    SELECT COUNT(*) FROM job_group_members m
+    JOIN workloads w ON w.id = m.workload
+    JOIN job_runs r ON r.id = json_extract(w.record, '$.job')
+    WHERE m.group_id = ?1 AND w.state <> 'removed' AND r.state <> 'finished'";
+
+const KEPT: &str = "
     SELECT COUNT(*) FROM job_group_members m
     JOIN workloads w ON w.id = m.workload
     WHERE m.group_id = ?1 AND w.state <> 'removed'";
@@ -155,15 +163,18 @@ impl ControllerStore {
             ));
         }
 
-        // A removed member's place is free at once, though the reaper keeps
-        // its row for the retention.
-        records::ensure_capacity(
-            &tx,
-            COUNT_JOB_GROUP_MEMBERS,
-            [group.id],
-            group::MAX_MEMBERS,
-            || StoreError::quota_exceeded("retained job-group membership is full"),
-        )?;
+        records::ensure_capacity(&tx, UNFINISHED, [group.id], group::MAX_UNFINISHED, || {
+            StoreError::quota_exceeded(format!(
+                "a job group holds at most {} unfinished jobs; submit more as they finish",
+                group::MAX_UNFINISHED
+            ))
+        })?;
+        records::ensure_capacity(&tx, KEPT, [group.id], group::MAX_MEMBERS, || {
+            StoreError::quota_exceeded(format!(
+                "a job group keeps at most {} jobs; remove finished ones, or use another group",
+                group::MAX_MEMBERS
+            ))
+        })?;
         if records::exists(
             &tx,
             WORKLOAD_NAME_TAKEN,
@@ -182,7 +193,15 @@ impl ControllerStore {
             ));
         }
 
-        let workload = workloads::deploy(&tx, &by, group.project, id, spec.clone(), wall)?;
+        let workload = workloads::deploy(
+            &tx,
+            &by,
+            group.project,
+            id,
+            spec.clone(),
+            Owner::JobGroup,
+            wall,
+        )?;
         let order = next_order(&tx)?;
         records::execute(
             &tx,

@@ -2,6 +2,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, RequestId,
     WorkloadId,
+    failure::Retirement,
     job::{
         self, Outcome, RetryPlan, RetryRequest, Run, State,
         schedule::{self, Concurrency},
@@ -20,7 +21,7 @@ use crate::{
         instances::{self, find_operation, request_in_transaction},
         job_groups, placement,
         restarts::start_again,
-        workloads,
+        workloads::{self, scaling},
     },
     named,
     receipts::{self, RequestKind},
@@ -116,7 +117,14 @@ pub(crate) fn deleting(
 // Removal admits only a stopped instance, so its run never becomes unknown
 // here and needs no boot time.
 pub(crate) fn instance_removing(connection: &Connection, instance: &Instance) -> Result<()> {
-    if let Some(workload) = workloads::owner(connection, instance.id)? {
+    let Some(workload) = workloads::owner(connection, instance.id)? else {
+        return Ok(());
+    };
+    // An execution that the job moved away from ends without its run.
+    if let Some(replica) = workload.job_replica()
+        && workloads::created(connection, replica.run_request)?
+            .is_some_and(|current| current.id == instance.id)
+    {
         settle_removal(connection, &workload, None)?;
     }
     Ok(())
@@ -482,6 +490,44 @@ impl ControllerStore {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    // Runs a job again on another worker while the old execution, which may
+    // still be going, waits for its worker to come back and remove it.
+    // Returns whether the job can move: its disk may be on that worker only.
+    pub fn replace_lost_job(
+        &mut self,
+        expected: &Run,
+        next: &Run,
+        loss: Retirement,
+        now: UnixMillis,
+    ) -> Result<bool> {
+        let tx = self.connection.write()?;
+        let Some(mut workload) = selected(&tx, expected)? else {
+            return Ok(true);
+        };
+        let drain_timeout_ms = workload.update.drain_timeout_ms;
+        let replica = workload
+            .replicas
+            .iter_mut()
+            .find(|replica| replica.failure.is_none())
+            .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
+        let instance = workloads::created(&tx, replica.run_request)?
+            .ok_or_else(|| StoreError::conflict("job has no instance"))?;
+        if !instance.spec.mounts.is_empty() || instance.spec.has_exclusive_storage() {
+            return Ok(false);
+        }
+
+        replica.failure = Some(loss);
+        scaling::retire(&tx, replica, drain_timeout_ms)?;
+        workload
+            .replicas
+            .retain(|replica| replica.state != WorkloadState::Removed);
+        scaling::add_replica(&tx, &mut workload, RequestId::new(), None)?;
+        workloads::update_workload(&tx, &workload, now)?;
+        update_run(&tx, next)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn stop_job(&mut self, run: &Run, instance: InstanceId, request: RequestId) -> Result<()> {

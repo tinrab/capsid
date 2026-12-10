@@ -19,6 +19,7 @@ fn act(kind: ObjectKind, verb: Verb, object: Option<Param>) -> Rule {
     Rule::Act(Check {
         action: Action::new(kind, verb),
         cluster: false,
+        leader: false,
         object,
     })
 }
@@ -27,8 +28,28 @@ fn on_cluster(kind: ObjectKind, verb: Verb) -> Rule {
     Rule::Act(Check {
         action: Action::new(kind, verb),
         cluster: true,
+        leader: false,
         object: None,
     })
+}
+
+#[test]
+fn test_only_the_leader_serves_the_image_catalog() {
+    let leader = |method: &Method, pattern| matches!(rule(method, pattern), Some(Rule::Act(check)) if check.leader);
+    for (method, pattern) in [
+        (Method::POST, route::IMAGE_PULLS),
+        (Method::GET, route::IMAGE_PULL),
+        (Method::POST, route::IMAGE_IMPORTS),
+        (Method::GET, route::IMAGE_CATALOG),
+        (Method::PUT, route::ARTIFACT),
+        (Method::POST, route::PREPARED_IMAGE),
+        (Method::POST, route::CACHE_PRUNES),
+        (Method::POST, route::INSTANCE_COMMIT),
+    ] {
+        assert!(leader(&method, pattern), "{method} {pattern}");
+    }
+
+    assert!(!leader(&Method::GET, route::INSTANCE));
 }
 
 #[test]

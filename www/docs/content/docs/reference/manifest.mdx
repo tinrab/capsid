@@ -385,5 +385,6 @@ There can be at most 16.
 | ------------- | ---------------------------------------------------------------------------------------------------------- |
 | `[children]`  | Lets the program start sandboxes: `max` (up to 256), `vcpus`, `memory_mib`, and `images`. All are required |
 | `[[ledgers]]` | Up to 16 ledgers, each with `name` and `access`, which is `read` or `append`                               |
+| `functions`   | The [functions](/docs/reference/function) it may call, by name                                             |
 | `events`      | The kinds of project events it may read, such as `["workload", "job_run"]`                                 |
 | `script_host` | `true` for the service that runs the project's [scripts](/docs/reference/script)                           |

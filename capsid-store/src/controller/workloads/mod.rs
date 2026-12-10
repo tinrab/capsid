@@ -45,7 +45,7 @@ use crate::{
 
 pub use self::actions::ActionRun;
 pub(crate) use self::{
-    deploy::deploy,
+    deploy::{Owner, deploy},
     rollout::{restart_for_secret, retire_selected, scale_in_transaction},
 };
 
@@ -291,9 +291,14 @@ pub(crate) fn owner(connection: &Connection, instance: InstanceId) -> Result<Opt
     records::get(connection, OWNER, [instance])
 }
 
+// The workload that a request launches a replica of.
+pub(crate) fn launched(connection: &Connection, request: RequestId) -> Result<Option<Workload>> {
+    records::get(connection, LAUNCH_OWNER, [request])
+}
+
 pub(crate) fn publisher(connection: &Connection, request: RequestId) -> Result<Option<WorkloadId>> {
-    let workload: Option<Workload> = records::get(connection, LAUNCH_OWNER, [request])?;
-    Ok(workload.and_then(|workload| workload.managed_publications().then_some(workload.id)))
+    Ok(launched(connection, request)?
+        .and_then(|workload| workload.managed_publications().then_some(workload.id)))
 }
 
 pub(crate) fn launch_allowed(connection: &Connection, request: RequestId) -> Result<bool> {

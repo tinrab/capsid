@@ -19,6 +19,7 @@ from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
 from job_group_cases import (
+    move_off_lost_worker,
     receipt_limits,
     recovery_and_cancel,
     repeated_batches,
@@ -185,7 +186,7 @@ class Lab:
             "/v1/job-groups",
             {
                 "request_id": str(uuid.uuid4()),
-                "spec": {"name": "invalid", "concurrency": 17},
+                "spec": {"name": "invalid", "concurrency": 257},
             },
         )
         try:
@@ -549,6 +550,7 @@ def lab(args):
                 "retries": retries_and_timeouts,
                 "batches": repeated_batches,
                 "unknown": restore_unknown,
+                "moved": move_off_lost_worker,
                 "receipts": receipt_limits,
             }
             report["selected_case"] = args.case
@@ -589,6 +591,7 @@ def main():
             "retries",
             "batches",
             "unknown",
+            "moved",
             "receipts",
         ),
         default="all",

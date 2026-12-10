@@ -8,14 +8,17 @@ use crate::{
     error::{Error, Result},
     job::Run,
     placement::Blocked,
-    workload,
+    workload::{self, MAX_REPLICAS},
 };
 
 pub const MAX_GROUPS: u64 = 128;
 
-pub const MAX_MEMBERS: u64 = 128;
+// The members that have yet to finish.
+pub const MAX_UNFINISHED: u64 = 512;
 
-pub const MAX_CONCURRENCY: u16 = 16;
+pub const MAX_MEMBERS: u64 = 2048;
+
+pub const MAX_CONCURRENCY: u16 = MAX_REPLICAS;
 
 pub const MAX_REQUESTS: u64 = 8192;
 

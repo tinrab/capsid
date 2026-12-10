@@ -43,7 +43,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 
 // A controller without a stored API address checks again this often, for an
 // address `cluster init` records just after the identity appears.
-const API_ADDRESS_POLL: Duration = Duration::from_secs(5);
+const API_ADDRESS_POLL: Duration = Duration::from_secs(1);
 
 pub struct Config {
     pub root: StateRoot,

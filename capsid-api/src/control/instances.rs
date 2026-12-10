@@ -18,6 +18,7 @@ use capsid_model::{
     OperationKind, RequestId, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
+    placement::Pending,
     run::{RunIntent, RunResponse},
 };
 use capsid_placement::node::Capability;
@@ -151,6 +152,16 @@ impl Request for List {
 
     fn run(self, context: Context<'_>) -> Result<Page<Instance>> {
         Ok(context.store.page_instances(self.after.as_deref())?)
+    }
+}
+
+pub(crate) struct ListPending;
+
+impl Request for ListPending {
+    type Reply = Vec<Pending>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Pending>> {
+        Ok(context.store.pending(context.wall)?)
     }
 }
 

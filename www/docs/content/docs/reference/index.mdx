@@ -6,23 +6,24 @@ description: Every field, limit, and rule of Capsid's files, project settings, g
 Look things up here when you already know what you want to do.
 To learn how to do something, start with the [guides](/docs/guides).
 
-| Page                                           | What it lists                                        |
-| ---------------------------------------------- | ---------------------------------------------------- |
-| [Workload manifest](/docs/reference/manifest)  | The file for `capsid deploy`                         |
-| [Durable class](/docs/reference/durable-class) | The file for `capsid durable class create`           |
-| [Pool](/docs/reference/pool)                   | The file for `capsid pool deploy`                    |
-| [Script](/docs/reference/script)               | `script.toml`, handlers, and the JavaScript APIs     |
-| [Egress policy](/docs/reference/egress-policy) | The files for `capsid egress put`                    |
-| [Profiles](/docs/reference/profiles)           | Quotas, ceilings, policies, and budgets of a project |
-| [Roles](/docs/reference/roles)                 | Actions, and the roles that come with Capsid         |
-| [Guest API](/docs/reference/guest-api)         | What a program in a sandbox can ask Capsid           |
-| [Python SDK](/docs/reference/python-sdk)       | Functions, sandboxes, and helpers for guests         |
+| Page                                           | What it lists                                            |
+| ---------------------------------------------- | -------------------------------------------------------- |
+| [Workload manifest](/docs/reference/manifest)  | The file for `capsid deploy`                             |
+| [Durable class](/docs/reference/durable-class) | The file for `capsid durable class create`               |
+| [Pool](/docs/reference/pool)                   | The file for `capsid pool deploy`                        |
+| [Function](/docs/reference/function)           | The file for `capsid function deploy`, and how calls run |
+| [Script](/docs/reference/script)               | `script.toml`, handlers, and the JavaScript APIs         |
+| [Egress policy](/docs/reference/egress-policy) | The files for `capsid egress put`                        |
+| [Profiles](/docs/reference/profiles)           | Quotas, ceilings, policies, and budgets of a project     |
+| [Roles](/docs/reference/roles)                 | Actions, and the roles that come with Capsid             |
+| [Guest API](/docs/reference/guest-api)         | What a program in a sandbox can ask Capsid               |
+| [Python SDK](/docs/reference/python-sdk)       | Functions, sandboxes, and helpers for guests             |
 
 For commands, run `capsid COMMAND --help`.
 
 ## Limits
 
-`capsid limits` prints how many workloads, replicas, pool members, and connections your cluster takes.
+`capsid limits` prints how many workloads, replicas, pool members, function sandboxes, and connections your cluster takes.
 A quota in a project's [profile](/docs/reference/profiles) can be lower.
 
 A worker runs up to 1,024 instances at a time.

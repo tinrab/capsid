@@ -1,0 +1,62 @@
+---
+title: Functions
+description: Deployed functions run each call in a sandbox. Capsid starts sandboxes as calls come, retries failed calls, and keeps the results.
+---
+
+A function is code that the cluster runs for you, once for each **call**.
+You send the arguments, a sandbox does the work, and you get back what it returned.
+
+```python title="numbers.py"
+import capsid
+
+app = capsid.App("numbers")
+
+
+@app.function(retries=2)
+def square(x):
+    return x * x
+
+
+if __name__ == "__main__":
+    app.deploy()
+```
+
+Any program can call it now, by name:
+
+```python
+square = capsid.Function.lookup("numbers", "square")
+print(list(square.map(range(100))))
+```
+
+Capsid starts a sandbox for each call, up to the function's limit, and the other calls wait their turn.
+When there are no calls, nothing runs.
+
+## Calls
+
+A call is stored in the cluster before anyone works on it.
+It survives the program that sent it, and the loss of a worker or a controller.
+You can start a call in one program and read its result in another, up to a day later.
+
+If the code fails, the call is tried again as often as `retries` says.
+If the sandbox is lost through no fault of the code, the call moves to another one, and that doesn't count.
+
+## A fresh sandbox, or a used one
+
+By default, each call gets a sandbox of its own, which is deleted afterwards.
+So a call can't see what another one left behind, which matters when the code or its input isn't yours.
+
+That costs a boot for each call.
+With `reuse=True`, a sandbox takes one call after another, and keeps what it has loaded, such as a model.
+With `warm=2`, 2 sandboxes are always waiting.
+
+## Function, job, or pool
+
+| You have                                                  | Use                                            |
+| --------------------------------------------------------- | ---------------------------------------------- |
+| Code that takes arguments and returns something           | A function                                     |
+| An image with a command that runs until it's done         | A [job](/docs/concepts/workloads#jobs)         |
+| A session where someone runs commands in the same sandbox | A [pool](/docs/guides/keep-sandboxes-warm)     |
+| A server                                                  | A [service](/docs/concepts/workloads#services) |
+
+To try one, follow [Deploy Python functions](/docs/guides/deploy-python-functions).
+All settings are in the [function reference](/docs/reference/function).

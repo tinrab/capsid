@@ -1,7 +1,8 @@
 """Drive a Capsid daemon from the host through the `capsid` command line.
 
-Every call runs one `capsid` process with `--json`, so the SDK depends only on
-the CLI's documented output.
+Most operations run one `capsid` process with `--json`, so the SDK depends only
+on the CLI's documented output. Calls of functions go over HTTP instead, through
+one `capsid api` process that holds the connections to the daemon.
 `context` selects a daemon as `--context` does for the CLI, and `credentials`
 names a file from `capsid token create --credentials` that reaches a cluster's
 network API with a token.
@@ -9,7 +10,11 @@ network API with a token.
 
 import json
 import os
-from typing import Any
+import threading
+from typing import TYPE_CHECKING, Any, ClassVar
+
+if TYPE_CHECKING:
+    from capsid.guest import Client
 
 # `subprocess` and `shutil` are imported where they are used: sandboxes import
 # this module through `capsid.app` and never run the CLI.
@@ -28,6 +33,8 @@ class CliError(Exception):
 
 class Cli:
     """One `capsid` binary and the daemon it reaches."""
+
+    _default: "ClassVar[Cli | None]" = None
 
     def __init__(
         self,
@@ -49,6 +56,42 @@ class Cli:
         self.credentials = None if credentials is None else os.path.abspath(credentials)
         self.project = project
         self._limits: dict[str, int] | None = None
+        self._api: Any = None
+        self._client: Client | None = None
+        self._lock = threading.Lock()
+
+    @classmethod
+    def default(cls) -> "Cli":
+        """The `Cli` of everything that names none, with the active context."""
+        if Cli._default is None:
+            Cli._default = cls()
+        return Cli._default
+
+    def client(self) -> "Client":
+        """An HTTP client for the daemon's API, through one `capsid api` process.
+
+        The process ends with this one, which holds its standard input open.
+        """
+        import subprocess
+
+        from capsid.guest import Client
+
+        with self._lock:
+            if self._client is None or self._api.poll() is not None:
+                api = subprocess.Popen(
+                    self._argv(["api"]),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    env=self._env(),
+                    # An interrupt is for the caller, which may still cancel its calls.
+                    start_new_session=True,
+                )
+                path = api.stdout.readline().decode().strip()
+                if not path:
+                    raise CliError(["api"], api.wait(), "it ended before it served")
+                self._api = api
+                self._client = Client(path)
+            return self._client
 
     def _argv(self, argv):
         command = [self.binary, "--json"]

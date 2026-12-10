@@ -2,10 +2,11 @@ mod rules;
 
 use std::fmt;
 
+use capsid_core::named_enum;
 use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
-use crate::NodeId;
+use crate::{NodeId, ProjectId, RequestId, time::UnixMillis};
 
 pub use self::rules::{
     MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations,
@@ -89,7 +90,7 @@ impl fmt::Display for Rejection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Capacity { resource } => write!(formatter, "not enough unreserved {resource}"),
-            Self::Held => formatter.write_str("held for an instance that preempted others"),
+            Self::Held => formatter.write_str("its room is kept for other work that goes first"),
             Self::MaxPerWorker => formatter.write_str("holds the most replicas a worker may"),
             Self::Avoided => formatter.write_str("runs a workload this one avoids"),
             Self::RestrictedEgress => formatter.write_str("no authenticated network authority"),
@@ -145,7 +146,7 @@ impl fmt::Display for Refusal {
                 "placement blocked: compatible workers lack unreserved {resource}; waiting for capacity"
             ),
             Rejection::Held => formatter.write_str(
-                "placement blocked: the workers with room are held for instances that preempted others",
+                "placement blocked: the room there is goes to other work first",
             ),
             Rejection::MaxPerWorker => formatter.write_str(
                 "placement blocked: every worker holds the most replicas its placement allows",
@@ -231,6 +232,53 @@ impl From<&Refusal> for Blocked {
     fn from(refusal: &Refusal) -> Self {
         Self::new(&refusal.to_string(), Some(refusal))
     }
+}
+
+named_enum! {
+    // How much it matters that something starts soon. The first goes first.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Class {
+        // Someone waits for it, or a service has too few replicas.
+        Urgent = "urgent",
+        Batch = "batch",
+        // It would only wait for work itself.
+        Spare = "spare",
+    }
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Kind {
+        Run = "run",
+        Service = "service",
+        Job = "job",
+        Function = "function",
+        Pool = "pool",
+    }
+}
+
+// Something that waits for room on a worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pending {
+    // 1 is next. Work of other projects counts, even if the caller can't see it.
+    pub position: usize,
+
+    pub request: RequestId,
+
+    pub project: ProjectId,
+
+    pub kind: Kind,
+
+    pub name: String,
+
+    pub class: Class,
+
+    pub priority: Priority,
+
+    pub since: UnixMillis,
+
+    pub blocked: Blocked,
 }
 
 #[cfg(test)]

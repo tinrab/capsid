@@ -61,6 +61,20 @@ impl Named for Pool {
     );
 }
 
+pub(crate) fn name(connection: &Connection, id: PoolId) -> Result<String> {
+    Ok(find(connection, id)?.spec.name.to_string())
+}
+
+const HAS_WAITING_CLAIMS: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM pool_claims
+        WHERE pool = ?1 AND json_extract(record, '$.state.kind') = 'waiting'
+    )";
+
+pub(crate) fn has_waiting_claims(connection: &Connection, id: PoolId) -> Result<bool> {
+    records::exists(connection, HAS_WAITING_CLAIMS, [id])
+}
+
 fn find(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }

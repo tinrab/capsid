@@ -1,0 +1,181 @@
+---
+title: Deploy Python functions
+description: Deploy Python functions to a Capsid cluster, call them from any program, send work that outlives your script, and change the code while calls run.
+---
+
+In this guide, you put a Python function on the cluster and call it from other programs.
+Each call runs in its own microVM.
+
+## Install the SDK
+
+```sh
+pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
+```
+
+It uses the `capsid` command, which has to be installed and able to reach your daemon.
+
+## Deploy
+
+```python title="texts.py"
+import capsid
+
+app = capsid.App("texts")
+
+
+@app.function(timeout=60, retries=2, max_sandboxes=20)
+def count_words(text):
+    print("counting", len(text), "characters")
+    return len(text.split())
+
+
+if __name__ == "__main__":
+    app.deploy()
+```
+
+```sh
+python3 texts.py
+capsid function ls
+```
+
+```txt
+NAME                REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
+texts-count-words   1         active  0       0        0          -
+```
+
+The name is made of the app's and the function's.
+No sandbox runs, because nobody has called it yet.
+
+## Call it
+
+From the shell, with arguments in JSON:
+
+```sh
+capsid function call texts-count-words '"one two three"'
+```
+
+```txt
+3
+```
+
+From another Python program, which doesn't need your file:
+
+```python title="caller.py"
+import capsid
+
+count_words = capsid.Function.lookup("texts", "count_words")
+
+print(count_words.remote("one two three"))
+for count in count_words.map(["a", "b c", "d e f"]):
+    print(count)
+```
+
+`map` takes any number of inputs, and sends them as the function has room.
+Up to 20 run at the same time here, which is what `max_sandboxes` says.
+The results come in the order of the inputs, or as they finish with `order=False`.
+
+If a call fails for good, its exception is raised in your program.
+In a `map`, that also cancels the calls that are left.
+With `return_exceptions=True`, you get the exception in the place of the result instead, and the others go on.
+
+## Start work and come back later
+
+```python
+call = count_words.spawn("a very long text")
+print(call.id)
+```
+
+Your program can end now.
+Later, in another one:
+
+```python
+print(capsid.Call("CALL_ID", function="texts-count-words").get())
+```
+
+Or in the shell:
+
+```sh
+capsid function result CALL_ID
+```
+
+The result stays for a day.
+To keep it longer, up to a week, give the function `keep=7 * 24 * 3600`.
+
+## See what a call printed
+
+```sh
+capsid function logs CALL_ID
+```
+
+```txt
+counting 16 characters
+```
+
+Add `-f` to follow a call that's still going.
+`capsid function inspect texts-count-words` lists the latest calls with their IDs.
+
+## Change the code
+
+Edit the file and run it again:
+
+```sh
+python3 texts.py
+```
+
+New calls get the new code.
+Calls that were already sent finish with the old one.
+
+## Make it faster
+
+A new sandbox has to boot and import your code.
+If the calls are short, that takes longer than the work.
+
+```python
+@app.function(reuse=True, calls_per_sandbox=8, warm=2)
+def count_words(text):
+    ...
+```
+
+- `reuse=True` lets a sandbox take one call after another. Calls can then see what earlier ones left in memory and on disk, so don't use it for code that you don't trust.
+- `calls_per_sandbox=8` runs 8 calls at once in each, in threads. It helps when they mostly wait for something.
+- `warm=2` keeps 2 sandboxes waiting, so the first call doesn't wait for a boot.
+
+## Call one function from another
+
+Functions of the same app can call each other:
+
+```python
+@app.function()
+def count_all(texts):
+    return sum(count_words.map(texts))
+```
+
+To call a function of another app, name it in `calls`:
+
+```python
+other = capsid.Function.lookup("texts", "count_words")
+app = capsid.App("reports", calls=[other])
+```
+
+The sandbox gets no token.
+It can call these functions and no others.
+
+## While you develop
+
+`app.run()` deploys the app only while the block runs, under names that don't clash with the deployed one:
+
+```python
+with app.run():
+    print(count_words.remote("one two three"))
+```
+
+If your program crashes, the functions are gone after 2 minutes.
+
+## Remove it
+
+```sh
+capsid function rm texts-count-words
+```
+
+This also cancels the calls that haven't finished.
+
+To call a function at set times, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).

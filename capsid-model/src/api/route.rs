@@ -56,6 +56,7 @@ routes! {
         CACHE_PRUNES = "/v1/cache/prunes";
         CHECKPOINTS = "/v1/checkpoints";
         RELOCATIONS = "/v1/relocations";
+        PENDING = "/v1/pending";
         POOLS = "/v1/pools";
         FUNCTIONS = "/v1/functions";
         DURABLE_CLASSES = "/v1/durable-classes";

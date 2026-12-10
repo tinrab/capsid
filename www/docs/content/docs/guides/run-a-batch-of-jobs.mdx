@@ -13,7 +13,7 @@ capsid job-group create pages --concurrency 2
 ```
 
 At most 2 of its jobs run at the same time.
-You can go up to 16.
+You can go up to 256.
 
 ## Add jobs
 
@@ -49,9 +49,12 @@ done
 ```
 
 They start in the order you submit them.
-A group can have 128 jobs.
+A group can have 512 jobs that haven't finished, and 2,048 in all until you remove some.
 
 In a cluster, Capsid spreads them over the workers.
+If a worker is lost, its jobs start again on another one after about 30 seconds, as long as they have attempts left.
+The lost worker may still be running them, so a job with `retry = "on_failure"` can run twice at the same time.
+Without it, a job on a lost worker waits until the worker is back, or until you decide with `capsid workload retry --allow-unknown`.
 
 ## Wait for them
 
@@ -105,15 +108,17 @@ import capsid
 app = capsid.App("pages")
 
 
-@app.function(timeout=60, retries=2)
+@app.function(timeout=60, retries=2, max_sandboxes=2)
 def convert(page):
     return f"page {page}"
 
 
 if __name__ == "__main__":
     with app.run():
-        for result in convert.map(range(1, 4), concurrency=2):
+        for result in convert.map(range(1, 4)):
             print(result)
 ```
 
 Each call gets a fresh sandbox, and the return values come back to you.
+`map` takes as many inputs as you have.
+[Deploy Python functions](/docs/guides/deploy-python-functions) has more on this.

@@ -24,6 +24,7 @@ use capsid_model::{
         FILES_PROTOCOL, InstanceRequest, RunRequest, route,
     },
     logs::LogStream,
+    placement::Pending,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
 use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy};
@@ -449,12 +450,21 @@ async fn read_result(state: &ApiState, target: Target) -> Result<Vec<u8>> {
     }
 }
 
+async fn pending(state: ApiState) -> Result<Json<Vec<Pending>>> {
+    state.reply(control::ListPending).await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(
             route::INSTANCES,
             collection(ObjectKind::Instance),
             post(create).get(list),
+        )
+        .route(
+            route::PENDING,
+            collection(ObjectKind::Instance).on_leader(),
+            get(pending),
         )
         .route(route::RUNS, collection(ObjectKind::Instance), post(run))
         .route(
