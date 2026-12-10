@@ -120,6 +120,7 @@ class App:
         max_sandboxes: int = 32,
         keep: float | None = None,
         shared: bool = False,
+        snapshot: bool = False,
         schedule: str | None = None,
         timezone: str | None = None,
         concurrency: str = "skip",
@@ -153,6 +154,10 @@ class App:
 
         `keep` is how many seconds the result of `spawn` stays: a day, or up to 7.
         `shared` lets projects below this one call the function.
+
+        With `snapshot`, a worker saves the first sandbox once the code is
+        imported, and starts later ones from that. Connections and files that the
+        code opened before may not work in a copy.
 
         `schedule` is a cron pattern, with an optional leading seconds field;
         once `app.deploy()` deployed the function, the cluster calls it with no
@@ -193,6 +198,7 @@ class App:
             stop_grace,
             shared,
             batch=None if batch is None else (batch, batch_wait),
+            snapshot=snapshot,
         )
         scheduled = None
         if schedule is not None:
@@ -238,6 +244,7 @@ class App:
         keep: float | None = None,
         shared: bool = False,
         max_parameter_sets: int = 8,
+        snapshot: bool = False,
     ) -> Callable[[type], Class]:
         """Declare a class whose objects live in sandboxes, such as to hold a model.
 
@@ -245,7 +252,8 @@ class App:
         `setup_timeout` seconds, and then takes calls of its `@capsid.method`
         functions until it is idle for too long. Every set of `capsid.parameter`
         values has sandboxes of its own, and `max_parameter_sets` have some at
-        the same time. The other options are those of `function`.
+        the same time. With `snapshot`, a worker saves the first sandbox after its
+        `@capsid.enter` functions. The other options are those of `function`.
         """
         options = self._options(
             image,
@@ -277,6 +285,7 @@ class App:
             shared,
             max_parameter_sets,
             None if batch is None else (batch, batch_wait),
+            snapshot,
         )
 
         def declare(cls):
@@ -574,6 +583,8 @@ class App:
             str(item).endswith(":new") for item in function.options.datasets.values()
         ):
             environment["CAPSID_PUBLISHES"] = "1"
+        if running.snapshot:
+            environment["CAPSID_SNAPSHOT"] = "1"
         spec = self._launch(function, environment) | {
             "name": self._name(function),
             "stop_grace_ms": round(grace * 1000),
@@ -587,6 +598,7 @@ class App:
             "warm": running.warm,
             "max_sandboxes": running.max_sandboxes,
             "shared": running.shared,
+            "snapshot": running.snapshot,
         }
         if running.max_age is not None:
             spec["max_age_ms"] = round(running.max_age * 1000)

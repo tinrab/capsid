@@ -205,6 +205,11 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
 
+    // The program stops itself with SIGSTOP once it is set up. Workers save a
+    // sandbox then, and start later ones from that.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub snapshot: bool,
+
     #[serde(flatten)]
     pub launch: Launch,
 }

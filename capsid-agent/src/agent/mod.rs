@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{diagnostic, sync::lock};
+use capsid_core::{diagnostic, procfs, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
@@ -26,7 +26,7 @@ use capsid_protocol::{
 use nix::{
     errno::Errno,
     sys::{
-        signal::{Signal, killpg},
+        signal::{Signal, kill, killpg},
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
     unistd::Pid,
@@ -157,6 +157,8 @@ enum Exit {
 pub(crate) struct Agent {
     checkpoint: Option<Barrier>,
     checkpoint_receipt: Option<Status>,
+    // The application went on after its setup.
+    continued: bool,
     workspaces: Option<workspaces::Mounts>,
     readiness: Option<Check>,
     // Starts once the application is first ready.
@@ -195,6 +197,7 @@ impl Agent {
         Ok(Self {
             checkpoint: None,
             checkpoint_receipt: None,
+            continued: false,
             workspaces: if workspaces::available() {
                 Some(workspaces::Mounts::prepare()?)
             } else {
@@ -235,6 +238,30 @@ impl Agent {
 
     pub(crate) fn session_registry(&self) -> &sessions::Registry {
         &self.session_registry
+    }
+
+    // Whether the application stopped itself, as one does that can be saved after
+    // its setup, and did not go on yet.
+    fn is_set_up(&self) -> bool {
+        match &self.main {
+            MainProcess::Started { process, context } => {
+                context.settings.snapshot
+                    && !self.continued
+                    && procfs::stat(process.pid.as_raw().unsigned_abs())
+                        .is_ok_and(|task| task.stopped())
+            }
+            _ => false,
+        }
+    }
+
+    fn continue_application(&mut self) -> Result<GuestResult> {
+        if self.is_set_up()
+            && let Some(process) = self.main.running()
+        {
+            kill(process.pid, Signal::SIGCONT)?;
+            self.continued = true;
+        }
+        Ok(self.state_result())
     }
 
     pub(crate) fn is_checkpointing(&self) -> bool {
@@ -365,6 +392,7 @@ impl Agent {
                         sidecars: self
                             .sidecars
                             .statuses(|check| check.status(&self.root).ready),
+                        set_up: self.is_set_up(),
                     }
                 }
             },
@@ -467,6 +495,7 @@ impl Agent {
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),
+            GuestAction::Continue => self.continue_application(),
         }
     }
 

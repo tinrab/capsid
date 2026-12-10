@@ -64,7 +64,9 @@ const COUNTS: &str = "
     FROM function_calls WHERE function = ?1 AND state IN ('queued', 'running')";
 
 const QUEUED: &str = "
-    SELECT revision, parameters, COUNT(*) FROM function_calls
+    SELECT revision, parameters, COUNT(*),
+        MIN(MAX(due, json_extract(record, '$.submitted_at')))
+    FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND due <= ?2
     GROUP BY revision, parameters
     ORDER BY revision, MIN(position)";
@@ -251,6 +253,15 @@ pub(crate) struct Group {
     pub parameters: Parameters,
 }
 
+// The calls of one group that wait for a sandbox.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Queue {
+    pub calls: usize,
+
+    // When the first of them could have started.
+    pub since: Option<UnixMillis>,
+}
+
 // Who sends a call.
 pub(crate) enum Sender {
     Schedule,
@@ -350,19 +361,23 @@ pub(crate) fn queued(
     connection: &Connection,
     function: FunctionId,
     now: UnixMillis,
-) -> Result<Vec<(Group, usize)>> {
+) -> Result<Vec<(Group, Queue)>> {
     let rows = records::rows(connection, QUEUED, params![function, now], |row| {
-        Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
+        let queue = Queue {
+            calls: row.get(2)?,
+            since: row.get(3)?,
+        };
+        Ok((row.get(0)?, row.get::<_, String>(1)?, queue))
     })?;
     rows.into_iter()
-        .map(|(revision, parameters, count)| {
+        .map(|(revision, parameters, queue)| {
             let parameters = records::decode(&parameters)?;
             Ok((
                 Group {
                     revision,
                     parameters,
                 },
-                count,
+                queue,
             ))
         })
         .collect()

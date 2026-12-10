@@ -186,6 +186,7 @@ impl ControllerStore {
         request.validate()?;
         let project = self.project();
         let spec = &request.spec;
+        sandbox.process.snapshot = spec.snapshot;
         let tx = self.connection.write()?;
         policy::check(&tx, self.home, project, &sandbox)?;
         terms_for(&tx, project, self.home)?.check_function(spec)?;

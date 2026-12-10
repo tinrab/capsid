@@ -48,6 +48,8 @@ pub mod label {
 
     pub const EXIT_ACK: &str = "exit-ack";
 
+    pub const CONTINUE: &str = "continue";
+
     pub const VOLUME_MOUNTS: &str = "volume-mounts";
 
     pub const VOLUME_FREEZE: &str = "volume-freeze";

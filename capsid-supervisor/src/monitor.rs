@@ -116,6 +116,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let config = attempt.config;
         let channel = Channel::of(attempt.state, &config.launch());
         let persisted_snapshot = attempt.status.snapshot.clone();
+        let after_setup = attempt
+            .clone
+            .as_ref()
+            .is_some_and(|clone| clone.after_setup);
         Self {
             attempt,
             root,
@@ -137,7 +141,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 terminal: None,
             },
             stop_sent: false,
-            application_attempted: config.restore.is_some(),
+            application_attempted: config.restore.is_some() || after_setup,
             accepted: false,
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
@@ -469,6 +473,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 application_ready,
                 readiness,
                 sidecars,
+                set_up,
                 ..
             } => {
                 self.launched = true;
@@ -477,8 +482,21 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     readiness,
                     sidecars,
                 });
+                if set_up {
+                    return self.set_up();
+                }
             }
             GuestState::Exited { outcome } => {
+                if let Some(clone) = &self.attempt.clone
+                    && clone.after_setup
+                    && !outcome.succeeded()
+                    && self.deadlines.stop.is_none()
+                    && self.deadlines.terminal.is_none()
+                {
+                    let reason = format!("attempt {}: {outcome}", self.attempt.config.attempt);
+                    snapshot::fail(self.attempt.state, clone, &reason)?;
+                }
+
                 self.observe(ObservedState::Stopped {
                     outcome: Some(outcome),
                 });
@@ -532,7 +550,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             config.attempt,
             startup::Boundary::ManagementReady,
         )?;
-        if self.capture_snapshot()?.is_break() {
+        if self.capture_snapshot(StartupStage::Boot)?.is_break() {
             return Ok(ControlFlow::Break(()));
         }
 
@@ -562,15 +580,32 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(ControlFlow::Continue(()))
     }
 
+    // Saves an application that waits after its setup, unless it came from such a
+    // snapshot, and lets it go on.
+    fn set_up(&mut self) -> Result<ControlFlow<()>> {
+        if self.capture_snapshot(StartupStage::Application)?.is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+
+        // The next poll repeats a request that failed.
+        let _ = self.request(None, label::CONTINUE, GuestAction::Continue);
+        Ok(ControlFlow::Continue(()))
+    }
+
     // The first cold boot of a guest shape captures it before anything about
-    // this instance (volumes, bundles, environment, the program) reaches it.
-    fn capture_snapshot(&mut self) -> Result<ControlFlow<()>> {
+    // this instance (volumes, bundles, environment, the program) reaches it, and
+    // the first application of its kind after its setup.
+    fn capture_snapshot(&mut self, stage: StartupStage) -> Result<ControlFlow<()>> {
         let (state, config, directory) = (
             self.attempt.state,
             self.attempt.config,
             self.attempt.directory,
         );
-        let Some(plan) = self.attempt.snapshot.as_mut().filter(|plan| plan.capture) else {
+        let plan = match stage {
+            StartupStage::Application => &mut self.attempt.setup,
+            _ => &mut self.attempt.snapshot,
+        };
+        let Some(plan) = plan.as_mut().filter(|plan| plan.capture) else {
             return Ok(ControlFlow::Continue(()));
         };
         plan.capture = false;
@@ -594,7 +629,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 )?;
                 return self.kill(ObservedState::Failed {
                     category: None,
-                    stage: StartupStage::Boot,
+                    stage,
                     reason,
                 });
             }

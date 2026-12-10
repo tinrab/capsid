@@ -38,6 +38,7 @@ HOST = [
     ("web", "core", "test_web.py", [UNJAILED]),
     ("schedules", "core", "test_schedules.py", [UNJAILED]),
     ("logs", "core", "test_logs.py", [UNJAILED]),
+    ("function-snapshots", "core", "test_function_snapshots.py", [UNJAILED]),
     ("snapshots", "core", "test_snapshots.py", [UNJAILED]),
     ("durables", "core", "test_durables.py", [UNJAILED]),
     ("scripts", "core", "test_scripts.py", [UNJAILED]),

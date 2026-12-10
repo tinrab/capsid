@@ -72,6 +72,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         status,
         engine: None,
         snapshot: None,
+        setup: None,
         clone: None,
     }
     .run();
@@ -277,8 +278,10 @@ pub(crate) struct Attempt<'a> {
     pub config: &'a SupervisorConfig,
     pub status: Status,
     engine: Option<Engine>,
+    // Of a guest that has booted, and of one whose application is set up.
     pub snapshot: Option<snapshot::Plan>,
-    clone: Option<snapshot::Restore>,
+    pub setup: Option<snapshot::Plan>,
+    pub clone: Option<snapshot::Restore>,
 }
 
 struct Launched {
@@ -476,9 +479,17 @@ impl Attempt<'_> {
 
         let disk = private.private_disk();
         self.snapshot = snapshot::plan(config, &files)?;
-        if let Some(plan) = &mut self.snapshot
-            && !disk.try_exists()?
-        {
+        let environment = launch_environment(config)?;
+        let environment = environment
+            .as_ref()
+            .map_or(&config.spec.environment, LaunchEnvironment::expose);
+        self.setup = snapshot::plan_setup(config, &files, environment)?;
+        // A guest after its setup saves more than one that has only booted.
+        for plan in [&mut self.setup, &mut self.snapshot].into_iter().flatten() {
+            if self.clone.is_some() || disk.try_exists()? {
+                break;
+            }
+
             match snapshot::claim(state, config, plan, &root, &disk) {
                 Ok(clone) => self.clone = clone,
                 Err(error) => {
@@ -643,14 +654,10 @@ impl Attempt<'_> {
         }
 
         if let Some(clone) = &self.clone {
-            let key = self.snapshot.as_ref().map(|plan| plan.key().clone());
             if let Err(error) = snapshot::resume(self.config, root, clone) {
                 // A snapshot that does not restore is not offered to the next attempt.
-                if let Some(plan) = &self.snapshot {
-                    snapshot::discard_plan(self.state, plan)?;
-                }
-
                 let reason = reason::truncate(&format!("snapshot restore: {}", error.report()));
+                snapshot::fail(self.state, clone, &reason)?;
                 startup::snapshot(
                     self.directory,
                     self.id(),
@@ -666,9 +673,13 @@ impl Attempt<'_> {
                 return Ok(());
             }
 
-            if let Some(key) = key {
-                startup::snapshot(self.directory, self.id(), snapshot::Use::Restored { key })?;
-            }
+            startup::snapshot(
+                self.directory,
+                self.id(),
+                snapshot::Use::Restored {
+                    key: clone.key().clone(),
+                },
+            )?;
         }
 
         launched

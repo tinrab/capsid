@@ -63,8 +63,17 @@ def _marks(role):
     return mark
 
 
-enter = _marks("enter")
-enter.__doc__ = "Runs in a new sandbox before its first call, such as to load a model."
+def enter(function: Any = None, *, after_snapshot: bool = False) -> Any:
+    """Runs in a new sandbox before its first call, such as to load a model.
+
+    With `snapshot=True`, most sandboxes start from a copy of the first one, as
+    it was after its `enter` functions. `@capsid.enter(after_snapshot=True)` is
+    for what each needs of its own, such as a connection to a database.
+    """
+    mark = _marks("enter_after_snapshot" if after_snapshot else "enter")
+    return mark if function is None else mark(function)
+
+
 exit = _marks("exit")
 exit.__doc__ = "Runs before the sandbox ends, within its `stop_grace`."
 method = _marks("method")

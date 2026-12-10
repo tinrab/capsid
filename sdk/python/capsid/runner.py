@@ -20,6 +20,7 @@ import json
 import math
 import os
 import pickle
+import random
 import signal
 import sys
 import threading
@@ -96,6 +97,11 @@ def _request(path, body, seconds, until=lambda: None, method="POST"):
         if ends and time.monotonic() > min(ends):
             raise failure
         time.sleep(RETRY_INTERVAL)
+
+
+def _connect():
+    """Wait until Capsid answers, so that the function's code can rely on it."""
+    _request("/self", None, REPORT_SECONDS, method="GET")
 
 
 def _payload(format, data):
@@ -335,6 +341,19 @@ def _end_output(call):
             stream.flush()
 
 
+def _pause():
+    """Let Capsid save the sandbox. A copy of it goes on from here too."""
+    _end_output(None)
+    os.kill(os.getpid(), signal.SIGSTOP)
+    _connect()
+    # Copies must not draw the same numbers.
+    random.seed()
+    if numpy := sys.modules.get("numpy"):
+        numpy.random.seed()
+    if torch := sys.modules.get("torch"):
+        torch.seed()
+
+
 class Runner:
     def __init__(self):
         self.grace = float(os.environ.get("CAPSID_STOP_GRACE", "10"))
@@ -356,6 +375,9 @@ class Runner:
         if isinstance(self.function, type):
             self.object = classes.create(self.function, classes.given())
             self._hooks("enter")
+        if os.environ.get("CAPSID_SNAPSHOT"):
+            _pause()
+        self._hooks("enter_after_snapshot")
 
     def _hooks(self, role):
         if self.object is None:
@@ -711,6 +733,7 @@ def main():
 
     runner = Runner()
     try:
+        _connect()
         runner.set_up()
     except BaseException as error:
         import traceback

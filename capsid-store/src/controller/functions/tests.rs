@@ -787,6 +787,10 @@ fn test_a_sandbox_is_added_only_for_calls_that_the_others_would_not_finish_first
     assert_eq!(fixture.size()?.len(), 0, "{calls:?}");
     fixture.submit(3)?;
     assert_eq!(fixture.size()?.len(), 2);
+
+    // The call before was no measure for this one.
+    fixture.now = fixture.now.after(60_000);
+    assert_eq!(fixture.size()?.len(), 6);
     Ok(())
 }
 

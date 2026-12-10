@@ -136,6 +136,9 @@ pub enum GuestAction {
     },
 
     AckExit,
+
+    // Lets an application go on that stopped itself after its setup.
+    Continue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +190,10 @@ pub enum GuestState {
 
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sidecars: Vec<SidecarStatus>,
+
+        // The application is set up and waits for `GuestAction::Continue`.
+        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        set_up: bool,
     },
 
     LaunchFailed {

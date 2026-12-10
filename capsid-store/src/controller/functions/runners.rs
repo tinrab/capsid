@@ -17,7 +17,7 @@ use rusqlite::{Connection, params};
 use crate::controller::{
     ControllerStore,
     functions::{
-        calls::{self, Group},
+        calls::{self, Group, Queue},
         find, revision,
     },
     instances::{INSTANCE_BY_CREATION, get_intent},
@@ -277,7 +277,7 @@ impl Supply {
         current: &Revision,
         group: &Group,
         runners: &[Runner],
-        queued: usize,
+        queue: Queue,
         now: UnixMillis,
     ) -> Result<Self> {
         let of = |state| {
@@ -297,8 +297,12 @@ impl Supply {
             0
         };
         // A new sandbox would come too late for the calls that the present ones
-        // finish until then.
-        let meanwhile = if current.spec.reuse {
+        // finish until then. If the first has waited for that long, they take
+        // longer than those before.
+        let late = queue
+            .since
+            .is_some_and(|since| since.after(function.pace.setup_ms).reached_by(now));
+        let meanwhile = if current.spec.reuse && !late {
             function
                 .pace
                 .finished_meanwhile((busy.len() + idle.len()) * target)
@@ -321,7 +325,7 @@ impl Supply {
                 .count()
         };
         // At least one sandbox has to be there for the first call.
-        let needed = queued.saturating_sub(shared);
+        let needed = queue.calls.saturating_sub(shared);
         let beyond = if busy.is_empty() && idle.is_empty() {
             needed
         } else {
@@ -436,7 +440,7 @@ impl ControllerStore {
         };
         for group in runners.iter().map(group).chain([newest]) {
             if !queued.iter().any(|(other, _)| *other == group) {
-                queued.push((group, 0));
+                queued.push((group, Queue::default()));
             }
         }
 
@@ -463,11 +467,11 @@ impl ControllerStore {
         let crowded = sets.len() >= most
             && queued
                 .iter()
-                .any(|(group, waiting)| *waiting > 0 && !sets.contains(&group.parameters));
+                .any(|(group, queue)| queue.calls > 0 && !sets.contains(&group.parameters));
         let mut pass = Pass::default();
-        for (group, waiting) in queued {
+        for (group, queue) in queued {
             let current = revision(&tx, id, group.revision)?;
-            let supply = Supply::of(&tx, &function, &current, &group, &runners, waiting, now)?;
+            let supply = Supply::of(&tx, &function, &current, &group, &runners, queue, now)?;
             let at_once = group.revision != function.revision || crowded;
             pass.retired += give_up(&tx, &supply, &current.spec, at_once, now)?;
             let admitted = sets.contains(&group.parameters) || sets.len() < most;

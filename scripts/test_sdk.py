@@ -11,6 +11,7 @@ bundles there.
 import base64
 import hashlib
 import http.server
+import io
 import json
 import os
 import shutil
@@ -469,6 +470,8 @@ class Daemon:
         told = []
 
         def answer(path, body):
+            if path == "self":
+                return 200, {}
             if path == "calls/next":
                 if told:
                     return 200, "stop"
@@ -849,6 +852,32 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(TypeError):
             classes.Model(color="red")
 
+    def test_the_lines_of_calls_that_run_together_say_whose_they_are(self):
+        from capsid import runner
+
+        written = io.StringIO()
+        marked = runner._Marked(written)
+
+        def call(name):
+            runner._current.set(name)
+            print(name, end=" ", file=marked)
+            barrier.wait(5)
+            print("goes on", file=marked)
+            print("no end", end="", file=marked)
+            marked.end(name)
+
+        barrier = threading.Barrier(2)
+        threads = [threading.Thread(target=call, args=(name,)) for name in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        print("from no call", file=marked)
+        lines = written.getvalue().splitlines()
+        self.assertEqual(lines.pop(), "from no call")
+        expected = [f"[{name}] {text}" for name in "ab" for text in (f"{name} goes on", "no end")]
+        self.assertEqual(sorted(lines), sorted(expected))
+
     def runner(self, name, calls, *, together=1, grace=2, timeout=60, batch=""):
         """A runner that gets `calls`, each a method and its arguments."""
         from capsid.remote import _input
@@ -866,6 +895,8 @@ class Sdk(unittest.TestCase):
         reports, ended = {}, threading.Event()
 
         def answer(path, body):
+            if path == "self":
+                return 200, {}
             if path == "calls/next":
                 if work:
                     return 200, {"call": work.pop(0)}

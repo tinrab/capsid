@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, ErrorKind},
     num::NonZero,
@@ -16,7 +17,10 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::{STAGING_GRACE, StateRoot};
-use capsid_model::{AttemptId, RuntimeMode, checkpoint::Compatibility, time::BootId, versions};
+use capsid_model::{
+    AttemptId, InstanceSpec, Name, ProjectId, RuntimeMode, checkpoint::Compatibility, time::BootId,
+    versions,
+};
 use capsid_protocol::{CheckpointId, ContentDigest, boot::Network};
 use capsid_runtime::{
     BootFiles, DiskSource, Purpose, RuntimeConfig,
@@ -28,18 +32,25 @@ use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
-const BUDGET_BYTES: u64 = 4 * 1024 * MIB;
+const BUDGET_BYTES: u64 = 16 * 1024 * MIB;
+
+// What a capture leaves free on the disk.
+const MIN_FREE_BYTES: u64 = 4 * 1024 * MIB;
 
 const MAX_SNAPSHOTS: usize = 16;
 
 // A snapshot that no attempt restored for this long is removed.
 const IDLE: Duration = Duration::from_hours(1);
 
-// A capture that left its staging directory this long ago has died.
+// The same for one that was taken after an application's setup.
+const SETUP_IDLE: Duration = Duration::from_hours(24);
 
 const STAGE: &str = "snapshot-stage";
+
+// Why a snapshot was dropped that nothing should capture again.
+const FAILURE: &str = "failure.json";
 
 // Everything that decides the state of a guest that has booted and waits for
 // its launch. The attempt is not part of it: a clone binds to its own.
@@ -56,6 +67,16 @@ struct Key<'a> {
     writable_mib: u32,
     network: Network,
     tcp_ports: Vec<u16>,
+    setup: Option<Setup<'a>>,
+}
+
+// What else decides the state of an application that has finished its setup.
+// No two projects share a snapshot, and no two revisions of a function.
+#[derive(Serialize)]
+struct Setup<'a> {
+    project: ProjectId,
+    spec: &'a InstanceSpec,
+    environment: &'a BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,6 +86,7 @@ struct Manifest {
     key: ContentDigest,
     checkpoint: CheckpointId,
     source_attempt: AttemptId,
+    after_setup: bool,
     // Snapshots are a cache that is never synced to disk; a host boot ends them.
     host_boot_id: BootId,
     compatibility: Compatibility,
@@ -79,11 +101,16 @@ impl Manifest {
             .saturating_add(self.machine_bytes)
             .saturating_add(self.disk_bytes)
     }
+
+    fn idle(&self) -> Duration {
+        if self.after_setup { SETUP_IDLE } else { IDLE }
+    }
 }
 
 // The snapshot an attempt may restore from, or capture once it has booted.
 pub(crate) struct Plan {
     key: ContentDigest,
+    after_setup: bool,
     pub(crate) capture: bool,
 }
 
@@ -96,6 +123,14 @@ impl Plan {
 pub(crate) struct Restore {
     checkpoint: CheckpointId,
     source_attempt: AttemptId,
+    key: ContentDigest,
+    pub(crate) after_setup: bool,
+}
+
+impl Restore {
+    pub(crate) fn key(&self) -> &ContentDigest {
+        &self.key
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +151,7 @@ struct Stored {
     path: PathBuf,
     used: SystemTime,
     bytes: u64,
+    idle: Duration,
 }
 
 fn directory(state: &StateRoot, key: &ContentDigest) -> PathBuf {
@@ -126,6 +162,36 @@ fn directory(state: &StateRoot, key: &ContentDigest) -> PathBuf {
 // guest state can be shared: volumes, workspaces, private networks, and GPUs
 // make the booted guest depend on the instance.
 pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Option<Plan>> {
+    planned(config, files, None)
+}
+
+// For an application that says when it is set up.
+pub(crate) fn plan_setup(
+    config: &SupervisorConfig,
+    files: &BootFiles,
+    environment: &BTreeMap<String, String>,
+) -> Result<Option<Plan>> {
+    if !config.spec.process.snapshot || !config.spec.datasets.is_empty() {
+        return Ok(None);
+    }
+
+    let mut spec = config.spec.clone();
+    // Each sandbox has a name of its own.
+    spec.name = Name::create("sandbox")?;
+    let setup = Setup {
+        project: config.project,
+        spec: &spec,
+        environment,
+    };
+    planned(config, files, Some(setup))
+}
+
+fn planned(
+    config: &SupervisorConfig,
+    files: &BootFiles,
+    setup: Option<Setup<'_>>,
+) -> Result<Option<Plan>> {
+    let after_setup = setup.is_some();
     let launch = config.launch();
     let spec = &config.spec;
     if launch.disk != DiskSource::Empty
@@ -153,8 +219,10 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
         writable_mib: spec.resources.writable_mib,
         network: launch.network,
         tcp_ports: spec.tcp_ports()?.into_iter().map(NonZero::get).collect(),
+        setup,
     };
     Ok(Some(Plan {
+        after_setup,
         key: ContentDigest::of(&serde_json::to_vec(&key)?),
         capture: false,
     }))
@@ -237,6 +305,8 @@ pub(crate) fn claim(
     Ok(Some(Restore {
         checkpoint: manifest.checkpoint,
         source_attempt: manifest.source_attempt,
+        key: plan.key.clone(),
+        after_setup: plan.after_setup,
     }))
 }
 
@@ -246,7 +316,7 @@ pub(crate) fn resume(config: &SupervisorConfig, vm: &Path, restore: &Restore) ->
         vm,
         restore.checkpoint,
         restore.source_attempt,
-        false,
+        restore.after_setup,
     )
 }
 
@@ -296,6 +366,7 @@ pub(crate) fn capture(
         let directory = staging.path();
         let mut manifest = freeze(config, vm, &stage, disk, directory, compatibility)?;
         manifest.key = plan.key.clone();
+        manifest.after_setup = plan.after_setup;
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
             fs::rename(stage.join(name), directory.join(name))?;
         }
@@ -368,6 +439,7 @@ fn freeze(
             key: ContentDigest::of(b""),
             checkpoint,
             source_attempt: config.attempt,
+            after_setup: false,
             host_boot_id: capsid_host::boot_id()?,
             compatibility,
             memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
@@ -394,6 +466,12 @@ fn make_room(state: &StateRoot, memory_bytes: u64) -> Result<()> {
         return Err(Error::quota_exceeded(
             "the snapshot budget cannot hold this guest's memory",
         ));
+    }
+
+    if capsid_host::available_disk_bytes(&state.snapshots())?
+        < needed.saturating_add(MIN_FREE_BYTES)
+    {
+        return Err(Error::quota_exceeded("the disk has no room for a snapshot"));
     }
 
     let mut snapshots = list(state)?;
@@ -424,16 +502,27 @@ fn list(state: &StateRoot) -> Result<Vec<Stored>> {
 
         let path = entry.path();
         let manifest = path.join(MANIFEST);
-        let (used, bytes) = match fs::metadata(&manifest).ignore_not_found()? {
+        let (used, bytes, idle) = match fs::metadata(&manifest).ignore_not_found()? {
             Some(metadata) => {
                 // An unreadable manifest counts as empty; the sweep removes it once idle.
-                let bytes = capsid_host::read_json::<Manifest>(&manifest)
-                    .map_or(0, |manifest| manifest.stored_bytes());
-                (metadata.modified()?, bytes)
+                let (bytes, idle) = capsid_host::read_json::<Manifest>(&manifest)
+                    .map_or((0, IDLE), |manifest| {
+                        (manifest.stored_bytes(), manifest.idle())
+                    });
+                (metadata.modified()?, bytes, idle)
             }
-            None => (SystemTime::UNIX_EPOCH, 0),
+            // `fail` left it.
+            None => match fs::metadata(&path).ignore_not_found()? {
+                Some(metadata) => (metadata.modified()?, 0, SETUP_IDLE),
+                None => continue,
+            },
         };
-        snapshots.push(Stored { path, used, bytes });
+        snapshots.push(Stored {
+            path,
+            used,
+            bytes,
+            idle,
+        });
     }
     Ok(snapshots)
 }
@@ -452,8 +541,17 @@ fn discard(state: &StateRoot, key: &ContentDigest) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn discard_plan(state: &StateRoot, plan: &Plan) -> Result<()> {
-    discard(state, &plan.key)
+// Drops a snapshot that failed. One that was taken after a setup leaves its empty
+// directory, so that nothing captures it again for a while: some programs can't
+// go on from a copy.
+pub(crate) fn fail(state: &StateRoot, restore: &Restore, reason: &str) -> Result<()> {
+    discard(state, &restore.key)?;
+    if restore.after_setup {
+        let blocked = directory(state, &restore.key);
+        files::private_directory(&blocked)?;
+        capsid_host::atomic_json(&blocked.join(FAILURE), &reason)?;
+    }
+    Ok(())
 }
 
 // Removes snapshots that no attempt restored within IDLE and staging that a
@@ -463,7 +561,7 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
     let now = SystemTime::now();
     let mut removed = 0;
     for stored in list(state)? {
-        if now.duration_since(stored.used).unwrap_or_default() >= IDLE {
+        if now.duration_since(stored.used).unwrap_or_default() >= stored.idle {
             fs::remove_dir_all(stored.path).ignore_not_found()?;
             removed += 1;
         }
@@ -509,6 +607,7 @@ mod tests {
             key: ContentDigest::of(b"key"),
             checkpoint: CheckpointId::new(),
             source_attempt: AttemptId::new(),
+            after_setup: false,
             host_boot_id: capsid_host::boot_id()?,
             compatibility: Compatibility {
                 uid: 0,
@@ -540,12 +639,12 @@ mod tests {
         let state_root = StateRoot::new(state.path());
         let now = SystemTime::now();
         let gib = 1024 * MIB;
-        let old = publish(&state_root, "old", 3 * gib, now - Duration::from_secs(60))?;
+        let old = publish(&state_root, "old", 15 * gib, now - Duration::from_secs(60))?;
         let new = publish(&state_root, "new", gib, now)?;
         make_room(&state_root, gib / 2)?;
         assert!(!old.exists());
         assert!(new.exists());
-        assert!(make_room(&state_root, 4 * gib).is_err());
+        assert!(make_room(&state_root, 16 * gib).is_err());
         assert!(new.exists());
         Ok(())
     }

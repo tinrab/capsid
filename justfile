@@ -119,6 +119,11 @@ test-web *args:
 test-schedules *args:
     {{ python }} scripts/test_schedules.py "$@"
 
+# Start a function's sandboxes from a snapshot of the first one after its setup.
+[positional-arguments]
+test-function-snapshots *args:
+    {{ python }} scripts/test_function_snapshots.py "$@"
+
 # Send logs to an OTLP address, and read those of a function and of its calls.
 [positional-arguments]
 test-logs *args:

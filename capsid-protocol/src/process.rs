@@ -348,6 +348,11 @@ pub struct ProcessSettings {
     // From the start of a stop to the kill of every process that is left.
     #[serde(default = "default_stop_grace_ms")]
     pub stop_grace_ms: u64,
+
+    // The application stops itself with SIGSTOP once it is set up. The host may
+    // save the guest then, and lets it go on.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub snapshot: bool,
 }
 
 fn default_stop_grace_ms() -> u64 {
@@ -366,6 +371,7 @@ impl Default for ProcessSettings {
             sidecars: Vec::new(),
             pre_stop: Vec::new(),
             stop_grace_ms: DEFAULT_STOP_GRACE_MS,
+            snapshot: false,
         }
     }
 }
