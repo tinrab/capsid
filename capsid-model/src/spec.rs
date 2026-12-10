@@ -18,6 +18,7 @@ use crate::{
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     event,
+    image::PreparedRecord,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
@@ -382,11 +383,8 @@ pub struct RunSpec {
 
 impl RunSpec {
     // The image's defaults apply where the run leaves a setting out.
-    pub fn resolve(
-        &self,
-        prepared: &ContentDigest,
-        defaults: &ImageDefaults,
-    ) -> Result<InstanceSpec> {
+    pub fn resolve(&self, prepared: &PreparedRecord) -> Result<InstanceSpec> {
+        let defaults = &prepared.defaults;
         let launch = &self.launch;
         let process = launch.process(process_defaults(defaults)?);
         process.validate()?;
@@ -396,7 +394,8 @@ impl RunSpec {
         environment.extend(launch.environment.clone());
         Ok(InstanceSpec {
             name: self.name.clone(),
-            image: prepared.clone(),
+            image: prepared.id.clone(),
+            image_mib: prepared.stored_mib,
             argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
             environment,
             secrets: launch.secrets.clone(),
@@ -450,6 +449,10 @@ pub struct InstanceSpec {
     pub name: Name,
 
     pub image: ContentDigest,
+
+    // What the image takes on a worker that does not have it yet.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub image_mib: u64,
 
     pub argv: Vec<String>,
 
@@ -699,7 +702,15 @@ mod tests {
             user: "0".to_owned(),
             stop_signal: "SIGTERM".to_owned(),
         };
-        let resolved = spec.resolve(&ContentDigest::of(b"image"), &defaults)?;
+        let resolved = spec.resolve(&PreparedRecord {
+            id: ContentDigest::of(b"image"),
+            manifest: ContentDigest::of(b"manifest"),
+            defaults,
+            stored_mib: 20,
+            assets: "assets".to_owned(),
+            conversion: None,
+        })?;
+        assert_eq!(resolved.image_mib, 20);
         assert_eq!(resolved.process.init, spec.launch.init);
         assert_eq!(resolved.process.sidecars, spec.launch.sidecars);
         assert_eq!(resolved.process.pre_stop, ["/app/drain"]);

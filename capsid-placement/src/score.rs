@@ -43,6 +43,8 @@ pub struct Demand {
     // `None` until an image reference is resolved.
     #[serde(default)]
     pub image: Option<ContentDigest>,
+    #[serde(default)]
+    pub image_mib: u64,
     // Volumes the first placement of a stateful replica creates on the worker.
     #[serde(default)]
     pub volumes_mib: u64,
@@ -62,6 +64,7 @@ impl From<&InstanceSpec> for Demand {
             workspaces: !spec.workspaces.is_empty(),
             published_ports: spec.published_ports.clone(),
             image: Some(spec.image.clone()),
+            image_mib: spec.image_mib,
             volumes_mib: 0,
             priority: spec.priority,
             preemptible: spec.preemptible,
@@ -79,6 +82,7 @@ impl From<&Launch> for Demand {
             workspaces: !launch.workspaces.is_empty(),
             published_ports: launch.published_ports.clone(),
             image: None,
+            image_mib: 0,
             volumes_mib: 0,
             priority: launch.priority,
             preemptible: launch.preemptible,
@@ -382,12 +386,7 @@ fn evaluate(
     host_ports(inputs, node.candidate.node, request, excluded)?;
     let cpu = load(inputs, node, capabilities, peer_memory, request, excluded)?;
     let capacity = &report.capacity;
-    let cached = request.demand.image.as_ref().is_some_and(|image| {
-        inputs
-            .images
-            .get(&node.candidate.node)
-            .is_some_and(|images| images.contains(image))
-    });
+    let cached = has_image(inputs, node, request.demand);
     Ok((
         Reverse(request.rules.preference(&capabilities.labels)),
         spread(inputs, node, request),
@@ -601,6 +600,15 @@ fn missing_capability(
 }
 
 // What the residents of a worker use.
+fn has_image(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> bool {
+    demand.image.as_ref().is_some_and(|image| {
+        inputs
+            .images
+            .get(&node.candidate.node)
+            .is_some_and(|images| images.contains(image))
+    })
+}
+
 #[derive(Default)]
 struct Usage {
     active: u64,
@@ -663,6 +671,11 @@ fn load(
             .saturating_add(node.reserved.memory_mib),
         disk_bytes: writable
             .saturating_add(mib(demand.volumes_mib))
+            .saturating_add(if has_image(inputs, node, demand) {
+                0
+            } else {
+                mib(demand.image_mib)
+            })
             .saturating_add(node.reserved.disk_bytes),
     };
     let mut held = Usage::default();

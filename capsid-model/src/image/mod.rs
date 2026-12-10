@@ -86,6 +86,10 @@ pub struct PreparedRecord {
 
     pub defaults: ImageDefaults,
 
+    // What a worker stores for the image: its disks, or its archive and the
+    // files unpacked from it.
+    pub stored_mib: u64,
+
     pub assets: String,
 
     pub conversion: Option<ConversionKey>,

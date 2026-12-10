@@ -1,11 +1,12 @@
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
+    ffi::OsStr,
     fs::{self, File, Metadata},
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process, thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use capsid_core::{Category, IgnoreNotFound, files, units::MINUTE_MS};
@@ -266,6 +267,83 @@ impl ArtifactCache {
     pub fn try_lock(&self) -> Result<CacheLock> {
         self.lock_if_free()?
             .ok_or_else(|| Error::busy("cache accounting is busy; retry the request"))
+    }
+
+    pub fn mark_used(&self, image: &ContentDigest) -> Result<()> {
+        let manifest = File::open(self.root.image(image).manifest())?;
+        Ok(manifest.set_modified(SystemTime::now())?)
+    }
+
+    // Removes images outside `keep`, the ones unused for the longest first,
+    // until the cache has room for what `objects` adds.
+    pub fn make_room(&self, keep: &HashSet<ContentDigest>, objects: &[ObjectSpec]) -> Result<()> {
+        let mut guard = self.lock()?;
+        let mut roots = Roots {
+            images: keep.clone(),
+            ..Roots::default()
+        };
+        guard.protect(&mut roots)?;
+        let needed: u64 = objects
+            .iter()
+            .filter(|object| !self.root.artifact(&object.digest).exists())
+            .map(|object| charged(object.bytes))
+            .sum();
+        let full = |guard: &CacheLock| -> Result<bool> {
+            let usage = guard.usage()?;
+            Ok(usage
+                .used_bytes
+                .saturating_add(usage.reserved_bytes)
+                .saturating_add(needed)
+                > usage.limit_bytes)
+        };
+        if !full(&guard)? {
+            return Ok(());
+        }
+
+        let mut images = Vec::new();
+        for entry in fs::read_dir(self.root.images())? {
+            let path = entry?.path();
+            let Some(id) = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .and_then(|name| ContentDigest::from_hex(name).ok())
+            else {
+                continue;
+            };
+            let manifest = image::read_manifest(&path.join(IMAGE_MANIFEST))?;
+            let used = fs::metadata(path.join(IMAGE_MANIFEST))?.modified()?;
+            images.push((used, image::transfer_objects(&id, &manifest)?, id, path));
+        }
+
+        images.sort_by_key(|(used, ..)| *used);
+        let (kept, unused): (Vec<_>, Vec<_>) = images
+            .into_iter()
+            .partition(|(_, _, id, _)| roots.images.contains(id));
+        roots
+            .objects
+            .extend(objects.iter().map(|object| object.digest.clone()));
+        roots.objects.extend(
+            kept.into_iter()
+                .flat_map(|(_, objects, ..)| objects)
+                .map(|object| object.digest),
+        );
+        let mut unused = VecDeque::from(unused);
+        while let Some((_, objects, _, path)) = unused.pop_front() {
+            fs::remove_dir_all(path)?;
+            for object in objects {
+                let shared = unused
+                    .iter()
+                    .any(|(_, others, ..)| others.contains(&object));
+                if !shared && !roots.objects.contains(&object.digest) {
+                    fs::remove_file(self.root.artifact(&object.digest)).ignore_not_found()?;
+                }
+            }
+
+            if !full(&guard)? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub fn reserve(

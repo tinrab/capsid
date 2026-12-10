@@ -56,6 +56,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let created = store.create_instance(new_instance(
         RequestId::new(),
         InstanceSpec {
+            image_mib: 0,
             lifetime_ms: None,
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
@@ -189,6 +190,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     capsid_host::atomic_json(
         &directory.join(READY_RECORD),
         &PreparedRecord {
+            stored_mib: 1,
             id: id.clone(),
             manifest: ContentDigest::read(b"manifest".as_slice())?,
             defaults: ImageDefaults {

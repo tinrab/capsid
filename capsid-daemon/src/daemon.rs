@@ -15,7 +15,7 @@ use capsid_cluster::{
     controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Admission, Channel, Core};
-use capsid_core::{thread::JoinExt as _, throttle::Every, units::MIB};
+use capsid_core::{thread::JoinExt as _, throttle::Every};
 use capsid_error::{Error, Result};
 use capsid_host::{
     FileLock, ServiceTask, Shutdown, StateRoot,
@@ -55,8 +55,6 @@ pub struct Config {
 
     pub seal_file: Option<PathBuf>,
 
-    pub cache_limit_mib: Option<u64>,
-
     pub builder_concurrency: BuilderConcurrency,
 
     // Registries pulled over plain HTTP on loopback, and extra CA files.
@@ -77,21 +75,17 @@ pub async fn serve(config: Config) -> Result<()> {
         runtime,
         socket,
         seal_file,
-        cache_limit_mib,
         builder_concurrency,
         registry_http_loopback,
         registry_ca,
         api_listen,
         worker,
     } = config;
-    let Runtime { host, guest_assets } = runtime.resolve(state_dir)?;
-    let cache_limit_bytes = cache_limit_mib
-        .map(|mib| {
-            mib.checked_mul(MIB)
-                .filter(|bytes| *bytes > 0)
-                .ok_or_else(|| Error::invalid("invalid cache limit"))
-        })
-        .transpose()?;
+    let Runtime {
+        host,
+        guest_assets,
+        image_storage,
+    } = runtime.resolve(state_dir)?;
     let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
     let root = StateRoot::new(fs::canonicalize(&host.root)?);
@@ -117,7 +111,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let drivers = host.drivers.clone();
     let budget = HostBudget::open(&root)?;
     let admission = Admission::new(root.clone(), budget.clone(), host.network.dns_upstream);
-    let cache = ArtifactCache::create(&root, cache_limit_bytes)?;
+    let cache = ArtifactCache::create(&root, image_storage)?;
     let controllers = Controllers::open(
         &root,
         mode,

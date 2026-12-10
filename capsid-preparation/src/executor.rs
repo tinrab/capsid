@@ -543,6 +543,7 @@ fn publish_output(
         id,
         manifest: resolution.manifest,
         defaults: resolution.defaults,
+        stored_mib: output_bytes.div_ceil(MIB),
         assets: config.assets.fingerprint(),
         conversion: Some(key),
     };
@@ -594,6 +595,9 @@ fn prepare_container(
             id,
             manifest: resolved.manifest,
             defaults: resolved.defaults,
+            stored_mib: size_bytes
+                .saturating_add(resolved.expanded_bytes)
+                .div_ceil(MIB),
             assets: config.request.runtime.to_string(),
             conversion: None,
         },

@@ -1,5 +1,6 @@
-use std::{future, time::Duration};
+use std::{collections::HashSet, future, time::Duration};
 
+use capsid_artifact::{ArtifactCache, image::transfer_objects};
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::Route;
@@ -169,6 +170,7 @@ impl Transfers {
             root: self.root.clone(),
             link: self.link.clone(),
             session,
+            beside_controller: self.beside_controller,
         }
     }
 
@@ -351,6 +353,23 @@ fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
     root.image(image).manifest().is_file()
 }
 
+// The images that instances here, stopped ones included, start from.
+fn used_images(journal: &WorkerJournal) -> Result<HashSet<ContentDigest>> {
+    let mut images: HashSet<_> = journal
+        .list_execution_instances()?
+        .into_iter()
+        .filter(|instance| instance.observed != ObservedState::Removed)
+        .map(|instance| instance.spec.image)
+        .collect();
+    images.extend(
+        journal
+            .list_management_intents()?
+            .into_iter()
+            .filter_map(|intent| intent.runtime_image),
+    );
+    Ok(images)
+}
+
 fn missing_application_image(
     root: &StateRoot,
     journal: &WorkerJournal,
@@ -416,6 +435,7 @@ struct Leader {
     root: StateRoot,
     link: MemberLink,
     session: WorkerSession,
+    beside_controller: bool,
 }
 
 impl Leader {
@@ -429,7 +449,15 @@ impl Leader {
         let Some(image) = self.link.call(&request).await? else {
             return Ok(());
         };
-        check_image_ownership(&WorkerJournal::open(&self.root.worker_db())?, &image)?;
+        let journal = WorkerJournal::open(&self.root.worker_db())?;
+        check_image_ownership(&journal, &image)?;
+        // A controller on this host prunes the cache they share.
+        if !self.beside_controller {
+            let objects = transfer_objects(&image.id, &image.manifest)?;
+            let keep = used_images(&journal)?;
+            let cache = ArtifactCache::open(&self.root);
+            task::block_in_place(|| cache.make_room(&keep, &objects))?;
+        }
         self.install(&image).await
     }
 
@@ -613,7 +641,7 @@ mod tests {
         },
     };
 
-    use capsid_artifact::{ArtifactCache, image, testing};
+    use capsid_artifact::{image, testing};
     use capsid_core::testing::Result;
 
     use super::*;
@@ -659,6 +687,7 @@ mod tests {
             let leader = Leader {
                 link: MemberLink::new(directory.clone(), Role::Worker),
                 root: directory,
+                beside_controller: false,
                 session: WorkerSession {
                     cluster: capsid_model::ClusterId::new(),
                     node: capsid_model::NodeId::new(),

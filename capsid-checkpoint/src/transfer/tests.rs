@@ -20,6 +20,7 @@ use crate::transfer::{FILES, discard, fetch, present, read, receive, sweep, uplo
 
 fn spec() -> InstanceSpec {
     InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),

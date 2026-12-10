@@ -29,6 +29,7 @@ fn source() -> RunSource {
 
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),

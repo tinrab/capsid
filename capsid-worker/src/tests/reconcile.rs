@@ -366,6 +366,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let instance = controller.create(
         &mut worker,
         InstanceSpec {
+            image_mib: 0,
             lifetime_ms: None,
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),

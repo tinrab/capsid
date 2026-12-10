@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_artifact::image;
+use capsid_artifact::{ArtifactCache, image};
 use capsid_attempt::{SupervisorConfig, private_network};
 use capsid_bundle as bundle;
 use capsid_core::files;
@@ -135,6 +135,8 @@ impl Worker {
             &instance.startup_workspaces,
         )?;
         drop(validation);
+        // The cache evicts the images that were unused for the longest first.
+        ArtifactCache::open(&self.root).mark_used(&instance.spec.image)?;
         let directory = self.root.attempt(instance.attempt);
         files::private_directory(&directory)?;
         let private_context = self.private_context(instance)?;

@@ -70,6 +70,12 @@ Images that belong to an instance, a workload, a pool, or a durable class always
 Controllers copy prepared images to each other, and their names are in the replicated store, so a new leader can run the same images by the same names.
 An import or pull that was still running when the leader died has to be started again.
 A worker fetches the ones it needs from a controller, in pieces, and checks the hashes itself.
+While it does, `capsid inspect` says that the worker is fetching the image.
+
+Cached images may take half of the filesystem, or what you set with `--image-storage`, such as `--image-storage 500GiB`.
+A worker that needs room removes the images that no instance on it uses, starting with the one that was unused for the longest.
+A controller keeps its images until you run `capsid cache prune`.
+The scheduler counts the disk that an image still needs on a worker.
 
 ## How commit works
 

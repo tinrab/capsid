@@ -26,6 +26,7 @@ pub fn parent_on(
     runtime: Runtime,
 ) -> capsid_database::Result<Instance> {
     let spec = InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
         runtime,
         workspaces: Vec::new(),

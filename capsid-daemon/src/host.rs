@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_artifact::ArtifactCache;
 pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
 use capsid_attempt::network::NetworkOptions;
 use capsid_cluster::agent;
@@ -36,6 +37,9 @@ pub struct RuntimeOptions {
 
     pub cpu_overcommit: NonZeroU8,
 
+    // The limit of the image cache in bytes.
+    pub image_storage: Option<u64>,
+
     pub storage: StorageOptions,
 }
 
@@ -43,6 +47,8 @@ pub(crate) struct Runtime {
     pub(crate) host: Host,
 
     pub(crate) guest_assets: Option<PathBuf>,
+
+    pub(crate) image_storage: Option<u64>,
 }
 
 impl RuntimeOptions {
@@ -102,6 +108,7 @@ impl RuntimeOptions {
                 storage: self.storage,
             },
             guest_assets,
+            image_storage: self.image_storage,
         })
     }
 }
@@ -156,6 +163,7 @@ pub async fn serve_worker(config: WorkerConfig) -> Result<()> {
         None => Connectivity::load(&config.state_dir)?,
     };
     let runtime = config.runtime.resolve(config.state_dir)?;
+    ArtifactCache::create(&runtime.host.root, runtime.image_storage)?;
     agent::serve(runtime.host, config.settings, connectivity).await?;
     Ok(())
 }

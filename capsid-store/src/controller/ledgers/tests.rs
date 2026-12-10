@@ -221,6 +221,7 @@ fn test_reads_are_bounded_and_resume_without_gaps() -> Result {
 
 fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
     InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),

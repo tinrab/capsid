@@ -21,7 +21,7 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::mib};
+use capsid_core::{Category, ErrorReport, IgnoreNotFound, files, units::{MIB, mib}};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
 use capsid_model::{InstanceId, PendingReason, VolumeId};
 use capsid_protocol::{
@@ -49,6 +49,9 @@ const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
 const CPU_SHARES_PER_VCPU: i64 = 1024;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+
+// The engine unpacks an image while it loads it, so a larger one gets longer.
+const LOAD_BYTES_PER_SECOND: u64 = 8 * MIB;
 const AGENT: &str = "/.capsid/agent";
 const RUN_DIRECTORY: &str = "/run/capsid";
 // Named outright: an engine whose default runtime is NVIDIA's would hand GPUs
@@ -162,8 +165,12 @@ impl Engine {
         )?;
         let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
-        let archive = image.archive.clone();
-        let manifest = image.manifest.clone();
+        let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
+        // Other launches wait for the GPU lock below, but not for this image.
+        if !require_existing {
+            self.load_image(image)?;
+        }
+
         let mut body = spec(state, launch, docker, &reference, &channel)?;
         let holder = if launch.network == Network::Isolated {
             None
@@ -173,7 +180,6 @@ impl Engine {
                 holder_spec(state, launch, docker, &reference)?,
             ))
         };
-        let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
         let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
@@ -198,10 +204,6 @@ impl Engine {
                 return Err(Error::internal(MISSING_CONTAINER));
             }
 
-            if client.inspect_image(&reference).await.is_err() {
-                load_archive(&client, &archive, &manifest).await?;
-            }
-
             if gpus > 0 {
                 assign_gpus(&client, &owner, available, gpus, &mut body).await?;
             }
@@ -220,6 +222,20 @@ impl Engine {
                 )
                 .await?;
             Ok(())
+        })
+    }
+
+    fn load_image(&self, image: &ContainerImage) -> Result<()> {
+        let archive = image.archive.clone();
+        let manifest = image.manifest.clone();
+        self.call(move |client| async move {
+            if client.inspect_image(&manifest.to_string()).await.is_ok() {
+                return Ok(());
+            }
+
+            let bytes = archive.metadata()?.len();
+            let timeout = TIMEOUT + Duration::from_secs(bytes / LOAD_BYTES_PER_SECOND);
+            load_archive(&client.with_timeout(timeout), &archive, &manifest).await
         })
     }
 

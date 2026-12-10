@@ -445,13 +445,17 @@ impl Worker {
         if fs::symlink_metadata(&manifest)
             .ignore_not_found()?
             .is_none()
-            || instance
-                .spec
-                .bundles
-                .iter()
-                .any(|mount| !self.root.bundle(&mount.bundle).is_file())
         {
-            return Ok(());
+            return self.wait(instance, PendingReason::FetchingImage);
+        }
+
+        if instance
+            .spec
+            .bundles
+            .iter()
+            .any(|mount| !self.root.bundle(&mount.bundle).is_file())
+        {
+            return self.wait(instance, PendingReason::FetchingBundle);
         }
 
         // And a checkpoint that another worker captured, once the controllers
@@ -506,20 +510,25 @@ impl Worker {
         Ok(())
     }
 
+    fn wait(&mut self, instance: &Instance, reason: PendingReason) -> Result<()> {
+        let pending = ObservedState::Pending {
+            stage: match instance.observed {
+                ObservedState::Pending { stage, .. } => stage,
+                _ => StartupStage::Admission,
+            },
+            reason: Some(reason),
+        };
+        if instance.observed != pending {
+            self.journal
+                .observe_execution(instance.id, instance.attempt, pending)?;
+        }
+        Ok(())
+    }
+
     fn admission_failed(&mut self, instance: &Instance, error: &Error) -> Result<()> {
         if error.is_busy() {
-            let pending = ObservedState::Pending {
-                stage: match instance.observed {
-                    ObservedState::Pending { stage, .. } => stage,
-                    _ => StartupStage::Admission,
-                },
-                reason: Some(error.pending().unwrap_or(PendingReason::ResourceCapacity)),
-            };
-            if instance.observed != pending {
-                self.journal
-                    .observe_execution(instance.id, instance.attempt, pending)?;
-            }
-            return Ok(());
+            let reason = error.pending().unwrap_or(PendingReason::ResourceCapacity);
+            return self.wait(instance, reason);
         }
 
         self.journal.observe_execution(

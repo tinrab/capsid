@@ -619,6 +619,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
     environment.retain(|name, _| !settings.secrets.environment.contains_key(name));
     environment.extend(settings.environment);
     Ok(InstanceSpec {
+        image_mib: 0,
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
         mounts: resolve_mounts(client, &settings.mounts).await?,
         bundles: settings.bundles,

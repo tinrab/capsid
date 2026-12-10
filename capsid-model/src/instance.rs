@@ -78,6 +78,12 @@ pub enum PendingReason {
     #[error("authenticated controller authority is unavailable")]
     AuthorityUnavailable,
 
+    #[error("the worker is fetching the image")]
+    FetchingImage,
+
+    #[error("the worker is fetching a code bundle")]
+    FetchingBundle,
+
     #[error("instance preparation is temporarily unavailable")]
     PreparationUnavailable,
 }

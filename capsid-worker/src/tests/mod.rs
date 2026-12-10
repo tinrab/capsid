@@ -114,6 +114,7 @@ fn uncreated_attempt(
     let instance = controller.create(
         &mut worker,
         InstanceSpec {
+            image_mib: 0,
             lifetime_ms: None,
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),

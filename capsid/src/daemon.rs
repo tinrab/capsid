@@ -76,6 +76,14 @@ pub(crate) struct RuntimeArgs {
         long,
         value_name = "SIZE",
         value_parser = size,
+        help = "What cached images may take on this host, such as 500GiB; half of the filesystem by default"
+    )]
+    image_storage: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
         help = "What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB"
     )]
     disk_headroom: Option<u64>,
@@ -110,6 +118,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             dns_upstream: args.dns_upstream,
             egress_deny: args.egress_deny,
             cpu_overcommit: args.cpu_overcommit,
+            image_storage: args.image_storage,
             storage: StorageOptions {
                 checkpoint_bytes: args.checkpoint_storage,
                 headroom_bytes: args.disk_headroom,
@@ -147,9 +156,6 @@ pub(crate) struct DaemonArgs {
 
     #[arg(long)]
     seal_file: Option<PathBuf>,
-
-    #[arg(long)]
-    cache_limit_mib: Option<u64>,
 
     #[arg(long, default_value = "2")]
     builder_concurrency: BuilderConcurrency,
@@ -209,7 +215,6 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         runtime: args.runtime.into(),
         socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
         seal_file: args.seal_file,
-        cache_limit_mib: args.cache_limit_mib,
         builder_concurrency: args.builder_concurrency,
         registry_http_loopback: args.registry_http_loopback,
         registry_ca: args.registry_ca,

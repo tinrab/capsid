@@ -19,6 +19,7 @@ use crate::WorkerJournal;
 
 pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
     Ok(InstanceSpec {
+        image_mib: 0,
         lifetime_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),

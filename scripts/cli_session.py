@@ -31,7 +31,7 @@ class CliSession:
         report_dir,
         diagnostic_unjailed,
         guest_assets=None,
-        cache_limit_mib=None,
+        image_storage_mib=None,
         daemon_args=(),
         default_egress="none",
         environment=None,
@@ -54,7 +54,7 @@ class CliSession:
         self.report_dir = report_dir
         self.diagnostic_unjailed = diagnostic_unjailed
         self.guest_assets = guest_assets
-        self.cache_limit_mib = cache_limit_mib
+        self.image_storage_mib = image_storage_mib
         self.daemon_args = tuple(daemon_args)
         # Whether the daemon also runs a worker on this host.
         self.worker = worker
@@ -191,8 +191,8 @@ class CliSession:
             argv.append("--diagnostic-unjailed")
         if self.guest_assets is not None:
             argv += ["--guest-assets", str(self.guest_assets)]
-        if self.cache_limit_mib is not None:
-            argv += ["--cache-limit-mib", str(self.cache_limit_mib)]
+        if self.image_storage_mib is not None:
+            argv += ["--image-storage", f"{self.image_storage_mib}MiB"]
         if not self.worker:
             argv.append("--no-worker")
         argv.extend(map(str, self.daemon_args))

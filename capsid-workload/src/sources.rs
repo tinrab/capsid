@@ -42,10 +42,7 @@ fn pin(
     source: &Acquisition,
     image: PreparedRecord,
 ) -> Result<()> {
-    let mut resolved = revision
-        .spec
-        .run(revision.id)
-        .resolve(&image.id, &image.defaults)?;
+    let mut resolved = revision.spec.run(revision.id).resolve(&image)?;
     resolved.mounts.clone_from(&revision.mounts);
     resolved.workspaces.clone_from(&revision.workspaces);
     store.observe_revision_source(

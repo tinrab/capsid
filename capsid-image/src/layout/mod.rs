@@ -33,6 +33,9 @@ pub struct VerifiedImage {
     pub manifest: ContentDigest,
 
     pub defaults: ImageDefaults,
+
+    // The size of every layer's tar stream.
+    pub expanded_bytes: u64,
     descriptor: Descriptor,
 }
 
@@ -114,7 +117,7 @@ impl Layout {
         manifest: &ImageManifest,
         configuration: &ImageConfiguration,
         limits: &ImageLimits,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         if manifest.layers.len() > limits.layers {
             return Err(Error::Limit(Limit::Layers));
         }
@@ -136,7 +139,7 @@ impl Layout {
                 &mut budget,
             )?;
         }
-        Ok(())
+        Ok(budget.expanded)
     }
 }
 
@@ -153,8 +156,9 @@ impl VerifiedImage {
         let descriptor = selection::select(&layout, &layout.roots(reference)?)?;
         let manifest: ImageManifest = selection::decode(&layout, &descriptor)?;
         let configuration: ImageConfiguration = selection::decode(&layout, &manifest.config)?;
-        layout.verify_layers(&manifest, &configuration, limits)?;
+        let expanded_bytes = layout.verify_layers(&manifest, &configuration, limits)?;
         Ok(Self {
+            expanded_bytes,
             manifest: ContentDigest::try_from(&descriptor.digest)?,
             defaults: image_defaults(&configuration)?,
             descriptor,

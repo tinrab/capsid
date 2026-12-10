@@ -32,6 +32,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         .create_instance(new_instance(
             RequestId::new(),
             InstanceSpec {
+                image_mib: 0,
                 lifetime_ms: None,
                 bundles: Vec::new(),
                 runtime: Runtime::Firecracker,

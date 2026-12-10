@@ -1,4 +1,4 @@
-use std::{slice, time::SystemTime};
+use std::slice;
 
 use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
@@ -279,5 +279,50 @@ fn test_an_interrupted_copy_is_resumed_and_counted_until_it_is_old() -> Result {
     File::create(&stale)?.set_modified(old)?;
     cache.lock()?.reap()?;
     assert!(!stale.exists());
+    Ok(())
+}
+
+#[test]
+fn test_room_comes_from_the_images_unused_for_the_longest() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = StateRoot::new(directory.path());
+    let cache = configure(&root, Some(8 * 4096))?;
+    let store = |content: &[u8], age: u64| -> Result<(ContentDigest, ContentDigest)> {
+        let (digest, length) = (
+            ContentDigest::of(content),
+            capsid_core::len_u64(content.len()),
+        );
+        fs::write(root.artifact(&digest), content)?;
+        let manifest = crate::testing::manifest(digest.hex(), &digest, length, "/bin/true")?;
+        let id = ContentDigest::of(&manifest);
+        let image = root.image(&id);
+        fs::create_dir(&image)?;
+        fs::hard_link(root.artifact(&digest), image.join(digest.hex()))?;
+        fs::write(image.manifest(), &manifest)?;
+        File::open(image.manifest())?.set_modified(SystemTime::now() - Duration::from_secs(age))?;
+        Ok((id, digest))
+    };
+    let (kept, kept_object) = store(b"used by an instance", 400)?;
+    let (oldest, oldest_object) = store(b"not used for long", 300)?;
+    let (recent, recent_object) = store(b"ran a moment ago", 5)?;
+    // Six blocks are taken: an object and a manifest for each image.
+    let incoming = ObjectSpec {
+        digest: ContentDigest::of(b"incoming"),
+        bytes: 3 * 4096,
+    };
+    let keep = HashSet::from([kept.clone()]);
+    cache.make_room(&keep, slice::from_ref(&incoming))?;
+    assert!(root.image(&kept).exists() && root.artifact(&kept_object).exists());
+    assert!(!root.image(&oldest).exists() && !root.artifact(&oldest_object).exists());
+    assert!(root.image(&recent).exists() && root.artifact(&recent_object).exists());
+
+    cache.mark_used(&recent)?;
+    let larger = ObjectSpec {
+        bytes: 5 * 4096,
+        ..incoming
+    };
+    cache.make_room(&keep, slice::from_ref(&larger))?;
+    assert!(!root.image(&recent).exists());
+    assert!(root.image(&kept).exists());
     Ok(())
 }
