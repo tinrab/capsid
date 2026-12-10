@@ -261,8 +261,7 @@ fn table(share: &Share) -> Arc<Table> {
         share
             .serving
             .as_ref()
-            .map(|serving| serving.table.clone())
-            .unwrap_or_default(),
+            .map_or_default(|serving| serving.table.clone()),
     )
 }
 

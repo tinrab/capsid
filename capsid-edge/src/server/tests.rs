@@ -23,7 +23,11 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use http_body_util::{BodyExt as _, Full};
-use hyper::{Request, Response, body::Incoming, server::conn::http1};
+use hyper::{
+    Request, Response,
+    body::{Bytes, Incoming},
+    server::conn::http1,
+};
 use tokio::{
     io::{self, AsyncReadExt as _, AsyncWriteExt as _},
     sync::{Notify, watch},
@@ -53,7 +57,7 @@ struct Fake {
 impl Fake {
     // A function that says its input, in two pieces if it is a stream. One
     // whose input has `hang` never ends, and one with `raise` fails.
-    fn step(&self, call: RouteCall) -> Result<Reply, Error> {
+    fn step(&self, call: RouteCall) -> Reply {
         let mut steps = lock(&self.steps);
         steps.push(call.clone());
         let sent = |id: CallId| {
@@ -84,7 +88,7 @@ impl Fake {
             }
         };
         let hangs = |id| sent(id).is_some_and(|input| input.contains("hang"));
-        Ok(match &call.step {
+        match &call.step {
             Step::Answer { call, .. } if hangs(*call) => Reply::Answer(None),
             Step::Answer { call, .. } => Reply::Answer(Some(Box::new(answer(*call)))),
             Step::Stream(request) => {
@@ -102,7 +106,7 @@ impl Fake {
                 })
             }
             _ => Reply::Done,
-        })
+        }
     }
 
     async fn until_cancelled(&self) {
@@ -173,7 +177,7 @@ impl Upstream for Fake {
     fn call(&self, call: RouteCall) -> Calling<'_> {
         Box::pin(async move {
             time::sleep(Duration::from_millis(1)).await;
-            self.step(call)
+            Ok(self.step(call))
         })
     }
 }
@@ -183,7 +187,7 @@ async fn echo(
     released: &Notify,
     held: &AtomicU32,
     request: Request<Incoming>,
-) -> Response<Full<hyper::body::Bytes>> {
+) -> Response<Full<Bytes>> {
     let (parts, body) = request.into_parts();
     let size = body.collect().await.map_or(0, |body| body.to_bytes().len());
     if parts.uri.path() == "/hold" {
@@ -193,9 +197,10 @@ async fn echo(
 
     let mut text = format!("replica {number}\n{} {}\n", parts.method, parts.uri);
     for (name, value) in &parts.headers {
-        text += &format!("{name}: {}\n", String::from_utf8_lossy(value.as_bytes()));
+        let value = String::from_utf8_lossy(value.as_bytes());
+        text.extend([name.as_str(), ": ", &*value, "\n"]);
     }
-    text += &format!("body {size}\n");
+    text.extend(["body ", &size.to_string(), "\n"]);
     Response::new(Full::new(text.into()))
 }
 

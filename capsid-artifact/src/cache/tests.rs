@@ -4,7 +4,7 @@ use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
 
 use super::*;
-use crate::testing::configure;
+use crate::testing::{self, configure};
 
 #[test]
 fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
@@ -293,7 +293,7 @@ fn test_room_comes_from_the_images_unused_for_the_longest() -> Result {
             capsid_core::len_u64(content.len()),
         );
         fs::write(root.artifact(&digest), content)?;
-        let manifest = crate::testing::manifest(digest.hex(), &digest, length, "/bin/true")?;
+        let manifest = testing::manifest(digest.hex(), &digest, length, "/bin/true")?;
         let id = ContentDigest::of(&manifest);
         let image = root.image(&id);
         fs::create_dir(&image)?;

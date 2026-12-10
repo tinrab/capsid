@@ -174,12 +174,11 @@ impl Ledger {
         // keep where it was, so that the projects above still count them.
         let mut ancestries = BTreeMap::new();
         for (key, amount) in self.amounts {
-            let ancestry = match ancestries.get(&key.project) {
-                Some(ancestry) => ancestry,
-                None => {
-                    let ancestry = projects::ancestry(connection, key.project)?;
-                    ancestries.entry(key.project).or_insert(ancestry)
-                }
+            let ancestry = if let Some(ancestry) = ancestries.get(&key.project) {
+                ancestry
+            } else {
+                let ancestry = projects::ancestry(connection, key.project)?;
+                ancestries.entry(key.project).or_insert(ancestry)
             };
             Counted {
                 connection,

@@ -231,7 +231,9 @@ def main():
             source = result(send("snap-ongpu"))
             assert source["right"], source
             session.wait(
-                lambda: not session.json("function", "inspect", "snap-ongpu")["runners"],
+                lambda: (
+                    not session.json("function", "inspect", "snap-ongpu")["runners"]
+                ),
                 120,
             )
             copy = result(send("snap-ongpu"))

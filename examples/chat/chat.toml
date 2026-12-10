@@ -7,16 +7,24 @@ image = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 runtime = "gvisor"
 replicas = 0
 egress = "none"
+# --device and --n-gpu-layers keep it from running on the CPU when it finds no GPU.
 argv = [
-  "--model", "/model/smollm2-360m-instruct-q8_0.gguf",
-  "--alias", "smollm2",
-  "--host", "0.0.0.0",
-  "--port", "8080",
-  "--parallel", "4",
-  "--ctx-size", "8192",
-  # Without these it would run on the CPU when it finds no GPU.
-  "--device", "CUDA0",
-  "--n-gpu-layers", "999",
+    "--model",
+    "/model/smollm2-360m-instruct-q8_0.gguf",
+    "--alias",
+    "smollm2",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8080",
+    "--parallel",
+    "4",
+    "--ctx-size",
+    "8192",
+    "--device",
+    "CUDA0",
+    "--n-gpu-layers",
+    "999",
 ]
 exposed_ports = [8080]
 

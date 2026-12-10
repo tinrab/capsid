@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fmt::Display, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    fmt::{Arguments, Display},
+    sync::Mutex,
+};
 
 use axum::{
     http::header,
@@ -46,8 +50,7 @@ struct Text(String);
 
 impl Text {
     fn family(&mut self, name: &str, kind: &str, help: &str) {
-        self.0
-            .push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+        self.line(format_args!("# HELP {name} {help}\n# TYPE {name} {kind}"));
     }
 
     fn sample(&mut self, name: &str, labels: &Labels<'_>, value: impl Display) {
@@ -66,7 +69,12 @@ impl Text {
         } else {
             format!("{{{}}}", labels.join(","))
         };
-        self.0.push_str(&format!("{name}{labels} {value}\n"));
+        self.line(format_args!("{name}{labels} {value}"));
+    }
+
+    fn line(&mut self, line: Arguments<'_>) {
+        self.0.push_str(&line.to_string());
+        self.0.push('\n');
     }
 
     fn gauges<T>(

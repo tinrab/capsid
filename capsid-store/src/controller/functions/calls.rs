@@ -204,7 +204,7 @@ fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
     )
 }
 
-fn counted<'a>(tx: &'a Connection, function: FunctionId, project: ProjectId) -> Counted<'a> {
+fn counted(tx: &Connection, function: FunctionId, project: ProjectId) -> Counted<'_> {
     Counted {
         connection: tx,
         project,

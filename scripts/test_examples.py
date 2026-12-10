@@ -145,7 +145,9 @@ def chat(report, state, args):
     session.wait(served, timeout=30)
 
     def holders():
-        return [gpu["holder"] for gpu in session.json("node", "gpus") if "holder" in gpu]
+        return [
+            gpu["holder"] for gpu in session.json("node", "gpus") if "holder" in gpu
+        ]
 
     def ask(question):
         started = time.monotonic()

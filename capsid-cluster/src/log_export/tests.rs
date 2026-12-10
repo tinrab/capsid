@@ -29,7 +29,7 @@ fn test_lines_are_taken_whole_and_the_rest_when_the_program_ended() -> Tested {
     output.bytes.drain(..4);
     let taken = take(&output, 2, false);
     assert_eq!((taken.lost, taken.text.as_slice()), (2, &b"two\n"[..]));
-    assert!(take(&output, output.end, true).text.is_empty());
+    assert_eq!(take(&output, output.end, true).text, [] as [u8; 0]);
     Ok(())
 }
 

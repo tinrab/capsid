@@ -36,10 +36,9 @@ pub fn scan(directory: &Path, most: u64) -> Result<Scanned> {
     while let Some((path, prefix)) = open.pop() {
         for child in fs::read_dir(&path)? {
             let child = child?;
-            let name = child
-                .file_name()
-                .into_string()
-                .map_err(|name| Error::invalid(format!("the file name {name:?} is not UTF-8")))?;
+            let name = child.file_name().into_string().map_err(|name| {
+                Error::invalid(format!("the file name {} is not UTF-8", name.display()))
+            })?;
             let name = format!("{prefix}{name}");
             // ext4 makes it at the top of every disk.
             if name == "lost+found" {

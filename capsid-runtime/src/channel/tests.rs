@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::{self, Read, Write},
     os::unix::{
         fs::symlink,
@@ -141,7 +142,7 @@ fn test_a_guest_on_another_protocol_version_is_refused_with_both_versions() -> R
 async fn test_a_link_in_the_channel_leads_nowhere() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("channel");
-    std::fs::create_dir(&directory)?;
+    fs::create_dir(&directory)?;
     let other = temporary.path().join("host.sock");
     let _listener = UnixListener::bind(&other)?;
     let socket = guest_socket(&directory, ports::GUEST);
@@ -156,7 +157,7 @@ async fn test_a_link_in_the_channel_leads_nowhere() -> Result {
     );
     assert!(channel.connect_async(ports::GUEST).await.is_err());
 
-    std::fs::remove_file(&socket)?;
+    fs::remove_file(&socket)?;
     let _guest = UnixListener::bind(&socket)?;
     channel.connect(ports::GUEST, Duration::from_secs(1))?;
     channel.connect_async(ports::GUEST).await?;

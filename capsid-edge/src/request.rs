@@ -15,6 +15,7 @@ use hyper::{
     body::{Body as _, Incoming},
     client::conn::http1,
     header::{self, HeaderName, HeaderValue},
+    http::uri,
     upgrade,
 };
 use hyper_util::rt::TokioIo;
@@ -262,10 +263,7 @@ fn host(request: &Request<Incoming>) -> Result<String, Refusal> {
         return Err(Refusal::Invalid);
     }
 
-    let authority = request
-        .uri()
-        .authority()
-        .map(|authority| authority.as_str());
+    let authority = request.uri().authority().map(uri::Authority::as_str);
     let host = match (authority, header) {
         (Some(authority), Some(header)) if !authority.eq_ignore_ascii_case(header) => {
             return Err(Refusal::Invalid);

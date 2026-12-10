@@ -227,11 +227,11 @@ mod tests {
         assert_eq!(journal.assign_gpus(&other, &gpus, now)?, Assigning::Taken);
         ended(&mut fixture)?;
         fixture.journal.release_gpus()?;
-        assert!(fixture.journal.gpu_holdings()?.is_empty());
+        assert_eq!(fixture.journal.gpu_holdings()?.len(), 0);
         assert_eq!(fixture.journal.assign_gpus(&other, &gpus, now)?, assigned);
         // The controller does not know this one, so nothing can run for it.
         fixture.journal.release_gpus()?;
-        assert!(fixture.journal.gpu_holdings()?.is_empty());
+        assert_eq!(fixture.journal.gpu_holdings()?.len(), 0);
         Ok(())
     }
 

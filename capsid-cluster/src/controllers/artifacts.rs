@@ -36,7 +36,7 @@ use crate::{
 const INTERVAL: Duration = Duration::from_secs(2);
 
 // A sweep reads the manifest of every version.
-const DATASET_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const DATASET_SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

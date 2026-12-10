@@ -404,7 +404,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 instance.spec.name,
                 state_name(&instance.observed),
-                instance.spec.runtime.to_string(),
+                instance.spec.runtime,
                 ports(instance),
                 instance.id,
                 instance.attempt

@@ -875,7 +875,11 @@ class Sdk(unittest.TestCase):
         print("from no call", file=marked)
         lines = written.getvalue().splitlines()
         self.assertEqual(lines.pop(), "from no call")
-        expected = [f"[{name}] {text}" for name in "ab" for text in (f"{name} goes on", "no end")]
+        expected = [
+            f"[{name}] {text}"
+            for name in "ab"
+            for text in (f"{name} goes on", "no end")
+        ]
         self.assertEqual(sorted(lines), sorted(expected))
 
     def runner(self, name, calls, *, together=1, grace=2, timeout=60, batch=""):

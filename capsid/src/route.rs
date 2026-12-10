@@ -155,7 +155,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                             .url
                             .clone()
                             .unwrap_or_else(|| format!("{}{}", route.host, route.spec.path)),
-                        route.spec.target.to_string(),
+                        route.spec.target,
                         route.spec.access
                     ),
                 );

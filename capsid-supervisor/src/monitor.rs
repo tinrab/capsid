@@ -51,7 +51,7 @@ const STOP_MARGIN: Duration = Duration::from_secs(1);
 const TERMINAL_GRACE: Duration = Duration::from_secs(5);
 
 // How long the launcher may take to keep the datasets that a sandbox wrote.
-const DATASET_GRACE: Duration = Duration::from_secs(60 * 60);
+const DATASET_GRACE: Duration = Duration::from_hours(1);
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 

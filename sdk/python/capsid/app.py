@@ -33,7 +33,6 @@ from capsid.endpoint import Endpoint
 from capsid.function import Function
 from capsid.image import Image, build
 from capsid.options import (
-    Serving,
     CODE,
     DEFAULT_IMAGE,
     LEASE_SECONDS,
@@ -43,6 +42,7 @@ from capsid.options import (
     STOP_GRACE,
     Options,
     Running,
+    Serving,
     _deployed_name,
     _gpu,
 )

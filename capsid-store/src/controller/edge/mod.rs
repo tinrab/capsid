@@ -606,7 +606,7 @@ impl ControllerStore {
                 ports
                     .entry((backend, port))
                     .and_modify(|old| {
-                        old.max_concurrency = old.max_concurrency.min(max_concurrency)
+                        old.max_concurrency = old.max_concurrency.min(max_concurrency);
                     })
                     .or_insert(Exposed {
                         backend,

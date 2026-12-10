@@ -118,12 +118,13 @@ pub fn sweep(root: &StateRoot, recorded: &BTreeSet<Key>) -> Result<()> {
     remove_unnamed(root, before)
 }
 
+const BLOCK_BYTES: u64 = 512;
+
 // The room that stored files take, each counted once.
 pub(crate) fn size(directory: &Path) -> Result<u64> {
     let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
         return Ok(0);
     };
-    const BLOCK_BYTES: u64 = 512;
     let mut bytes = 0;
     for entry in entries {
         // One may be finished, and renamed, while this counts.

@@ -27,6 +27,8 @@ use capsid_runtime::{
     host::remove_root,
 };
 
+use rustix::fs::sync;
+
 use crate::{
     gvisor,
     snapshot::{Failure, Manifest},
@@ -142,11 +144,7 @@ pub(crate) fn freeze(
     disk: &Path,
     staging: &Path,
 ) -> Result<Manifest, Failure> {
-    let sandbox = Sandbox::of(
-        state,
-        &config.launch(),
-        gvisor::settings(config).map_err(Error::from)?,
-    );
+    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
     let channel = Channel::of(state, &config.launch());
     let checkpoint = CheckpointId::new();
     fs::remove_file(sandbox.channel.join(RELISTEN_FILE)).ignore_not_found()?;
@@ -222,7 +220,7 @@ fn save(
     fs::rename(sandbox.saved(), staging.join(SAVED))?;
     if config.mode == RuntimeMode::Jailed {
         // What the sandbox wrote has to be in the file that is copied.
-        rustix::fs::sync();
+        sync();
         capsid_host::clone_private(disk, &staging.join(PRIVATE_DISK), None)?;
     }
     Ok(saved.bytes)

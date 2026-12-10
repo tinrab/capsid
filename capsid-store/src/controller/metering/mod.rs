@@ -363,6 +363,8 @@ pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> 
     records::value(connection, CLOCK, [])
 }
 
+const PERCENT: u128 = 100;
+
 // What a project and everything below it used of a budget since `from`, in
 // hundredths of the budget.
 pub(crate) fn percent_used(
@@ -389,7 +391,6 @@ pub(crate) fn percent_used(
             (cost.parts(), Money::whole(budget.amount).parts())
         }
     };
-    const PERCENT: u128 = 100;
     Ok(used
         .saturating_mul(PERCENT)
         .checked_div(amount)

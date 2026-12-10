@@ -236,7 +236,7 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
     complete(&controller, &output.key)?;
     check_out(&controller, &output.key)?;
     discard(&worker, &output)?;
-    assert!(outputs(&worker)?.is_empty());
+    assert_eq!(outputs(&worker)?.len(), 0);
 
     collect(
         &worker,
@@ -248,7 +248,7 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
         u64::MAX,
     )?;
     settle(&worker, attempt, false)?;
-    assert!(outputs(&worker)?.is_empty());
+    assert_eq!(outputs(&worker)?.len(), 0);
     Ok(())
 }
 

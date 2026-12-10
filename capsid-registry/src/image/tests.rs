@@ -1,6 +1,6 @@
 use std::io;
 
-use capsid_core::Category;
+use capsid_core::{Category, testing};
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, net::TcpListener};
 
@@ -135,7 +135,7 @@ async fn serve(listener: TcpListener, replies: Vec<Vec<u8>>) -> io::Result<Vec<S
 }
 
 #[tokio::test]
-async fn test_an_interrupted_download_continues_where_it_stopped() -> capsid_core::testing::Result {
+async fn test_an_interrupted_download_continues_where_it_stopped() -> testing::Result {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let authority = listener.local_addr()?.to_string();
     let reply = |head: &str, body: &[u8]| {

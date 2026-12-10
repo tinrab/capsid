@@ -274,11 +274,9 @@ fn test_a_cost_budget_marks_suspends_and_ends_with_its_period() -> Result {
         .ok_or("the suspension has no end")?;
     let settled = BTreeMap::from([(node(), at(120_000))]);
     store.sample_usage(until.before(60_000), &settled)?;
-    assert!(
-        store
-            .enforce_budgets(until.before(60_000))?
-            .restored
-            .is_empty()
+    assert_eq!(
+        store.enforce_budgets(until.before(60_000))?.restored.len(),
+        0
     );
     store.sample_usage(until, &settled)?;
     assert_eq!(store.enforce_budgets(until)?.restored, [project]);

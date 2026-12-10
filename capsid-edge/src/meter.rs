@@ -114,15 +114,9 @@ impl Meter {
     }
 
     // Counts what an upgraded connection carries both ways.
-    pub(crate) fn watch<S>(
-        &self,
-        stream: S,
-    ) -> InspectWriter<
-        InspectReader<S, impl FnMut(&[u8]) + Unpin + use<S>>,
-        impl FnMut(&[u8]) + Unpin + use<S>,
-    >
+    pub(crate) fn watch<S>(&self, stream: S) -> impl AsyncRead + AsyncWrite + Unpin + Send + use<S>
     where
-        S: AsyncRead + AsyncWrite,
+        S: AsyncRead + AsyncWrite + Unpin + Send,
     {
         let (read, written) = (self.clone(), self.clone());
         InspectWriter::new(

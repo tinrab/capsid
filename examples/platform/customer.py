@@ -3,8 +3,9 @@
 import os
 import sys
 
-import capsid
 from capsid.host import Cli
+
+import capsid
 
 app = capsid.App(
     "work",

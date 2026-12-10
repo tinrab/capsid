@@ -86,12 +86,11 @@ impl Request for SetPrices {
     type Reply = Level;
 
     fn run(self, context: Context<'_>) -> Result<Level> {
-        let project = match &self.request.project {
-            Some(target) => Some(changed(&context, &self.caller, target)?.id),
-            None => {
-                require_parent(&context, &self.caller, None)?;
-                None
-            }
+        let project = if let Some(target) = &self.request.project {
+            Some(changed(&context, &self.caller, target)?.id)
+        } else {
+            require_parent(&context, &self.caller, None)?;
+            None
         };
         Ok(context
             .store
