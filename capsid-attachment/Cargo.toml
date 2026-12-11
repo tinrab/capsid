@@ -1,7 +1,7 @@
 [package]
 name = "capsid-attachment"
 description = "Connects Capsid clients to a process, port, or workspace on any worker, through brokered tickets or direct grants."
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "capsid"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attachment",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-agent"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "capsid-core",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-api"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
  "capsid-artifact",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-artifact"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-error",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-attachment"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-client",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-attempt"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-egress",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-authority"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-database",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-builder"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-guest",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-bundle"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-error",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-checkpoint"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-client"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-file",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-cluster"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attachment",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-cluster-protocol"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-client",
  "capsid-core",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-cluster-registry"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-authority",
  "capsid-cluster-protocol",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-controller"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-core"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "rusqlite",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-daemon"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
  "capsid-api",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-database"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-egress",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-dataset"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-error",
@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-disk"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-core",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-durable-sqlite"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-protocol",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-durable-storage"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-durable-sqlite",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-edge"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-client",
  "capsid-core",
@@ -1200,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-egress"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-client",
  "capsid-core",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-egress-authority"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-cluster-protocol",
  "capsid-core",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-error"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
  "capsid-client",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-fault"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-error",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-file"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-protocol",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-guest"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-file",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-guest-gateway"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
  "capsid-artifact",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-host"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "aws-lc-rs",
  "capsid-core",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-identity"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-image"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-oci-spec",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-image-catalog"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-database",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-isolate"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-durable-sqlite",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-issuer"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-model",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-job"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-authority",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-membership"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-client",
  "capsid-cluster-protocol",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-model"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-oci-spec",
@@ -1549,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-network"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-core",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-oci-spec"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "capsid-core",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-p2p"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "futures-util",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-placement"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-egress",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-preparation"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-protocol"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "capsid-core",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-proxy"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attachment",
  "capsid-attempt",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-publication"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-client",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-raft"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "openraft",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-recovery"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-authority",
  "capsid-core",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-registry"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "capsid-core",
@@ -1784,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-relay"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-protocol",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-relocation"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-checkpoint",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-runtime"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "bollard",
  "capsid-core",
@@ -1840,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-store"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-authority",
  "capsid-core",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-supervisor"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-task"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-host",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-transfer"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-error",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-volume"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-authority",
@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-worker"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-worker-journal"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-database",
@@ -2002,7 +2002,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-workload"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
  "capsid-attempt",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-workspace"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-guest",
@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "capsid-workspace-host"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attachment",
  "capsid-attempt",
@@ -7322,7 +7322,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
  "cargo_metadata",

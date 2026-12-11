@@ -1,7 +1,7 @@
 [package]
 name = "capsid-job"
 description = "Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish."
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

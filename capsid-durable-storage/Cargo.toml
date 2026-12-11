@@ -1,7 +1,7 @@
 [package]
 name = "capsid-durable-storage"
 description = "Keeps the storage of Capsid durables on workers: each object's database file, written from the pages of its commits and replicated to a majority of a shard's workers."
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

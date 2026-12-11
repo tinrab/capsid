@@ -1,7 +1,7 @@
 [package]
 name = "capsid-worker"
 description = "A Capsid worker, which admits instances against host capacity, launches them through VM supervisors, and reconciles them."
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

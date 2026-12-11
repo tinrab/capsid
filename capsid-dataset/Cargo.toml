@@ -1,7 +1,7 @@
 [package]
 name = "capsid-dataset"
 description = "Versioned datasets that Capsid keeps by content, copies between hosts, and mounts into sandboxes."
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

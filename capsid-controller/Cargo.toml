@@ -1,7 +1,7 @@
 [package]
 name = "capsid-controller"
 description = "The Capsid control actor's request framework: the context requests run against, the channel that queues them, and the replies they wait on."
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
