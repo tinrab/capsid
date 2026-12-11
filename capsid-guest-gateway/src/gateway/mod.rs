@@ -1,8 +1,10 @@
 mod routes;
+mod storage;
 
 use std::{sync::Arc, time::Duration};
 
 use capsid_core::{ErrorReport, diagnostic, procfs};
+use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_membership::MemberLink;
@@ -53,13 +55,20 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode, link: MemberLink, streams: Streams) -> Self {
+    pub fn start(
+        root: StateRoot,
+        mode: RuntimeMode,
+        link: MemberLink,
+        streams: Streams,
+        shards: Shards,
+    ) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
             link,
             session: current,
             streams,
+            shards,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
         Self {
@@ -89,6 +98,9 @@ struct Gateway {
     link: MemberLink,
     session: watch::Receiver<Option<WorkerSession>>,
     streams: Streams,
+    // The durable shards this worker keeps, which owners commit to and read
+    // from here, without a controller in the way.
+    shards: Shards,
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose

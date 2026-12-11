@@ -56,8 +56,11 @@ const OWNED: [(&str, &str); 5] = [
     ),
 ];
 
-// The tables that routes to services and between private networks come from.
-const ROUTED: [&str; 11] = [
+// The tables that routes to services, between private networks, and to
+// durable shards come from.
+const ROUTED: [&str; 13] = [
+    "durable_classes",
+    "durable_shards",
     "edge_routes",
     "edge_nodes",
     "api_keys",

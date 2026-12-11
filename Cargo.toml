@@ -22,6 +22,7 @@ members = [
     "capsid-database",
     "capsid-dataset",
     "capsid-disk",
+    "capsid-durable-storage",
     "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
@@ -87,6 +88,7 @@ default-members = [
     "capsid-database",
     "capsid-dataset",
     "capsid-disk",
+    "capsid-durable-storage",
     "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
@@ -170,6 +172,7 @@ capsid-network = { version = "0.1.0-alpha.2", path = "capsid-network" }
 capsid-checkpoint = { version = "0.1.0-alpha.2", path = "capsid-checkpoint" }
 capsid-artifact = { version = "0.1.0-alpha.2", path = "capsid-artifact" }
 capsid-disk = { version = "0.1.0-alpha.2", path = "capsid-disk" }
+capsid-durable-storage = { version = "0.1.0-alpha.2", path = "capsid-durable-storage" }
 capsid-attempt = { version = "0.1.0-alpha.2", path = "capsid-attempt" }
 capsid-task = { version = "0.1.0-alpha.2", path = "capsid-task" }
 capsid-fault = { version = "0.1.0-alpha.2", path = "capsid-fault" }

@@ -8,7 +8,10 @@ use crate::{DurableClassId, Error, Result, conversion::to_usize, guest::STORAGE_
 pub const MAX_COMMIT_BYTES: u64 = 32 * MIB;
 
 // The header line holds a page number per page, so it grows with the commit.
-const MAX_HEADER_BYTES: usize = 1024 * 1024;
+const MAX_HEADER_BYTES: u64 = MIB;
+
+// The longest encoded commit: the header line, its newline, and the pages.
+pub const MAX_ENCODED_COMMIT_BYTES: u64 = MAX_COMMIT_BYTES + MAX_HEADER_BYTES + 1;
 
 const MIN_PAGE_SIZE: u32 = 512;
 
@@ -101,7 +104,7 @@ impl Commit {
     pub fn decode(encoded: &[u8]) -> Result<Self> {
         let newline = encoded
             .iter()
-            .take(MAX_HEADER_BYTES + 1)
+            .take(to_usize(MAX_HEADER_BYTES, "commit header bytes")? + 1)
             .position(|byte| *byte == b'\n')
             .ok_or_else(|| Error::invalid("a commit starts with a header line"))?;
         let header: Header = serde_json::from_slice(&encoded[..newline])?;
@@ -217,10 +220,21 @@ pub struct ObjectQuery {
 }
 
 // The guest API path that reads an object's database file, under the guest
-// API's prefix.
+// API's prefix. A key may hold any character, so it is percent-encoded.
 pub fn object_path(class: DurableClassId, key: &str, query: ObjectQuery) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
     format!(
-        "{STORAGE_OBJECTS_PATH}/{class}/{key}?shard={}&generation={}",
+        "{STORAGE_OBJECTS_PATH}/{class}/{encoded}?shard={}&generation={}",
         query.shard, query.generation
     )
 }
@@ -323,6 +337,17 @@ mod tests {
                 }
             ),
             format!("/storage/objects/{class}/room-42?shard=2&generation=9")
+        );
+        assert_eq!(
+            object_path(
+                class,
+                "a b/ü?",
+                ObjectQuery {
+                    shard: 0,
+                    generation: 1
+                }
+            ),
+            format!("/storage/objects/{class}/a%20b%2F%C3%BC%3F?shard=0&generation=1")
         );
     }
 }

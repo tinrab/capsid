@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DurableClassId, Instance, ProjectId,
+    AttemptId, DurableClassId, Instance, NodeId, ProjectId,
     durable::{Backing, DEFAULT_STORAGE_MIB, DurableClass, Shard},
-    private_network::Endpoint,
+    private_network::{DurableRoute, Endpoint},
     script::{HostClass, OwnedShard},
     time::UnixMillis,
 };
@@ -37,6 +37,25 @@ const PROJECT_SCRIPT_CLASSES: &str = "
     SELECT record FROM durable_classes
     WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.spec.script') IS NOT NULL
     ORDER BY name";
+
+// The shards a node owns or keeps a replica of.
+const NODE_SHARDS: &str = "
+    SELECT record FROM durable_shards
+    WHERE json_extract(record, '$.owner.node') = ?1
+        OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
+    ORDER BY class, idx";
+
+// Removed script classes stay until the reaper deletes them, which is how
+// long workers are told to delete their storage.
+const REMOVED_SCRIPT_CLASSES: &str = "
+    SELECT id FROM durable_classes
+    WHERE state = 'removed' AND json_extract(record, '$.spec.script') IS NOT NULL
+    ORDER BY rowid";
+
+const SCRIPT_CLASS_EXISTS: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM durable_classes
+        WHERE state <> 'removed' AND json_extract(record, '$.spec.script') IS NOT NULL)";
 
 const SCRIPT_HOSTS: &str = "
     SELECT record FROM instances
@@ -139,6 +158,7 @@ fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Res
             None if shard.owner.is_some() => shard.owner = None,
             None => continue,
         }
+
         save(connection, &shard)?;
     }
     Ok(())
@@ -165,9 +185,49 @@ impl ControllerStore {
         for class in &classes {
             assign(&tx, class, now)?;
         }
+
         tx.commit()?;
         Ok(())
     }
+}
+
+// The routes of the shards that `node` owns or keeps, and the script
+// classes whose storage workers delete.
+pub(crate) fn durable_routes(
+    connection: &Connection,
+    node: NodeId,
+) -> Result<(Vec<DurableRoute>, Vec<DurableClassId>)> {
+    let classes: BTreeMap<DurableClassId, DurableClass> =
+        records::list::<DurableClass>(connection, SCRIPT_CLASSES, [])?
+            .into_iter()
+            .map(|class| (class.id, class))
+            .collect();
+    let shards: Vec<Shard> = records::list(connection, NODE_SHARDS, [node])?;
+    let routes = shards
+        .into_iter()
+        .filter_map(|shard| {
+            let class = classes.get(&shard.class)?;
+            Some(DurableRoute {
+                class: shard.class,
+                project: class.project,
+                shard: shard.index,
+                shards: class.spec.shard_count(),
+                generation: shard.generation,
+                owner: shard.owner,
+                replicas: shard.replicas,
+                storage_mib: class
+                    .spec
+                    .storage_limit_mib()
+                    .unwrap_or(DEFAULT_STORAGE_MIB),
+            })
+        })
+        .collect();
+    let removed = records::values(connection, REMOVED_SCRIPT_CLASSES, [])?;
+    Ok((routes, removed))
+}
+
+pub(crate) fn script_class_exists(connection: &Connection) -> Result<bool> {
+    records::exists(connection, SCRIPT_CLASS_EXISTS, [])
 }
 
 // The project's script classes, with the shards that `attempt` owns.

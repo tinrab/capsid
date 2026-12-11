@@ -29,6 +29,7 @@ capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
 capsid-database.workspace = true
 capsid-dataset.workspace = true
+capsid-durable-storage.workspace = true
 capsid-edge.workspace = true
 capsid-egress.workspace = true
 capsid-egress-authority.workspace = true

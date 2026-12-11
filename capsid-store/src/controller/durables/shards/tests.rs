@@ -1,6 +1,6 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    Instance, ObservedState, OperationKind, RequestId, Valid,
+    Instance, NodeId, ObservedState, OperationKind, RequestId, Valid,
     durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Shard},
     private_network::Endpoint,
     script::{Module, ModuleKind, Spec},
@@ -205,10 +205,9 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
         };
         assert_eq!(after.generation, expected);
     }
-    assert!(
-        store.script_host_view(first.attempt)?.durables[0]
-            .owned
-            .is_empty()
+    assert_eq!(
+        store.script_host_view(first.attempt)?.durables[0].owned,
+        Vec::new()
     );
 
     store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
@@ -235,5 +234,37 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
         assert_eq!(after.generation, before.generation);
         assert_eq!(after.replicas, before.replicas);
     }
+    Ok(())
+}
+
+#[test]
+fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
+    let mut store = store()?;
+    deploy(&mut store)?;
+    class(&mut store)?;
+    assert!(store.has_script_durables()?);
+    let first = host(&mut store, "host-1")?;
+    store.assign_durable_shards(UnixMillis::from_ms(10))?;
+
+    let routes = store.private_routes(first.worker)?;
+    assert_eq!(routes.durables.len(), usize::from(SHARDS));
+    let class = store.find_durable_class("rooms")?;
+    for (index, route) in routes.durables.iter().enumerate() {
+        assert_eq!(usize::from(route.shard), index);
+        assert_eq!(
+            (route.class, route.project, route.shards, route.generation),
+            (class.id, class.project, SHARDS, 1)
+        );
+        assert_eq!(route.owner, Some(endpoint(&first)));
+        assert_eq!(route.storage_mib, DEFAULT_STORAGE_MIB);
+    }
+    assert_eq!(routes.removed_durables, Vec::new());
+    assert_eq!(store.private_routes(NodeId::new())?.durables, Vec::new());
+
+    store.remove_durable_class("rooms")?;
+    let routes = store.private_routes(first.worker)?;
+    assert_eq!(routes.durables, Vec::new());
+    assert_eq!(routes.removed_durables, vec![class.id]);
+    assert!(!store.has_script_durables()?);
     Ok(())
 }

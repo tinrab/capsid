@@ -33,7 +33,9 @@ use capsid_model::{
 };
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
-    guest::{LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER},
+    guest::{
+        LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_COMMITS_PATH, STORAGE_OBJECTS_PATH,
+    },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
     },
@@ -54,7 +56,7 @@ use crate::{
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
-        authority,
+        authority, storage,
     },
     reply::unexpected,
 };
@@ -66,7 +68,7 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
 // The inputs of a batch or one result, in base64 with their IDs.
 const MAX_CALLS_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
 
-type Parameters<T> = Result<Query<T>, QueryRejection>;
+pub(crate) type Parameters<T> = Result<Query<T>, QueryRejection>;
 
 type Reply<T> = Result<Json<T>, Error>;
 
@@ -146,6 +148,11 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/script-meters", post(script_meters))
+        .route(STORAGE_COMMITS_PATH, post(storage::commit))
+        .route(
+            &format!("{STORAGE_OBJECTS_PATH}/{{class}}/{{key}}"),
+            get(storage::object),
+        )
         .route("/calls/next", post(next_call))
         .route("/calls/setup-failed", post(setup_failed))
         .route("/calls/{call}", post(report_call))
@@ -994,7 +1001,7 @@ where
     }
 }
 
-fn parameters<T>(query: Parameters<T>) -> Result<T> {
+pub(crate) fn parameters<T>(query: Parameters<T>) -> Result<T> {
     query
         .map(|Query(value)| value)
         .map_err(|rejection| Error::invalid("invalid query").with_source(rejection))

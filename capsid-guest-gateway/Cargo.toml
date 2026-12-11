@@ -22,6 +22,7 @@ capsid-authority.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-database.workspace = true
+capsid-durable-storage.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
@@ -39,6 +40,7 @@ rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = [
+    "fs",
     "rt-multi-thread",
     "macros",
     "net",

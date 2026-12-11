@@ -906,6 +906,7 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-dataset",
+ "capsid-durable-storage",
  "capsid-edge",
  "capsid-egress",
  "capsid-egress-authority",
@@ -1144,6 +1145,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-durable-storage"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "rusqlite",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "capsid-edge"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1302,6 +1317,7 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-core",
  "capsid-database",
+ "capsid-durable-storage",
  "capsid-egress",
  "capsid-error",
  "capsid-host",

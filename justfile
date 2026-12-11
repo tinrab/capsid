@@ -144,6 +144,11 @@ test-durables *args:
 test-scripts *args:
     {{ python }} scripts/test_scripts.py "$@"
 
+# Keep the objects of a script-backed durable class in SQLite, stored on the worker, across a restart of their host.
+[positional-arguments]
+test-durable-scripts *args:
+    {{ python }} scripts/test_durable_scripts.py "$@"
+
 # Commit a Python environment from a sandbox and run independent local clones of the image.
 [positional-arguments]
 test-image-clones *args:

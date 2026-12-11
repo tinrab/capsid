@@ -15,8 +15,9 @@ use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, DesiredState, Instance, InstanceId, Name, NetworkId, NodeId, ObservedState,
-    ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate, WorkloadId,
+    AttemptId, DesiredState, DurableClassId, Instance, InstanceId, Name, NetworkId, NodeId,
+    ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
+    WorkloadId,
     error::{Error, Result},
     name::NameRule,
     script,
@@ -600,18 +601,61 @@ pub struct ServeRoute {
     pub identities: BTreeMap<InstanceId, Identity>,
 }
 
+// One shard of a script durable class that a worker owns or keeps a replica
+// of: who may commit to it and read from it, and at which generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurableRoute {
+    pub class: DurableClassId,
+
+    pub project: ProjectId,
+
+    pub shard: u16,
+
+    // The class's shard count, which picks a key's shard.
+    pub shards: u16,
+
+    pub generation: u64,
+
+    // The host attempt that serves the shard; none while the project has no
+    // script host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Endpoint>,
+
+    // The workers that keep the shard's storage, the owner's first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replicas: Vec<NodeId>,
+
+    // The most storage one object's database may hold.
+    pub storage_mib: u32,
+}
+
 // One worker's share of the private service policy, which the controller
 // compiles: where its callers may connect, and who may reach its backends.
-// Both ends of a connection decide from their own copy.
+// Both ends of a connection decide from their own copy. It also carries the
+// durable shards the worker owns or keeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "Packed", try_from = "Packed")]
 pub struct Routes {
     pub calls: Vec<CallRoute>,
 
     pub serves: Vec<ServeRoute>,
+
+    pub durables: Vec<DurableRoute>,
+
+    // Script durable classes that were removed; a worker deletes their
+    // storage. A route that disappears is not enough, since a worker may miss
+    // routes for a while.
+    pub removed_durables: Vec<DurableClassId>,
 }
 
 impl Routes {
+    pub fn durable(&self, class: DurableClassId, shard: u16) -> Option<&DurableRoute> {
+        self.durables
+            .iter()
+            .find(|route| route.class == class && route.shard == shard)
+    }
+
     pub fn call(&self, request: &ConnectRequest) -> Option<&CallRoute> {
         self.calls.iter().find(|route| {
             route.caller.instance == request.instance

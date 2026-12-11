@@ -198,8 +198,8 @@ mod tests {
         };
         let table = |serves| RouteTable {
             routes: Routes {
-                calls: Vec::new(),
                 serves,
+                ..Routes::default()
             },
             ingress: BTreeMap::new(),
         };

@@ -57,6 +57,11 @@ pub const DEFAULT_SANDBOX_IDLE_MS: u64 = 300_000;
 // Cloudflare evicts an idle Durable Object.
 pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10_000;
 
+// A worker that has not reached its controller for this long refuses the
+// commits and reads of the shards it owns, so an owner cut off from the
+// cluster stops writing before the controller moves its shards.
+pub const OWNER_LEASE_MS: u64 = 10 * SECOND_MS;
+
 // The headers that send a request on a script host's control port to an
 // object instead of a script.
 pub const CLASS_HEADER: &str = "x-capsid-durable-class";

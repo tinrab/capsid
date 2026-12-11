@@ -662,12 +662,16 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             let held = request.private_networks.as_ref() == Some(&networks_digest(&networks)?);
             routed = !networks.is_empty();
             polled.private_networks = (!held).then_some(networks);
-            let routes = RouteTable::compile(store, &nodes, node)?;
-            match routes.digest() {
-                Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
-                Ok(_) => polled.private_routes = Some(routes),
-                Err(error) => polled.private_routes_error = Some(reason::of(&error)),
-            }
+        }
+
+        // Every worker may own or keep durable shards, whether or not it
+        // serves private networks.
+        routed |= store.has_script_durables()?;
+        let routes = RouteTable::compile(store, &nodes, node)?;
+        match routes.digest() {
+            Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
+            Ok(_) => polled.private_routes = Some(routes),
+            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
         }
 
         let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;

@@ -10,6 +10,7 @@ use std::{
 
 use capsid_artifact::ArtifactCache;
 use capsid_core::{ErrorReport, diagnostic::Repeated, sync};
+use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::MemberLink;
@@ -77,6 +78,7 @@ impl Delivery {
         signals: &Signals,
         calls: &CallCounter,
         shares: &Shares,
+        shards: &Shards,
         beside_controller: bool,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
@@ -90,6 +92,7 @@ impl Delivery {
                     signals.clone(),
                     calls.clone(),
                     shares.clone(),
+                    shards.clone(),
                     status.clone(),
                 ),
             ),
