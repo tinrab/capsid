@@ -59,7 +59,6 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 egress: Default::default(),
                 published_ports: Vec::new(),
                 exposed_ports: Vec::new(),
-                script_host: false,
                 events: Default::default(),
                 functions: Default::default(),
                 identity: Default::default(),

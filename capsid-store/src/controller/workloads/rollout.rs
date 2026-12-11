@@ -21,6 +21,7 @@ use crate::{
     controller::{
         ControllerStore, drain,
         instances::{self, get_intent, update_intent},
+        scripts::refuse_managed,
         workload_sources,
         workloads::{
             budget, cleanup_request, created,
@@ -366,6 +367,7 @@ impl ControllerStore {
         let target = target.into();
         let tx = self.connection.write()?;
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
+        refuse_managed(&workload)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::promote(&mut workload, wall)?;
         start_rollout(&tx, &mut workload, wall)?;
@@ -383,6 +385,7 @@ impl ControllerStore {
         let target = target.into();
         let tx = self.connection.write()?;
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
+        refuse_managed(&workload)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::set_traffic(&mut workload, percent)?;
         update_workload(&tx, &workload, wall)?;

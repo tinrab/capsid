@@ -29,6 +29,13 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
+mod hosts;
+
+pub use self::hosts::HostChange;
+pub(crate) use self::hosts::{
+    NODE_HOST_PROJECTS, host_instances, project_host, refuse_managed, refuse_name,
+};
+
 const INSERT_SCRIPT: &str =
     "INSERT INTO scripts (id, project, name, state, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
@@ -431,7 +438,7 @@ impl ControllerStore {
         Ok(script)
     }
 
-    // What a script host of the project routes and runs, with the shards of
+    // What a script host of the project runs, with the shards of
     // durable classes that its `attempt` owns, and why it refuses invocations
     // while a budget on a script meter is used up.
     pub fn script_host_view(&self, attempt: AttemptId) -> Result<HostView> {
@@ -446,7 +453,6 @@ impl ControllerStore {
             view.push(HostScript {
                 name: script.name.clone(),
                 active: script.active.clone(),
-                routes: active.map_or_default(|version| version.spec.routes.clone()),
                 crons: active.map_or_default(|version| version.spec.crons.clone()),
                 cron_slots: script.cron_slots.clone(),
                 validating: all

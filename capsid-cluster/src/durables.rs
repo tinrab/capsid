@@ -205,7 +205,7 @@ pub(crate) async fn host(
             port: CONTROL_PORT,
         };
         backend.open(&root, |running| {
-            if !running.instance.spec.script_host {
+            if !running.instance.script_host {
                 return Err(Error::denied("the shard's owner is not a script host"));
             }
             Ok(())

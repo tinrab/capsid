@@ -44,7 +44,8 @@ use crate::{
 
 pub use self::actions::ActionRun;
 pub(crate) use self::{
-    deploy::{Owner, deploy},
+    deploy::{Owner, deploy, existing},
+    removal::begin_removal,
     rollout::{restart_for_secret, retire_selected, scale_in_transaction},
 };
 

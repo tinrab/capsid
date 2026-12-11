@@ -81,7 +81,7 @@ Each class counts toward the project's `durable_classes` quota.
 A script class splits its keys into a fixed number of shards.
 A key's shard is the first two bytes of the SHA-256 of the key, read as a big-endian number, modulo `shards`.
 
-The leader gives each shard to one of the project's script hosts: a running, ready instance whose launch has `script_host`.
+The leader gives each shard to one of the replicas of the project's [script host](/docs/reference/script#the-script-host) that runs and is ready; below, each of them is a host.
 A shard without an owner, or whose owner's attempt has ended, goes to the host with the fewest shards of the class.
 When a host joins, shards move from the hosts with the most to those with the fewest, until their counts differ by at most one.
 Such a move waits until the shard has stayed with its owner for 30 seconds, and goes only to a host on a worker in the shard's `REPLICAS`, which keeps its storage.

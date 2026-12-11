@@ -25,10 +25,7 @@ use crate::{
     error::Result,
     executor::{Durables, Heap, Pool, host_budget_mib},
     guest::Guest,
-    server::Port,
 };
-
-const DEFAULT_PORT: u16 = 8080;
 
 const DEFAULT_DATA_DIR: &str = "/var/lib/capsid-isolate";
 
@@ -48,11 +45,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
-    // Serves the project's scripts on the published port and the control port.
+    // Serves the project's scripts on the control port.
     Serve {
-        #[arg(long, default_value_t = DEFAULT_PORT)]
-        port: u16,
-
         // Threads that run isolates; one per CPU by default.
         #[arg(long)]
         executors: Option<NonZeroUsize>,
@@ -71,12 +65,11 @@ enum Mode {
 
 fn main() -> ExitCode {
     let Mode::Serve {
-        port,
         executors,
         heap_mib,
         data_dir,
     } = Arguments::parse().command;
-    match serve(port, executors, heap_mib, data_dir) {
+    match serve(executors, heap_mib, data_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("capsid-isolate: {}", error.report());
@@ -91,12 +84,7 @@ fn install_tls() {
     let _ = ring::default_provider().install_default();
 }
 
-fn serve(
-    port: u16,
-    executors: Option<NonZeroUsize>,
-    heap_mib: Option<u64>,
-    data_dir: PathBuf,
-) -> Result<()> {
+fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathBuf) -> Result<()> {
     install_tls();
     let executors = executors
         .or_else(|| thread::available_parallelism().ok())
@@ -122,19 +110,15 @@ fn serve(
             },
         )?;
         let catalog = Arc::new(Catalog::create(pool, guest));
-        let published = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
+        // The agent forwards connections from Capsid to the guest's loopback.
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, CONTROL_PORT.get())).await?;
         diagnostic::info!(
-            "capsid-isolate: serving scripts on port {port} with {executors} executors and {heap_mib} MiB of isolate heap"
+            "capsid-isolate: serving scripts on port {CONTROL_PORT} with {executors} executors and {heap_mib} MiB of isolate heap"
         );
         tokio::spawn(Arc::clone(&catalog).refresh());
         tokio::spawn(Arc::clone(&catalog).report());
         tokio::spawn(Arc::clone(&catalog).calls(receiver));
-        tokio::try_join!(
-            server::serve(published, Arc::clone(&catalog), Port::Published),
-            server::serve(control, catalog, Port::Control),
-        )?;
-        Ok(())
+        server::serve(control, catalog).await
     })
 }
 

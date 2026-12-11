@@ -88,7 +88,6 @@ mod tests {
             tcp_ports(
                 &run.launch.published_ports,
                 &run.launch.exposed_ports,
-                false,
                 run.launch.private_network.as_ref()
             )?
             .len(),

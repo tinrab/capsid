@@ -511,6 +511,7 @@ impl ControllerStore {
             labels: request.labels.clone(),
             suspension: None,
             removal: None,
+            script_host: Default::default(),
             created_at: now,
         };
         insert(&tx, &project)?;
@@ -734,7 +735,7 @@ impl ControllerStore {
     }
 }
 
-fn save(connection: &Connection, project: &Project) -> Result<()> {
+pub(crate) fn save(connection: &Connection, project: &Project) -> Result<()> {
     records::update(
         connection,
         UPDATE_PROJECT,

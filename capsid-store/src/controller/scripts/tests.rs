@@ -3,28 +3,28 @@ use std::slice;
 use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    AttemptId, RequestId, Valid,
+    AttemptId, ProjectId, RequestId, Valid,
     durable::ClassSpec,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     script::{
-        CronClaim, MAX_VERSIONS, MeterReport, Module, ModuleKind, ScriptMeter, ScriptState, Spec,
-        Version, VersionState,
+        CronClaim, HOST_WORKLOAD, HostSettings, MAX_VERSIONS, MeterReport, Module, ModuleKind,
+        ScriptMeter, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
     usage::{Meter, Query},
+    workload::Lifecycle,
 };
 
 use crate::{
-    ControllerStore,
+    ControllerStore, HostChange,
     scope::Scope,
-    testing::{self, store},
+    testing::{self, scripts::script_host_replica, store},
 };
 
 fn spec() -> Result<Valid<Spec>> {
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name": "hello",
         "main": "index.js",
-        "routes": [{"path": "/"}],
         "vars": {"GREETING": "hi"},
         "crons": ["* * * * *"],
     }))?;
@@ -348,5 +348,105 @@ fn test_a_deploy_binds_only_existing_durable_classes() -> Result {
         modules("three"),
         UnixMillis::from_ms(0),
     )?;
+    Ok(())
+}
+
+#[test]
+fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Result {
+    let mut store = store()?;
+    let now = UnixMillis::from_ms(0);
+    assert!(store.reconcile_script_hosts(now)?.is_empty());
+    assert_eq!(store.script_host()?.workload, None);
+
+    deploy(&mut store, "one")?;
+    let changes = store.reconcile_script_hosts(now)?;
+    assert!(
+        matches!(
+            changes[..],
+            [(ProjectId::DEFAULT, Ok(HostChange::Deployed))]
+        ),
+        "{changes:?}"
+    );
+    let workload = store.find_workload(HOST_WORKLOAD)?;
+    assert_eq!(workload.script_host, Some(HostSettings::default()));
+    assert_eq!(workload.desired_replicas, 1);
+    assert_eq!(store.script_host()?.workload, Some(workload.id));
+    let revision = store.find_workload_revision(workload.revision)?;
+    assert_eq!(revision.spec, HostSettings::default().workload().template);
+    // Nothing changed, so nothing is deployed again.
+    assert!(store.reconcile_script_hosts(now)?.is_empty());
+
+    // A replica of the host may load the project's scripts; others may not.
+    let (_, replica) = script_host_replica(&mut store)?;
+    let host = store.create_instance(replica)?.instance;
+    assert!(host.script_host && store.is_script_host(host.id)?);
+    let other = store
+        .create_instance(testing::new_instance(
+            RequestId::new(),
+            testing::small_spec("web"),
+        ))?
+        .instance;
+    assert!(!other.script_host && !store.is_script_host(other.id)?);
+
+    // The project's settings reach the workload at the next reconciliation.
+    let settings = HostSettings {
+        replicas: 3,
+        max_replicas: 5,
+        memory_mib: 1024,
+        ..HostSettings::default()
+    };
+    store.set_script_host(Valid::create(settings.clone())?)?;
+    store.reconcile_script_hosts(now)?;
+    let updated = store.find_workload(HOST_WORKLOAD)?;
+    assert_eq!(updated.id, workload.id);
+    assert_eq!(updated.script_host, Some(settings.clone()));
+    assert_eq!(updated.desired_replicas, 3);
+    let revision = store.find_workload_revision(updated.revision)?;
+    assert_eq!(revision.spec.launch.resources.memory_mib, 1024);
+
+    // Nobody else changes or removes it, or takes its name.
+    assert!(
+        store
+            .remove_workload(HOST_WORKLOAD, RequestId::new(), false, now)
+            .is_err()
+    );
+    assert!(
+        store
+            .scale_workload(HOST_WORKLOAD, RequestId::new(), 5, now)
+            .is_err()
+    );
+    assert!(
+        store
+            .deploy_workload(RequestId::new(), Valid::create(settings.workload())?, now)
+            .is_err()
+    );
+
+    // It goes with the last script.
+    store.remove_script("hello")?;
+    let changes = store.reconcile_script_hosts(now)?;
+    assert!(
+        matches!(changes[..], [(ProjectId::DEFAULT, Ok(HostChange::Removed))]),
+        "{changes:?}"
+    );
+    assert_eq!(store.find_workload(updated.id)?.state, Lifecycle::Deleting);
+    assert_eq!(store.script_host()?.workload, None);
+    assert!(store.reconcile_script_hosts(now)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_script_durable_class_alone_keeps_a_script_host() -> Result {
+    let mut store = store()?;
+    let class: ClassSpec = serde_json::from_value(serde_json::json!({
+        "name": "rooms", "script": "chat", "export": "Room"
+    }))?;
+    store.create_durable_class(
+        RequestId::new(),
+        Valid::create(class)?,
+        None,
+        UnixMillis::from_ms(0),
+    )?;
+    store.reconcile_script_hosts(UnixMillis::from_ms(0))?;
+    assert!(store.script_host()?.workload.is_some());
     Ok(())
 }

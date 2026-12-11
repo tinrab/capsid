@@ -67,7 +67,7 @@ async fn forward(
     request: Request,
 ) -> Result<Response> {
     let instance = &context.attempt.instance;
-    if !instance.spec.script_host {
+    if !instance.script_host {
         return Err(Error::denied("only script hosts call durables"));
     }
 

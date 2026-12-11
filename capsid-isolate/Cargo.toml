@@ -33,6 +33,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
 v8.workspace = true
+webpki-root-certs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

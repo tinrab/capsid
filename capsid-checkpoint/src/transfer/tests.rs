@@ -37,7 +37,6 @@ fn spec() -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
-        script_host: false,
         events: Default::default(),
         functions: Default::default(),
         name: valid_name("source"),

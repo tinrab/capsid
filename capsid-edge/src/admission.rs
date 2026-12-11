@@ -119,6 +119,7 @@ impl Admission {
                 backends,
                 canary,
                 wakes,
+                ..
             }) = current
             else {
                 return Err(Refusal::Unavailable);

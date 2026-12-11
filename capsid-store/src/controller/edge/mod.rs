@@ -14,6 +14,7 @@ use capsid_model::{
     private_network::{Canary, Endpoint},
     profile::Terms,
     project::{Limit, Overrun, Project},
+    script::{CONTROL_PORT, Script},
     time::UnixMillis,
     usage::{MILLI, Meter, hour_of},
     workload::{Kind, Lifecycle, State, UpdateStatus, Workload},
@@ -29,6 +30,7 @@ use crate::{
         measures::{self, Counted, Counter},
         metering::{self, Ledger, Owner, prices},
         projects::{self, quota, terms, terms_for},
+        scripts::project_host,
     },
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -647,6 +649,7 @@ impl ControllerStore {
                 )?,
             )),
             Target::Service { .. } => Err(StoreError::denied("the route leads to a service")),
+            Target::Script { .. } => Err(StoreError::denied("the route leads to a script")),
             Target::Durable { .. } => Err(StoreError::denied("the route leads to a durable class")),
         }
     }
@@ -686,6 +689,28 @@ impl ControllerStore {
                     shards: shard_routes(&self.connection, class.id)?,
                 })
             }
+            Target::Script { script } => {
+                let found: Option<Script> = records::get(
+                    &self.connection,
+                    Script::BY_NAME,
+                    params![script.as_str(), Scope::Project(route.project).glob()],
+                )?;
+                let host = project_host(&self.connection, route.project)?
+                    .filter(|workload| workload.state == Lifecycle::Active);
+                let (Some(_), Some(workload)) = (found, host) else {
+                    return Ok(Destination::Missing);
+                };
+                let admission = self.admission(&workload)?;
+                let Serving { backends, canary } = self.serving(&workload)?;
+                Ok(Destination::Service {
+                    workload: workload.id,
+                    port: CONTROL_PORT,
+                    backends,
+                    canary,
+                    wakes: (admission.hold || workload.desired_replicas > 0) && !admission.full,
+                    script: Some(script.clone()),
+                })
+            }
             Target::Service { service, port } => {
                 let found: Option<Workload> = records::get(
                     &self.connection,
@@ -711,6 +736,7 @@ impl ControllerStore {
                     backends,
                     canary,
                     wakes: (admission.hold || workload.desired_replicas > 0) && !admission.full,
+                    script: None,
                 })
             }
         }

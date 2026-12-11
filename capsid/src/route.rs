@@ -47,16 +47,23 @@ pub(crate) struct PutArgs {
     #[arg(
         long,
         requires = "port",
-        conflicts_with_all = ["function", "durable"],
-        required_unless_present_any = ["function", "durable"]
+        conflicts_with_all = ["function", "script", "durable"],
+        required_unless_present_any = ["function", "script", "durable"]
     )]
     service: Option<Name>,
 
     #[arg(long, help = "One of the service's `exposed_ports`")]
     port: Option<NonZeroU16>,
 
-    #[arg(long, conflicts_with_all = ["port", "durable"])]
+    #[arg(long, conflicts_with_all = ["port", "script", "durable"])]
     function: Option<Name>,
+
+    #[arg(
+        long,
+        conflicts_with_all = ["port", "durable"],
+        help = "A script of the project, which the project's script host runs"
+    )]
+    script: Option<Name>,
 
     #[arg(
         long,
@@ -140,16 +147,23 @@ pub(crate) struct PutArgs {
 impl PutArgs {
     fn spec(self) -> Result<RouteSpec> {
         let limits = Limits::default();
-        let target = match (self.service, self.port, self.function, self.durable) {
-            (Some(service), Some(port), None, None) => Target::Service { service, port },
-            (None, None, Some(function), None) => Target::Function { function },
-            (None, None, None, Some(durable)) => Target::Durable {
+        let target = match (
+            self.service,
+            self.port,
+            self.function,
+            self.script,
+            self.durable,
+        ) {
+            (Some(service), Some(port), None, None, None) => Target::Service { service, port },
+            (None, None, Some(function), None, None) => Target::Function { function },
+            (None, None, None, Some(script), None) => Target::Script { script },
+            (None, None, None, None, Some(durable)) => Target::Durable {
                 durable,
                 key_header: self.key_header,
             },
             _ => {
                 return Err(Error::invalid(
-                    "a route leads to --service and --port, to --function, or to --durable",
+                    "a route leads to --service and --port, to --function, to --script, or to --durable",
                 ));
             }
         };

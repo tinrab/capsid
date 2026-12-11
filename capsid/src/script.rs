@@ -11,12 +11,13 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Instance, InstanceId, Name, RequestId, SecretBindings, Selector, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceId, Name, RequestId, Runtime, SecretBindings,
+    Selector, Validate,
     api::route,
     script::{
-        CONTROL_PORT, DeployRequest, Inspection, LimitRequest, MAX_MODULES, MAX_SOURCE_BYTES,
-        Module, ModuleKind, RollbackRequest, Route, SCRIPT_HEADER, Script, Spec, Version,
-        VersionState,
+        CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
+        MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, RollbackRequest, SCRIPT_HEADER, Script,
+        Spec, Version, VersionState,
     },
 };
 use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};
@@ -27,7 +28,7 @@ use tokio::time::sleep;
 use crate::{
     cli::{RequestArgs, TargetArgs, parse},
     definition::MAX_DEFINITION_BYTES,
-    http,
+    egress, http,
     output::{self, Output, Table},
     wait,
 };
@@ -40,7 +41,7 @@ const LOG_POLL: Duration = Duration::from_secs(1);
 const SHORT_DIGEST_LEN: usize = 12;
 
 const NO_SCRIPT_HOST: &str =
-    "no script host runs in this project; start one with `capsid run --script-host`";
+    "the project's script host isn't serving yet; `capsid script host` shows its replicas";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -92,6 +93,90 @@ pub(crate) enum Command {
         #[arg(short, long, help = "Keep printing records as the hosts write them")]
         follow: bool,
     },
+
+    #[command(
+        about = "Show the project's script host, which Capsid runs while the project has scripts, and change how it runs"
+    )]
+    Host(HostArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct HostArgs {
+    #[arg(long, help = "The replicas it keeps; 1 by default")]
+    replicas: Option<u16>,
+
+    #[arg(
+        long,
+        help = "Up to how many replicas it scales for edge requests and CPU; as many as --replicas by default"
+    )]
+    max_replicas: Option<u16>,
+
+    #[arg(long, help = "The vCPUs of each replica")]
+    cpus: Option<u8>,
+
+    #[arg(long, help = "The memory of each replica, which its isolates share")]
+    memory_mib: Option<u32>,
+
+    #[arg(long, help = "Where scripts' `fetch` may go: none or public")]
+    egress: Option<EgressPolicy>,
+
+    #[arg(
+        long,
+        conflicts_with = "egress",
+        help = "An egress policy of the project that scripts' `fetch` follows"
+    )]
+    egress_policy: Option<String>,
+
+    #[arg(long)]
+    runtime: Option<Runtime>,
+}
+
+impl HostArgs {
+    fn changes(&self) -> bool {
+        self.replicas.is_some()
+            || self.max_replicas.is_some()
+            || self.cpus.is_some()
+            || self.memory_mib.is_some()
+            || self.egress.is_some()
+            || self.egress_policy.is_some()
+            || self.runtime.is_some()
+    }
+
+    async fn apply(self, client: &Client, settings: &mut HostSettings) -> Result<()> {
+        if let Some(replicas) = self.replicas {
+            // A fixed count stays fixed, and a range reaches at least as far.
+            let fixed = settings.max_replicas == settings.replicas;
+            settings.replicas = replicas;
+            if fixed || settings.max_replicas < replicas {
+                settings.max_replicas = replicas;
+            }
+        }
+
+        if let Some(max_replicas) = self.max_replicas {
+            settings.max_replicas = max_replicas;
+        }
+
+        if let Some(cpus) = self.cpus {
+            settings.vcpus = cpus;
+        }
+
+        if let Some(memory_mib) = self.memory_mib {
+            settings.memory_mib = memory_mib;
+        }
+
+        if let Some(egress) = self.egress {
+            settings.egress = egress;
+        }
+
+        if let Some(selector) = self.egress_policy {
+            settings.egress = egress::selection(client, &selector).await?;
+        }
+
+        if let Some(runtime) = self.runtime {
+            settings.runtime = runtime;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Args)]
@@ -129,9 +214,6 @@ struct Definition {
     // a module extension under its directory.
     #[serde(default)]
     modules: Option<Vec<String>>,
-
-    #[serde(default)]
-    routes: Vec<Route>,
 
     #[serde(default)]
     vars: BTreeMap<String, String>,
@@ -191,6 +273,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             headers,
         } => return fetch(client, &name, &path, &method, data.as_deref(), &headers).await,
         Command::Logs { name, follow } => logs(client, &name, follow).await?,
+        Command::Host(args) => host(client, args, output).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -285,7 +368,6 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     let spec = Spec {
         name: definition.name,
         main: definition.main,
-        routes: definition.routes,
         vars: definition.vars,
         secrets: definition.secrets,
         durables: definition.durables,
@@ -392,11 +474,65 @@ async fn settled(
 
 // The project's script hosts that take traffic.
 async fn script_hosts(client: &Client) -> Result<Vec<Instance>> {
-    let instances: Vec<Instance> = client.list(route::INSTANCES).await?;
-    Ok(instances
+    let status: HostStatus = client.get(route::SCRIPT_HOST).await?;
+    Ok(status
+        .instances
         .into_iter()
-        .filter(|instance| instance.spec.script_host && instance.serves_traffic())
+        .filter(Instance::serves_traffic)
         .collect())
+}
+
+async fn host(client: &Client, args: HostArgs, output: Output) -> Result<()> {
+    let mut status: HostStatus = client.get(route::SCRIPT_HOST).await?;
+    if args.changes() {
+        let mut settings = status.settings.clone();
+        args.apply(client, &mut settings).await?;
+        settings.validate()?;
+        status = client
+            .put_bytes(route::SCRIPT_HOST, serde_json::to_vec(&settings)?)
+            .await?;
+    }
+
+    output.show(&status, |out| describe_host(out, &status))?;
+    Ok(())
+}
+
+fn egress_name(egress: EgressPolicy) -> String {
+    match egress {
+        EgressPolicy::None => "none".to_owned(),
+        EgressPolicy::Public => "public".to_owned(),
+        EgressPolicy::Restricted(policy) => format!("restricted:{policy}"),
+        EgressPolicy::Brokered(policy) => format!("brokered:{policy}"),
+    }
+}
+
+fn describe_host(out: &mut impl Write, status: &HostStatus) -> io::Result<()> {
+    let settings = &status.settings;
+    writeln!(
+        out,
+        "replicas: {} (up to {})",
+        settings.replicas, settings.max_replicas
+    )?;
+    writeln!(out, "cpus: {}", settings.vcpus)?;
+    writeln!(out, "memory_mib: {}", settings.memory_mib)?;
+    writeln!(out, "egress: {}", egress_name(settings.egress))?;
+    writeln!(out, "runtime: {}", settings.runtime)?;
+    match status.workload {
+        Some(workload) => writeln!(
+            out,
+            "workload: {workload}, {} replicas desired",
+            status.desired_replicas
+        )?,
+        None => writeln!(out, "workload: none; the project has no scripts")?,
+    }
+    for instance in &status.instances {
+        writeln!(
+            out,
+            "{}\t{}\t{}",
+            instance.id, instance.worker, instance.observed
+        )?;
+    }
+    Ok(())
 }
 
 async fn fetch(
@@ -507,7 +643,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         fs::write(
             directory.path().join(DEFINITION),
-            "name = \"hello\"\nroutes = [{ path = \"/\" }]\n[vars]\nGREETING = \"hi\"\n[durables]\nROOMS = \"rooms\"\n",
+            "name = \"hello\"\n[vars]\nGREETING = \"hi\"\n[durables]\nROOMS = \"rooms\"\n",
         )?;
         fs::write(directory.path().join("index.js"), "export default {}")?;
         fs::create_dir(directory.path().join("lib"))?;

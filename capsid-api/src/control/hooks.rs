@@ -81,22 +81,17 @@ impl Request for Prepare {
         };
         let entries = context.store.admission_hooks(self.operation)?;
         let mut hooks = Vec::with_capacity(entries.len());
-        if !entries.is_empty() {
-            let instances = context.store.all_instances()?;
-            for entry in entries {
-                let host = match &entry.hook.spec.target {
-                    Target::Url { .. } => None,
-                    Target::Script { .. } => instances
-                        .iter()
-                        .find(|instance| {
-                            instance.project == entry.hook.project
-                                && instance.spec.script_host
-                                && instance.serves_traffic()
-                        })
-                        .map(attachment::Target::of),
-                };
-                hooks.push(Planned { entry, host });
-            }
+        for entry in entries {
+            let host = match &entry.hook.spec.target {
+                Target::Url { .. } => None,
+                Target::Script { .. } => context
+                    .store
+                    .script_host_instances(entry.hook.project)?
+                    .iter()
+                    .find(|instance| instance.serves_traffic())
+                    .map(attachment::Target::of),
+            };
+            hooks.push(Planned { entry, host });
         }
 
         Ok(Prepared {

@@ -242,6 +242,10 @@ impl Actor {
             .admission
             .reserve_acquisitions(context.pulls.reservations());
 
+        if sweep {
+            report("script hosts", script_hosts(&mut context));
+        }
+
         reconcile_controllers(&mut context, workspaces, &due, room, turn);
         if sweep {
             report("moves off workers", relocation::sweep(&mut context));
@@ -290,6 +294,19 @@ impl Actor {
             report("image reconciliation", context.images.reconcile(beside));
         }
     }
+}
+
+// Deploys, updates, and removes the workloads that run projects' scripts.
+fn script_hosts(context: &mut Context<'_>) -> Result<()> {
+    for (project, change) in context.store.reconcile_script_hosts(context.wall)? {
+        match change {
+            Ok(change) => diagnostic::info!("script host of project {project}: {change:?}"),
+            Err(error) => {
+                diagnostic::error!("script host of project {project}: {}", error.report());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn advance_durables(context: &mut Context<'_>) -> Result<()> {

@@ -2,17 +2,23 @@ use std::{collections::BTreeSet, time::Duration};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ApiKeyId, ProjectId, ReporterId, RequestId, Valid,
+    ApiKeyId, ObservedState, ProjectId, ReporterId, RequestId, Valid,
     edge::{Access, Answers, ApiKey, Destination, KeyGrant, RouteSpec, Traffic, Used},
     metrics::Times,
     price::{Change, SetRequest},
     profile::{LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
+    script::{CONTROL_PORT, HOST_WORKLOAD, Module, ModuleKind, Spec as ScriptSpec},
     time::UnixMillis,
     usage::{MILLI, Meter},
+    workload::State,
 };
 
-use crate::{ControllerStore, scope::Scope, testing};
+use crate::{
+    ControllerStore,
+    scope::Scope,
+    testing::{self, scripts::script_host_replica},
+};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -428,5 +434,82 @@ fn test_traffic_is_counted_once_and_closes_routes_when_a_budget_is_used_up() -> 
     store.remove_route(route)?;
     put(&mut store, acme, "web", spec(None, "/")?)??;
     assert_eq!(measured(&store)?.1, 0);
+    Ok(())
+}
+
+#[test]
+fn test_a_script_route_reaches_the_control_port_of_the_projects_script_host() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "any", true)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let route: RouteSpec = serde_json::from_value(serde_json::json!({
+        "host": "hello.example",
+        "target": {"kind": "script", "script": "hello"},
+    }))?;
+    put(&mut store, acme, "hello", Valid::create(route)?)??;
+    let destination = |store: &mut ControllerStore| -> Result<Destination> {
+        store.set_scope(Scope::All);
+        let table = store.edge_table(NOW)?;
+        store.set_scope(Scope::Project(acme));
+        Ok(table.routes.first().ok_or("missing route")?.to.clone())
+    };
+    // Without the script and a host, the route leads nowhere.
+    assert_eq!(destination(&mut store)?, Destination::Missing);
+
+    let script: ScriptSpec =
+        serde_json::from_value(serde_json::json!({"name": "hello", "main": "index.js"}))?;
+    let modules = vec![Module {
+        name: "index.js".to_owned(),
+        kind: ModuleKind::Esm,
+        source: "export default {}".to_owned(),
+    }];
+    store.deploy_script(RequestId::new(), Valid::create(script)?, modules, NOW)?;
+    let (replica, new) = script_host_replica(&mut store)?;
+    let instance = store.create_instance(new)?.instance;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+            sidecars: Vec::new(),
+        },
+    )?;
+    let host = store.find_workload(HOST_WORKLOAD)?;
+    store.observe_replica(
+        host.id,
+        replica,
+        &State::Pending,
+        State::Bound {
+            instance: instance.id,
+        },
+        NOW,
+    )?;
+    let Destination::Service {
+        workload,
+        port,
+        backends,
+        script,
+        ..
+    } = destination(&mut store)?
+    else {
+        return Err("a script route leads to the script host".into());
+    };
+    assert_eq!((workload, port), (host.id, CONTROL_PORT));
+    assert_eq!(script, Some("hello".parse()?));
+    assert_eq!(
+        backends
+            .iter()
+            .map(|backend| backend.instance)
+            .collect::<Vec<_>>(),
+        vec![instance.id]
+    );
+    // Edges may reach the host's control port on its worker.
+    assert!(
+        store
+            .edge_ports(instance.worker)?
+            .iter()
+            .any(|exposed| exposed.port == CONTROL_PORT && exposed.backend.instance == instance.id)
+    );
     Ok(())
 }

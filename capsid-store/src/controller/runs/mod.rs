@@ -487,6 +487,8 @@ impl Creator {
         };
         admission.admit(tx, &spec, input.as_ref())?;
         let publisher = workloads::publisher(tx, request)?;
+        let script_host = workloads::launched(tx, request)?
+            .is_some_and(|workload| workload.script_host.is_some());
         let id = InstanceId::new();
         if let Some(source) = replaces {
             take_name(tx, source, id, &spec)?;
@@ -517,6 +519,7 @@ impl Creator {
             gpu_kind: choice.gpu,
             network_mib: policy::network_mib(tx, project)?,
             publisher,
+            script_host,
             pruned_attempts: 0,
             restart: Control::new(spec.restart),
             completion: None,

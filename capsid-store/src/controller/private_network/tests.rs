@@ -569,7 +569,6 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         egress: Default::default(),
         published_ports: vec![],
         exposed_ports: Vec::new(),
-        script_host: false,
         events: Default::default(),
         functions: Default::default(),
         name: valid_name("db"),

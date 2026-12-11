@@ -290,7 +290,6 @@ impl Validate for Spec {
             || launch.readiness.is_some()
             || launch.restart != Policy::default()
             || launch.lifetime_ms.is_some()
-            || launch.script_host
         {
             return Err(Error::invalid(
                 "a function takes no volumes, workspaces, published ports, readiness check, restart policy, or lifetime",

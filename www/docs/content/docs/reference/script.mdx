@@ -5,12 +5,11 @@ description: The fields of script.toml, the handlers a script can export, the Ja
 
 A script is a folder with a `script.toml` and some JavaScript modules.
 Deploy it with `capsid script deploy DIRECTORY`.
-[Run JavaScript handlers](/docs/guides/run-javascript-handlers) shows how to set up a host for it.
+The project's [script host](#the-script-host) runs it.
 
 ```toml title="script.toml"
 name = "hello"
 main = "index.js"
-routes = [{ host = "hello.example.com", path = "/" }]
 crons = ["*/5 * * * *"]
 
 [vars]
@@ -27,16 +26,17 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field        | Meaning                                                                                             |
-| ------------ | --------------------------------------------------------------------------------------------------- |
-| `name`       | Required                                                                                            |
-| `main`       | The module that exports the handlers. Required                                                      |
-| `routes`     | Up to 16 tables with `host` and `path`. Without `host`, any host matches. `path` is `/` if left out |
-| `crons`      | Up to 4 cron expressions, in UTC                                                                    |
-| `[vars]`     | Plain values for `env`, up to 5 KiB each                                                            |
-| `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                  |
-| `[durables]` | [Durable classes](#durables) for `env`, by class name                                               |
-| `[limits]`   | See [Limits](#limits)                                                                               |
+| Field        | Meaning                                                            |
+| ------------ | ------------------------------------------------------------------ |
+| `name`       | Required                                                           |
+| `main`       | The module that exports the handlers. Required                     |
+| `crons`      | Up to 4 cron expressions, in UTC                                   |
+| `[vars]`     | Plain values for `env`, up to 5 KiB each                           |
+| `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision |
+| `[durables]` | [Durable classes](#durables) for `env`, by class name              |
+| `[limits]`   | See [Limits](#limits)                                              |
+
+A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
 Variables, secrets, and durable bindings together can be at most 128, and their names can't start with `CAPSID_`.
 A name can be bound only once.
@@ -47,14 +47,26 @@ A name can be bound only once.
 Each class must exist and be backed by a script, this one or another in the project, when the version deploys; otherwise the deploy fails.
 A class can name a script that doesn't exist yet, so create the class first and then deploy the script that binds it.
 
-A host gets each bound class with the version: its ID and its number of shards.
+The host gets each bound class with the version: its ID and its number of shards.
 
-## Routes
+## The script host
 
-A path matches whole segments: `/api` matches `/api` and `/api/users`, but not `/apis`.
-When several routes match, one with a host wins, and then the longest path.
+Capsid runs one service for each project that has a script or a durable class backed by one, and removes it with the last of them.
+Its replicas run `capsid-isolate` from an image that comes with Capsid, and each one runs all of the project's scripts.
+`capsid script host` shows and changes how it runs:
 
-`capsid script fetch` reaches a script by its name and ignores routes.
+| Option            | Default       | Meaning                                                                              |
+| ----------------- | ------------- | ------------------------------------------------------------------------------------ |
+| `--replicas`      | 1             | The replicas it keeps, 1 to 256                                                      |
+| `--max-replicas`  | `replicas`    | Up to how many it adds for edge requests, 64 at once on each replica, and at 70% CPU |
+| `--cpus`          | 1             | vCPUs of each replica, 1 to 64                                                       |
+| `--memory-mib`    | 512           | Memory of each replica, 256 to 65,536, which its isolates share                      |
+| `--egress`        | `none`        | Where `fetch` may go: `none` or `public`                                             |
+| `--egress-policy` |               | An [egress policy](/docs/guides/restrict-outbound-traffic) of the project instead    |
+| `--runtime`       | `firecracker` | `firecracker` or `gvisor`                                                            |
+
+Without options, it shows the settings and the host's replicas.
+The host is a workload named `script-host`, which `capsid workload` commands show but don't change, and no workload of yours can take that name.
 
 ## Modules
 
@@ -80,8 +92,8 @@ export default {
 ```
 
 `fetch` gets each request and must return a `Response`.
-`scheduled` runs for each cron, once, on one of the hosts.
-If no host was up for a while, only the latest missed time runs.
+`scheduled` runs for each cron, once, on one of the host's replicas.
+If no replica was up for a while, only the latest missed time runs.
 
 `ctx.waitUntil(promise)` lets work go on after the response is sent.
 
@@ -99,7 +111,7 @@ Besides the language itself, a script has:
 There's no file system, no `eval`, and no WebAssembly.
 Request and response bodies are read into memory, and can have up to 32 MiB.
 
-`fetch` uses the script host's network, so the host's egress setting applies to all scripts on it.
+`fetch` uses the script host's network, so the host's egress setting applies to all scripts of the project.
 With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
 
 ## Limits
@@ -116,22 +128,22 @@ A project's profile can set other defaults, and ceilings.
 A deploy that asks for more than the ceiling is refused, and lowering a ceiling affects versions that are already running.
 A script that takes more than a second of CPU to load fails to deploy.
 
-A host gives isolates at most three quarters of its memory.
+A replica gives isolates at most three quarters of its memory.
 It drops idle ones to make room.
 
 ## Versions
 
 Each deploy makes a version, named by a hash of its files.
-A version takes over when a host has loaded it without an error.
-The hosts look for changes every second, so the old version can answer for a moment longer.
+A version takes over when a replica of the host has loaded it without an error.
+The host's replicas look for changes every second, so the old version can answer for a moment longer.
 
 Deploying the same files again reuses their version.
 `capsid script rollback` goes back to the previous one, and a script keeps its latest 16.
 
-A host reads secrets when it loads a version, and keeps those values while the version is loaded.
+A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
 
 ## Logs
 
 Each request writes one line of JSON to its host's output.
-`capsid script logs NAME` collects them from all hosts.
+`capsid script logs NAME` collects them from all of the host's replicas.
 A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.

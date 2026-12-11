@@ -1,6 +1,6 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    Instance, NodeId, ObservedState, OperationKind, RequestId, Valid,
+    Instance, NodeId, ObservedState, RequestId, Valid,
     durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Shard, shard_of},
     edge::{Destination, KeySource, RouteSpec},
     private_network::Endpoint,
@@ -10,7 +10,7 @@ use capsid_model::{
 
 use crate::{
     ControllerStore, NewInstance,
-    testing::{new_instance, small_spec, store},
+    testing::{new_instance, scripts::script_host_replica, small_spec, store},
 };
 
 const SHARDS: u16 = 4;
@@ -45,18 +45,16 @@ fn class(store: &mut ControllerStore) -> Result {
     Ok(())
 }
 
-// A script host whose current attempt serves.
-fn host(store: &mut ControllerStore, name: &str) -> Result<Instance> {
-    let mut spec = small_spec(name);
-    spec.script_host = true;
-    place(store, new_instance(RequestId::new(), spec))
+// A new replica of the project's script host whose current attempt serves.
+fn host(store: &mut ControllerStore) -> Result<Instance> {
+    let (_, new) = script_host_replica(store)?;
+    place(store, new)
 }
 
-// A script host on another worker.
-fn remote_host(store: &mut ControllerStore, name: &str, node: NodeId) -> Result<Instance> {
-    let mut spec = small_spec(name);
-    spec.script_host = true;
-    place(store, NewInstance::new(RequestId::new(), spec).on(node))
+// A new replica of the project's script host on another worker.
+fn remote_host(store: &mut ControllerStore, node: NodeId) -> Result<Instance> {
+    let (_, new) = script_host_replica(store)?;
+    place(store, new.on(node))
 }
 
 fn place(store: &mut ControllerStore, new: NewInstance<'_>) -> Result<Instance> {
@@ -170,8 +168,8 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     let mut store = store()?;
     deploy(&mut store)?;
     class(&mut store)?;
-    let first = host(&mut store, "host-1")?;
-    let second = host(&mut store, "host-2")?;
+    let first = host(&mut store)?;
+    let second = host(&mut store)?;
     // An instance that is not a script host owns nothing.
     store.create_instance(new_instance(RequestId::new(), small_spec("web")))?;
 
@@ -199,11 +197,9 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
         (DEFAULT_STORAGE_MIB, DEFAULT_OBJECT_IDLE_MS)
     );
 
-    // The first host restarts with a new attempt; its shards go to the
-    // second host, which then holds them all, at a new generation.
-    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
-    let stopping = store.find_instance(first.id)?;
-    store.end_attempt(&stopping, ObservedState::Stopped { outcome: None })?;
+    // The first host's attempt ends; its shards go to the second host, which
+    // then holds them all, at a new generation.
+    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
     store.assign_durable_shards(UnixMillis::from_ms(30))?;
     let moved = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&moved, &second), usize::from(SHARDS));
@@ -220,10 +216,8 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
         Vec::new()
     );
 
-    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
-    let restarted = store.find_instance(first.id)?;
-    assert_ne!(restarted.attempt, first.attempt);
-    serve(&mut store, &restarted)?;
+    // A host that starts later takes none of the shards that just moved.
+    let third = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(40))?;
     assert_eq!(
         owned_by(&store.list_durable_shards("rooms")?, &second),
@@ -232,10 +226,8 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
 
     // With no host serving, shards lose their owner and keep their
     // generation until the next owner takes them.
-    for instance in [restarted, store.find_instance(second.id)?] {
-        store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-        let stopping = store.find_instance(instance.id)?;
-        store.end_attempt(&stopping, ObservedState::Stopped { outcome: None })?;
+    for instance in [third, store.find_instance(second.id)?] {
+        store.end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
     }
     store.assign_durable_shards(UnixMillis::from_ms(50))?;
     let orphaned = store.list_durable_shards("rooms")?;
@@ -253,7 +245,7 @@ fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
     deploy(&mut store)?;
     class(&mut store)?;
     assert!(store.has_script_durables()?);
-    let first = host(&mut store, "host-1")?;
+    let first = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10))?;
 
     let routes = store.private_routes(first.worker)?;
@@ -284,7 +276,7 @@ fn test_shards_even_out_over_hosts_once_they_have_settled() -> Result {
     let mut store = store()?;
     deploy(&mut store)?;
     class(&mut store)?;
-    let first = host(&mut store, "host-1")?;
+    let first = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10))?;
     assert_eq!(
         owned_by(&store.list_durable_shards("rooms")?, &first),
@@ -292,9 +284,9 @@ fn test_shards_even_out_over_hosts_once_they_have_settled() -> Result {
     );
 
     // A shard stays where it moved last for a while.
-    let second = host(&mut store, "host-2")?;
+    let second = host(&mut store)?;
     // A host on a worker that keeps none of the shards' storage takes none.
-    let far = remote_host(&mut store, "host-3", NodeId::new())?;
+    let far = remote_host(&mut store, NodeId::new())?;
     store.assign_durable_shards(UnixMillis::from_ms(20))?;
     let settled = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&settled, &first), usize::from(SHARDS));
@@ -336,7 +328,7 @@ fn test_the_owner_of_a_keys_shard_is_found_by_class_and_key() -> Result {
     assert_eq!(unowned.index, shard_of("room-1", SHARDS));
     assert_eq!(unowned.owner, None);
 
-    let first = host(&mut store, "host-1")?;
+    let first = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10))?;
     let (found, owned) = store.durable_owner(&class.id.to_string(), "room-1")?;
     assert_eq!(found.id, class.id);
@@ -350,7 +342,7 @@ fn test_a_durable_route_names_the_owner_of_each_shard() -> Result {
     let mut store = store()?;
     deploy(&mut store)?;
     class(&mut store)?;
-    let first = host(&mut store, "host-1")?;
+    let first = host(&mut store)?;
     let now = UnixMillis::from_ms(10);
     store.assign_durable_shards(now)?;
     let spec: RouteSpec = serde_json::from_value(serde_json::json!({

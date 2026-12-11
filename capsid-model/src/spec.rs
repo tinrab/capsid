@@ -27,7 +27,7 @@ use crate::{
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
-    script, validate_secrets,
+    validate_secrets,
 };
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
@@ -155,11 +155,6 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exposed_ports: Vec<NonZeroU16>,
 
-    // The instance runs the project's scripts: it may load them through the
-    // guest API, and the API reaches it on `script::CONTROL_PORT`.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub script_host: bool,
-
     // The kinds of its project's events the guest may read.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
@@ -248,7 +243,6 @@ impl Launch {
             bundles: Vec::new(),
             published_ports: Vec::new(),
             exposed_ports: Vec::new(),
-            script_host: false,
             events: BTreeSet::new(),
             functions: BTreeSet::new(),
             private_network: None,
@@ -359,7 +353,6 @@ impl Validate for Launch {
         tcp_ports(
             &self.published_ports,
             &self.exposed_ports,
-            self.script_host,
             self.private_network.as_ref(),
         )?;
         self.resources.validate()?;
@@ -434,7 +427,6 @@ impl RunSpec {
             bundles: launch.bundles.clone(),
             published_ports: launch.published_ports.clone(),
             exposed_ports: launch.exposed_ports.clone(),
-            script_host: launch.script_host,
             events: launch.events.clone(),
             functions: launch.functions.clone(),
             private_network: launch.private_network.clone(),
@@ -516,9 +508,6 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exposed_ports: Vec<NonZeroU16>,
 
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub script_host: bool,
-
     // The kinds of its project's events the guest may read.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
@@ -592,16 +581,14 @@ impl InstanceSpec {
         tcp_ports(
             &self.published_ports,
             &self.exposed_ports,
-            self.script_host,
             self.private_network.as_ref(),
         )
     }
 
     // Whether a client may open `port` through the API: a published or an
-    // exposed port, or a script host's control port.
+    // exposed port.
     pub fn declares_port(&self, port: NonZeroU16) -> bool {
-        (self.script_host && port == script::CONTROL_PORT)
-            || self.exposed_ports.contains(&port)
+        self.exposed_ports.contains(&port)
             || self
                 .published_ports
                 .iter()

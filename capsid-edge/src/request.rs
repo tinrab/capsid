@@ -7,6 +7,7 @@ use capsid_model::{
     access::Principal,
     edge::{Destination, Table},
     private_network::{CALLER_HEADER, normalize_path},
+    script::SCRIPT_HEADER,
     time::UnixMillis,
 };
 use http_body_util::{BodyExt as _, Empty};
@@ -39,6 +40,10 @@ pub(crate) const MAX_HEADER_BYTES: usize = 32 * 1024;
 
 // Headers that only Capsid writes.
 const RESERVED_PREFIX: &str = "capsid-";
+
+// Headers that pick a script or a durable on a script host, which only Capsid
+// writes too.
+const HOST_PREFIX: &str = "x-capsid-";
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
@@ -194,6 +199,14 @@ async fn handle(
     parts.version = Version::HTTP_11;
     let caller = caller.as_ref().map(|caller| caller.header.as_str());
     prepare(&mut parts.headers, &host, client, caller)?;
+    if let Destination::Service {
+        script: Some(script),
+        ..
+    } = &route.to
+    {
+        let script = HeaderValue::from_str(script.as_str()).map_err(|_| Refusal::Invalid)?;
+        parts.headers.insert(SCRIPT_HEADER, script);
+    }
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }
@@ -322,7 +335,8 @@ fn prepare(
         .keys()
         .filter(|name| {
             // Some servers read `capsid_caller` as `capsid-caller`.
-            name.as_str().replace('_', "-").starts_with(RESERVED_PREFIX)
+            let name = name.as_str().replace('_', "-");
+            name.starts_with(RESERVED_PREFIX) || name.starts_with(HOST_PREFIX)
         })
         .cloned()
         .collect();

@@ -334,6 +334,7 @@ mod tests {
             update: Default::default(),
             disruption: None,
             system: false,
+            script_host: None,
             job: Some(id),
             schedule: None,
             replicas: vec![Replica {

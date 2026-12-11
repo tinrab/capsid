@@ -11,7 +11,13 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::{controller::ControllerStore, named};
+use crate::{
+    controller::{
+        ControllerStore,
+        scripts::{NODE_HOST_PROJECTS, host_instances},
+    },
+    named,
+};
 
 // How long a shard stays with a new owner before it may move again to even
 // out the hosts' shares.
@@ -53,12 +59,6 @@ const NODE_SHARDS: &str = "
 const NODE_OWNS: &str = "
     SELECT EXISTS(SELECT 1 FROM durable_shards WHERE json_extract(record, '$.owner.node') = ?1)";
 
-// The projects of the script hosts on a node.
-const NODE_SCRIPT_PROJECTS: &str = "
-    SELECT DISTINCT project FROM instances
-    WHERE state <> 'removed' AND json_extract(record, '$.spec.script_host') = 1
-        AND json_extract(record, '$.worker') = ?1";
-
 // Removed script classes stay until the reaper deletes them, which is how
 // long workers are told to delete their storage.
 const REMOVED_SCRIPT_CLASSES: &str = "
@@ -70,11 +70,6 @@ const SCRIPT_CLASS_EXISTS: &str = "
     SELECT EXISTS(
         SELECT 1 FROM durable_classes
         WHERE state <> 'removed' AND json_extract(record, '$.spec.script') IS NOT NULL)";
-
-const SCRIPT_HOSTS: &str = "
-    SELECT record FROM instances
-    WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.spec.script_host') = 1
-    ORDER BY id";
 
 // The shards of a new script class, without owners.
 pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Result<()> {
@@ -123,7 +118,7 @@ fn save(connection: &Connection, shard: &Shard) -> Result<()> {
 
 // The project's script hosts that serve now, each as its current attempt.
 fn hosts(connection: &Connection, project: ProjectId) -> Result<Vec<Endpoint>> {
-    let instances: Vec<Instance> = records::list(connection, SCRIPT_HOSTS, [project])?;
+    let instances = host_instances(connection, project)?;
     Ok(instances
         .into_iter()
         .filter(Instance::serves_traffic)
@@ -328,7 +323,7 @@ pub(crate) fn durable_routes(
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))
             .collect();
-    let projects: Vec<ProjectId> = records::values(connection, NODE_SCRIPT_PROJECTS, [node])?;
+    let projects: Vec<ProjectId> = records::values(connection, NODE_HOST_PROJECTS, [node])?;
     for class in classes
         .values()
         .filter(|class| projects.contains(&class.project))

@@ -62,6 +62,7 @@ routes! {
         FUNCTIONS = "/v1/functions";
         DURABLE_CLASSES = "/v1/durable-classes";
         SCRIPTS = "/v1/scripts";
+        SCRIPT_HOST = "/v1/script-host";
         WORKLOADS = "/v1/workloads";
 
         // What a deploy would do. Kept apart from `/v1/workloads/{name}` so a

@@ -250,6 +250,12 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<WorkloadId>,
 
+    // A replica of its project's script host, which may load the project's
+    // scripts and call its durables. The controller sets it from the
+    // workload that launched the instance.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub script_host: bool,
+
     #[serde(default, skip_serializing_if = "is_default")]
     pub pruned_attempts: u64,
 

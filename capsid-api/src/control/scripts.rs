@@ -2,7 +2,9 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
-    script::{DeployRequest, Inspection, RollbackRequest, Script, Version},
+    script::{
+        DeployRequest, HostSettings, HostStatus, Inspection, RollbackRequest, Script, Version,
+    },
 };
 
 pub(crate) struct Deploy {
@@ -87,5 +89,28 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Script> {
         Ok(context.store.remove_script(&self.target)?)
+    }
+}
+
+pub(crate) struct Host;
+
+impl Request for Host {
+    type Reply = HostStatus;
+
+    fn run(self, context: Context<'_>) -> Result<HostStatus> {
+        Ok(context.store.script_host()?)
+    }
+}
+
+pub(crate) struct SetHost {
+    pub settings: HostSettings,
+}
+
+impl Request for SetHost {
+    type Reply = HostStatus;
+
+    fn run(self, context: Context<'_>) -> Result<HostStatus> {
+        let settings = Valid::create(self.settings)?;
+        Ok(context.store.set_script_host(settings)?)
     }
 }

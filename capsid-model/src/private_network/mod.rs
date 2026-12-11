@@ -20,7 +20,6 @@ use crate::{
     WorkloadId,
     error::{Error, Result},
     name::NameRule,
-    script,
 };
 
 pub use self::http::{
@@ -497,14 +496,12 @@ pub struct CreateRequest {
 pub fn tcp_ports(
     published_ports: &[PublishedPort],
     exposed_ports: &[NonZeroU16],
-    script_host: bool,
     attachment: Option<&Attachment>,
 ) -> Result<BTreeSet<NonZeroU16>> {
     let ports: BTreeSet<_> = published_ports
         .iter()
         .map(|p| p.guest_port)
         .chain(exposed_ports.iter().copied())
-        .chain(script_host.then_some(script::CONTROL_PORT))
         .chain(
             attachment
                 .into_iter()

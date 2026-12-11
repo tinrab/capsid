@@ -104,24 +104,6 @@ impl Catalog {
         lock(&self.refused).clone()
     }
 
-    // The script whose route matches the request: a route with a host before
-    // one without, then the longest path.
-    pub(crate) fn route(&self, host: Option<&str>, path: &str) -> Option<Target> {
-        let scripts = self.scripts();
-        scripts
-            .iter()
-            .filter(|script| script.active.is_some())
-            .flat_map(|script| {
-                script
-                    .routes
-                    .iter()
-                    .filter(|route| route.matches(host, path))
-                    .map(move |route| ((route.host.is_some(), route.path.len()), script))
-            })
-            .max_by(|(a, left), (b, right)| a.cmp(b).then_with(|| right.name.cmp(&left.name)))
-            .map(|(_, script)| Target::from(script))
-    }
-
     pub(crate) fn named(&self, name: &str) -> Option<Target> {
         self.scripts()
             .iter()

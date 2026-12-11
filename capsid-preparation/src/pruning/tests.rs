@@ -73,7 +73,6 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             egress: Default::default(),
             published_ports: Vec::new(),
             exposed_ports: Vec::new(),
-            script_host: false,
             events: Default::default(),
             functions: Default::default(),
             name: valid_name("stopped"),

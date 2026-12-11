@@ -262,6 +262,7 @@ impl World {
                 backends: backends.clone(),
                 canary: None,
                 wakes: true,
+                script: None,
             },
         };
         let open = TableRoute {

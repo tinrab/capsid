@@ -110,6 +110,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "names no record; it reads and writes the restriction of the caller's own project",
     ),
     (
+        route::SCRIPT_HOST,
+        "names no record; it reads and writes the script host settings of the caller's own project",
+    ),
+    (
         route::ARTIFACT,
         "content-addressed bytes, not a record; using them needs the transfer that carried them",
     ),

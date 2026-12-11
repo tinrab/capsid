@@ -298,7 +298,7 @@ fn script(
 ) -> Result<GuestReply> {
     // A script host gets every script of its project with its secrets, so
     // no other instance may ask.
-    if !instance.spec.script_host {
+    if !store.is_script_host(instance.id)? {
         return Err(Error::denied("only a script host loads scripts"));
     }
 

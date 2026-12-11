@@ -44,25 +44,17 @@ const HOP_BY_HOP: [&str; 7] = [
 
 type Reply = Response<Full<Bytes>>;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Port {
-    // Routes a request by its host and path.
-    Published,
-
-    // Takes the script's name from the script header, which `capsid script
-    // fetch` sets, or an object's class and key from the durable headers,
-    // which the worker sets.
-    Control,
-}
-
-pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>, port: Port) -> Result<()> {
+// Serves the control port. A request names its script in the script header,
+// which edges and `capsid script fetch` set, or an object by its class and key
+// in the durable headers, which the worker sets.
+pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) -> Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         let catalog = Arc::clone(&catalog);
         tokio::spawn(async move {
             let service = service_fn(move |request| {
                 let catalog = Arc::clone(&catalog);
-                async move { Ok::<_, Infallible>(handle(&catalog, port, request).await) }
+                async move { Ok::<_, Infallible>(handle(&catalog, request).await) }
             });
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
@@ -81,10 +73,10 @@ fn plain(status: StatusCode, message: &str) -> Reply {
     reply
 }
 
-async fn handle(catalog: &Catalog, port: Port, request: Request<Incoming>) -> Reply {
+async fn handle(catalog: &Catalog, request: Request<Incoming>) -> Reply {
     // A caller of an object tells Capsid's answers from the object's own.
-    let durable = matches!(port, Port::Control) && request.headers().contains_key(CLASS_HEADER);
-    match respond(catalog, port, request).await {
+    let durable = request.headers().contains_key(CLASS_HEADER);
+    match respond(catalog, request).await {
         Ok(reply) => reply,
         Err((status, message)) => {
             let mut reply = plain(status, &message);
@@ -98,25 +90,19 @@ async fn handle(catalog: &Catalog, port: Port, request: Request<Incoming>) -> Re
     }
 }
 
-async fn respond(
-    catalog: &Catalog,
-    port: Port,
-    request: Request<Incoming>,
-) -> Result<Reply, Failure> {
+async fn respond(catalog: &Catalog, request: Request<Incoming>) -> Result<Reply, Failure> {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    if matches!(port, Port::Control)
-        && let Some((class, key)) = durable(&request)?
-    {
+    if let Some((class, key)) = durable(&request)? {
         let request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
         let answer = catalog.durable(class, &key, request).await?;
         return answered(&format!("durable {class}/{key}"), answer);
     }
 
-    let Target { name, active } = target(catalog, port, host.as_deref(), &request)?;
+    let Target { name, active } = target(catalog, &request)?;
     let active = active.ok_or_else(|| {
         failure(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -176,38 +162,21 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String
     }
 }
 
-// The script a request reaches on `port`.
-fn target(
-    catalog: &Catalog,
-    port: Port,
-    host: Option<&str>,
-    request: &Request<Incoming>,
-) -> Result<Target, Failure> {
-    match port {
-        Port::Published => catalog.route(host, request.uri().path()).ok_or_else(|| {
+// The script that a request names.
+fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Failure> {
+    let name = request
+        .headers()
+        .get(SCRIPT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
             failure(
-                StatusCode::NOT_FOUND,
-                "no script route matches this request",
+                StatusCode::BAD_REQUEST,
+                format!("a request names its script in {SCRIPT_HEADER}"),
             )
-        }),
-        Port::Control => {
-            let name = request
-                .headers()
-                .get(SCRIPT_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| {
-                    failure(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "a request on the control port names its script in {SCRIPT_HEADER}"
-                        ),
-                    )
-                })?;
-            catalog
-                .named(name)
-                .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("script {name} not found")))
-        }
-    }
+        })?;
+    catalog
+        .named(name)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("script {name} not found")))
 }
 
 // The request a script or an object receives for `request`, addressed to

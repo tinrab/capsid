@@ -86,6 +86,9 @@ def fixtures():
     agent = digest(
         build_guest_packages(REPO, ["capsid-agent", "capsid-builder"]) / "capsid-agent"
     )
+    # Cargo rebuilds only when the isolate's sources changed, and the guest
+    # assets follow the binary it produced.
+    isolate = digest(build_guest_packages(REPO, ["capsid-isolate"]) / "capsid-isolate")
     builder = FIXTURES / "builder/builder.json"
     hello = FIXTURES / "hello/prepared.json"
 
@@ -174,20 +177,6 @@ def fixtures():
             lambda staging: run(["just", f"build-{name}-image", staging]),
         )
 
-    def isolate():
-        # Cargo rebuilds only when the isolate's sources changed, and the
-        # stamp follows the binary it produced.
-        binary = build_guest_packages(REPO, ["capsid-isolate"]) / "capsid-isolate"
-
-        def build(staging):
-            staging.mkdir(parents=True)
-            shutil.copy2(binary, staging / "capsid-isolate")
-            run(["strip", staging / "capsid-isolate"])
-
-        return Fixture(
-            "isolate", FIXTURES / "isolate", lambda: {"binary": digest(binary)}, build
-        )
-
     def wheel(staging):
         staging.mkdir(parents=True)
         run(
@@ -216,7 +205,11 @@ def fixtures():
         Fixture(
             "builder",
             FIXTURES / "builder",
-            lambda: {"script": script("build_builder.py"), "agent": agent},
+            lambda: {
+                "script": script("build_builder.py"),
+                "agent": agent,
+                "isolate": isolate,
+            },
             lambda staging: run(
                 [*PYTHON, "scripts/build_builder.py", "--output", staging]
             ),
@@ -246,7 +239,6 @@ def fixtures():
             lambda: {"script": script("example_models.py")},
             example_models.fetch,
         ),
-        isolate(),
         Fixture(
             "wheel",
             FIXTURES / "wheels",

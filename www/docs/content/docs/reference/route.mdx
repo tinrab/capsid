@@ -17,6 +17,7 @@ capsid route rm chat
 | --------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
 | `--service`, `--port` |                      | Where requests go. The service has the port in `exposed_ports`                              |
 | `--function`          |                      | Calls a function instead                                                                    |
+| `--script`            |                      | Sends requests to a [script](#scripts) instead                                              |
 | `--durable`           |                      | Sends each request to an object of a [script durable class](#durables) instead              |
 | `--key-header`        | the path             | With `--durable`, takes the object's key from this header, such as `x-room`                 |
 | `--host`              | the project's domain | A full name in lowercase                                                                    |
@@ -73,7 +74,7 @@ Requests arrive as HTTP/1.1, whatever the client speaks.
 | `x-forwarded-proto` | `https` or `http`                                                   |
 | `capsid-caller`     | `key=NAME` or `instance=NAME`. Missing if a public route got no key |
 
-The edge removes everything else that starts with `capsid-`, and the key or token that let the request in.
+The edge removes everything else that starts with `capsid-` or `x-capsid-`, and the key or token that let the request in.
 On a public route, an `Authorization` header that isn't Capsid's reaches your program.
 
 When a client leaves, the edge closes the connection to the replica, so a model can stop writing.
@@ -106,6 +107,21 @@ If the client leaves while it waits, the call is cancelled.
 If the function raises an exception, the client gets a 500 without the details.
 You find them with `capsid function inspect`.
 
+## Scripts
+
+```sh
+capsid route put hello --script hello
+curl -H "Authorization: Bearer $KEY" https://hello.acme.example/?name=Ana
+```
+
+A route with `--script` sends each request to the `fetch` handler of a [script](/docs/reference/script) of the project.
+The script sees the whole path.
+The edge chooses one of the replicas of the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), as it does for a service, and names the script in a header that it doesn't let clients set.
+`--concurrency` counts the requests of all scripts that a replica runs, and the host adds replicas for them up to its `--max-replicas`.
+
+The script can come after the route; until the project has it and a host replica is ready, requests get a 503.
+While all replicas are busy, a request waits for at most `--wait-timeout`.
+
 ## Durables
 
 ```sh
@@ -117,7 +133,7 @@ A route with `--durable` leads to a [durable class](/docs/reference/durable-clas
 The key is the first path segment below the route's path, `room-42` above, or the value of `--key-header`.
 A key has 1 to 128 letters, digits, dots, hyphens, or underscores; a request without one gets a 400.
 The object sees the whole path, `/rooms/room-42/messages` above, and reaches its `fetch` handler.
-The edge removes headers that start with `x-capsid-durable-`, so a client can't call the object's methods.
+The edge removes headers that start with `x-capsid-`, so a client can't call the object's methods.
 
 Putting the route needs `durable.read` on the class, besides what other routes need.
 The class can come after the route; until it exists, requests get a 503.

@@ -81,6 +81,11 @@ pub enum Target {
         function: Name,
     },
 
+    // A script of the project, through the project's script host.
+    Script {
+        script: Name,
+    },
+
     // The objects of a script durable class, by the key in the first path
     // segment below the route's path, or in `key_header`.
     Durable {
@@ -96,6 +101,7 @@ impl fmt::Display for Target {
         match self {
             Self::Service { service, port } => write!(formatter, "service/{service}:{port}"),
             Self::Function { function } => write!(formatter, "function/{function}"),
+            Self::Script { script } => write!(formatter, "script/{script}"),
             Self::Durable { durable, .. } => write!(formatter, "durable/{durable}"),
         }
     }
@@ -601,6 +607,11 @@ pub enum Destination {
 
         // Whether a request without a replica may wait for one.
         wakes: bool,
+
+        // The script that requests reach, when the service is the project's
+        // script host; the edge names it in the script header.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<Name>,
     },
 
     Function {

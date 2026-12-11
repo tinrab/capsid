@@ -1,42 +1,33 @@
 #!/usr/bin/env python3
 """Durable scripts: objects of a script-backed class, stored on the worker.
 
-The suite runs one daemon that is its own controller and worker, pushes the
-`capsid-isolate` fixture that `just fixtures` builds as a bundle, and runs one
-script host on the Python image.
+The suite runs one daemon that is its own controller and worker.
 It creates the class `counters`, backed by the `Counter` class that the script
 `counter` exports, whose objects count requests in SQLite, and whose default
 handler sends each request to the object named by the first path segment.
+The class brings up the project's script host, which Capsid runs.
 It checks that the host owns every shard, that the count of one key rises
 through `capsid script fetch`, that the worker keeps each commit in its copy
-of the object's database, that a restart of the host moves the shards to its
-new attempt at a new generation and the count goes on from the worker's copy,
-and that two keys count apart.
-A second host then takes half of the shards once they have settled, and the
-default handler on either host reaches objects on both through `env`.
+of the object's database, that a new host replica after a change of the
+host's settings takes the shards at a new generation and the count goes on
+from the worker's copy, and that two keys count apart.
+A second replica then takes half of the shards once they have settled, and
+the default handler on either replica reaches objects on both through `env`.
 An edge route with `--durable` reaches objects from outside, by path and by
 header, and `capsid durable fetch` reaches them through the API.
-Last, removing the class removes its storage from the worker.
+Last, removing the class removes its storage from the worker, and the host
+goes with the class and the script.
 """
 
 import hashlib
 import http.client
 import json
-import sys
 
-from acceptance_arguments import ISOLATE, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import terminal
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
-
-BUNDLE_PATH = "/opt/capsid-isolate"
-HOST = "counter-host"
-SECOND_HOST = "counter-host-2"
 SHARDS = 4
 
 CLASS = f"""name = "counters"
@@ -93,12 +84,9 @@ def shard_of(key, shards):
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", isolate=ISOLATE
-    )
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
-    with suite(args, "cds", image=args.image) as report:
+    with suite(args, "cds") as report:
         base, output = report.root, report.directory
         root = base / "state"
         root.mkdir(mode=0o700)
@@ -113,7 +101,8 @@ def main():
         )
         report.defer(session.stop_daemon)
 
-        # A failed run stops its host, whose supervisor outlives the daemon.
+        # A failed run removes the class and the script, and so the host,
+        # whose supervisor outlives the daemon.
         @report.defer
         def stop_instances():
             if session.daemon is None or session.daemon.poll() is not None:
@@ -123,13 +112,15 @@ def main():
                     logs = session.execute(
                         "--all-projects", "logs", instance["id"], expected=None
                     )
-                    (output / f"{instance['spec']['name']}.log").write_text(
+                    (output / f"{instance['id']}.log").write_text(
                         logs.stdout + logs.stderr
                     )
-                session.execute(
-                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
-                )
-                session.execute("--all-projects", "rm", instance["id"], expected=None)
+            session.execute("durable", "class", "rm", "counters", expected=None)
+            session.execute("script", "rm", "counter", expected=None)
+            session.wait(
+                lambda: session.json("--all-projects", "ps", expected=None) == [],
+                timeout=180,
+            )
 
         def fetch(path):
             """The count an object answers with, or None when the request failed."""
@@ -166,29 +157,18 @@ def main():
             text = result.stdout.strip()
             return int(text) if result.returncode == 0 and text.isdigit() else None
 
-        def start_host(name):
-            session.command(
-                "run",
-                "-d",
-                "--name",
-                name,
-                "--script-host",
-                "--memory-mib",
-                512,
-                "--bundle",
-                f"{bundle['id']}:{BUNDLE_PATH}",
-                args.image,
-                "--pull",
-                "never",
-                "--",
-                f"{BUNDLE_PATH}/capsid-isolate",
-                "serve",
-                "--port",
-                8080,
-                timeout=180,
-            )
+        def hosts(*settings):
+            """The script host's serving replicas, after changing `settings`."""
+            status = session.json("script", "host", *settings, timeout=60)
+            return [
+                instance
+                for instance in status.get("instances", [])
+                if instance["observed"].get("application_ready")
+            ]
 
         def owned_by(attempt):
+            if attempt is None:
+                return None
             current = shards()
             owned = all(
                 (shard.get("owner") or {}).get("attempt") == attempt
@@ -197,7 +177,9 @@ def main():
             return current if owned else None
 
         def host_attempt():
-            return session.inspect(HOST)["attempt"]
+            """The attempt of the one replica that serves, or None."""
+            serving = hosts()
+            return serving[0]["attempt"] if len(serving) == 1 else None
 
         def stored(class_id, key):
             """The worker's copy of an object: its shard's state, the record of its
@@ -216,8 +198,6 @@ def main():
             )
 
         session.start()
-        session.command("pull", args.image, timeout=900)
-        session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         definition = base / "counters.toml"
         definition.write_text(CLASS)
@@ -228,20 +208,21 @@ def main():
             created["spec"]["script"] == "counter" and len(shards()) == SHARDS,
         )
 
-        bundle = session.json("bundle", "push", args.isolate.resolve(), timeout=300)
-        start_host(HOST)
         directory = base / "counter"
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
         (directory / "index.js").write_text(SOURCE)
         deployed = session.json(
-            "script", "deploy", directory, "--timeout", "180s", timeout=240
+            "script", "deploy", directory, "--timeout", "300s", timeout=360
         )
-        report.check("the script loads in the host", deployed["state"] == "ready")
+        report.check(
+            "the script loads in the host that Capsid runs for the class",
+            deployed["state"] == "ready",
+        )
 
         first = session.wait(lambda: owned_by(host_attempt()), timeout=120)
         table = session.command("durable", "shards", "counters")
-        host_id = session.inspect(HOST)["id"]
+        host_id = hosts()[0]["id"]
         report.check(
             "the host owns every shard at a first generation",
             all(shard["generation"] >= 1 for shard in first)
@@ -271,15 +252,17 @@ def main():
         )
         sequence = record["sequence"]
 
+        # A change of the host's settings replaces its replica.
         before = host_attempt()
-        session.command("stop", HOST, timeout=120)
-        session.command("start", HOST, timeout=180)
+        hosts("--memory-mib", 640)
         after = session.wait(
-            lambda: (attempt := host_attempt()) != before and attempt, timeout=60
+            lambda: (attempt := host_attempt()) not in (None, before) and attempt,
+            timeout=300,
         )
         moved = session.wait(lambda: owned_by(after), timeout=180)
+        host_id = hosts()[0]["id"]
         report.check(
-            "a new attempt of the host owns the shards at a newer generation",
+            "a new replica of the host owns the shards at a newer generation",
             all(
                 new["generation"] > old["generation"]
                 for old, new in zip(first, moved, strict=True)
@@ -300,10 +283,15 @@ def main():
             fetch("/beta") == 1 and fetch("/beta") == 2 and fetch("/alpha/get") == 6,
         )
 
-        # A second host takes half of the shards once they have stayed 30
+        # A second replica takes half of the shards once they have stayed 30
         # seconds where they moved last.
-        start_host(SECOND_HOST)
-        second = session.inspect(SECOND_HOST)
+        hosts("--replicas", 2)
+        second = session.wait(
+            lambda: next(
+                (instance for instance in hosts() if instance["id"] != host_id), None
+            ),
+            timeout=300,
+        )
 
         def spread():
             current = shards()
@@ -313,7 +301,7 @@ def main():
 
         balanced = session.wait(spread, timeout=180)
         report.check(
-            "a new host takes half of the shards, each at a newer generation",
+            "a new replica takes half of the shards, each at a newer generation",
             all(
                 new["generation"] == old["generation"] + 1
                 for old, new in zip(moved, balanced, strict=True)
@@ -387,10 +375,11 @@ def main():
         session.command("route", "rm", "counters")
         session.command("route", "rm", "counters-by-header")
         session.command("script", "rm", "counter", timeout=60)
-        for name in (HOST, SECOND_HOST):
-            session.command("stop", name, timeout=120)
-            session.command("rm", name, timeout=60)
-        session.wait(lambda: session.json("ps") == [], timeout=120)
+        session.wait(lambda: session.json("ps") == [], timeout=180)
+        report.check(
+            "the host goes with the project's last script and script class",
+            "workload" not in session.json("script", "host"),
+        )
         report.succeed()
 
 

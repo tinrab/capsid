@@ -4,12 +4,14 @@ use capsid_model::{
     time::UnixMillis,
     workload::{Lifecycle, State, Workload},
 };
+use rusqlite::Connection;
 
 use crate::{
     controller::{
         ControllerStore, autoscale,
         instances::{get_intent, update_intent},
         job_groups, jobs,
+        scripts::refuse_managed,
         workloads::{Request, cleanup_request, created, find, update_workload},
     },
     named,
@@ -46,49 +48,8 @@ impl ControllerStore {
         }
 
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
-        job_groups::admit_member_removal(&tx, workload.id)?;
-        if workload.state == Lifecycle::Active {
-            jobs::deleting(&tx, &workload, wall)?;
-            autoscale::pause(&tx, workload.id, "declaration removal")?;
-            workload.state = Lifecycle::Deleting;
-            workload.remove_volumes = volumes;
-            for replica in &mut workload.replicas {
-                if !matches!(replica.state, State::Deleting { .. } | State::Removed) {
-                    let (stop, remove) = match replica.state {
-                        State::Retiring { stop, remove, .. } => (stop, remove),
-                        _ => (RequestId::new(), RequestId::new()),
-                    };
-                    replica.state = State::Deleting { stop, remove };
-                }
-            }
-
-            update_workload(&tx, &workload, wall)?;
-        }
-
-        for replica in &workload.replicas {
-            let State::Deleting { stop, .. } = replica.state else {
-                continue;
-            };
-            let mut launches = vec![(replica.run_request, stop)];
-            if let Some(rollout) = &replica.rollout {
-                launches.push((rollout.selection.run_request, rollout.cancel_stop));
-                launches.push((rollout.previous.run_request, rollout.stop));
-            }
-            for (request, stop) in launches {
-                if let Some(instance) = created(&tx, request)?
-                    && instance.desired != DesiredState::Absent
-                {
-                    cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
-                }
-                if let Some(mut intent) = get_intent(&tx, request)?
-                    && matches!(intent.state, run::State::Pending { .. })
-                {
-                    intent.state = run::State::Cancelled;
-                    update_intent(&tx, &intent)?;
-                }
-            }
-        }
-
+        refuse_managed(&workload)?;
+        begin_removal(&tx, &mut workload, volumes, wall)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -126,4 +87,56 @@ impl ControllerStore {
         tx.commit()?;
         Ok(())
     }
+}
+
+// Stops the workload's replicas; the workload goes once they are gone.
+pub(crate) fn begin_removal(
+    tx: &Connection,
+    workload: &mut Workload,
+    volumes: bool,
+    wall: UnixMillis,
+) -> Result<()> {
+    job_groups::admit_member_removal(tx, workload.id)?;
+    if workload.state == Lifecycle::Active {
+        jobs::deleting(tx, workload, wall)?;
+        autoscale::pause(tx, workload.id, "declaration removal")?;
+        workload.state = Lifecycle::Deleting;
+        workload.remove_volumes = volumes;
+        for replica in &mut workload.replicas {
+            if !matches!(replica.state, State::Deleting { .. } | State::Removed) {
+                let (stop, remove) = match replica.state {
+                    State::Retiring { stop, remove, .. } => (stop, remove),
+                    _ => (RequestId::new(), RequestId::new()),
+                };
+                replica.state = State::Deleting { stop, remove };
+            }
+        }
+
+        update_workload(tx, workload, wall)?;
+    }
+
+    for replica in &workload.replicas {
+        let State::Deleting { stop, .. } = replica.state else {
+            continue;
+        };
+        let mut launches = vec![(replica.run_request, stop)];
+        if let Some(rollout) = &replica.rollout {
+            launches.push((rollout.selection.run_request, rollout.cancel_stop));
+            launches.push((rollout.previous.run_request, rollout.stop));
+        }
+        for (request, stop) in launches {
+            if let Some(instance) = created(tx, request)?
+                && instance.desired != DesiredState::Absent
+            {
+                cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
+            }
+            if let Some(mut intent) = get_intent(tx, request)?
+                && matches!(intent.state, run::State::Pending { .. })
+            {
+                intent.state = run::State::Cancelled;
+                update_intent(tx, &intent)?;
+            }
+        }
+    }
+    Ok(())
 }
