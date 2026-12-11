@@ -103,9 +103,21 @@ impl Fixture {
         }
     }
 
+    // Reads through the worker's own lock when it keeps the shard: a store
+    // opened beside it would finish, and delete, the pending commit the
+    // worker is applying in the background.
     fn version(&self, index: usize, key: &str) -> Result<Option<Version>> {
-        let store = ShardStore::open(&self.workers[index].root, self.route.class, 1)?;
-        Ok(store.version(&object_name(key))?)
+        let (worker, name) = (&self.workers[index], object_name(key));
+        match worker
+            .shards
+            .with_store(self.route.class, 1, |store| store.version(&name))
+        {
+            Err(error) if error.category() == Category::Conflict => {
+                let store = ShardStore::open(&worker.root, self.route.class, 1)?;
+                Ok(store.version(&name)?)
+            }
+            held => Ok(held?),
+        }
     }
 
     // A commit returns at a majority, so the last replica may still be
