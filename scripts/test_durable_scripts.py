@@ -715,11 +715,19 @@ def main():
             "--key-header",
             "x-counter",
         )
-        session.wait(lambda: counted(put["host"], "/alpha/edge", api_key), timeout=60)
+        # The route reaches the edge a moment after it is put; the count the
+        # first answer carries is where this check starts.
+        reached = session.wait(
+            lambda: counted(put["host"], "/alpha/edge", api_key), timeout=60
+        )
+        edge_counts = [
+            counted(put["host"], "/alpha", api_key),
+            counted(put["host"], f"/{far}", api_key),
+        ]
+        report["edge_counts"] = {"reached": reached, "after": edge_counts}
         report.check(
             "an edge route reaches an object by the first segment of its path",
-            counted(put["host"], "/alpha", api_key) == 9
-            and counted(put["host"], f"/{far}", api_key) == 3,
+            reached >= 8 and edge_counts == [reached + 1, 3],
         )
         missing, _ = call(put["host"], "/", api_key)
         report.check("a request without a key is refused", missing == 400)

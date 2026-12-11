@@ -146,6 +146,12 @@ def check(args, report):
     session.wait(lambda: sandboxes(session, "flow-order") == 0, timeout=60)
     report.check("a sleeping call holds no sandbox")
 
+    # A guest API request in flight when the daemon stops fails in the guest,
+    # so the restart waits until the other call is parked on its message.
+    session.wait(
+        lambda: waiting(session, "flow-approve", calls["approve"], "message"),
+        timeout=300,
+    )
     session.stop_daemon()
     session.start()
     report.check(
