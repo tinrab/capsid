@@ -1,20 +1,27 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DURABLE_KEY, DurableClassId, Instance, NodeId, ProjectId,
-    durable::{Backing, ClassState, DEFAULT_STORAGE_MIB, DurableClass, Shard, shard_of},
+    AttemptId, DURABLE_KEY, DurableClassId, Instance, InstanceId, NodeId, ProjectId,
+    durable::{
+        Backing, ClassState, DEFAULT_STORAGE_MIB, DurableClass, FAILOVER_MARGIN_MS, OWNER_LEASE_MS,
+        SHARD_REPLICAS, Settled, Shard, shard_of,
+    },
     edge::ShardRoute,
     private_network::{DurableRoute, Endpoint},
     script::{HostClass, OwnedShard},
     time::UnixMillis,
+    workload::UpdatePhase,
 };
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
-        scripts::{NODE_HOST_PROJECTS, host_instances},
+        ControllerStore, drain, failure,
+        scripts::{NODE_HOST_PROJECTS, host_instances, project_host},
     },
     named,
 };
@@ -54,7 +61,18 @@ const NODE_SHARDS: &str = "
     SELECT record FROM durable_shards
     WHERE json_extract(record, '$.owner.node') = ?1
         OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
+        OR EXISTS (SELECT 1 FROM json_each(record, '$.previous') WHERE value = ?1)
     ORDER BY class, idx";
+
+const ALL_SHARDS: &str = "SELECT record FROM durable_shards ORDER BY class, idx";
+
+const SHARD: &str = "SELECT record FROM durable_shards WHERE class = ?1 AND idx = ?2";
+
+const INSTANCE_OWNS: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM durable_shards WHERE json_extract(record, '$.owner.instance') = ?1)";
+
+const INSTANCE_BY_CREATION: &str = "SELECT record FROM instances WHERE creation_request = ?1";
 
 const NODE_OWNS: &str = "
     SELECT EXISTS(SELECT 1 FROM durable_shards WHERE json_extract(record, '$.owner.node') = ?1)";
@@ -80,6 +98,8 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
             generation: 0,
             owner: None,
             replicas: Vec::new(),
+            previous: Vec::new(),
+            waiting: None,
             moved_at: now,
         };
         records::execute(
@@ -92,6 +112,21 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
                 records::encode(&shard)?
             ],
         )?;
+    }
+    Ok(())
+}
+
+// Drops a forgotten worker from every shard's replicas. A majority of the
+// rest still holds every acknowledged commit: a commit reached a majority of
+// all of them, and at most this one is gone from it.
+pub(crate) fn forget(connection: &Connection, node: NodeId) -> Result<()> {
+    for mut shard in records::list::<Shard>(connection, NODE_SHARDS, [node])? {
+        let before = shard.clone();
+        shard.replicas.retain(|replica| *replica != node);
+        shard.previous.retain(|replica| *replica != node);
+        if shard != before {
+            save(connection, &shard)?;
+        }
     }
     Ok(())
 }
@@ -116,12 +151,164 @@ fn save(connection: &Connection, shard: &Shard) -> Result<()> {
     )
 }
 
-// The project's script hosts that serve now, each as its current attempt.
-fn hosts(connection: &Connection, project: ProjectId) -> Result<Vec<Endpoint>> {
+// What the leader knows of a worker's contact with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerContact {
+    pub node: NodeId,
+
+    pub online: bool,
+
+    // How long the leader has gone without hearing from it, at least; zero
+    // while it is online.
+    pub silent_ms: u64,
+}
+
+// How long a worker must have been silent before the leader moves the shards
+// its hosts own and replaces its replicas: past its lease, by a margin.
+const GONE_MS: u64 = OWNER_LEASE_MS + FAILOVER_MARGIN_MS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    // Online, enrolled, and not draining: it may take hosts and replicas.
+    Live,
+
+    // Online, but emptying; its replicas move elsewhere when they can.
+    Draining,
+
+    // Out of contact for this long; past `GONE_MS` its lease has run out.
+    Silent(u64),
+}
+
+impl Reach {
+    fn reachable(self) -> bool {
+        matches!(self, Self::Live | Self::Draining)
+    }
+
+    fn gone(self) -> bool {
+        matches!(self, Self::Silent(ms) if ms >= GONE_MS)
+    }
+}
+
+// The workers as the leader sees them in this pass, and how many replicas
+// each keeps, to spread new ones.
+struct Workers {
+    reach: BTreeMap<NodeId, Reach>,
+
+    load: BTreeMap<NodeId, usize>,
+}
+
+impl Workers {
+    fn observe(connection: &Connection, contacts: &[WorkerContact]) -> Result<Self> {
+        let mut reach = BTreeMap::new();
+        for contact in contacts {
+            let lost = failure::lost(connection, contact.node)?;
+            let state = if !contact.online || lost {
+                Reach::Silent(contact.silent_ms)
+            } else if drain::draining(connection, contact.node)?.is_some() {
+                Reach::Draining
+            } else {
+                Reach::Live
+            };
+            reach.insert(contact.node, state);
+        }
+
+        let mut load: BTreeMap<NodeId, usize> = BTreeMap::new();
+        for shard in records::list::<Shard>(connection, ALL_SHARDS, [])? {
+            for node in shard.replicas {
+                *load.entry(node).or_default() += 1;
+            }
+        }
+        Ok(Self { reach, load })
+    }
+
+    // A worker the leader has no report of counts as just gone silent.
+    fn reach(&self, node: NodeId) -> Reach {
+        self.reach.get(&node).copied().unwrap_or(Reach::Silent(0))
+    }
+
+    fn live(&self, node: NodeId) -> bool {
+        self.reach(node) == Reach::Live
+    }
+
+    // Whether a majority of `replicas` answer the leader, or there are none.
+    fn quorum(&self, replicas: &[NodeId]) -> bool {
+        let reachable = replicas
+            .iter()
+            .filter(|node| self.reach(**node).reachable())
+            .count();
+        replicas.is_empty() || reachable >= majority(replicas.len())
+    }
+
+    // The owner's worker, then the replicas it had that are not gone or
+    // draining, then the live workers that keep the fewest replicas, up to
+    // `SHARD_REPLICAS`; draining replicas stay only while nothing replaces
+    // them.
+    fn choose(&self, owner: NodeId, current: &[NodeId]) -> Vec<NodeId> {
+        let mut chosen = vec![owner];
+        let kept = current.iter().copied().filter(|node| {
+            *node != owner
+                && matches!(self.reach(*node), Reach::Live | Reach::Silent(_))
+                && !self.reach(*node).gone()
+        });
+        let mut fresh: Vec<NodeId> = self
+            .reach
+            .keys()
+            .copied()
+            .filter(|node| self.live(*node))
+            .collect();
+        fresh.sort_by_key(|node| (self.load.get(node).copied().unwrap_or_default(), *node));
+        let draining = current
+            .iter()
+            .copied()
+            .filter(|node| self.reach(*node) == Reach::Draining);
+        for node in kept.chain(fresh).chain(draining) {
+            if chosen.len() >= SHARD_REPLICAS {
+                break;
+            }
+
+            if !chosen.contains(&node) {
+                chosen.push(node);
+            }
+        }
+        chosen
+    }
+
+    fn replace(&mut self, old: &[NodeId], new: &[NodeId]) {
+        for node in old {
+            if let Some(count) = self.load.get_mut(node) {
+                *count = count.saturating_sub(1);
+            }
+        }
+
+        for node in new {
+            *self.load.entry(*node).or_default() += 1;
+        }
+    }
+}
+
+// As a shard's replicas acknowledge a commit and accept a claim.
+fn majority(replicas: usize) -> usize {
+    replicas / 2 + 1
+}
+
+fn same_set(a: &[NodeId], b: &[NodeId]) -> bool {
+    let a: BTreeSet<NodeId> = a.iter().copied().collect();
+    let b: BTreeSet<NodeId> = b.iter().copied().collect();
+    a == b
+}
+
+// The project's script hosts that may own shards, each as its current
+// attempt: they serve, run on live workers, and are not being replaced.
+fn hosts(connection: &Connection, project: ProjectId, workers: &Workers) -> Result<Vec<Endpoint>> {
+    let leaving = leaving_hosts(connection, project)?;
     let instances = host_instances(connection, project)?;
     Ok(instances
         .into_iter()
-        .filter(Instance::serves_traffic)
+        .filter(|instance| {
+            instance.serves_traffic()
+                && workers.live(instance.worker)
+                && !leaving.contains(&instance.id)
+        })
         .map(|instance| Endpoint {
             instance: instance.id,
             attempt: instance.attempt,
@@ -130,13 +317,100 @@ fn hosts(connection: &Connection, project: ProjectId) -> Result<Vec<Endpoint>> {
         .collect())
 }
 
+// The host instances that a rollout replaces or a scale-down retires, which
+// hand their shards over before they stop.
+fn leaving_hosts(connection: &Connection, project: ProjectId) -> Result<BTreeSet<InstanceId>> {
+    let Some(workload) = project_host(connection, project)? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut leaving = BTreeSet::new();
+    for replica in &workload.replicas {
+        if let Some(rollout) = &replica.rollout
+            && matches!(
+                rollout.phase,
+                UpdatePhase::Switching | UpdatePhase::Draining { .. } | UpdatePhase::Retiring
+            )
+        {
+            leaving.insert(rollout.previous_instance);
+        }
+
+        for (request, ..) in replica.retirement_launches() {
+            if let Some(instance) =
+                records::get::<Instance>(connection, INSTANCE_BY_CREATION, [request])?
+            {
+                leaving.insert(instance.id);
+            }
+        }
+    }
+    Ok(leaving)
+}
+
+// Gives a shard a new owner and generation, with replicas chosen around the
+// owner's worker. Until the owner has copied the shard to new replicas, the
+// last replicas that held every acknowledged commit stay named.
+fn give(shard: &mut Shard, owner: Endpoint, workers: &mut Workers, now: UnixMillis) {
+    let replicas = workers.choose(owner.node, &shard.replicas);
+    renew(shard, replicas, workers);
+    shard.owner = Some(owner);
+    shard.moved_at = now;
+}
+
+fn renew(shard: &mut Shard, replicas: Vec<NodeId>, workers: &mut Workers) {
+    if shard.previous.is_empty() && shard.generation > 0 && !same_set(&shard.replicas, &replicas) {
+        shard.previous.clone_from(&shard.replicas);
+    }
+
+    workers.replace(&shard.replicas, &replicas);
+    shard.replicas = replicas;
+    shard.generation += 1;
+    shard.waiting = None;
+}
+
+// Why a shard whose owner is gone can't move yet, if it can't.
+fn blocked(shard: &Shard, workers: &Workers) -> Option<String> {
+    if let Some(owner) = shard.owner {
+        match workers.reach(owner.node) {
+            Reach::Silent(ms) if ms < GONE_MS => {
+                return Some(format!(
+                    "the owner's worker {} has been out of contact for {ms} ms; its shards move after {GONE_MS} ms",
+                    owner.node
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let holders = if shard.previous.is_empty() {
+        &shard.replicas
+    } else {
+        &shard.previous
+    };
+    if !workers.quorum(holders) || !workers.quorum(&shard.replicas) {
+        return Some(format!(
+            "fewer than a majority of the workers that keep its storage ({}) are reachable",
+            holders
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    None
+}
+
 // Gives each shard of the class whose owner is gone the host with the fewest
-// of the class's shards, then moves shards from the hosts with the most to
-// those with the fewest until their counts differ by at most one. A new owner
-// raises the generation; without a host, a shard has no owner and keeps its
-// generation and replicas.
-fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Result<()> {
-    let mut load: BTreeMap<Endpoint, usize> = hosts(connection, class.project)?
+// of the class's shards, keeps each owned shard's replicas whole, then moves
+// shards from the hosts with the most to those with the fewest until their
+// counts differ by at most one. A new owner or new replicas raise the
+// generation; without a host, a shard has no owner and keeps its generation
+// and replicas.
+fn assign(
+    connection: &Connection,
+    class: &DurableClass,
+    workers: &mut Workers,
+    now: UnixMillis,
+) -> Result<()> {
+    let mut load: BTreeMap<Endpoint, usize> = hosts(connection, class.project, workers)?
         .into_iter()
         .map(|host| (host, 0))
         .collect();
@@ -148,29 +422,56 @@ fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Res
     }
 
     for shard in &mut shards {
-        if shard.owner.is_some_and(|owner| load.contains_key(&owner)) {
-            continue;
-        }
-
-        let next = load
-            .iter()
-            .min_by_key(|(host, held)| (**held, **host))
-            .map(|(host, _)| *host);
-        match next {
-            Some(owner) => {
-                give(shard, owner, now);
-                if let Some(held) = load.get_mut(&owner) {
-                    *held += 1;
+        let before = shard.clone();
+        if let Some(owner) = shard.owner
+            && load.contains_key(&owner)
+        {
+            // The owner stays; a lost or draining replica is replaced.
+            let replicas = workers.choose(owner.node, &shard.replicas);
+            if replicas != shard.replicas
+                && !same_set(&replicas, &shard.replicas)
+                && workers.quorum(&shard.replicas)
+            {
+                renew(shard, replicas, workers);
+            } else {
+                shard.waiting = None;
+            }
+        } else {
+            let next = load
+                .iter()
+                .min_by_key(|(host, held)| (**held, **host))
+                .map(|(host, _)| *host);
+            match next {
+                Some(owner) => match blocked(shard, workers) {
+                    Some(reason) => shard.waiting = Some(reason),
+                    None => {
+                        give(shard, owner, workers, now);
+                        if let Some(held) = load.get_mut(&owner) {
+                            *held += 1;
+                        }
+                    }
+                },
+                // A worker out of contact may still serve its shards until
+                // its lease runs out; they stay its own until then.
+                None if shard.owner.is_some_and(|owner| {
+                    !workers.reach(owner.node).reachable() && !workers.reach(owner.node).gone()
+                }) =>
+                {
+                    shard.waiting = blocked(shard, workers);
+                }
+                None => {
+                    shard.owner = None;
+                    shard.waiting = None;
                 }
             }
-            None if shard.owner.is_some() => shard.owner = None,
-            None => continue,
         }
 
-        save(connection, shard)?;
+        if *shard != before {
+            save(connection, shard)?;
+        }
     }
 
-    while let Some((index, to)) = rebalancing(&shards, &load, now) {
+    while let Some((index, to)) = rebalancing(&shards, &load, workers, now) {
         let shard = &mut shards[index];
         if let Some(from) = shard.owner
             && let Some(held) = load.get_mut(&from)
@@ -179,11 +480,10 @@ fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Res
         }
 
         // The old owner may still be running a request on the shard. The new
-        // generation fences it: its worker refuses the old owner's commits
-        // and reads once its routes carry the new generation, which they must
-        // before the new owner's first read, and that read raises the
-        // generation the shard's storage accepts.
-        give(shard, to, now);
+        // generation fences it: the new owner's worker claims the generation
+        // at a majority of the replicas before the new owner reads or writes,
+        // and from then on no majority takes the old owner's commits.
+        give(shard, to, workers, now);
         if let Some(held) = load.get_mut(&to) {
             *held += 1;
         }
@@ -193,23 +493,17 @@ fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Res
     Ok(())
 }
 
-fn give(shard: &mut Shard, owner: Endpoint, now: UnixMillis) {
-    shard.owner = Some(owner);
-    shard.generation += 1;
-    shard.replicas = vec![owner.node];
-    shard.moved_at = now;
-}
-
 // The next shard to move from a host with more shards to one with at least
 // two fewer, by its position in `shards`, trying the hosts with the most and
 // the fewest first. A shard that moved within `SETTLE` stays, so that hosts
 // coming and going don't move shards back and forth, and an object that left
-// a host is out of its memory before the shard can come back. Until replicas
-// copy storage between workers, a shard moves only to a host on a worker
-// that keeps its storage.
+// a host is out of its memory before the shard can come back. A shard still
+// being copied to new replicas, or without a majority of them reachable,
+// stays too.
 fn rebalancing(
     shards: &[Shard],
     load: &BTreeMap<Endpoint, usize>,
+    workers: &Workers,
     now: UnixMillis,
 ) -> Option<(usize, Endpoint)> {
     let mut hosts: Vec<(Endpoint, usize)> =
@@ -224,7 +518,8 @@ fn rebalancing(
             let movable = shards.iter().position(|shard| {
                 shard.owner == Some(*donor)
                     && now.duration_since(shard.moved_at) >= SETTLE
-                    && shard.replicas.contains(&receiver.node)
+                    && shard.previous.is_empty()
+                    && workers.quorum(&shard.replicas)
             });
             if let Some(index) = movable {
                 return Some((index, *receiver));
@@ -274,16 +569,55 @@ impl ControllerStore {
     }
 
     // Gives the shards of every script class an owner among the live script
-    // hosts of its project, and moves those whose owner's attempt ended.
-    pub fn assign_durable_shards(&mut self, now: UnixMillis) -> Result<()> {
+    // hosts of its project and replicas on live workers, and moves those
+    // whose owner's attempt ended or whose worker is gone.
+    pub fn assign_durable_shards(
+        &mut self,
+        now: UnixMillis,
+        contacts: &[WorkerContact],
+    ) -> Result<()> {
         let tx = self.connection.write()?;
+        let mut workers = Workers::observe(&tx, contacts)?;
         let classes: Vec<DurableClass> = records::list(&tx, SCRIPT_CLASSES, [])?;
         for class in &classes {
-            assign(&tx, class, now)?;
+            assign(&tx, class, &mut workers, now)?;
         }
 
         tx.commit()?;
         Ok(())
+    }
+
+    // Takes word from worker `node` that it claimed these shards and copied
+    // them to their replicas, so their routes no longer name the replicas
+    // before.
+    pub fn settle_durable_shards(&mut self, node: NodeId, settled: &[Settled]) -> Result<()> {
+        if settled.is_empty() {
+            return Ok(());
+        }
+
+        let tx = self.connection.write()?;
+        for report in settled {
+            let Some(mut shard) =
+                records::get::<Shard>(&tx, SHARD, params![report.class, report.shard])?
+            else {
+                continue;
+            };
+            if shard.generation == report.generation
+                && shard.owner.is_some_and(|owner| owner.node == node)
+                && !shard.previous.is_empty()
+            {
+                shard.previous.clear();
+                save(&tx, &shard)?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Whether the instance owns a shard, which it hands over before it stops.
+    pub fn instance_owns_durable_shards(&self, instance: InstanceId) -> Result<bool> {
+        records::exists(&self.connection, INSTANCE_OWNS, [instance])
     }
 }
 
@@ -310,6 +644,7 @@ pub(crate) fn durable_routes(
             generation: shard.generation,
             owner: shard.owner,
             replicas: shard.replicas,
+            previous: shard.previous,
             storage_mib: class
                 .spec
                 .storage_limit_mib()

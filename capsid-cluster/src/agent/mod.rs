@@ -17,7 +17,7 @@ use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
 };
 use capsid_membership::{
-    self as membership, MemberLink, Renewer,
+    self as membership, MemberLink, Renewer, load_membership,
     p2p::{Network, PeerTraffic},
     renew_locked,
 };
@@ -49,7 +49,9 @@ use crate::{
     enrolled::Enrolled,
     ingress_server, log_export,
     private_calls::CallCounter,
-    private_services, workspaces,
+    private_services,
+    replicas::{self, ReplicaPeers},
+    workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -581,6 +583,7 @@ struct Services {
     workspace_gateway: workspace::Service,
     guest_gateway: guest::Service,
     shards: Shards,
+    claims: ServiceTask<Error>,
     delivery: Delivery,
     attachments: Attachments,
     private: Option<private_services::Gateway>,
@@ -602,9 +605,15 @@ impl Services {
         let workspace_gateway =
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
         let streams = Streams::default();
-        let shards = Shards::new(root.clone());
+        let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
+        // A worker that has routes is enrolled; one beside a controller
+        // enrolls after its services start.
         if let Some(table) = private_services::RouteTable::load(&root)? {
-            shards.route(&table.routes)?;
+            let node = load_membership(&root, Role::Worker)?
+                .certificate
+                .member
+                .node;
+            shards.route(node, &table.routes)?;
         }
 
         let calls = CallCounter::default();
@@ -689,6 +698,7 @@ impl Services {
             egress,
             workspace_gateway,
             guest_gateway,
+            claims: replicas::claims(shards.clone()),
             shards,
             delivery,
             attachments,
@@ -716,6 +726,7 @@ impl Services {
         }
 
         self.logs.check()?;
+        self.claims.check()?;
         self.egress.check()
     }
 
@@ -740,6 +751,7 @@ impl Services {
             None => Ok(()),
         };
         let logs = self.logs.shutdown().await;
+        let claims = self.claims.shutdown().await;
         let delivery = self.delivery.shutdown().await;
         self.workspace_gateway.shutdown().await;
         self.guest_gateway.shutdown().await;
@@ -763,6 +775,7 @@ impl Services {
             .and(private)
             .and(peer)
             .and(logs)
+            .and(claims)
     }
 }
 

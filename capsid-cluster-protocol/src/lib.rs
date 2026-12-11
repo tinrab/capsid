@@ -59,6 +59,10 @@ pub const EDGE_ALPN: &[u8] = b"capsid-edge-v1";
 // another worker.
 pub const DURABLE_ALPN: &[u8] = b"capsid-durable-v1";
 
+// A request from the worker of a shard's owner to another worker that keeps
+// one of the shard's replicas: a commit, a claim, or a whole object.
+pub const REPLICA_ALPN: &[u8] = b"capsid-replica-v1";
+
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

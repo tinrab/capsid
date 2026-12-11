@@ -23,6 +23,7 @@ use crate::{
     edge::Shares,
     ingress_server::{self, Serving},
     private_calls::CallCounter,
+    replicas::ReplicaPeers,
     testing,
 };
 
@@ -713,7 +714,10 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                         Some(Serving {
                             calls: CallCounter::default(),
                             shares: shares.clone(),
-                            shards: Shards::new(destination.clone()),
+                            shards: Shards::new(
+                                destination.clone(),
+                                Arc::new(ReplicaPeers::new(destination.clone())),
+                            ),
                         }),
                         Some(origin),
                     )

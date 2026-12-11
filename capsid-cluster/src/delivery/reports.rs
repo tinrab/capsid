@@ -4,6 +4,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
+use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
@@ -49,6 +50,7 @@ pub(crate) struct Reports {
     status: Status,
     calls: CallCounter,
     shares: Shares,
+    shards: Shards,
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
     usage: UsageSampler,
@@ -64,6 +66,7 @@ impl Reports {
         signals: Signals,
         calls: CallCounter,
         shares: Shares,
+        shards: Shards,
         status: Status,
     ) -> Self {
         Self {
@@ -73,6 +76,7 @@ impl Reports {
             status,
             calls,
             shares,
+            shards,
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
@@ -116,11 +120,13 @@ impl Reports {
         } else {
             None
         };
+        let settled = self.shards.settled();
         if observations.is_empty()
             && !volumes
             && calls.is_none()
             && usage.is_none()
             && traffic.is_none()
+            && settled.is_empty()
         {
             return Ok(false);
         }
@@ -133,6 +139,7 @@ impl Reports {
             calls,
             usage,
             traffic,
+            settled,
         };
         let reported = self.link.call(&request).await?;
         if reported.session != session {

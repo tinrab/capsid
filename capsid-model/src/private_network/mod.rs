@@ -623,6 +623,11 @@ pub struct DurableRoute {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replicas: Vec<NodeId>,
 
+    // The replicas a new owner also claims, until the shard is copied to
+    // `replicas`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+
     // The most storage one object's database may hold.
     pub storage_mib: u32,
 

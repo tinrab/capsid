@@ -93,10 +93,30 @@ impl RouteTable {
             });
         }
 
-        // The script hosts here call objects whose owners run elsewhere.
-        for owner in routes.durables.iter().filter_map(|route| route.owner) {
-            if let Some(address) = reachable.get(&owner.node) {
-                ingress.insert(owner.node, *address);
+        // The script hosts here call objects whose owners run elsewhere, and
+        // the owners here send commits to the shards' other replicas. Any
+        // worker with an ingress serves both, private networks or not.
+        let workers: BTreeMap<_, _> = nodes
+            .iter()
+            .filter(|node| node.reported(&[]))
+            .filter_map(|node| {
+                let report = node.report.as_ref().filter(|r| r.serves_ingress())?;
+                Some((node.id, report.ingress?))
+            })
+            .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
+            .collect();
+        for route in &routes.durables {
+            let owned = route.owner.is_some_and(|owner| owner.node == node);
+            let peers = route.owner.map(|owner| owner.node).into_iter().chain(
+                owned
+                    .then(|| route.replicas.iter().chain(&route.previous).copied())
+                    .into_iter()
+                    .flatten(),
+            );
+            for peer in peers {
+                if let Some(address) = workers.get(&peer) {
+                    ingress.insert(peer, *address);
+                }
             }
         }
         Ok(Self { routes, ingress })

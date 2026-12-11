@@ -87,6 +87,20 @@ fn fixture() -> Result<Fixture> {
     })
 }
 
+// Applies a commit as the owner's worker does, after its own copy.
+fn local(store: &mut ShardStore, commit: &Commit, limit: u64) -> Result<Applied, Error> {
+    store.claim(commit.generation, commit.generation)?;
+    let base = store.version(&object_name(&commit.key))?;
+    store.apply(commit, base, limit)
+}
+
+fn version(generation: u64, sequence: u64) -> Version {
+    Version {
+        generation,
+        sequence,
+    }
+}
+
 fn commit(class: DurableClassId, sequence: u64, frames: &Frames) -> Commit {
     Commit {
         class,
@@ -147,9 +161,11 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
     connection.execute_batch("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)")?;
     let mut shipped = frames(&wal, 0)?;
     let mut sequence = 1;
-    fixture
-        .store
-        .commit(&commit(fixture.class, sequence, &shipped), 1, LIMIT)?;
+    local(
+        &mut fixture.store,
+        &commit(fixture.class, sequence, &shipped),
+        LIMIT,
+    )?;
     for round in 0..20_i64 {
         connection.execute_batch("BEGIN")?;
         for row in 0..10 {
@@ -161,11 +177,12 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
         connection.execute_batch("COMMIT")?;
         shipped = frames(&wal, shipped.end)?;
         sequence += 1;
-        let acknowledged =
-            fixture
-                .store
-                .commit(&commit(fixture.class, sequence, &shipped), 1, LIMIT)?;
-        assert_eq!(acknowledged.sequence, sequence);
+        let applied = local(
+            &mut fixture.store,
+            &commit(fixture.class, sequence, &shipped),
+            LIMIT,
+        )?;
+        assert_eq!(applied, Applied::Applied);
         if round == 10 {
             connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
             shipped.end = 0;
@@ -179,7 +196,7 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
     assert_eq!(rows(&copy)?, rows(&path)?);
 
     // A store opened again keeps the generation and the objects.
-    let mut reopened = ShardStore::open(&fixture.root, fixture.class, 3)?;
+    let reopened = ShardStore::open(&fixture.root, fixture.class, 3)?;
     assert_eq!(reopened.generation(), 1);
     assert_eq!(bytes(reopened.read(KEY)?)?.1, sequence);
     assert!(reopened.read("other")?.is_none());
@@ -190,70 +207,79 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
 fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
-    fixture.store.commit(&filled(class, 1, 2, 1), 1, LIMIT)?;
-    fixture.store.claim(2, 2)?;
+    local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
+    assert_eq!(fixture.store.fence(2, 2)?, Fence::Accepted);
 
+    assert_eq!(fixture.store.fence(1, 2)?, Fence::Refused { generation: 2 });
+    // A generation the routes don't name yet waits for them.
+    assert_eq!(fixture.store.fence(3, 2)?, Fence::Stale { generation: 2 });
     let error = fixture
         .store
-        .commit(&filled(class, 2, 2, 2), 1, LIMIT)
+        .apply(&filled(class, 2, 2, 2), Some(version(1, 1)), LIMIT)
         .err()
-        .ok_or("an old generation was accepted")?;
+        .ok_or("an old generation was applied")?;
     assert_eq!(error.category(), Category::Conflict);
 
-    // The accepted generation lasts across a reopen.
+    // The accepted generation lasts across a reopen, though routes lag.
     let mut reopened = ShardStore::open(&fixture.root, class, 3)?;
     assert_eq!(reopened.generation(), 2);
+    assert_eq!(reopened.fence(1, 1)?, Fence::Refused { generation: 2 });
     assert!(reopened.claim(1, 1).is_err());
-
-    // A commit must carry the routes' generation.
-    assert!(reopened.commit(&filled(class, 2, 2, 2), 3, LIMIT).is_err());
 
     let mut newer = filled(class, 2, 2, 2);
     newer.generation = 2;
-    assert_eq!(reopened.commit(&newer, 2, LIMIT)?.sequence, 2);
+    assert_eq!(
+        reopened.apply(&newer, Some(version(1, 1)), LIMIT)?,
+        Applied::Applied
+    );
     assert_eq!(bytes(reopened.read(KEY)?)?, (vec![2; 8192], 2));
+    assert_eq!(reopened.version(&object_name(KEY))?, Some(version(2, 2)));
     Ok(())
 }
 
 #[test]
-fn test_an_applied_sequence_is_acknowledged_again_without_a_write() -> Result {
+fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
-    fixture.store.commit(&filled(class, 1, 2, 1), 1, LIMIT)?;
-    fixture.store.commit(&filled(class, 2, 3, 2), 1, LIMIT)?;
+    local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
+    local(&mut fixture.store, &filled(class, 2, 3, 2), LIMIT)?;
 
-    let again = fixture.store.commit(&filled(class, 2, 1, 9), 1, LIMIT)?;
-    assert_eq!(again.sequence, 2);
+    // The same commit again, or an older one of the same generation, is
+    // already there.
+    let again = fixture
+        .store
+        .apply(&filled(class, 2, 1, 9), Some(version(1, 1)), LIMIT)?;
+    assert_eq!(again, Applied::Applied);
+    assert_eq!(
+        fixture.store.apply(&filled(class, 1, 1, 9), None, LIMIT)?,
+        Applied::Applied
+    );
+    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 3 * 4096], 2));
+
+    // A commit over another version, such as one this replica missed, is
+    // behind and changes nothing.
     assert_eq!(
         fixture
             .store
-            .commit(&filled(class, 1, 1, 9), 1, LIMIT)?
-            .sequence,
-        1
+            .apply(&filled(class, 4, 1, 4), Some(version(1, 3)), LIMIT)?,
+        Applied::Behind
+    );
+    fixture.store.claim(2, 2)?;
+    let mut diverged = filled(class, 3, 1, 5);
+    diverged.generation = 2;
+    assert_eq!(
+        fixture.store.apply(&diverged, Some(version(0, 2)), LIMIT)?,
+        Applied::Behind
     );
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 3 * 4096], 2));
-    Ok(())
-}
 
-#[test]
-fn test_a_sequence_that_skips_ahead_is_refused() -> Result {
-    let mut fixture = fixture()?;
-    let class = fixture.class;
-    let error = fixture
-        .store
-        .commit(&filled(class, 2, 1, 1), 1, LIMIT)
-        .err()
-        .ok_or("a first commit after a gap was accepted")?;
-    assert_eq!(error.category(), Category::Conflict);
-
-    fixture.store.commit(&filled(class, 1, 1, 1), 1, LIMIT)?;
+    // A sequence that doesn't follow its base is a mistake of the sender.
     assert!(
         fixture
             .store
-            .commit(&filled(class, 3, 1, 3), 1, LIMIT)
+            .apply(&diverged, Some(version(1, 1)), LIMIT)
             .is_err()
     );
-    assert_eq!(bytes(fixture.store.read(KEY)?)?.1, 1);
     Ok(())
 }
 
@@ -261,10 +287,8 @@ fn test_a_sequence_that_skips_ahead_is_refused() -> Result {
 fn test_a_database_past_the_storage_limit_is_refused() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
-    fixture.store.commit(&filled(class, 1, 2, 1), 1, 2 * 4096)?;
-    let error = fixture
-        .store
-        .commit(&filled(class, 2, 3, 2), 1, 2 * 4096)
+    local(&mut fixture.store, &filled(class, 1, 2, 1), 2 * 4096)?;
+    let error = local(&mut fixture.store, &filled(class, 2, 3, 2), 2 * 4096)
         .err()
         .ok_or("a database past the limit was accepted")?;
     assert_eq!(error.category(), Category::StorageFull);
@@ -276,7 +300,7 @@ fn test_a_database_past_the_storage_limit_is_refused() -> Result {
 fn test_a_commit_interrupted_after_it_was_kept_is_finished_on_the_next_use() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
-    fixture.store.commit(&filled(class, 1, 2, 1), 1, LIMIT)?;
+    local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
 
     // A crash after step 1: the commit is kept, half of its pages written.
     let name = object_name(KEY);
@@ -293,15 +317,64 @@ fn test_a_commit_interrupted_after_it_was_kept_is_finished_on_the_next_use() -> 
 
     // A kept commit that was already recorded is dropped.
     fs::write(directory.object_pending(&name), second.encode()?)?;
-    assert_eq!(
-        fixture
-            .store
-            .commit(&filled(class, 3, 1, 3), 1, LIMIT)?
-            .sequence,
-        3
-    );
+    local(&mut fixture.store, &filled(class, 3, 1, 3), LIMIT)?;
     assert!(!directory.object_pending(&name).exists());
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![3; 4096], 3));
+    Ok(())
+}
+
+#[test]
+fn test_whole_copies_replace_only_older_versions() -> Result {
+    let mut fixture = fixture()?;
+    let class = fixture.class;
+    let name = object_name(KEY);
+    local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
+    local(&mut fixture.store, &filled(class, 2, 2, 2), LIMIT)?;
+    let exported = fixture.store.export(&name)?.ok_or("nothing to export")?;
+    assert_eq!(exported.version, version(1, 2));
+    assert_eq!(exported.data, vec![2; 8192]);
+    assert_eq!(
+        fixture.store.inventory()?,
+        BTreeMap::from([(name.clone(), version(1, 2))])
+    );
+
+    // A copy of a generation the shard hasn't accepted is refused.
+    let mut copy = ObjectFile {
+        version: version(2, 1),
+        page_size: PAGE_SIZE,
+        data: vec![7; 4096],
+    };
+    assert!(fixture.store.install(&name, &copy, LIMIT).is_err());
+
+    // A newer generation's copy replaces a longer history of an older one.
+    fixture.store.claim(2, 2)?;
+    fixture.store.install(&name, &copy, LIMIT)?;
+    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![7; 4096], 1));
+
+    // An older or equal copy changes nothing.
+    copy.data = vec![8; 4096];
+    fixture.store.install(&name, &copy, LIMIT)?;
+    fixture.store.install(&name, &exported, LIMIT)?;
+    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![7; 4096], 1));
+
+    // A commit then follows the copy.
+    let mut next = filled(class, 2, 2, 9);
+    next.generation = 2;
+    assert_eq!(
+        fixture.store.apply(&next, Some(version(2, 1)), LIMIT)?,
+        Applied::Applied
+    );
+
+    // A name is a key's hash, and a copy is whole pages.
+    assert!(fixture.store.install("../x", &copy, LIMIT).is_err());
+    copy.data.pop();
+    assert!(
+        fixture
+            .store
+            .install(&object_name("other"), &copy, LIMIT)
+            .is_err()
+    );
+    assert_eq!(fixture.store.inventory()?.len(), 1);
     Ok(())
 }
 
@@ -309,18 +382,26 @@ fn test_a_commit_interrupted_after_it_was_kept_is_finished_on_the_next_use() -> 
 fn test_removed_objects_shards_and_classes_leave_nothing() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
-    fixture.store.commit(&filled(class, 1, 2, 1), 1, LIMIT)?;
+    local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
     fixture.store.remove_object(KEY)?;
     assert!(fixture.store.read(KEY)?.is_none());
 
     // A removed object starts again from its first commit.
-    fixture.store.commit(&filled(class, 1, 1, 4), 1, LIMIT)?;
+    local(&mut fixture.store, &filled(class, 1, 1, 4), LIMIT)?;
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![4; 4096], 1));
+
+    let mut other = ShardStore::open(&fixture.root, class, 5)?;
+    let mut fifth = filled(class, 1, 1, 5);
+    fifth.shard = 5;
+    local(&mut other, &fifth, LIMIT)?;
+    remove_others(&fixture.root, |_, shard| shard == 3)?;
+    assert!(fixture.root.durable_shard(class, 3).exists());
+    assert!(!fixture.root.durable_shard(class, 5).exists());
 
     fixture.store.remove_shard()?;
     assert!(!fixture.root.durable_shard(class, 3).exists());
     assert!(fixture.root.durable_class(class).exists());
-    remove_class(&fixture.root, class)?;
+    remove_others(&fixture.root, |_, _| true)?;
     assert!(!fixture.root.durable_class(class).exists());
     remove_class(&fixture.root, class)?;
     Ok(())

@@ -82,23 +82,26 @@ A script class splits its keys into a fixed number of shards.
 A key's shard is the first two bytes of the SHA-256 of the key, read as a big-endian number, modulo `shards`.
 
 The leader gives each shard to one of the replicas of the project's [script host](/docs/reference/script#the-script-host) that runs and is ready; below, each of them is a host.
-A shard without an owner, or whose owner's attempt has ended, goes to the host with the fewest shards of the class.
+A shard without an owner, whose owner's attempt has ended, or whose owner's worker has been silent for 20 seconds, goes to the host with the fewest shards of the class on a live worker.
 When a host joins, shards move from the hosts with the most to those with the fewest, until their counts differ by at most one.
-Such a move waits until the shard has stayed with its owner for 30 seconds, and goes only to a host on a worker in the shard's `REPLICAS`, which keeps its storage.
-Each new owner raises the shard's generation by one.
+Such a move waits until the shard has stayed with its owner for 30 seconds.
+A host that is being replaced or drained gives its shards to others before it stops.
+Each new owner, and each change of `REPLICAS`, raises the shard's generation by one.
 When no host runs, shards have no owner and keep their generation.
 
-The new generation is what keeps two hosts from writing one object.
-The worker takes a commit or a read only from the owner at the current generation, and the new owner's first read of an object raises the generation that the shard's storage accepts.
+Each shard keeps its storage on up to three workers, its `REPLICAS`, and a commit is acknowledged once a majority of them have it.
+The new generation is what keeps two hosts from writing one object: before the new owner serves, its worker claims the generation at a majority of the replicas, which then refuse the old one.
 A request that the old owner was running when its shard moved fails if it writes, and the object starts again from storage on its new host.
+[Durable storage](/docs/architecture/durable-storage) explains the replicas and failover.
 
 ```sh
 capsid durable shards rooms
 ```
 
-It prints a row for each shard: its index, its generation, the host's instance as `OWNER`, the worker it runs on as `NODE`, and `REPLICAS`.
+It prints a row for each shard: its index, its generation, the host's instance as `OWNER`, the worker it runs on as `NODE`, `REPLICAS`, and `WAITING`.
 `REPLICAS` lists the workers that keep the shard's storage, the owner's first.
-`--json` shows each shard's attempt and when it last moved.
+`WAITING` says why a shard whose owner's worker is silent hasn't moved yet, such as too few replicas answering.
+`--json` shows each shard's attempt, when it last moved, and, while new replicas get their copies, the replicas before the change as `previous`.
 
 ## Requests
 

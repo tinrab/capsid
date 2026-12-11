@@ -258,6 +258,7 @@ mod tests {
                 generation: 2,
                 owner: Some(backends[0]),
                 replicas: vec![backends[0].node],
+                previous: Vec::new(),
                 storage_mib: 1024,
                 call_only: false,
             }],

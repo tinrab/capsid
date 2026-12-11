@@ -142,7 +142,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Shards { class } => {
             let shards: Vec<Shard> = client.get(&route::durable_class_shards(&class)).await?;
-            let mut table = Table::new("SHARD\tGENERATION\tOWNER\tNODE\tREPLICAS");
+            let mut table = Table::new("SHARD\tGENERATION\tOWNER\tNODE\tREPLICAS\tWAITING");
             for shard in &shards {
                 let (owner, node) = shard.owner.map_or_else(
                     || ("-".to_owned(), "-".to_owned()),
@@ -151,14 +151,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 let replicas: Vec<String> =
                     shard.replicas.iter().map(ToString::to_string).collect();
                 table.row(format_args!(
-                    "{}\t{}\t{owner}\t{node}\t{}",
+                    "{}\t{}\t{owner}\t{node}\t{}\t{}",
                     shard.index,
                     shard.generation,
                     if replicas.is_empty() {
                         "-".to_owned()
                     } else {
                         replicas.join(",")
-                    }
+                    },
+                    shard.waiting.as_deref().unwrap_or("-")
                 ));
             }
 

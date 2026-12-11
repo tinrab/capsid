@@ -144,7 +144,7 @@ test-durables *args:
 test-scripts *args:
     {{ python }} scripts/test_scripts.py "$@"
 
-# Keep the objects of a script-backed durable class in SQLite, stored on the worker, across a restart of their host.
+# Keep the objects of a script-backed durable class in SQLite, stored on the worker, across a restart of their host; `--cluster` loses the owner's worker of three.
 [positional-arguments]
 test-durable-scripts *args:
     {{ python }} scripts/test_durable_scripts.py "$@"

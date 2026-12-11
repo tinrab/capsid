@@ -104,6 +104,7 @@ impl Delivery {
                     signals.clone(),
                     calls.clone(),
                     shares.clone(),
+                    shards.clone(),
                     status.clone(),
                 ),
             ),

@@ -6,7 +6,7 @@ use std::{
 
 use capsid_attachment::direct;
 use capsid_client::Stream;
-use capsid_cluster_protocol::{DURABLE_ALPN, EDGE_ALPN, PRIVATE_SERVICE_ALPN};
+use capsid_cluster_protocol::{DURABLE_ALPN, EDGE_ALPN, PRIVATE_SERVICE_ALPN, REPLICA_ALPN};
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
@@ -33,7 +33,7 @@ use crate::{
     durables,
     edge::{self, Shares},
     private_calls::CallCounter,
-    private_services,
+    private_services, replicas,
 };
 
 const MAX_CONNECTIONS: usize = 1024;
@@ -125,6 +125,7 @@ where
             PRIVATE_SERVICE_ALPN.to_vec(),
             EDGE_ALPN.to_vec(),
             DURABLE_ALPN.to_vec(),
+            REPLICA_ALPN.to_vec(),
         ]);
     }
 
@@ -141,7 +142,8 @@ where
     let protocol = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
     let edge = protocol.as_deref() == Some(EDGE_ALPN);
     let durable = protocol.as_deref() == Some(DURABLE_ALPN);
-    if edge || durable || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN) {
+    let replica = protocol.as_deref() == Some(REPLICA_ALPN);
+    if edge || durable || replica || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN) {
         if let Some(origin) = &origin {
             let certificate = stream
                 .get_ref()
@@ -163,6 +165,10 @@ where
 
         if durable {
             return Box::pin(durables::incoming(root, shards, calls, stream)).await;
+        }
+
+        if replica {
+            return Box::pin(replicas::incoming(root, shards, stream)).await;
         }
 
         // Each protocol's handler is large; boxing keeps this dispatcher small.

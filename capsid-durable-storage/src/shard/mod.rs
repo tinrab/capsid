@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::Write as _,
     os::unix::fs::FileExt as _,
@@ -9,27 +10,50 @@ use capsid_core::{IgnoreNotFound as _, files};
 use capsid_error::{Error, Result};
 use capsid_host::{DurableShardDir, StateRoot};
 use capsid_model::DurableClassId;
-use capsid_protocol::{
-    ContentDigest,
-    durable::{Acknowledged, Commit},
-};
+use capsid_protocol::{ContentDigest, durable::Commit};
 use serde::{Deserialize, Serialize};
 
 // What a shard remembers across restarts: the newest generation it accepted,
-// below which it refuses every commit and read.
+// below which it refuses every commit, claim, and copy.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
     generation: u64,
 }
 
+// Which commit an object's file holds: the generation of the owner that
+// wrote it, and the object's sequence. Within a generation one owner's
+// worker writes an object, so a version names one content; a newer
+// generation's owner started from every acknowledged version before it, so
+// versions order by generation first.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct Version {
+    pub generation: u64,
+
+    pub sequence: u64,
+}
+
 // The last commit applied to an object's file.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    generation: u64,
+
     sequence: u64,
 
     page_size: u32,
+}
+
+impl Record {
+    fn version(self) -> Version {
+        Version {
+            generation: self.generation,
+            sequence: self.sequence,
+        }
+    }
 }
 
 // An object's database file as of its last commit.
@@ -42,6 +66,39 @@ pub struct Stored {
     pub sequence: u64,
 }
 
+// A whole copy of an object's database, as one replica sends it to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectFile {
+    pub version: Version,
+
+    pub page_size: u32,
+
+    pub data: Vec<u8>,
+}
+
+// How a commit's generation compares with the shard's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fence {
+    Accepted,
+
+    // The shard accepted or is routed at a newer generation.
+    Refused { generation: u64 },
+
+    // The worker's routes are older than the generation, so it can't tell
+    // whether the sender owns the shard yet.
+    Stale { generation: u64 },
+}
+
+// What applying a commit came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    Applied,
+
+    // The object here is not the version the commit follows; the sender
+    // copies the whole file instead.
+    Behind,
+}
+
 // One shard of a script durable class on this worker: the objects' database
 // files, written from the pages of each commit, and the generation the shard
 // accepted last. The worker never opens these files with SQLite.
@@ -51,11 +108,15 @@ pub struct Stored {
 // 1. the whole commit is written to `<object>.commit` and synced;
 // 2. its pages are written to `<object>.db`, which is cut to the database's
 //    length and synced;
-// 3. `<object>.json` records the commit's sequence, replaced atomically;
+// 3. `<object>.json` records the commit's version, replaced atomically;
 // 4. `<object>.commit` is removed.
 // Before an object is read or written, a `<object>.commit` that follows the
-// recorded sequence is applied again, which writes the same bytes to the same
-// places; one at or below it is removed.
+// recorded version is applied again, which writes the same bytes to the same
+// places; any other is removed.
+//
+// A whole copy from another replica first removes the record, so an object
+// without one is empty whatever its file holds, then replaces the file and
+// records the copy's version.
 #[derive(Debug)]
 pub struct ShardStore {
     directory: DurableShardDir,
@@ -86,21 +147,19 @@ impl ShardStore {
     // Takes a request at `generation` while `current` is the shard's
     // generation in the worker's routes. An older generation than the one
     // the shard accepted is refused, so an owner that lost the shard can't
-    // write after its successor started; a newer one is accepted from then
-    // on.
-    pub fn claim(&mut self, generation: u64, current: u64) -> Result<()> {
-        if generation < self.generation {
-            return Err(Error::conflict(format!(
-                "shard {} of durable class {} accepted generation {}, after {generation}",
-                self.shard, self.class, self.generation
-            )));
+    // write after its successor claimed it; a newer one is accepted from
+    // then on.
+    pub fn fence(&mut self, generation: u64, current: u64) -> Result<Fence> {
+        if generation < self.generation || generation < current {
+            return Ok(Fence::Refused {
+                generation: self.generation.max(current),
+            });
         }
 
-        if generation != current {
-            return Err(Error::conflict(format!(
-                "shard {} of durable class {} is at generation {current}, not {generation}",
-                self.shard, self.class
-            )));
+        if generation > current {
+            return Ok(Fence::Stale {
+                generation: current,
+            });
         }
 
         if generation > self.generation {
@@ -108,18 +167,38 @@ impl ShardStore {
             capsid_host::atomic_json(&self.directory.state(), &State { generation })?;
             self.generation = generation;
         }
-        Ok(())
+        Ok(Fence::Accepted)
     }
 
-    // Applies a commit of the shard's owner at generation `current`, or
-    // acknowledges again one that is already applied. `limit_bytes` is the
-    // most one object's database may hold.
-    pub fn commit(
+    // Like `fence`, for the owner's own requests, as an error.
+    pub fn claim(&mut self, generation: u64, current: u64) -> Result<()> {
+        match self.fence(generation, current)? {
+            Fence::Accepted => Ok(()),
+            Fence::Refused { generation: newer } => Err(Error::conflict(format!(
+                "shard {} of durable class {} is at generation {newer}, after {generation}",
+                self.shard, self.class
+            ))),
+            Fence::Stale { generation: routed } => Err(Error::conflict(format!(
+                "shard {} of durable class {} is at generation {routed}, not {generation}",
+                self.shard, self.class
+            ))),
+        }
+    }
+
+    // The version of the object `name` holds, if it holds one.
+    pub fn version(&self, name: &str) -> Result<Option<Version>> {
+        Ok(self.recover(name)?.map(Record::version))
+    }
+
+    // Applies a commit at the shard's accepted generation to the object,
+    // whose version here must be `base`. `limit_bytes` is the most one
+    // object's database may hold.
+    pub fn apply(
         &mut self,
         commit: &Commit,
-        current: u64,
+        base: Option<Version>,
         limit_bytes: u64,
-    ) -> Result<Acknowledged> {
+    ) -> Result<Applied> {
         if commit.class != self.class || commit.shard != self.shard {
             return Err(Error::invalid(format!(
                 "a commit to shard {} of durable class {} reached shard {} of {}",
@@ -128,23 +207,39 @@ impl ShardStore {
         }
 
         commit.validate()?;
-        self.claim(commit.generation, current)?;
-        let name = object_name(&commit.key);
-        let applied = self.recover(&name)?;
-        let sequence = commit.sequence;
-        let last = applied.map_or(0, |record| record.sequence);
-        if sequence <= last {
-            return Ok(Acknowledged { sequence });
-        }
-
-        if sequence != last + 1 {
+        if commit.generation != self.generation {
             return Err(Error::conflict(format!(
-                "commit {sequence} of durable {}/{} follows commit {last} here",
-                self.class, commit.key
+                "shard {} of durable class {} accepted generation {}, not {}",
+                self.shard, self.class, self.generation, commit.generation
             )));
         }
 
-        if let Some(record) = applied
+        if base.map_or(0, |base| base.sequence) + 1 != commit.sequence {
+            return Err(Error::invalid(format!(
+                "commit {} of durable {}/{} does not follow its base",
+                commit.sequence, self.class, commit.key
+            )));
+        }
+
+        let name = object_name(&commit.key);
+        let held = self.recover(&name)?;
+        let version = Version {
+            generation: commit.generation,
+            sequence: commit.sequence,
+        };
+        // A commit that arrived again, or after a newer one of its owner.
+        if let Some(record) = held
+            && record.generation == version.generation
+            && record.sequence >= version.sequence
+        {
+            return Ok(Applied::Applied);
+        }
+
+        if held.map(Record::version) != base {
+            return Ok(Applied::Behind);
+        }
+
+        if let Some(record) = held
             && record.page_size != commit.page_size
         {
             return Err(Error::invalid(format!(
@@ -165,14 +260,114 @@ impl ShardStore {
         let encoded = commit.encode()?;
         let pending = self.directory.object_pending(&name);
         files::atomic_write(&pending, |file| file.write_all(&encoded))?;
-        self.apply(&name, commit, last)?;
+        self.write(&name, commit, held.is_none())?;
         fs::remove_file(&pending)?;
-        Ok(Acknowledged { sequence })
+        Ok(Applied::Applied)
+    }
+
+    // The version of every object the shard holds, by object name.
+    pub fn inventory(&self) -> Result<BTreeMap<String, Version>> {
+        let mut names = Vec::new();
+        let Some(entries) = fs::read_dir(self.directory.objects()).ignore_not_found()? else {
+            return Ok(BTreeMap::new());
+        };
+        for entry in entries {
+            let path = entry?.path();
+            let named = path.file_stem().and_then(|stem| stem.to_str());
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            if let (Some(name), Some("json" | "commit")) = (named, extension)
+                && valid_name(name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+
+        names.sort();
+        names.dedup();
+        let mut inventory = BTreeMap::new();
+        for name in names {
+            if let Some(record) = self.recover(&name)? {
+                inventory.insert(name, record.version());
+            }
+        }
+        Ok(inventory)
+    }
+
+    // A whole copy of the object `name`, if the shard holds it.
+    pub fn export(&self, name: &str) -> Result<Option<ObjectFile>> {
+        check_name(name)?;
+        let Some(record) = self.recover(name)? else {
+            return Ok(None);
+        };
+
+        let data = fs::read(self.directory.object(name)).map_err(|error| {
+            Error::corrupt(format!(
+                "durable object {name} of class {} records commit {} without its database",
+                self.class, record.sequence
+            ))
+            .with_source(error)
+        })?;
+        Ok(Some(ObjectFile {
+            version: record.version(),
+            page_size: record.page_size,
+            data,
+        }))
+    }
+
+    // Takes a whole copy of the object `name` that is newer than the one
+    // here; an older or equal one changes nothing.
+    pub fn install(&mut self, name: &str, copy: &ObjectFile, limit_bytes: u64) -> Result<()> {
+        check_name(name)?;
+        if copy.version.generation > self.generation {
+            return Err(Error::conflict(format!(
+                "a copy of generation {} reached shard {} of durable class {} at generation {}",
+                copy.version.generation, self.shard, self.class, self.generation
+            )));
+        }
+
+        let page_size = u64::from(copy.page_size);
+        let length = capsid_core::len_u64(copy.data.len());
+        if copy.version.sequence == 0
+            || !copy.page_size.is_power_of_two()
+            || length == 0
+            || length % page_size != 0
+        {
+            return Err(Error::invalid(format!(
+                "a copy of durable object {name} is not a whole database"
+            )));
+        }
+
+        if length > limit_bytes {
+            return Err(Error::storage_full(format!(
+                "a copy of durable object {name} holds {length} bytes, more than its class's {limit_bytes}"
+            )));
+        }
+
+        if self
+            .recover(name)?
+            .is_some_and(|record| record.version() >= copy.version)
+        {
+            return Ok(());
+        }
+
+        self.prepare()?;
+        fs::remove_file(self.directory.object_record(name)).ignore_not_found()?;
+        capsid_host::sync_directory(self.directory.objects())?;
+        files::atomic_write(&self.directory.object(name), |file| {
+            file.write_all(&copy.data)
+        })?;
+        let record = Record {
+            generation: copy.version.generation,
+            sequence: copy.version.sequence,
+            page_size: copy.page_size,
+        };
+        capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
+        Ok(())
     }
 
     // The object's database file and the sequence of the commit it holds, or
     // none when the object has stored nothing.
-    pub fn read(&mut self, key: &str) -> Result<Option<Stored>> {
+    pub fn read(&self, key: &str) -> Result<Option<Stored>> {
         let name = object_name(key);
         let Some(record) = self.recover(&name)? else {
             return Ok(None);
@@ -252,9 +447,9 @@ impl ShardStore {
             Error::corrupt(format!("{} does not hold a commit", pending.display()))
                 .with_source(error)
         })?;
-        let last = record.map_or(0, |record| record.sequence);
-        let record = if commit.sequence == last + 1 {
-            Some(self.apply(name, &commit, last)?)
+        let follows = commit.sequence == record.map_or(0, |record| record.sequence) + 1;
+        let record = if follows {
+            Some(self.write(name, &commit, record.is_none())?)
         } else {
             record
         };
@@ -265,7 +460,7 @@ impl ShardStore {
     // Writes each page at its place, cuts the file to the database's length,
     // syncs it, and then records the commit. The first commit starts from an
     // empty file, so nothing of an object removed before is left in it.
-    fn apply(&self, name: &str, commit: &Commit, last: u64) -> Result<Record> {
+    fn write(&self, name: &str, commit: &Commit, first: bool) -> Result<Record> {
         let path = self.directory.object(name);
         let created = !path.exists();
         let file = OpenOptions::new()
@@ -273,7 +468,7 @@ impl ShardStore {
             .truncate(false)
             .write(true)
             .open(&path)?;
-        if last == 0 {
+        if first {
             file.set_len(0)?;
         }
 
@@ -289,6 +484,7 @@ impl ShardStore {
         }
 
         let record = Record {
+            generation: commit.generation,
             sequence: commit.sequence,
             page_size: commit.page_size,
         };
@@ -302,6 +498,41 @@ pub fn remove_class(root: &StateRoot, class: DurableClassId) -> Result<()> {
     remove_tree(&root.durable_class(class))
 }
 
+// Removes the shards on this worker that `keep` does not name, and the
+// classes left without any.
+pub fn remove_others(root: &StateRoot, keep: impl Fn(DurableClassId, u16) -> bool) -> Result<()> {
+    let Some(classes) = fs::read_dir(root.durables()).ignore_not_found()? else {
+        return Ok(());
+    };
+    for class in classes {
+        let class = class?.path();
+        let Some(id) = class
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<DurableClassId>().ok())
+        else {
+            continue;
+        };
+        let mut left = false;
+        for shard in fs::read_dir(&class)? {
+            let shard = shard?.path();
+            let index = shard
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.parse::<u16>().ok());
+            match index {
+                Some(index) if !keep(id, index) => remove_tree(&shard)?,
+                _ => left = true,
+            }
+        }
+
+        if !left {
+            remove_tree(&class)?;
+        }
+    }
+    Ok(())
+}
+
 fn remove_tree(path: &Path) -> Result<()> {
     if fs::remove_dir_all(path).ignore_not_found()?.is_some()
         && let Some(parent) = path.parent()
@@ -312,8 +543,25 @@ fn remove_tree(path: &Path) -> Result<()> {
 }
 
 // Keys may hold any character, so files are named by the key's hash.
-fn object_name(key: &str) -> String {
+pub fn object_name(key: &str) -> String {
     ContentDigest::of(key.as_bytes()).hex().to_owned()
+}
+
+fn valid_name(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+// Another worker names objects; a name is only ever a key's hash.
+fn check_name(name: &str) -> Result<()> {
+    if !valid_name(name) {
+        return Err(Error::invalid(
+            "a durable object is named by the hex SHA-256 of its key",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

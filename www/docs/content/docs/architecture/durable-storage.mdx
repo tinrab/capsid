@@ -1,0 +1,157 @@
+---
+title: Durable storage
+description: How the storage of script durables is kept on three workers, how a commit is acknowledged, how generations fence an old owner, and how a shard moves on its own when its worker is lost.
+---
+
+A [script durable](/docs/reference/durable-class#shards) keeps its data in a SQLite database inside its script host.
+This page explains how each commit of that database also reaches the disks of up to three workers before the object answers, and how a shard comes back on another worker when its owner's worker is lost, without an operator and without losing a commit that an object was told had succeeded.
+
+## Where the data is
+
+An object's database is a SQLite file in the guest of the host that owns its shard.
+After each transaction, the host sends the pages the transaction wrote to its worker, and holds every response the object gave in that turn until the worker answers.
+The worker never opens the database; it writes the pages into its own copy of the file.
+
+Each shard has up to three **replicas**: workers that keep a copy of every object of the shard.
+The first is the worker of the owner's host, and `capsid durable shards CLASS` lists them under `REPLICAS`.
+A copy lives under the worker's state directory, in `durables/CLASS/SHARD/`, as one database file per object, named by the SHA-256 of its key, and a record of the last commit it holds.
+
+## How a commit is acknowledged
+
+```mermaid
+sequenceDiagram
+  participant Host as Script host
+  participant Owner as Owner's worker
+  participant B as Replica B
+  participant C as Replica C
+  Host->>Owner: commit: pages of one transaction
+  Owner->>Owner: write and sync its copy
+  par to every other replica
+    Owner->>B: the commit, at the shard's generation
+    B->>B: write and sync
+    B-->>Owner: applied
+  and
+    Owner->>C: the commit
+    C-->>Owner: behind
+    Owner->>C: the object's whole file
+  end
+  Note over Owner,B: two of three have it, the owner's worker among them
+  Owner-->>Host: acknowledged
+  Host->>Host: release the held responses
+```
+
+The owner's worker writes the commit to its own copy first, syncs it, and then sends it to the other replicas over a TLS connection between the workers.
+It answers the host once a majority of the shard's replicas have written and synced it, itself among them: 2 of 3, 2 of 2, or 1 of 1.
+It doesn't wait for the third.
+
+Each commit names the version of the object it follows: the generation of the owner that wrote that version, and its sequence number.
+A replica whose copy is another version, because it was down or a message was lost, answers that it is behind.
+The owner's worker then sends it the object's whole file, which counts as having the commit.
+It does this even after the host has its answer, so a slow replica catches up with the next file it gets.
+
+If fewer than a majority take a commit, because the others refuse it or don't answer within 10 seconds, the commit fails, and the object resets: its requests in flight fail, and the next one opens it again from the worker's copy.
+Whether a failed commit stays is decided later, as for any write whose answer was lost.
+
+## Generations
+
+Every time a shard gets a new owner or new replicas, the leader raises its **generation** by one.
+A replica takes a commit only at the generation its own routes from the leader give the shard, and never at a lower one than it has taken before; it records the highest one on disk.
+
+Before the new owner's host reads or writes any object, its worker **claims** the generation at the replicas.
+A claim raises each replica's generation, and each answers with the objects it holds and their versions.
+The claim needs a majority of the replicas.
+When the replicas just changed, the route also names the replicas before the change, under `previous` in `capsid durable shards --json`, and the claim needs a majority of those too.
+
+Then the owner's worker takes the newest version of each object among the answers, copies it to its own copy if it lacks it, and to every replica that answered without it.
+Only when a majority of the replicas hold every object does the host get to read one.
+If `previous` was named, the worker then tells the leader, which drops it, and the host waits until the worker's routes no longer name it.
+
+This is why an acknowledged commit survives a move.
+It is on a majority of the replicas of its generation.
+The next claim reaches a majority of the same workers, and two majorities of one set share at least one worker, so the claim sees the commit, or a newer version made from it.
+The claimant copies that version to a majority of its own replicas before it serves, so the same holds at the move after.
+
+The claim also fences the old owner.
+A majority of the replicas no longer take its generation, so none of its later commits can be acknowledged, even if its worker never hears that the shard moved.
+When the old owner tries, the commit fails and its object resets.
+
+## The worker's lease
+
+A worker counts its lease from when it sent the last heartbeat its controller answered, which is before the controller saw it.
+When 10 seconds pass without one, it refuses its hosts' requests to their objects, their commits, and their reads of stored objects.
+A worker cut off from the cluster therefore stops serving its shards on its own.
+
+The lease isn't what keeps writes safe; the replicas' generations are.
+What the lease bounds is how long an old owner, cut off and not yet told, can answer reads from what it last held.
+
+## When a worker is lost
+
+The leader hears from each worker every 2 seconds, and lists one as offline after 10 seconds without a heartbeat.
+It moves the shards whose owner runs on that worker once the worker has been silent for the lease and a margin, 20 seconds in all, so the old worker has fenced itself first.
+A new leader doesn't know when the old one last heard from a worker, so it counts the silence from when it first found the worker offline.
+
+A shard moves only when a majority of its replicas, and of `previous`, answer the leader.
+Until then it stays with its old owner, and `capsid durable shards` says why under `WAITING`.
+
+The new owner is a ready host of the project on a live worker, one that is enrolled, online, and not draining.
+The new replicas are the new owner's worker first, then the old replicas that are still live, then other live workers that keep the fewest replicas, up to three.
+A replica that is silent for 20 seconds, or forgotten, is replaced the same way, even when the owner stays; the owner claims the new generation and copies every object to the new replica.
+
+| After the worker's last heartbeat | What happens                                                                |
+| --------------------------------- | --------------------------------------------------------------------------- |
+| 10 s                              | Its lease runs out, and it refuses its shards' requests                     |
+| 10 s                              | The leader lists it as offline                                              |
+| 20 s                              | Its shards move to hosts on other workers, if a majority of replicas answer |
+| A second or two later             | The new owner's worker has claimed each shard, and requests reach it        |
+| 40 s                              | The script host gets a replacement replica on another worker                |
+
+A shard can move only to a host that runs.
+The script host is a service with `failover = "replace_unreachable"`, so after 40 seconds it gets a replacement replica on another worker.
+With one host replica, that is when its shards come back; with two or more on different workers, they move after 20.
+
+## Moves, drains, and forgetting a worker
+
+When a host joins, the leader spreads shards to it, as the [durable class reference](/docs/reference/durable-class#shards) describes.
+A shard can now go to a host on any live worker: that worker becomes its first replica and gets each object in the claim.
+The other replicas are the best two of the old ones, so at most one copy moves.
+A shard whose copy to new replicas hasn't finished doesn't move again.
+
+A host that is being replaced, by a new revision, a scale-down, or a [drain](/docs/guides/drain-or-replace-a-host), stops being a candidate, so its shards move to another host while it still runs.
+Its replica stops only after it owns no shard, or when its drain timeout passes.
+A request the old host was running when its shard moved fails if it writes, and its object starts again on the new host.
+
+`capsid cluster forget NODE` removes the worker from every shard's replicas.
+A majority of the rest still hold every acknowledged commit, because the commit reached a majority of all of them, and at most this one is gone from it.
+The leader then picks a replacement replica.
+
+A worker deletes the copy of a shard as soon as its routes no longer name it as a replica.
+Removing a class reaches every worker the same way, including one that was down at the time and later returns.
+
+## One or two workers
+
+A cluster of one worker keeps one copy of each shard, and acknowledges a commit when that worker has it.
+Losing the worker's disk loses the data.
+
+A cluster of two keeps two copies, and both must have a commit before it's acknowledged.
+When one worker is lost, commits to its shards stop, and so does failover, since one of two isn't a majority.
+They resume when the worker returns, or when you forget it, which leaves one copy.
+
+Three or more workers keep three copies and lose nothing acknowledged when any one worker is lost.
+
+## What isn't fenced
+
+- A side effect outside storage, such as a `fetch` to another service, can run twice: once from the old owner before its lease ran out, and again on the new one.
+- An old owner cut off from the cluster can answer reads from what it last held until its lease runs out, up to 10 seconds.
+- A failed commit resets the object, and its requests in flight fail.
+  The commit may or may not be there afterwards.
+- A replica gets a whole object at a time when it is behind or new, so an object of several hundred megabytes takes a while to copy, and the claim of a shard full of them takes longer.
+
+## Where the code is
+
+| Crate                    | What it holds                                                                                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/` |
+| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                |
+| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                  |
+| `capsid-store`           | Owners, replicas, failover, and settling, in `src/controller/durables/shards/`                                                                       |
+| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                           |

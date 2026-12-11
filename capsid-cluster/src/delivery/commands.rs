@@ -112,7 +112,7 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(&self.root)?;
             self.calls.routes_changed();
-            self.shards.route(&routes.routes)?;
+            self.shards.route(polled.session.node, &routes.routes)?;
         }
 
         if let Some(share) = &polled.edge {

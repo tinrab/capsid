@@ -17,16 +17,30 @@ An edge route with `--durable` reaches objects from outside, by path and by
 header, and `capsid durable fetch` reaches them through the API.
 Last, removing the class removes its storage from the worker, and the host
 goes with the class and the script.
+
+With `--cluster`, the suite runs a controller and three workers instead. Each
+shard keeps a replica on every worker, and a commit is acknowledged at two.
+A client increments one key while the worker of its shard's owner is killed;
+the shard moves to the host on another worker at a newer generation once the
+lost worker's lease and the margin have passed, and every count the client
+saw stays: the counts it saw rise without a repeat, and the next one follows
+the highest. The lost worker, started again, keeps no copy at the old
+generation.
 """
 
 import hashlib
 import http.client
 import json
+import signal
+import threading
+import time
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
+from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import CliSession
+from cluster_fixture import Cluster, free_endpoint
 
 SHARDS = 4
 
@@ -83,9 +97,235 @@ def shard_of(key, shards):
     return int.from_bytes(digest[:2], "big") % shards
 
 
+def stored_version(root, class_id, key):
+    """The generation the worker in `root` accepted for the key's shard, and
+    the record of the key's last commit there, or None for each it lacks."""
+    directory = root / "durables" / class_id / str(shard_of(key, SHARDS))
+    name = hashlib.sha256(key.encode()).hexdigest()
+    state = directory / "state.json"
+    record = directory / "objects" / f"{name}.json"
+    return (
+        json.loads(state.read_text())["generation"] if state.exists() else None,
+        json.loads(record.read_text()) if record.exists() else None,
+    )
+
+
+def cluster_suite(args):
+    with suite(args, "cdsc") as report:
+        base, output = report.root, report.directory
+        root = base / "state"
+        root.mkdir(mode=0o700)
+        session = CliSession(
+            args.capsid.resolve(),
+            root,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            worker=False,
+        )
+        cluster = Cluster(report, session, 3, cpus=None)
+
+        @report.defer
+        def diagnose():
+            if report.passed or session.daemon is None or session.daemon.poll():
+                return
+            for key, argv in (
+                ("shards", ("durable", "shards", "counters")),
+                ("nodes", ("cluster", "nodes")),
+                ("instances", ("--all-projects", "ps")),
+            ):
+                result = session.execute(*argv, expected=None)
+                report[key] = result.stdout + result.stderr
+
+        def shards():
+            return session.json("durable", "shards", "counters")
+
+        def durable_fetch(path, timeout=30):
+            """The count the object answers, or None when the request failed."""
+            result = session.execute(
+                "durable", "fetch", f"counters/{path}", expected=None, timeout=timeout
+            )
+            text = result.stdout.strip()
+            return int(text) if result.returncode == 0 and text.isdigit() else None
+
+        def kill_worker(index):
+            """End the worker and everything it ran at once, as when its host is lost."""
+            daemon = cluster.workers[index].daemon
+            if daemon.poll() is None:
+                daemon.send_signal(signal.SIGKILL)
+                daemon.wait(timeout=15)
+            identities = cluster.observers[index + 1].identities
+            for identity in list(identities.values()):
+                kill(identity)
+            session.wait(
+                lambda: not any(process(identity) for identity in identities.values()),
+                timeout=30,
+            )
+
+        session.start()
+        session.command("cluster", "init", "--endpoint", free_endpoint())
+        nodes = [cluster.join(index) for index in range(3)]
+        for index in range(3):
+            cluster.start(index)
+
+        definition = base / "counters.toml"
+        definition.write_text(CLASS)
+        class_id = session.json("durable", "class", "create", definition)["id"]
+        directory = base / "counter"
+        directory.mkdir()
+        (directory / "script.toml").write_text(SETTINGS)
+        (directory / "index.js").write_text(SOURCE)
+        session.json("script", "host", "--replicas", 2, timeout=60)
+        deployed = session.json(
+            "script", "deploy", directory, "--timeout", "300s", timeout=360
+        )
+        report.check(
+            "the script loads in the hosts that Capsid runs on the workers",
+            deployed["state"] == "ready",
+        )
+
+        def replicated():
+            current = shards()
+            whole = all(
+                shard.get("owner")
+                and sorted(shard.get("replicas", [])) == sorted(nodes)
+                and not shard.get("previous")
+                for shard in current
+            )
+            return current if whole else None
+
+        placed = session.wait(replicated, timeout=300)
+        alpha = shard_of("alpha", SHARDS)
+        before = placed[alpha]
+        owner = before["owner"]["node"]
+        report.check(
+            "every shard has an owner and a replica on each of the three workers",
+            before["replicas"][0] == owner,
+        )
+
+        counts = [session.wait(lambda: durable_fetch("alpha"), timeout=120)]
+        counts += [durable_fetch("alpha") for _ in range(4)]
+
+        def majority_holds():
+            sequences = [
+                (stored_version(worker.root, class_id, "alpha")[1] or {}).get(
+                    "sequence", 0
+                )
+                for worker in cluster.workers
+            ]
+            return sum(sequence >= sequences[0] for sequence in sequences) >= 2 and (
+                max(sequences) >= len(counts)
+            )
+
+        report.check(
+            "a commit reaches a majority of the shard's replicas before it is acknowledged",
+            counts == [1, 2, 3, 4, 5] and session.wait(majority_holds, timeout=10),
+        )
+
+        # A client increments the key without pause while the worker of its
+        # shard's owner is killed.
+        seen, stop, times = list(counts), threading.Event(), {}
+
+        def write():
+            while not stop.is_set():
+                count = durable_fetch("alpha", timeout=20)
+                if count is None:
+                    times.setdefault("failed", time.monotonic())
+                    time.sleep(0.5)
+                else:
+                    seen.append(count)
+                    if "failed" in times:
+                        times.setdefault("resumed", time.monotonic())
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        session.wait(lambda: len(seen) >= len(counts) + 3, timeout=60)
+        lost = nodes.index(owner)
+        killed = time.monotonic()
+        kill_worker(lost)
+        acknowledged_before = len(seen)
+
+        def moved():
+            shard = shards()[alpha]
+            current = (shard.get("owner") or {}).get("node")
+            return (
+                shard
+                if current not in (None, owner)
+                and shard["generation"] > before["generation"]
+                and len(seen) >= acknowledged_before + 5
+                else None
+            )
+
+        after = session.wait(moved, timeout=300)
+        report["failover_seconds"] = round(times.get("resumed", killed) - killed, 1)
+        stop.set()
+        writer.join(timeout=60)
+        report["counts"] = seen
+        report.check(
+            "the shard moves to a host on another worker at a newer generation",
+            after["owner"]["node"] != owner
+            and after["generation"] > before["generation"],
+        )
+        report.check(
+            "every count the client saw stays: they rise without a repeat",
+            all(
+                later > earlier for earlier, later in zip(seen, seen[1:], strict=False)
+            ),
+        )
+        final = durable_fetch("alpha")
+        report.check(
+            "the next count follows the highest one the client saw",
+            final is not None and final > max(seen),
+        )
+
+        def settled():
+            shard = shards()[alpha]
+            return (
+                shard
+                if owner not in shard.get("replicas", []) and not shard.get("previous")
+                else None
+            )
+
+        settled_shard = session.wait(settled, timeout=120)
+        report.check(
+            "the lost worker leaves the shard's replicas once the copy settles",
+            len(settled_shard["replicas"]) == 2,
+        )
+
+        # The lost worker comes back: it keeps no copy at the old generation,
+        # so nothing it still held could be committed there.
+        cluster.start(lost)
+
+        def fenced():
+            generation, _ = stored_version(
+                cluster.workers[lost].root, class_id, "alpha"
+            )
+            return generation is None or generation > before["generation"]
+
+        session.wait(fenced, timeout=120)
+        report.check(
+            "the restarted worker no longer accepts the old generation",
+        )
+        again = session.wait(lambda: durable_fetch("alpha"), timeout=120)
+        report.check(
+            "the count goes on after the lost worker returns", again == final + 1
+        )
+        session.execute("durable", "class", "rm", "counters", expected=None)
+        session.execute("script", "rm", "counter", expected=None)
+        report.succeed()
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument(
+        "--cluster",
+        action="store_true",
+        help="run a controller and three workers, and lose the worker of a shard's owner",
+    )
     args = parser.parse_args()
+    if args.cluster:
+        cluster_suite(args)
+        return
     with suite(args, "cds") as report:
         base, output = report.root, report.directory
         root = base / "state"

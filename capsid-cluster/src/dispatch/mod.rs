@@ -24,6 +24,7 @@ use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
+    durable::Settled,
     edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
@@ -137,6 +138,9 @@ pub(crate) struct WorkerReport {
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Traffic>,
+    // Shards that the worker claimed and copied to their new replicas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled: Vec<Settled>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -741,6 +745,8 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             check_edge(&controllers, store, node)?;
             store.report_traffic(traffic, now.wall)?;
         }
+
+        store.settle_durable_shards(node, &request.settled)?;
 
         let (commits, now) = (store.commits(), Instant::now());
         if let Some(calls) = &request.calls {

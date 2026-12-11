@@ -54,6 +54,7 @@ What happens then depends on what was running there:
 | Services without volumes | Waits, or starts a replacement if the manifest says `failover = "replace_unreachable"` |
 | Anything with a volume   | Waits                                                                                  |
 | Jobs and sandboxes       | Waits                                                                                  |
+| Script durables' shards  | Moves them to a host on another worker after 20 seconds                                |
 
 Waiting is the default because starting a second copy isn't always safe.
 With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.
@@ -61,6 +62,17 @@ For a web server that's fine.
 For something that must run only once, it isn't.
 
 If the worker returns, it carries on, and nothing was lost.
+
+### Script durables
+
+A shard of a script durable keeps its storage on three workers, and a commit counts once two of them have it.
+The lost worker stops serving its shards 10 seconds after its last heartbeat, even if it's only cut off.
+After 20 seconds, the leader gives each shard it owned to a script host on another worker, at a newer generation, if two of the shard's three workers answer.
+The new owner copies the newest version of each object from them before it serves, so no commit that an object was told had succeeded is lost.
+
+What you can lose: a request the object was running when its worker went away, and anything it did outside its storage, which may run again.
+With two workers, the shards wait until the worker returns or you forget it.
+[Durable storage](/docs/architecture/durable-storage) has the details.
 
 ### When it isn't coming back
 
@@ -75,7 +87,8 @@ After that:
 - services get new replicas on other workers;
 - jobs run again, if their retry policy allows it;
 - sandboxes with a restart policy start again elsewhere;
-- volumes are restored from their newest backup.
+- volumes are restored from their newest backup;
+- the worker leaves the replicas of every script durable's shard, and another worker gets a copy.
 
 You lose what was written to a volume after its last backup, and the writable disks of the instances that were there.
 A volume without a backup is lost.

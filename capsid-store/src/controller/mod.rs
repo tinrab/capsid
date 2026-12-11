@@ -65,7 +65,7 @@ pub use admission::PathHook;
 pub use autoscale::Scaled;
 pub use children::{Child, ChildDefinition};
 pub use dispatch::RecoveryOwnership;
-pub use durables::ClassSource;
+pub use durables::{ClassSource, WorkerContact};
 pub use events::EventFilter;
 pub use failure::WorkerPresence;
 pub use functions::{Followed, Interruption, Readable};

@@ -13,7 +13,7 @@ use capsid_model::DurableClassId;
 use capsid_protocol::durable::{
     Acknowledged, Commit, MAX_ENCODED_COMMIT_BYTES, ObjectQuery, SEQUENCE_HEADER,
 };
-use tokio::{fs::File, task};
+use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 use crate::gateway::{
@@ -22,7 +22,8 @@ use crate::gateway::{
 };
 
 // The attempt behind the request, which must own the shard it names. The
-// worker answers from its own copy, without the controller.
+// worker answers from its own copy and the shard's other replicas, without
+// the controller.
 fn caller(context: &Context) -> Caller {
     let instance = &context.attempt.instance;
     Caller {
@@ -44,29 +45,27 @@ pub(crate) async fn commit(
         .with_source(error)
     })?;
     let commit = Commit::decode(&bytes)?;
-    let shards = context.gateway.shards.clone();
-    let caller = caller(&context);
-    let acknowledged = task::spawn_blocking(move || shards.commit(caller, &commit)).await??;
+    let acknowledged = context
+        .gateway
+        .shards
+        .commit(caller(&context), commit)
+        .await?;
     Ok(Json(acknowledged))
 }
 
-// An object's database file, with the sequence of its last commit; the owner
-// that reads it claims the shard's generation.
+// An object's database file, with the sequence of its last commit, once the
+// owner's worker has claimed the shard's generation at its replicas.
 pub(crate) async fn object(
     State(context): State<Arc<Context>>,
     Path((class, key)): Path<(DurableClassId, String)>,
     query: Parameters<ObjectQuery>,
 ) -> Result<Response> {
     let query = parameters(query)?;
-    let shards = context.gateway.shards.clone();
-    let caller = caller(&context);
-    let read = {
-        let key = key.clone();
-        task::spawn_blocking(move || {
-            shards.read(caller, class, &key, query.shard, query.generation)
-        })
-        .await??
-    };
+    let read = context
+        .gateway
+        .shards
+        .read(caller(&context), class, &key, query.shard, query.generation)
+        .await?;
     let Some(stored) = read else {
         return Err(Error::not_found(format!(
             "durable {class}/{key} has stored nothing"

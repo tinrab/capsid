@@ -1,7 +1,8 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     Instance, NodeId, ObservedState, RequestId, Valid,
-    durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Shard, shard_of},
+    drain::DrainRequest,
+    durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Settled, Shard, shard_of},
     edge::{Destination, KeySource, RouteSpec},
     private_network::Endpoint,
     script::{Module, ModuleKind, Spec},
@@ -9,8 +10,8 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, NewInstance,
-    testing::{new_instance, scripts::script_host_replica, small_spec, store},
+    ControllerStore, NewInstance, WorkerContact,
+    testing::{new_instance, node, scripts::script_host_replica, small_spec, store},
 };
 
 const SHARDS: u16 = 4;
@@ -84,6 +85,26 @@ fn endpoint(instance: &Instance) -> Endpoint {
     }
 }
 
+// The workers the leader hears from.
+fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
+    nodes
+        .iter()
+        .map(|node| WorkerContact {
+            node: *node,
+            online: true,
+            silent_ms: 0,
+        })
+        .collect()
+}
+
+fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: false,
+        silent_ms,
+    }
+}
+
 fn owned_by(shards: &[Shard], instance: &Instance) -> usize {
     shards
         .iter()
@@ -110,7 +131,7 @@ fn test_a_script_class_gets_its_shards_without_owners() -> Result {
     );
 
     // Without a script host, nothing owns them.
-    store.assign_durable_shards(UnixMillis::from_ms(10))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
     assert_eq!(store.list_durable_shards("rooms")?, shards);
 
     assert!(
@@ -173,7 +194,7 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     // An instance that is not a script host owns nothing.
     store.create_instance(new_instance(RequestId::new(), small_spec("web")))?;
 
-    store.assign_durable_shards(UnixMillis::from_ms(10))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
     let shards = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&shards, &first), 2);
     assert_eq!(owned_by(&shards, &second), 2);
@@ -184,7 +205,7 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     }
 
     // Owners that still serve keep their shards.
-    store.assign_durable_shards(UnixMillis::from_ms(20))?;
+    store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
     assert_eq!(store.list_durable_shards("rooms")?, shards);
 
     let view = store.script_host_view(first.attempt)?;
@@ -200,7 +221,7 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     // The first host's attempt ends; its shards go to the second host, which
     // then holds them all, at a new generation.
     store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
-    store.assign_durable_shards(UnixMillis::from_ms(30))?;
+    store.assign_durable_shards(UnixMillis::from_ms(30), &online(&[node()]))?;
     let moved = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&moved, &second), usize::from(SHARDS));
     for (before, after) in shards.iter().zip(&moved) {
@@ -218,7 +239,7 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
 
     // A host that starts later takes none of the shards that just moved.
     let third = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(40))?;
+    store.assign_durable_shards(UnixMillis::from_ms(40), &online(&[node()]))?;
     assert_eq!(
         owned_by(&store.list_durable_shards("rooms")?, &second),
         usize::from(SHARDS)
@@ -229,7 +250,7 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     for instance in [third, store.find_instance(second.id)?] {
         store.end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
     }
-    store.assign_durable_shards(UnixMillis::from_ms(50))?;
+    store.assign_durable_shards(UnixMillis::from_ms(50), &online(&[node()]))?;
     let orphaned = store.list_durable_shards("rooms")?;
     assert!(orphaned.iter().all(|shard| shard.owner.is_none()));
     for (before, after) in moved.iter().zip(&orphaned) {
@@ -246,7 +267,7 @@ fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
     class(&mut store)?;
     assert!(store.has_script_durables()?);
     let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
 
     let routes = store.private_routes(first.worker)?;
     assert_eq!(routes.durables.len(), usize::from(SHARDS));
@@ -277,7 +298,7 @@ fn test_shards_even_out_over_hosts_once_they_have_settled() -> Result {
     deploy(&mut store)?;
     class(&mut store)?;
     let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
     assert_eq!(
         owned_by(&store.list_durable_shards("rooms")?, &first),
         usize::from(SHARDS)
@@ -285,14 +306,14 @@ fn test_shards_even_out_over_hosts_once_they_have_settled() -> Result {
 
     // A shard stays where it moved last for a while.
     let second = host(&mut store)?;
-    // A host on a worker that keeps none of the shards' storage takes none.
+    // A host on a worker the leader doesn't hear from takes none.
     let far = remote_host(&mut store, NodeId::new())?;
-    store.assign_durable_shards(UnixMillis::from_ms(20))?;
+    store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
     let settled = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&settled, &first), usize::from(SHARDS));
 
     let later = UnixMillis::from_ms(30_010);
-    store.assign_durable_shards(later)?;
+    store.assign_durable_shards(later, &online(&[node()]))?;
     let spread = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&spread, &first), 2);
     assert_eq!(owned_by(&spread, &second), 2);
@@ -307,7 +328,7 @@ fn test_shards_even_out_over_hosts_once_they_have_settled() -> Result {
     }
 
     // Counts that differ by at most one stay.
-    store.assign_durable_shards(UnixMillis::from_ms(90_000))?;
+    store.assign_durable_shards(UnixMillis::from_ms(90_000), &online(&[node()]))?;
     assert_eq!(store.list_durable_shards("rooms")?, spread);
 
     // The far host's worker routes its calls to every shard, and keeps none.
@@ -329,7 +350,7 @@ fn test_the_owner_of_a_keys_shard_is_found_by_class_and_key() -> Result {
     assert_eq!(unowned.owner, None);
 
     let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
     let (found, owned) = store.durable_owner(&class.id.to_string(), "room-1")?;
     assert_eq!(found.id, class.id);
     assert_eq!(owned.owner, Some(endpoint(&first)));
@@ -344,7 +365,7 @@ fn test_a_durable_route_names_the_owner_of_each_shard() -> Result {
     class(&mut store)?;
     let first = host(&mut store)?;
     let now = UnixMillis::from_ms(10);
-    store.assign_durable_shards(now)?;
+    store.assign_durable_shards(now, &online(&[node()]))?;
     let spec: RouteSpec = serde_json::from_value(serde_json::json!({
         "target": {"kind": "durable", "durable": "rooms", "key_header": "x-room"}
     }))?;
@@ -385,5 +406,208 @@ fn test_a_durable_route_names_the_owner_of_each_shard() -> Result {
 
     store.remove_durable_class("rooms")?;
     assert_eq!(to(&store)?, Destination::Missing);
+    Ok(())
+}
+
+// Three more workers, ordered as the leader fills replicas when each keeps
+// as many.
+fn workers() -> [NodeId; 3] {
+    let mut nodes = [NodeId::new(), NodeId::new(), NodeId::new()];
+    nodes.sort();
+    nodes
+}
+
+#[test]
+fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
+    let mut store = store()?;
+    deploy(&mut store)?;
+    class(&mut store)?;
+    let [b, c, d] = workers();
+    let first = host(&mut store)?;
+    let a = first.worker;
+    // A worker the leader doesn't hear from, and a draining one, take none.
+    store.drain_node(
+        d,
+        DrainRequest {
+            request_id: RequestId::new(),
+            timeout_ms: 60_000,
+        },
+        UnixMillis::from_ms(0),
+    )?;
+    let mut contacts = online(&[a, b, c, d]);
+    contacts[1] = silent(b, 0);
+    store.assign_durable_shards(UnixMillis::from_ms(10), &contacts)?;
+    for shard in store.list_durable_shards("rooms")? {
+        assert_eq!(shard.replicas, vec![a, c]);
+        assert!(shard.previous.is_empty());
+        assert_eq!(shard.generation, 1);
+    }
+
+    // A third live worker joins the replicas at a new generation, and the
+    // owner claims it from the replicas before.
+    store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[a, b, c, d]))?;
+    let shards = store.list_durable_shards("rooms")?;
+    for shard in &shards {
+        assert_eq!(shard.replicas, vec![a, c, b]);
+        assert_eq!(shard.previous, vec![a, c]);
+        assert_eq!(shard.generation, 2);
+    }
+
+    let routes = store.private_routes(b)?;
+    assert_eq!(routes.durables.len(), usize::from(SHARDS));
+    assert!(
+        routes
+            .durables
+            .iter()
+            .all(|route| !route.call_only && route.previous == vec![a, c])
+    );
+    assert_eq!(store.private_routes(d)?.durables, Vec::new());
+
+    // Only the owner's worker settles the shards it claimed, at their
+    // generation.
+    let settled: Vec<Settled> = shards
+        .iter()
+        .map(|shard| Settled {
+            class: shard.class,
+            shard: shard.index,
+            generation: shard.generation,
+        })
+        .collect();
+    store.settle_durable_shards(b, &settled)?;
+    let stale: Vec<Settled> = settled
+        .iter()
+        .map(|settled| Settled {
+            generation: 1,
+            ..*settled
+        })
+        .collect();
+    store.settle_durable_shards(a, &stale)?;
+    assert_eq!(store.list_durable_shards("rooms")?, shards);
+    store.settle_durable_shards(a, &settled)?;
+    for shard in store.list_durable_shards("rooms")? {
+        assert!(shard.previous.is_empty());
+        assert_eq!(shard.generation, 2);
+    }
+
+    // A draining replica is replaced by a live worker.
+    store.drain_node(
+        c,
+        DrainRequest {
+            request_id: RequestId::new(),
+            timeout_ms: 60_000,
+        },
+        UnixMillis::from_ms(30),
+    )?;
+    store.resume_node(d, RequestId::new(), UnixMillis::from_ms(30))?;
+    store.assign_durable_shards(UnixMillis::from_ms(40), &online(&[a, b, c, d]))?;
+    for shard in store.list_durable_shards("rooms")? {
+        assert_eq!(shard.replicas, vec![a, b, d]);
+        assert_eq!(shard.previous, vec![a, c, b]);
+        assert_eq!(shard.generation, 3);
+    }
+    assert!(store.instance_owns_durable_shards(first.id)?);
+    Ok(())
+}
+
+#[test]
+fn test_a_silent_workers_shards_move_after_its_lease_and_a_margin() -> Result {
+    let mut store = store()?;
+    deploy(&mut store)?;
+    class(&mut store)?;
+    let [b, c, d] = workers();
+    let first = host(&mut store)?;
+    let a = first.worker;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[a, b, c]))?;
+    let before = store.list_durable_shards("rooms")?;
+    assert!(before.iter().all(|shard| shard.replicas == vec![a, b, c]));
+    let second = remote_host(&mut store, b)?;
+
+    // Until the first worker's lease and the margin pass, its shards wait,
+    // and say why; its host still counts as serving.
+    for silence in [0, 5_000, 19_999] {
+        let contacts = [silent(a, silence), online(&[b])[0], online(&[c])[0]];
+        store.assign_durable_shards(UnixMillis::from_ms(20), &contacts)?;
+        let waiting = store.list_durable_shards("rooms")?;
+        for (old, new) in before.iter().zip(&waiting) {
+            assert_eq!(new.owner, old.owner);
+            assert_eq!(new.generation, old.generation);
+            assert!(
+                new.waiting
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("out of contact")),
+                "{new:?}"
+            );
+        }
+    }
+
+    // Without a majority of the replicas reachable, they still wait.
+    let contacts = [silent(a, 20_000), online(&[b])[0], silent(c, 20_000)];
+    store.assign_durable_shards(UnixMillis::from_ms(30), &contacts)?;
+    for shard in store.list_durable_shards("rooms")? {
+        assert_eq!(shard.owner, Some(endpoint(&first)));
+        assert!(
+            shard
+                .waiting
+                .as_deref()
+                .is_some_and(|reason| reason.contains("majority"))
+        );
+    }
+
+    // Then they move to the host on the second worker, whose replicas the
+    // lost worker's no longer is, and a fourth worker replaces it.
+    let contacts = [
+        silent(a, 20_000),
+        online(&[b])[0],
+        online(&[c])[0],
+        online(&[d])[0],
+    ];
+    store.assign_durable_shards(UnixMillis::from_ms(40), &contacts)?;
+    for (old, new) in before.iter().zip(store.list_durable_shards("rooms")?) {
+        assert_eq!(new.owner, Some(endpoint(&second)));
+        assert_eq!(new.generation, old.generation + 1);
+        assert_eq!(new.replicas, vec![b, c, d]);
+        assert_eq!(new.previous, vec![a, b, c]);
+        assert_eq!(new.waiting, None);
+    }
+
+    // Forgetting the lost worker drops it from every shard.
+    store.forget_worker(a, RequestId::new(), UnixMillis::from_ms(50))?;
+    for shard in store.list_durable_shards("rooms")? {
+        assert_eq!(shard.previous, vec![b, c]);
+        assert!(!shard.replicas.contains(&a));
+    }
+    assert!(!store.instance_owns_durable_shards(first.id)?);
+    Ok(())
+}
+
+#[test]
+fn test_a_host_on_any_live_worker_takes_shards_with_their_storage() -> Result {
+    let mut store = store()?;
+    deploy(&mut store)?;
+    class(&mut store)?;
+    let [b, c, d] = workers();
+    let first = host(&mut store)?;
+    let a = first.worker;
+    let contacts = online(&[a, b, c, d]);
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[a, b, c]))?;
+    let settled = store.list_durable_shards("rooms")?;
+    let far = remote_host(&mut store, d)?;
+    store.assign_durable_shards(UnixMillis::from_ms(30_010), &contacts)?;
+    let spread = store.list_durable_shards("rooms")?;
+    assert_eq!(owned_by(&spread, &far), 2);
+    for (before, after) in settled.iter().zip(&spread) {
+        if after.owner == Some(endpoint(&far)) {
+            // The new owner's worker comes first, then the best of the old.
+            assert_eq!(after.replicas, vec![d, a, b]);
+            assert_eq!(after.previous, before.replicas);
+            assert_eq!(after.generation, before.generation + 1);
+        } else {
+            assert_eq!(after, before);
+        }
+    }
+
+    // A shard still being copied stays where it is.
+    store.assign_durable_shards(UnixMillis::from_ms(90_000), &contacts)?;
+    assert_eq!(store.list_durable_shards("rooms")?, spread);
     Ok(())
 }

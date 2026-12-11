@@ -15,6 +15,7 @@ mod log_export;
 mod polling;
 mod private_calls;
 pub mod private_services;
+mod replicas;
 mod transport;
 pub mod workspaces;
 

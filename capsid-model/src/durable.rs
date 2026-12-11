@@ -62,6 +62,15 @@ pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10_000;
 // cluster stops writing before the controller moves its shards.
 pub const OWNER_LEASE_MS: u64 = 10 * SECOND_MS;
 
+// What the leader waits beyond a worker's lease before it moves the shards
+// that the worker's hosts own: the time a heartbeat takes to arrive, and the
+// difference between the two hosts' clocks.
+pub const FAILOVER_MARGIN_MS: u64 = 10 * SECOND_MS;
+
+// How many workers keep each shard's storage, when the cluster has that
+// many; a commit is durable once a majority of them have it.
+pub const SHARD_REPLICAS: usize = 3;
+
 // The headers that send a request on a script host's control port to an
 // object instead of a script.
 pub const CLASS_HEADER: &str = "x-capsid-durable-class";
@@ -504,7 +513,30 @@ pub struct Shard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replicas: Vec<NodeId>,
 
+    // The replicas before the last change of `replicas`, a majority of which
+    // hold every acknowledged commit until the owner has claimed the shard
+    // and copied it to `replicas`; empty once it has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+
+    // Why the shard stays where it is although its owner is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+
     pub moved_at: UnixMillis,
+}
+
+// A shard that its owner's worker claimed at `generation` and copied to the
+// replicas its route names, so that the leader may forget the replicas
+// before them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settled {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    pub generation: u64,
 }
 
 // A request to the object `key` of a script class, as a worker passes it to

@@ -18,7 +18,11 @@ use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-pub(crate) use shards::{durable_routes, host_classes, script_class_exists, shard_routes};
+pub use shards::WorkerContact;
+pub(crate) use shards::{
+    durable_routes, forget as forget_shard_replicas, host_classes, script_class_exists,
+    shard_routes,
+};
 
 use crate::{
     controller::{

@@ -5,19 +5,104 @@ use capsid_model::{NodeId, private_network::Endpoint};
 use capsid_protocol::durable::Page;
 
 use super::*;
+use crate::shard::Version;
 
 const SHARDS: u16 = 4;
+
+// Workers that reach each other's `Shards` directly, through the encoded
+// messages, unless a test took one down.
+#[derive(Default)]
+struct Network {
+    workers: Mutex<BTreeMap<NodeId, Shards>>,
+
+    down: Mutex<BTreeSet<NodeId>>,
+}
+
+struct Link {
+    from: NodeId,
+
+    network: Arc<Network>,
+}
+
+impl Peers for Link {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+        Box::pin(async move {
+            if lock(&self.network.down).contains(&node) {
+                return Err(Error::busy(format!("worker {node} is down")));
+            }
+
+            let target = lock(&self.network.workers)
+                .get(&node)
+                .cloned()
+                .ok_or_else(|| Error::not_found("no such worker"))?;
+            let (from, encoded) = (self.from, request.encode()?);
+            let reply = task::spawn_blocking(move || {
+                target.serve(from, &Request::decode(&encoded)?)?.encode()
+            })
+            .await??;
+            Reply::decode(&reply)
+        })
+    }
+}
+
+struct Worker {
+    root: StateRoot,
+
+    node: NodeId,
+
+    shards: Shards,
+}
 
 struct Fixture {
     _directory: tempfile::TempDir,
 
-    root: StateRoot,
+    network: Arc<Network>,
 
-    shards: Shards,
+    workers: Vec<Worker>,
 
     caller: Caller,
 
     route: DurableRoute,
+}
+
+impl Fixture {
+    fn shards(&self) -> &Shards {
+        &self.workers[0].shards
+    }
+
+    fn root(&self) -> &StateRoot {
+        &self.workers[0].root
+    }
+
+    // Sends every worker the route, as its routes from the leader.
+    fn route(&mut self, route: DurableRoute) -> Result {
+        for worker in &self.workers {
+            worker.shards.route(
+                worker.node,
+                &Routes {
+                    durables: vec![route.clone()],
+                    ..Routes::default()
+                },
+            )?;
+        }
+        self.route = route;
+        Ok(())
+    }
+
+    fn down(&self, index: usize, down: bool) {
+        let node = self.workers[index].node;
+        let mut set = lock(&self.network.down);
+        if down {
+            set.insert(node);
+        } else {
+            set.remove(&node);
+        }
+    }
+
+    fn version(&self, index: usize, key: &str) -> Result<Option<Version>> {
+        let store = ShardStore::open(&self.workers[index].root, self.route.class, 1)?;
+        Ok(store.version(&object_name(key))?)
+    }
 }
 
 fn key_in(shard: u16) -> Result<String> {
@@ -27,10 +112,26 @@ fn key_in(shard: u16) -> Result<String> {
         .ok_or_else(|| "no key in the shard".into())
 }
 
-fn fixture() -> Result<Fixture> {
+// `count` workers, the first of which runs the shard's owner, and all of
+// which keep its replicas.
+fn fixture(count: usize) -> Result<Fixture> {
     let directory = tempfile::tempdir()?;
-    let root = StateRoot::new(directory.path().join("state"));
-    fs::create_dir(&*root)?;
+    let network = Arc::new(Network::default());
+    let mut workers = Vec::new();
+    for index in 0..count {
+        let root = StateRoot::new(directory.path().join(format!("worker-{index}")));
+        fs::create_dir(&*root)?;
+        let node = NodeId::new();
+        let link = Arc::new(Link {
+            from: node,
+            network: Arc::clone(&network),
+        });
+        let shards = Shards::new(root.clone(), link);
+        shards.contacted(Instant::now());
+        lock(&network.workers).insert(node, shards.clone());
+        workers.push(Worker { root, node, shards });
+    }
+
     let caller = Caller {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
@@ -45,24 +146,22 @@ fn fixture() -> Result<Fixture> {
         owner: Some(Endpoint {
             instance: caller.instance,
             attempt: caller.attempt,
-            node: NodeId::new(),
+            node: workers[0].node,
         }),
-        replicas: Vec::new(),
+        replicas: workers.iter().map(|worker| worker.node).collect(),
+        previous: Vec::new(),
         storage_mib: 1,
         call_only: false,
     };
-    let shards = Shards::new(root.clone());
-    shards.route(&Routes {
-        durables: vec![route.clone()],
-        ..Routes::default()
-    })?;
-    Ok(Fixture {
+    let mut fixture = Fixture {
         _directory: directory,
-        root,
-        shards,
+        network,
+        workers,
         caller,
-        route,
-    })
+        route: route.clone(),
+    };
+    fixture.route(route)?;
+    Ok(fixture)
 }
 
 fn commit(route: &DurableRoute, key: &str, sequence: u64) -> Commit {
@@ -76,126 +175,166 @@ fn commit(route: &DurableRoute, key: &str, sequence: u64) -> Commit {
         size_pages: 1,
         pages: vec![Page {
             number: 1,
-            data: vec![7; 4096],
+            data: vec![u8::try_from(sequence % 256).unwrap_or_default(); 4096],
         }],
     }
 }
 
-fn conflict(result: Result<impl Sized, Error>) -> bool {
+fn conflict<T>(result: Result<T, Error>) -> bool {
     result.is_err_and(|error| error.category() == Category::Conflict)
 }
 
-#[test]
-fn test_nothing_is_served_before_the_worker_reaches_its_controller() -> Result {
-    let fixture = fixture()?;
-    let key = key_in(1)?;
-    let refused = fixture
-        .shards
-        .commit(fixture.caller, &commit(&fixture.route, &key, 1))
-        .err()
-        .ok_or("a commit was taken without a lease")?;
+async fn read(shards: &Shards, caller: Caller, route: &DurableRoute, key: &str) -> Result<Vec<u8>> {
+    let mut stored = shards
+        .read(caller, route.class, key, route.shard, route.generation)
+        .await?
+        .ok_or("no database")?;
+    let mut data = Vec::new();
+    stored.file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+#[tokio::test]
+async fn test_nothing_is_served_before_the_worker_reaches_its_controller() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = StateRoot::new(directory.path().join("state"));
+    fs::create_dir(&*root)?;
+    let shards = Shards::new(
+        root,
+        Arc::new(Link {
+            from: NodeId::new(),
+            network: Arc::default(),
+        }),
+    );
+    let refused = shards.lease().err().ok_or("a lease held without contact")?;
     assert_eq!(refused.category(), Category::Busy);
 
     let expired = Instant::now()
         .checked_sub(OWNER_LEASE + Duration::from_secs(1))
         .ok_or("no instant before the lease")?;
-    fixture.shards.contacted(expired);
-    assert!(fixture.shards.lease().is_err());
+    shards.contacted(expired);
+    assert!(shards.lease().is_err());
 
-    fixture.shards.contacted(Instant::now());
+    shards.contacted(Instant::now());
     // An older contact does not shorten the lease.
-    fixture.shards.contacted(expired);
-    fixture.shards.lease()?;
-    fixture
-        .shards
-        .commit(fixture.caller, &commit(&fixture.route, &key, 1))?;
+    shards.contacted(expired);
+    shards.lease()?;
     Ok(())
 }
 
-#[test]
-fn test_only_the_owner_at_the_current_generation_commits_and_reads() -> Result {
-    let fixture = fixture()?;
-    fixture.shards.contacted(Instant::now());
-    let (shards, route, caller) = (&fixture.shards, &fixture.route, fixture.caller);
+#[tokio::test]
+async fn test_only_the_owner_at_the_current_generation_commits_and_reads() -> Result {
+    let fixture = fixture(1)?;
+    let (shards, route, caller) = (fixture.shards(), &fixture.route, fixture.caller);
     let key = key_in(1)?;
-    assert!(shards.read(caller, route.class, &key, 1, 2)?.is_none());
-    shards.commit(caller, &commit(route, &key, 1))?;
-    let mut stored = shards
-        .read(caller, route.class, &key, 1, 2)?
-        .ok_or("no database")?;
-    let mut data = Vec::new();
-    stored.file.read_to_end(&mut data)?;
-    assert_eq!((data, stored.sequence), (vec![7; 4096], 1));
+    assert!(
+        shards
+            .read(caller, route.class, &key, 1, 2)
+            .await?
+            .is_none()
+    );
+    shards.commit(caller, commit(route, &key, 1)).await?;
+    assert_eq!(read(shards, caller, route, &key).await?, vec![1; 4096]);
 
     let other = Caller {
         attempt: AttemptId::new(),
         ..caller
     };
-    assert!(conflict(shards.commit(other, &commit(route, &key, 2))));
+    assert!(conflict(shards.commit(other, commit(route, &key, 2)).await));
     let foreign = Caller {
         project: ProjectId::new(),
         ..caller
     };
-    assert!(conflict(shards.read(foreign, route.class, &key, 1, 2)));
+    assert!(conflict(
+        shards.read(foreign, route.class, &key, 1, 2).await
+    ));
 
     let mut stale = commit(route, &key, 2);
     stale.generation = 1;
-    assert!(conflict(shards.commit(caller, &stale)));
-    assert!(conflict(shards.read(caller, route.class, &key, 1, 3)));
+    assert!(conflict(shards.commit(caller, stale).await));
+    assert!(conflict(shards.read(caller, route.class, &key, 1, 3).await));
+
+    // A commit applied once is not applied again, and one may not skip.
+    assert!(conflict(
+        shards.commit(caller, commit(route, &key, 1)).await
+    ));
+    assert!(conflict(
+        shards.commit(caller, commit(route, &key, 3)).await
+    ));
 
     let elsewhere = key_in(2)?;
     assert!(conflict(
-        shards.commit(caller, &commit(route, &elsewhere, 1))
+        shards.commit(caller, commit(route, &elsewhere, 1)).await
     ));
     let mut unrouted = commit(route, &key_in(0)?, 1);
     unrouted.shard = 0;
-    assert!(conflict(shards.commit(caller, &unrouted)));
+    assert!(conflict(shards.commit(caller, unrouted).await));
 
     // The class's storage limit is 1 MiB.
     let mut large = commit(route, &key, 2);
     large.size_pages = 257;
     let full = shards
-        .commit(caller, &large)
+        .commit(caller, large)
+        .await
         .err()
         .ok_or("a database past the limit was accepted")?;
     assert_eq!(full.category(), Category::StorageFull);
     Ok(())
 }
 
-#[test]
-fn test_a_removed_class_loses_its_storage_and_its_requests() -> Result {
-    let fixture = fixture()?;
-    fixture.shards.contacted(Instant::now());
+#[tokio::test]
+async fn test_shards_the_worker_no_longer_keeps_lose_their_storage() -> Result {
+    let mut fixture = fixture(1)?;
     let key = key_in(1)?;
+    let route = fixture.route.clone();
     fixture
-        .shards
-        .commit(fixture.caller, &commit(&fixture.route, &key, 1))?;
-    let class = fixture.root.durable_class(fixture.route.class);
+        .shards()
+        .commit(fixture.caller, commit(&route, &key, 1))
+        .await?;
+    let class = fixture.root().durable_class(route.class);
     assert!(class.exists());
 
-    // A route that only disappears leaves the files.
-    fixture.shards.route(&Routes::default())?;
-    assert!(class.exists());
-
-    fixture.shards.route(&Routes {
-        durables: vec![fixture.route.clone()],
-        removed_durables: vec![fixture.route.class],
-        ..Routes::default()
+    // A route only for calling keeps no storage, and takes no commit.
+    fixture.route(DurableRoute {
+        call_only: true,
+        ..route.clone()
     })?;
     assert!(!class.exists());
     assert!(conflict(
         fixture
-            .shards
-            .commit(fixture.caller, &commit(&fixture.route, &key, 2))
+            .shards()
+            .commit(fixture.caller, commit(&route, &key, 1))
+            .await
+    ));
+
+    fixture.route(route.clone())?;
+    fixture
+        .shards()
+        .commit(fixture.caller, commit(&route, &key, 1))
+        .await?;
+    assert!(class.exists());
+    fixture.shards().route(
+        fixture.workers[0].node,
+        &Routes {
+            removed_durables: vec![route.class],
+            ..Routes::default()
+        },
+    )?;
+    assert!(!class.exists());
+    assert!(conflict(
+        fixture
+            .shards()
+            .commit(fixture.caller, commit(&route, &key, 2))
+            .await
     ));
     assert!(!class.exists());
     Ok(())
 }
 
-#[test]
-fn test_a_request_reaches_only_an_owner_here_at_the_current_generation() -> Result {
-    let fixture = fixture()?;
-    let route = &fixture.route;
+#[tokio::test]
+async fn test_a_request_reaches_only_an_owner_here_at_the_current_generation() -> Result {
+    let mut fixture = fixture(1)?;
+    let route = fixture.route.clone();
     let owner = route.owner.ok_or("the route has no owner")?;
     let call = ObjectCall {
         class: route.class,
@@ -203,12 +342,8 @@ fn test_a_request_reaches_only_an_owner_here_at_the_current_generation() -> Resu
         shard: 1,
         generation: 2,
     };
-    // Without a lease, nothing is served.
-    assert!(fixture.shards.serving(owner.node, &call).is_err());
-
-    fixture.shards.contacted(Instant::now());
-    assert_eq!(fixture.shards.serving(owner.node, &call)?, owner);
-    assert!(conflict(fixture.shards.serving(NodeId::new(), &call)));
+    assert_eq!(fixture.shards().serving(owner.node, &call)?, owner);
+    assert!(conflict(fixture.shards().serving(NodeId::new(), &call)));
     for wrong in [
         ObjectCall {
             generation: 1,
@@ -224,55 +359,249 @@ fn test_a_request_reaches_only_an_owner_here_at_the_current_generation() -> Resu
         },
     ] {
         assert!(
-            fixture.shards.serving(owner.node, &wrong).is_err(),
+            fixture.shards().serving(owner.node, &wrong).is_err(),
             "{wrong:?}"
         );
     }
 
-    // A route only for calling serves no request, and takes no commit.
-    fixture.shards.route(&Routes {
-        durables: vec![DurableRoute {
-            call_only: true,
-            ..route.clone()
-        }],
-        ..Routes::default()
+    fixture.route(DurableRoute {
+        call_only: true,
+        ..route
     })?;
-    assert!(conflict(fixture.shards.serving(owner.node, &call)));
-    assert!(conflict(
-        fixture
-            .shards
-            .commit(fixture.caller, &commit(route, &call.key, 1))
-    ));
+    assert!(conflict(fixture.shards().serving(owner.node, &call)));
     Ok(())
 }
 
-#[test]
-fn test_a_caller_finds_the_route_of_a_keys_shard_in_its_own_project() -> Result {
-    let fixture = fixture()?;
+#[tokio::test]
+async fn test_a_caller_finds_the_route_of_a_keys_shard_in_its_own_project() -> Result {
+    let fixture = fixture(1)?;
     let route = &fixture.route;
     let key = key_in(1)?;
     assert_eq!(
-        fixture.shards.calling(route.project, route.class, &key)?,
+        fixture.shards().calling(route.project, route.class, &key)?,
         *route
     );
     // The worker has no route to the shard of this key.
     assert!(
         fixture
-            .shards
+            .shards()
             .calling(route.project, route.class, &key_in(2)?)
             .is_err()
     );
     assert!(
         fixture
-            .shards
+            .shards()
             .calling(ProjectId::new(), route.class, &key)
             .is_err()
     );
     assert!(
         fixture
-            .shards
+            .shards()
             .calling(route.project, DurableClassId::new(), &key)
             .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
+    let fixture = fixture(3)?;
+    let (shards, route, caller) = (fixture.shards(), &fixture.route, fixture.caller);
+    let key = key_in(1)?;
+    shards.commit(caller, commit(route, &key, 1)).await?;
+    let first = Some(Version {
+        generation: 2,
+        sequence: 1,
+    });
+    for index in 0..3 {
+        assert_eq!(fixture.version(index, &key)?, first);
+    }
+
+    // With one replica down, two still acknowledge.
+    fixture.down(2, true);
+    shards.commit(caller, commit(route, &key, 2)).await?;
+    shards.commit(caller, commit(route, &key, 3)).await?;
+    assert_eq!(fixture.version(2, &key)?, first);
+
+    // With two down, a commit is not durable; it stays only here, and the
+    // guest resets the object.
+    fixture.down(1, true);
+    let short = shards
+        .commit(caller, commit(route, &key, 4))
+        .await
+        .err()
+        .ok_or("a commit was acknowledged by one of three replicas")?;
+    assert_eq!(short.category(), Category::Busy);
+
+    // The object goes on from the owner's copy, and the replicas that were
+    // down catch up from a whole copy of it.
+    fixture.down(1, false);
+    fixture.down(2, false);
+    shards.commit(caller, commit(route, &key, 5)).await?;
+    // The third replica may still be on its way.
+    time::sleep(Duration::from_millis(200)).await;
+    let last = Some(Version {
+        generation: 2,
+        sequence: 5,
+    });
+    for index in 0..3 {
+        assert_eq!(fixture.version(index, &key)?, last, "replica {index}");
+    }
+    assert_eq!(read(shards, caller, route, &key).await?, vec![5; 4096]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_new_owner_claims_the_newest_copies_and_fences_the_old() -> Result {
+    let mut fixture = fixture(3)?;
+    let caller = fixture.caller;
+    let old = fixture.route.clone();
+    let key = key_in(1)?;
+    // The second worker misses the last two commits.
+    fixture
+        .shards()
+        .commit(caller, commit(&old, &key, 1))
+        .await?;
+    fixture.down(1, true);
+    for sequence in 2..=3 {
+        fixture
+            .shards()
+            .commit(caller, commit(&old, &key, sequence))
+            .await?;
+    }
+    fixture.down(1, false);
+
+    // The shard moves to a host on the second worker, whose copy is behind;
+    // the first worker's routes don't know yet.
+    let host = Caller {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        ..caller
+    };
+    let new = DurableRoute {
+        generation: 3,
+        owner: Some(Endpoint {
+            instance: host.instance,
+            attempt: host.attempt,
+            node: fixture.workers[1].node,
+        }),
+        replicas: vec![
+            fixture.workers[1].node,
+            fixture.workers[0].node,
+            fixture.workers[2].node,
+        ],
+        ..old.clone()
+    };
+    let moved = Routes {
+        durables: vec![new.clone()],
+        ..Routes::default()
+    };
+    fixture.workers[1]
+        .shards
+        .route(fixture.workers[1].node, &moved)?;
+    fixture.workers[2]
+        .shards
+        .route(fixture.workers[2].node, &moved)?;
+    fixture.down(0, true);
+    let shards = fixture.workers[1].shards.clone();
+    assert_eq!(read(&shards, host, &new, &key).await?, vec![3; 4096]);
+
+    // The old owner's next commit stays its own.
+    fixture.down(0, false);
+    let fenced = fixture
+        .shards()
+        .commit(caller, commit(&old, &key, 4))
+        .await
+        .err()
+        .ok_or("the old owner's commit was acknowledged")?;
+    assert_eq!(fenced.category(), Category::Conflict);
+
+    fixture.route(new.clone())?;
+    shards.commit(host, commit(&new, &key, 4)).await?;
+    assert_eq!(read(&shards, host, &new, &key).await?, vec![4; 4096]);
+    time::sleep(Duration::from_millis(200)).await;
+    let last = Some(Version {
+        generation: 3,
+        sequence: 4,
+    });
+    for index in 0..3 {
+        assert_eq!(fixture.version(index, &key)?, last, "replica {index}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_new_replicas_get_a_copy_before_the_owner_serves() -> Result {
+    let mut fixture = fixture(4)?;
+    let caller = fixture.caller;
+    let key = key_in(1)?;
+    let three: Vec<NodeId> = fixture.workers[..3].iter().map(|w| w.node).collect();
+    let first = DurableRoute {
+        replicas: three.clone(),
+        ..fixture.route.clone()
+    };
+    fixture.route(first.clone())?;
+    for sequence in 1..=2 {
+        fixture
+            .shards()
+            .commit(caller, commit(&first, &key, sequence))
+            .await?;
+    }
+
+    // The third replica is lost and the fourth worker replaces it.
+    let fourth = fixture.workers[3].node;
+    let replaced = DurableRoute {
+        generation: 3,
+        replicas: vec![three[0], three[1], fourth],
+        previous: three.clone(),
+        ..first.clone()
+    };
+    fixture.route(replaced.clone())?;
+    fixture.down(2, true);
+    assert!(fixture.shards().claim_owned().await.is_empty());
+    assert_eq!(
+        fixture.version(3, &key)?,
+        Some(Version {
+            generation: 2,
+            sequence: 2
+        })
+    );
+    assert_eq!(
+        fixture.shards().settled(),
+        vec![Settled {
+            class: replaced.class,
+            shard: replaced.shard,
+            generation: 3,
+        }]
+    );
+
+    // The owner serves once the leader dropped the replicas before.
+    let waiting = {
+        let shards = fixture.shards().clone();
+        let replaced = replaced.clone();
+        let key = key.clone();
+        tokio::spawn(async move {
+            // no-slop-allow: no-stringified-error-mapping -- the test's boxed error isn't Send, so the task carries its message
+            read(&shards, caller, &replaced, &key)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    };
+    time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    fixture.route(DurableRoute {
+        previous: Vec::new(),
+        ..replaced.clone()
+    })?;
+    assert_eq!(waiting.await??, vec![2; 4096]);
+    assert!(fixture.shards().settled().is_empty());
+
+    // The lost worker's copy goes once it is no replica.
+    assert!(
+        !fixture.workers[2]
+            .root
+            .durable_class(replaced.class)
+            .exists()
     );
     Ok(())
 }

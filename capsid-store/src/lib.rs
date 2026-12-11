@@ -13,7 +13,7 @@ pub use controller::{
     HostChange, Interruption, LogSource, ManagementLease, Measures, Membership, NewInstance,
     NewSeal, Observation, OpenSink, PathHook, Placement, PoolAccess, ProjectMeasures, Reach,
     Readable, RecoveryOwnership, Resolved, RouteMeasures, Scaled, Spent, VolumeReferences,
-    WorkerPresence,
+    WorkerContact, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};

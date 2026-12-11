@@ -1052,6 +1052,7 @@ dependencies = [
  "capsid-bundle",
  "capsid-client",
  "capsid-cluster",
+ "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
@@ -1156,7 +1157,9 @@ dependencies = [
  "capsid-protocol",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

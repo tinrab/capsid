@@ -25,7 +25,7 @@ use capsid_workload::{
 };
 use capsid_workspace_host as workspace;
 
-use crate::{issuers::Issuers, keyring::Sealing};
+use crate::{contacts::Contacts, issuers::Issuers, keyring::Sealing};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -61,6 +61,7 @@ pub(crate) struct Actor {
     pub(crate) reaped: Every,
     pub(crate) purged: Every,
     pub(crate) durables: Every,
+    pub(crate) contacts: Contacts,
     pub(crate) issuers: Issuers,
 }
 
@@ -158,6 +159,7 @@ impl Actor {
             .poll(&mut self.core.store, &self.core.keyring, leader);
         if !leader {
             self.leading = false;
+            self.contacts.clear();
             self.core.pool_claims.clear();
             report("service publications", self.publishers.withdraw());
             // Builds and pulls it started as a leader may still run beside
@@ -199,6 +201,7 @@ impl Actor {
             reaped,
             purged,
             durables,
+            contacts,
             issuers,
             ..
         } = self;
@@ -275,10 +278,7 @@ impl Actor {
         report("issued credentials", issuers.poll(&mut context));
         if durables.due() {
             report("durable sandboxes", advance_durables(&mut context));
-            report(
-                "durable shards",
-                context.store.assign_durable_shards(context.wall),
-            );
+            report("durable shards", assign_shards(&mut context, contacts));
         }
 
         if purged.due() {
@@ -307,6 +307,18 @@ fn script_hosts(context: &mut Context<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Gives script durables' shards owners and replicas, with how long each
+// worker has been away.
+fn assign_shards(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
+    let Some((_, nodes)) = worker_inventory(context.root, context.store)? else {
+        return Ok(());
+    };
+    let contacts = contacts.observe(&nodes, context.now);
+    Ok(context
+        .store
+        .assign_durable_shards(context.wall, &contacts)?)
 }
 
 fn advance_durables(context: &mut Context<'_>) -> Result<()> {

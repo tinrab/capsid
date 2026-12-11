@@ -43,6 +43,12 @@ HOST = [
     ("durables", "core", "test_durables.py", [UNJAILED]),
     ("scripts", "core", "test_scripts.py", [UNJAILED]),
     ("durable-scripts", "core", "test_durable_scripts.py", [UNJAILED]),
+    (
+        "durable-scripts-cluster",
+        "cluster",
+        "test_durable_scripts.py",
+        [UNJAILED, "--cluster"],
+    ),
     ("admission", "core", "test_admission.py", [UNJAILED]),
     ("volumes", "core", "test_volumes.py", [UNJAILED]),
     ("jobs", "core", "test_jobs.py", [UNJAILED]),
