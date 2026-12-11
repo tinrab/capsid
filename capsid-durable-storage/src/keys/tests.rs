@@ -1,7 +1,7 @@
 use std::{num::NonZeroU16, time::Duration};
 
 use capsid_core::testing::Result;
-use capsid_model::{InstanceId, ProjectId};
+use capsid_model::{InstanceId, ProjectId, durable::Limits};
 use tokio::time;
 
 use super::*;
@@ -17,13 +17,18 @@ fn seat(serial: bool) -> Seat {
         port: NonZeroU16::MIN,
         serial,
         shard: Some(7),
+        limits: Limits::default(),
     }
 }
+
+// What the project's `durable_waiting` ceiling allows in the test below.
+const WAITING: u64 = 4;
 
 #[tokio::test(start_paused = true)]
 async fn test_a_serial_sandbox_takes_one_request_at_a_time_and_refuses_past_the_queue() -> Result {
     let keys = Keys::default();
-    let seat = seat(true);
+    let mut seat = seat(true);
+    seat.limits.waiting = WAITING;
     let first = keys.enter(&seat).await?;
 
     // The second waits for the first.
@@ -34,9 +39,9 @@ async fn test_a_serial_sandbox_takes_one_request_at_a_time_and_refuses_past_the_
     time::sleep(Duration::from_millis(10)).await;
     assert!(!waiting.is_finished());
 
-    // The queue holds `MAX_WAITING`, the first's waiter among them.
+    // The queue holds as many as the ceiling, the first's waiter among them.
     let mut queued = Vec::new();
-    for _ in 1..MAX_WAITING {
+    for _ in 1..WAITING {
         let (keys, seat) = (keys.clone(), seat.clone());
         queued.push(tokio::spawn(async move {
             keys.enter(&seat).await.map(|_turn| ())
@@ -59,7 +64,7 @@ async fn test_a_serial_sandbox_takes_one_request_at_a_time_and_refuses_past_the_
     // Every request counted, the refused one aside, and none is open now.
     let (activity, _) = keys.report();
     assert_eq!(activity.len(), 1);
-    assert_eq!(activity[0].requests, u64::try_from(MAX_WAITING)? + 1);
+    assert_eq!(activity[0].requests, WAITING + 1);
     assert!(!activity[0].open);
     let (activity, _) = keys.report();
     assert!(activity.is_empty());

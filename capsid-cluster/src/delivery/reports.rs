@@ -43,6 +43,11 @@ const TRAFFIC_INTERVAL: Duration = Duration::from_secs(10);
 // is far longer.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 
+// The sizes of durable shards, the requests their sandboxes took, and their
+// commits are counted this late; the leader adds stored sizes to the meter
+// once a minute.
+const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
+
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -63,6 +68,8 @@ pub(crate) struct Reports {
     metered: Instant,
     // When it last told the leader of the requests to durable sandboxes.
     counted: Instant,
+    // When it last told the leader what its durable shards hold.
+    measured: Instant,
 }
 
 impl Reports {
@@ -88,6 +95,7 @@ impl Reports {
             sent: None,
             metered: Instant::now(),
             counted: Instant::now(),
+            measured: Instant::now(),
         }
     }
 
@@ -128,6 +136,11 @@ impl Reports {
             None
         };
         let settled = self.shards.settled();
+        let shards = if self.measured.elapsed() >= SHARDS_INTERVAL {
+            self.shards.report().await?
+        } else {
+            None
+        };
         let (durables, alarms) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
             self.counted = Instant::now();
             self.shards.keys().report()
@@ -142,6 +155,7 @@ impl Reports {
             && settled.is_empty()
             && durables.is_empty()
             && alarms.is_empty()
+            && shards.is_none()
         {
             return Ok(false);
         }
@@ -157,6 +171,7 @@ impl Reports {
             settled,
             durables,
             alarms,
+            shards,
         };
         let reported = match self.link.call(&request).await {
             Ok(reported) => reported,
@@ -176,6 +191,11 @@ impl Reports {
         if let Some(traffic) = &request.traffic {
             self.shares.traffic.counted(traffic.sequence);
             self.metered = Instant::now();
+        }
+
+        if let Some(shards) = &request.shards {
+            self.shards.reported(shards.sequence);
+            self.measured = Instant::now();
         }
 
         if volumes {

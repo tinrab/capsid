@@ -1,4 +1,4 @@
-use std::{os::unix::net::UnixStream as StdUnixStream, sync::Arc};
+use std::{os::unix::net::UnixStream as StdUnixStream, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -11,7 +11,7 @@ use capsid_attempt::local_channel;
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
 use capsid_host::net;
-use capsid_model::{DurableClassId, private_network::Seat};
+use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat};
 use capsid_protocol::{
     durable::{
         Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, ObjectQuery, SEQUENCE_HEADER,
@@ -22,7 +22,7 @@ use capsid_protocol::{
     ports,
 };
 use serde::Deserialize;
-use tokio::{fs::File, io, net::UnixStream, task};
+use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -165,12 +165,20 @@ pub(crate) async fn deliver_alarm(State(context): State<Arc<Context>>) -> Result
         .header(header::CONTENT_LENGTH, 0)
         .body(Body::empty())
         .map_err(|error| Error::internal("an alarm request failed").with_source(error))?;
-    let response = durables::send(Box::new(raw), request).await?;
-    let status = response.status();
-    // The answer is read to its end, so the application sees the request
-    // done.
-    let _ = body::to_bytes(Body::new(response.into_body()), ALARM_BODY_BYTES).await;
-    Ok(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY))
+    // A run longer than the project's ceiling counts as failed, and the
+    // alarm is tried again.
+    let run = async {
+        let response = durables::send(Box::new(raw), request).await?;
+        let status = response.status();
+        // The answer is read to its end, so the application sees the
+        // request done.
+        let _ = body::to_bytes(Body::new(response.into_body()), ALARM_BODY_BYTES).await;
+        Ok::<_, Error>(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY))
+    };
+    match time::timeout(Duration::from_millis(seat.limits.alarm_ms), run).await {
+        Ok(status) => status,
+        Err(_) => Ok(StatusCode::GATEWAY_TIMEOUT),
+    }
 }
 
 // An object's database file, with the sequence of its last commit, once the
@@ -201,6 +209,22 @@ pub(crate) async fn object(
             stored.file,
         ))))
         .map_err(|error| Error::internal("durable object response failed").with_source(error))
+}
+
+// What the worker keeps of an object, for `capsid durable inspect`: none
+// before its first commit.
+pub(crate) async fn object_state(
+    State(context): State<Arc<Context>>,
+    Path((class, key)): Path<(DurableClassId, String)>,
+    query: Parameters<ObjectQuery>,
+) -> Result<Json<Option<StoredState>>> {
+    let query = parameters(query)?;
+    let state = context
+        .gateway
+        .shards
+        .describe(caller(&context), class, &key, query.shard, query.generation)
+        .await?;
+    Ok(Json(state))
 }
 
 // The alarms of a shard's objects, from the worker's index, once the owner's

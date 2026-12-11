@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     DurableClassId, Error, Result,
     conversion::to_usize,
-    guest::{STORAGE_ALARMS_PATH, STORAGE_OBJECTS_PATH},
+    guest::{STORAGE_ALARMS_PATH, STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH},
 };
 
 // The most page bytes one commit carries; a larger transaction resets its
@@ -283,6 +283,16 @@ pub fn alarms_path(query: AlarmQuery) -> String {
 // The guest API path that reads an object's database file, under the guest
 // API's prefix. A key may hold any character, so it is percent-encoded.
 pub fn object_path(class: DurableClassId, key: &str, query: ObjectQuery) -> String {
+    object_route(STORAGE_OBJECTS_PATH, class, key, query)
+}
+
+// The guest API path that reads what the worker keeps of an object, without
+// its database.
+pub fn object_state_path(class: DurableClassId, key: &str, query: ObjectQuery) -> String {
+    object_route(STORAGE_OBJECT_STATES_PATH, class, key, query)
+}
+
+fn object_route(prefix: &str, class: DurableClassId, key: &str, query: ObjectQuery) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(key.len());
     for byte in key.bytes() {
@@ -295,7 +305,7 @@ pub fn object_path(class: DurableClassId, key: &str, query: ObjectQuery) -> Stri
         }
     }
     format!(
-        "{STORAGE_OBJECTS_PATH}/{class}/{encoded}?shard={}&generation={}",
+        "{prefix}/{class}/{encoded}?shard={}&generation={}",
         query.shard, query.generation
     )
 }

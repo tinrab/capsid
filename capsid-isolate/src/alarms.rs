@@ -12,7 +12,7 @@
 // 8, 16, 32, and 64 seconds, as workerd retries; the stored alarm is cleared
 // only by the turn after a run that succeeded, or after the last retry.
 
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use capsid_core::units::SECOND_MS;
 use capsid_protocol::DurableClassId;
@@ -27,9 +27,6 @@ const RETRY_START_MS: u64 = 2 * SECOND_MS;
 // object whose storage would not open, waits before it is tried again; it
 // counts as no retry.
 const UNDELIVERED_DELAY_MS: u64 = 2 * SECOND_MS;
-
-// How long one alarm handler may run.
-pub(crate) const ALARM_WALL: Duration = Duration::from_mins(15);
 
 pub(crate) type Target = (DurableClassId, String);
 

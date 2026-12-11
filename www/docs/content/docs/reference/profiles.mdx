@@ -39,6 +39,7 @@ How much a project can have at one time.
 | `--dataset-size`    | What datasets hold together                       | No limit        |
 | `--functions`       | Functions                                         | 128             |
 | `--durable-classes` | Durable classes                                   | 8               |
+| `--durable-size`    | What the durables of its classes store together   | No limit        |
 | `--scripts`         | Scripts                                           | 128             |
 | `--workloads`       | Workloads, without the jobs of job groups         | 512             |
 | `--job-groups`      | Job groups                                        | 16              |
@@ -50,6 +51,9 @@ How much a project can have at one time.
 
 Where there's a number in the last column, the whole cluster can hold eight times as many, except for sessions, where a daemon has 16.
 The project named `default` can use all of it.
+
+`--durable-size` counts what the workers that keep each shard last reported, about every 30 seconds.
+Past it, commits that would make a durable bigger answer 507, as [Storage limits](/docs/reference/durable-class#storage-limits) describes.
 
 `--logs` doesn't refuse anything.
 When it's used up, the project's oldest logs go.
@@ -91,15 +95,35 @@ Without a value, `--ceiling NAME` clears it.
 | `script_wall_ms`            | 600,000                            |
 | `script_subrequests`        | 10,000                             |
 | `script_wait_until_ms`      | 600,000                            |
+| `durable_shards`            | 1,024 shards of a class            |
+| `durable_storage_mib`       | 10,240 for one durable             |
+| `durable_waiting`           | 128 requests waiting for one       |
+| `durable_alarm_ms`          | 900,000, 15 minutes, at least 1 s  |
+| `durable_sockets`           | 32,768 WebSockets to one object    |
 
 A ceiling is checked when something is created or changed.
 `function_steps` and `function_sleep_ms` are checked when a call records a step or starts to sleep or wait.
-Lowering one doesn't stop what's there, with two exceptions: a job's timeout is cut to the ceiling when its next attempt runs, and scripts get the lower limits with their next request.
+Lowering one doesn't stop what's there, with three exceptions: a job's timeout is cut to the ceiling when its next attempt runs, scripts get the lower limits with their next request, and the `durable_` ceilings other than `durable_shards` and `durable_storage_mib` apply to every class with the next routes its hosts and workers get, a few seconds later.
+
+`durable_shards` and `durable_storage_mib` are checked when a [durable class](/docs/reference/durable-class) is created or changed.
+`durable_waiting` bounds the requests that wait for a script object or a serial sandbox.
+`durable_alarm_ms` is how long one alarm of a script object, or the `POST /__capsid/alarm` of a sandbox, can run.
+`durable_sockets` bounds the WebSockets a script object keeps.
+
+Some limits of durables are the same for every project:
+
+| Limit                                                    | Value         |
+| -------------------------------------------------------- | ------------- |
+| How long a script object's commit waits for its replicas | 30 seconds    |
+| A WebSocket's attachment                                 | 16 KiB        |
+| A WebSocket's tags, and the length of one                | 10, 256 bytes |
+| A WebSocket message                                      | 1 MiB         |
+| WebSockets on one script host, of all its objects        | 65,536        |
 
 ## Defaults
 
-`--default NAME=VALUE` fills in a value that a job or script leaves out.
-It works for `job_timeout_ms` and the `script_` names above.
+`--default NAME=VALUE` fills in a value that a job, a script, or a durable class leaves out.
+It works for `job_timeout_ms`, the `script_` names above, `durable_shards`, whose default is 64, and `durable_storage_mib`, whose default is 1,024.
 
 ## Policy
 
@@ -166,6 +190,8 @@ capsid profile set team \
 | `route_mib`            | The bodies of those requests and their answers                                |
 | `script_invocations`   | Script requests                                                               |
 | `script_cpu_ms`        | CPU time of scripts                                                           |
+| `durable_mib_seconds`  | What durables store, as their workers report it                               |
+| `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables            |
 | `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-events#prices) |
 
 When a budget is used up, anything that would use more of it is refused.
@@ -174,6 +200,7 @@ With `cost`, that means nothing starts, and if requests or their bytes have a pr
 
 With `:stop`, the project is also suspended until the next period begins or the budget is raised.
 For the script meters, the script hosts answer 429 until the next period, and for the route meters, the edges do.
+For the durable meters, the script hosts answer 429 to requests for objects, and the controller refuses to start or reach sandbox durables.
 
 Days and months are in UTC.
 Usage is added up once a minute, so a project can go over by about that much.

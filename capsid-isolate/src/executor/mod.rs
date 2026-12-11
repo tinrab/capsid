@@ -36,14 +36,14 @@ use tokio::{
 use v8::V8;
 
 use crate::{
-    alarms::{ALARM_WALL, Note},
+    alarms::Note,
     conversion::to_usize,
     error::{Error, Result},
     executor::{
         clients::Clients,
         isolate::ScriptIsolate,
         limits::Watchdog,
-        objects::{Objects, Queued},
+        objects::{Object, Objects, Queued},
         state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
     invocation::{Address, Answer, Call, Event, ObjectEvent, ObjectName, Outcome, Record},
@@ -83,6 +83,16 @@ pub(crate) enum Job {
         reply: oneshot::Sender<Answer>,
     },
 
+    // Whether the object `name` is in memory, on the executor of `version`'s
+    // script.
+    Inspect {
+        version: Arc<LoadedVersion>,
+
+        name: ObjectName,
+
+        reply: oneshot::Sender<bool>,
+    },
+
     // Loads a version to check it, and keeps its isolate.
     Validate {
         version: Arc<LoadedVersion>,
@@ -96,6 +106,7 @@ impl Job {
         match self {
             Self::Invoke { version, .. }
             | Self::Durable { version, .. }
+            | Self::Inspect { version, .. }
             | Self::Validate { version, .. } => version,
         }
     }
@@ -299,6 +310,13 @@ impl Executor {
 
     fn job(&mut self, job: Job) {
         match job {
+            Job::Inspect { name, reply, .. } => {
+                let awake = lock(&self.objects)
+                    .table
+                    .get(&name)
+                    .is_some_and(Object::is_open);
+                let _ = reply.send(awake);
+            }
             Job::Invoke {
                 version,
                 event,
@@ -484,9 +502,9 @@ impl Executor {
             let mut invocation = Invocation::new(kind, &version.limits, reply);
             if let Some((name, alarm)) = object {
                 invocation.object = Some(name);
-                if alarm.is_some() {
-                    invocation.alarm = alarm;
-                    invocation.deadline = invocation.started + ALARM_WALL;
+                if let Some(mark) = alarm {
+                    invocation.deadline = invocation.started + mark.wall;
+                    invocation.alarm = Some(mark);
                 }
             }
 
@@ -617,7 +635,7 @@ fn apply(
                     }
 
                     current.answer(Answer::Completed);
-                    if let Some(name) = current.object.take() {
+                    if let Some(name) = current.object.clone() {
                         lock(&state.objects).attention.insert(name);
                     }
 
@@ -679,7 +697,7 @@ fn expire(state: &mut State, now: Instant) {
             current
                 .error
                 .get_or_insert_with(|| "the invocation ran out of time".to_owned());
-            if let Some(name) = current.object.take() {
+            if let Some(name) = current.object.clone() {
                 lock(&state.objects).attention.insert(name);
             }
 

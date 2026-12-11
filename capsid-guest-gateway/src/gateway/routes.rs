@@ -36,8 +36,8 @@ use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
         DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
-        STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH, STORAGE_OBJECTS_PATH,
-        STORAGE_SEAT_PATH,
+        STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
+        STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
     },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -162,6 +162,10 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route(
             &format!("{STORAGE_OBJECTS_PATH}/{{class}}/{{key}}"),
             get(storage::object),
+        )
+        .route(
+            &format!("{STORAGE_OBJECT_STATES_PATH}/{{class}}/{{key}}"),
+            get(storage::object_state),
         )
         .route(
             &format!("{DURABLES_PATH}/{{class}}/{{key}}"),

@@ -21,10 +21,10 @@ use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
+    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, Validate, VolumeId,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
-    durable::{Activity, KeyAlarm, Settled},
+    durable::{Activity, KeyAlarm, Settled, ShardReport},
     edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
@@ -147,6 +147,9 @@ pub(crate) struct WorkerReport {
     // The alarms that the storage of durable sandboxes here now holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alarms: Vec<KeyAlarm>,
+    // What the durable shards here hold and did since the last report taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shards: Option<ShardReport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -754,6 +757,10 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
 
         store.settle_durable_shards(node, &request.settled)?;
         store.report_durable_activity(node, &request.durables, &request.alarms, now.wall)?;
+        if let Some(shards) = &request.shards {
+            shards.validate()?;
+            store.report_durable_shards(node, shards, now.wall)?;
+        }
 
         let (commits, now) = (store.commits(), Instant::now());
         if let Some(calls) = &request.calls {

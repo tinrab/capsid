@@ -14,7 +14,8 @@ use capsid_model::{
     Selector,
     api::route,
     durable::{
-        ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Removed, Shard, parse_target,
+        ClassRequest, ClassSpec, Durable, DurableClass, Inspected, Inspection, Removed, Shard,
+        parse_target,
     },
 };
 use clap::Subcommand;
@@ -166,7 +167,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Inspect { target } => {
             let (class, key) = parse_target(&target)?;
-            let result: Inspection = client.get(&route::durable(class, key)).await?;
+            let result: Inspected = client.get(&route::durable(class, key)).await?;
             output.describe(&result)?;
         }
         Command::Activate { target } => {

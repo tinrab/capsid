@@ -3,27 +3,36 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DURABLE_KEY, DurableClassId, Instance, InstanceId, NodeId, ProjectId,
+    cluster::Labels,
     durable::{
-        Backing, ClassState, DEFAULT_STORAGE_MIB, DurableClass, FAILOVER_MARGIN_MS, OWNER_LEASE_MS,
-        SHARD_REPLICAS, Settled, Shard, shard_of,
+        Backing, ClassState, DEFAULT_STORAGE_MIB, DurableClass, FAILOVER_MARGIN_MS, MoveReason,
+        OWNER_LEASE_MS, SHARD_REPLICAS, Settled, Shard, ShardReport, shard_of,
     },
     edge::ShardRoute,
+    event::Detail,
     private_network::{DurableRoute, Endpoint, Fencing, Seat},
-    script::{HostClass, OwnedShard},
+    project::Limit,
+    script::{HostClass, MeterReport, OwnedShard},
     time::UnixMillis,
+    usage::{MILLI, Meter},
     workload::UpdatePhase,
 };
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, drain, failure,
+        ControllerStore, drain, durables, events, failure,
+        measures::{Counted, Counter},
+        metering::{self, Ledger, Owner},
+        projects,
         scripts::{NODE_HOST_PROJECTS, host_instances, project_host},
     },
     named,
+    scope::{Scope, in_scope},
 };
 
 // How long a shard stays with a new owner before it may move again to even
@@ -69,6 +78,15 @@ const NODE_SHARDS: &str = "
 
 const ALL_SHARDS: &str = "SELECT record FROM durable_shards ORDER BY class, idx";
 
+// What the shards of the live classes of the projects in a scope hold.
+const STORED: &str = concat!(
+    "SELECT COALESCE(SUM(json_extract(s.record, '$.stored_bytes')), 0) FROM durable_shards s
+    JOIN durable_classes c ON c.id = s.class
+    WHERE c.state <> 'removed' AND (",
+    in_scope!("c.project", "?1"),
+    ")"
+);
+
 const SHARD: &str = "SELECT record FROM durable_shards WHERE class = ?1 AND idx = ?2";
 
 const INSTANCE_OWNS: &str = "
@@ -109,6 +127,10 @@ const NODE_CALLER_PROJECTS: &str = "
     WHERE state <> 'removed' AND json_extract(record, '$.worker') = ?1
         AND json_array_length(record, '$.spec.durables') > 0";
 
+pub(crate) fn of_class(connection: &Connection, class: DurableClassId) -> Result<Vec<Shard>> {
+    records::list(connection, SHARDS, [class])
+}
+
 // The shards of a new class with storage, without owners or replicas.
 pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Result<()> {
     for index in 0..class.spec.shard_count() {
@@ -121,6 +143,8 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
             previous: Vec::new(),
             waiting: None,
             moved_at: now,
+            stored_bytes: 0,
+            sockets: 0,
         };
         records::execute(
             connection,
@@ -392,6 +416,50 @@ fn give(shard: &mut Shard, owner: Endpoint, workers: &mut Workers, now: UnixMill
     renew(shard, replicas, workers);
     shard.owner = Some(owner);
     shard.moved_at = now;
+    // The old owner's sockets closed; the new one reports its own.
+    shard.sockets = 0;
+}
+
+// Records that a shard got a new owner, as an event of its class.
+fn moved(
+    connection: &Connection,
+    class: &DurableClass,
+    before: &Shard,
+    after: &Shard,
+    reason: MoveReason,
+    now: UnixMillis,
+) -> Result<()> {
+    let Some(owner) = after.owner else {
+        return Ok(());
+    };
+    events::shard_moved(
+        connection,
+        class,
+        after.index,
+        Detail::ShardMoved {
+            reason,
+            from: before.owner.map(|owner| owner.instance),
+            to: owner.instance,
+            before: before.generation,
+            generation: after.generation,
+        },
+        now,
+    )
+}
+
+// Why a shard whose owner can't keep it moves: it had none, its host or its
+// host's worker is being emptied, or its host or worker is gone.
+fn why_moved(shard: &Shard, leaving: &BTreeSet<InstanceId>, workers: &Workers) -> MoveReason {
+    match shard.owner {
+        None => MoveReason::Assign,
+        Some(owner)
+            if leaving.contains(&owner.instance)
+                || workers.reach(owner.node) == Reach::Draining =>
+        {
+            MoveReason::Drain
+        }
+        Some(_) => MoveReason::Failover,
+    }
 }
 
 fn renew(shard: &mut Shard, replicas: Vec<NodeId>, workers: &mut Workers) {
@@ -486,6 +554,7 @@ fn assign(
         .into_iter()
         .map(|host| (host, 0))
         .collect();
+    let leaving = leaving_hosts(connection, class.project)?;
     let mut shards: Vec<Shard> = records::list(connection, SHARDS, [class.id])?;
     for owner in shards.iter().filter_map(|shard| shard.owner) {
         if let Some(held) = load.get_mut(&owner) {
@@ -517,7 +586,9 @@ fn assign(
                 Some(owner) => match blocked(shard, workers) {
                     Some(reason) => shard.waiting = Some(reason),
                     None => {
+                        let reason = why_moved(shard, &leaving, workers);
                         give(shard, owner, workers, now);
+                        moved(connection, class, &before, shard, reason, now)?;
                         if let Some(held) = load.get_mut(&owner) {
                             *held += 1;
                         }
@@ -555,7 +626,16 @@ fn assign(
         // generation fences it: the new owner's worker claims the generation
         // at a majority of the replicas before the new owner reads or writes,
         // and from then on no majority takes the old owner's commits.
+        let before = shard.clone();
         give(shard, to, workers, now);
+        moved(
+            connection,
+            class,
+            &before,
+            shard,
+            MoveReason::Rebalance,
+            now,
+        )?;
         if let Some(held) = load.get_mut(&to) {
             *held += 1;
         }
@@ -683,13 +763,8 @@ impl ControllerStore {
             else {
                 continue;
             };
-            // The owner's worker, or a key-fenced shard's first replica.
-            let keeper = match shard.owner {
-                Some(owner) => Some(owner.node),
-                None => shard.replicas.first().copied(),
-            };
             if shard.generation == report.generation
-                && keeper == Some(node)
+                && keeper(&shard) == Some(node)
                 && !shard.previous.is_empty()
             {
                 shard.previous.clear();
@@ -701,10 +776,171 @@ impl ControllerStore {
         Ok(())
     }
 
+    // Takes what worker `node` counted for durable shards: the requests to
+    // its sandboxes and the commits it made durable, for the meters and the
+    // metrics, the sizes of the shards it keeps and of its sandboxes'
+    // databases. A report whose sequence number the worker already sent was
+    // counted then.
+    pub fn report_durable_shards(
+        &mut self,
+        node: NodeId,
+        report: &ShardReport,
+        now: UnixMillis,
+    ) -> Result<()> {
+        let tx = self.connection.write()?;
+        if !metering::first(&tx, &format!("{node}/durables"), report.sequence, now)? {
+            return Ok(());
+        }
+
+        let mut classes: BTreeMap<DurableClassId, Option<DurableClass>> = BTreeMap::new();
+        let mut class = |id: DurableClassId| -> Result<Option<DurableClass>> {
+            if let Some(class) = classes.get(&id) {
+                return Ok(class.clone());
+            }
+
+            let found = named::get_id::<DurableClass>(&tx, &id)?
+                .filter(|class| class.state != ClassState::Removed);
+            classes.insert(id, found.clone());
+            Ok(found)
+        };
+        let mut ledger = Ledger::open(&tx)?;
+        for used in &report.shards {
+            // A class removed since is not billed.
+            let Some(class) = class(used.class)? else {
+                continue;
+            };
+            let label = used.shard.to_string();
+            let counted = counted(&tx, &class);
+            counted.add(Counter::DurableRequests, &label, used.requests)?;
+            counted.add(Counter::DurableCommits, &label, used.commits)?;
+            if used.requests > 0 {
+                ledger.add(
+                    &owner(&class),
+                    Meter::DurableRequests.into(),
+                    now,
+                    used.requests.saturating_mul(MILLI),
+                )?;
+            }
+
+            // Only the worker that keeps the shard says what it holds.
+            if let Some(bytes) = used.stored_bytes
+                && let Some(mut shard) =
+                    records::get::<Shard>(&tx, SHARD, params![used.class, used.shard])?
+                && keeper(&shard) == Some(node)
+                && shard.stored_bytes != bytes
+            {
+                shard.stored_bytes = bytes;
+                save(&tx, &shard)?;
+            }
+        }
+
+        for timed in &report.commit_times {
+            if let Some(class) = class(timed.class)? {
+                counted(&tx, &class).add_times(Counter::DurableCommitTimes, &timed.times)?;
+            }
+        }
+
+        ledger.write(&tx)?;
+        durables::note_sizes(&tx, &report.keys)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     // Whether the instance owns a shard, which it hands over before it stops.
     pub fn instance_owns_durable_shards(&self, instance: InstanceId) -> Result<bool> {
         records::exists(&self.connection, INSTANCE_OWNS, [instance])
     }
+}
+
+// What host `attempt` of `project` reported its objects did: the requests
+// that reached them, for the meter and the metrics, their resets, alarm
+// runs, and open sockets, and an event for each reset it named.
+pub(crate) fn report_objects(
+    connection: &Connection,
+    ledger: &mut Ledger,
+    project: ProjectId,
+    attempt: AttemptId,
+    report: &MeterReport,
+    now: UnixMillis,
+) -> Result<()> {
+    let class = |id: DurableClassId| -> Result<Option<DurableClass>> {
+        Ok(named::get_id::<DurableClass>(connection, &id)?
+            .filter(|class| class.project == project && class.state != ClassState::Removed))
+    };
+    for used in &report.objects {
+        // A class removed since is not billed.
+        let Some(class) = class(used.class)? else {
+            continue;
+        };
+        let label = used.shard.to_string();
+        let counted = counted(connection, &class);
+        counted.add(Counter::DurableRequests, &label, used.requests)?;
+        counted.add(Counter::DurableResets, &label, used.resets)?;
+        counted.add(Counter::DurableAlarms, &label, used.alarms)?;
+        counted.add(Counter::DurableFailedAlarms, &label, used.failed_alarms)?;
+        if used.requests > 0 {
+            ledger.add(
+                &owner(&class),
+                Meter::DurableRequests.into(),
+                now,
+                used.requests.saturating_mul(MILLI),
+            )?;
+        }
+    }
+
+    // Only the shard's owner says how many sockets its objects hold.
+    for open in &report.sockets {
+        if let Some(mut shard) =
+            records::get::<Shard>(connection, SHARD, params![open.class, open.shard])?
+            && shard.owner.is_some_and(|owner| owner.attempt == attempt)
+            && shard.sockets != open.open
+        {
+            shard.sockets = open.open;
+            save(connection, &shard)?;
+        }
+    }
+
+    for reset in &report.resets {
+        if let Some(class) = class(reset.class)? {
+            events::object_reset(
+                connection,
+                &class,
+                &reset.key,
+                reset.reason.clone(),
+                reset.at,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// The worker that keeps a shard's storage whole: its owner's, or a
+// key-fenced shard's first replica.
+fn keeper(shard: &Shard) -> Option<NodeId> {
+    match shard.owner {
+        Some(owner) => Some(owner.node),
+        None => shard.replicas.first().copied(),
+    }
+}
+
+// A durable class's share of the metrics' counters.
+pub(crate) fn counted<'a>(connection: &'a Connection, class: &DurableClass) -> Counted<'a> {
+    Counted {
+        connection,
+        project: class.project,
+        object: class.id.to_string(),
+    }
+}
+
+// Who a durable class's usage belongs to.
+pub(crate) fn owner(class: &DurableClass) -> Owner {
+    Owner::new(
+        class.project,
+        "durable_class",
+        class.id,
+        &class.spec.name,
+        &Labels::default(),
+    )
 }
 
 // The routes of the shards that `node` owns or keeps; marked as only for
@@ -721,6 +957,13 @@ pub(crate) fn durable_routes(
             .into_iter()
             .map(|class| (class.id, class))
             .collect();
+    let mut full: BTreeMap<ProjectId, bool> = BTreeMap::new();
+    for class in classes.values() {
+        if !full.contains_key(&class.project) {
+            full.insert(class.project, storage_full(connection, class.project)?);
+        }
+    }
+
     let route = |shard: Shard, call_only: bool| {
         let class = classes.get(&shard.class)?;
         Some(DurableRoute {
@@ -738,6 +981,7 @@ pub(crate) fn durable_routes(
                 .unwrap_or(DEFAULT_STORAGE_MIB),
             call_only,
             fencing: class.spec.fencing(),
+            storage_full: full.get(&class.project).copied().unwrap_or_default(),
         })
     };
     let mut routes: BTreeMap<(DurableClassId, u16), DurableRoute> =
@@ -801,6 +1045,42 @@ impl ControllerStore {
     }
 }
 
+// What the durables of the projects in `scope` store, as the workers that
+// keep their shards last reported.
+pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
+    let bytes: Option<u64> = records::value(connection, STORED, [scope.glob()])?;
+    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+}
+
+// Whether the durables of the project, or of the subtree of a level above
+// it, hold as much as that level's `durable_mib` quota, so commits that
+// would grow an object are refused. Workers report sizes about every 30
+// seconds, so a project can go over by what it writes in that time.
+fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
+    let terms = projects::terms(connection, project)?;
+    for (level, at) in terms.levels.iter().enumerate() {
+        if let Some(bound) = terms.level_limit(level, Limit::DurableMib)
+            && stored_mib(connection, Scope::Subtree(at.project))? >= bound.value
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// Every live class with storage and what its shards hold, for the meter.
+pub(crate) fn class_sizes(connection: &Connection) -> Result<Vec<(DurableClass, u64)>> {
+    let mut sizes = Vec::new();
+    for class in records::list::<DurableClass>(connection, STORAGE_CLASSES, [])? {
+        let bytes = records::list::<Shard>(connection, SHARDS, [class.id])?
+            .iter()
+            .map(|shard| shard.stored_bytes)
+            .sum();
+        sizes.push((class, bytes));
+    }
+    Ok(sizes)
+}
+
 pub(crate) fn storage_class_exists(connection: &Connection) -> Result<bool> {
     records::exists(connection, STORAGE_CLASS_EXISTS, [])
 }
@@ -812,6 +1092,7 @@ pub(crate) fn host_classes(
     attempt: AttemptId,
 ) -> Result<Vec<HostClass>> {
     let classes: Vec<DurableClass> = records::list(connection, PROJECT_SCRIPT_CLASSES, [project])?;
+    let limits = projects::terms(connection, project)?.durable_limits();
     classes
         .into_iter()
         .map(|class| {
@@ -833,6 +1114,7 @@ pub(crate) fn host_classes(
                     .storage_limit_mib()
                     .unwrap_or(DEFAULT_STORAGE_MIB),
                 idle_ms: class.spec.idle_ms(),
+                limits,
                 owned: owned
                     .into_iter()
                     .map(|shard| OwnedShard {

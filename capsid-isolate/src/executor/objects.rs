@@ -31,9 +31,6 @@ use crate::{
 // object is reset, as workerd limits `blockConcurrencyWhile`.
 pub(crate) const EXCLUSIVE_LIMIT: Duration = Duration::from_secs(30);
 
-// Requests that may wait for one object; more are refused.
-pub(crate) const MAX_QUEUED: usize = 128;
-
 // Why an object's output gate will not open for what waits on it.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -165,6 +162,10 @@ pub(crate) struct Object {
 
     // Why the object must be reset after the current turn.
     pub(crate) failure: Option<String>,
+
+    // The failure is a commit that the worker refused because the
+    // project's durables are over their quota.
+    pub(crate) storage_full: bool,
 
     pub(crate) used: Instant,
 }
@@ -344,6 +345,7 @@ impl Object {
             sending_alarm: None,
             running_alarm: None,
             failure: None,
+            storage_full: false,
             used: Instant::now(),
         }
     }

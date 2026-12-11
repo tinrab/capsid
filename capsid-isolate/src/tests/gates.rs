@@ -7,6 +7,7 @@
 use std::{env, sync::Arc, time::Duration};
 
 use capsid_core::testing::Result;
+use capsid_model::durable::Limits;
 use capsid_protocol::{ContentDigest, DurableClassId};
 use tokio::sync::{mpsc, oneshot};
 
@@ -40,6 +41,7 @@ fn objects() -> Objects {
         generation: 1,
         storage_mib: 16,
         idle: Duration::from_secs(10),
+        limits: Limits::default(),
     };
     objects
         .table

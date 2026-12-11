@@ -30,6 +30,7 @@ pub fn script_host_replica(
             break;
         }
     }
+
     let (replica, request) = free.ok_or("the script host has no replica to launch")?;
     let revision = store.find_workload_revision(workload.revision)?;
     let mut run = revision.spec.run(revision.id);

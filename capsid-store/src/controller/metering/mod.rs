@@ -25,7 +25,7 @@ pub(crate) use intervals::{forget_worker, observe};
 pub(crate) use ledger::{Ledger, Owner};
 
 use crate::{
-    controller::{ControllerStore, datasets},
+    controller::{ControllerStore, datasets, durables},
     scope::Scope,
 };
 
@@ -123,6 +123,16 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
             Meter::DatasetMibSeconds,
             bytes.div_ceil(MIB),
         ));
+    }
+
+    for (class, bytes) in durables::class_sizes(connection)? {
+        if bytes > 0 {
+            stored.push((
+                durables::owner(&class),
+                Meter::DurableMibSeconds,
+                bytes.div_ceil(MIB),
+            ));
+        }
     }
 
     for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [])? {

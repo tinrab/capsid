@@ -4,12 +4,12 @@
 // hibernation manager does (`src/workerd/io/hibernation-manager.c++`).
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use capsid_core::sync::lock;
+use capsid_core::{len_u64, sync::lock};
 use capsid_protocol::DurableClassId;
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -19,9 +19,6 @@ use crate::invocation::ObjectName;
 // The header with which an object's 101 response names the socket it
 // accepted; the server removes it before the response leaves.
 pub(crate) const SOCKET_HEADER: &str = "x-capsid-socket";
-
-// Sockets one object may hold, as Cloudflare allows.
-pub(crate) const MAX_OBJECT_SOCKETS: usize = 32_768;
 
 // Sockets one host holds; each is a connection, and so a file descriptor, in
 // the guest and on the worker.
@@ -74,6 +71,13 @@ pub(crate) struct Attached {
     pub(crate) closing: Closing,
 }
 
+// What an object gives a socket it accepts.
+pub(crate) struct Accepted {
+    pub(crate) tags: Vec<String>,
+
+    pub(crate) attachment: Option<String>,
+}
+
 // A socket as its object sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Described {
@@ -87,8 +91,8 @@ pub(crate) struct Described {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum SocketError {
-    #[error("{} already holds {MAX_OBJECT_SOCKETS} sockets", .0.describe())]
-    ObjectFull(ObjectName),
+    #[error("{} already holds {}, its project's ceiling on sockets", .0.describe(), .1)]
+    ObjectFull(ObjectName, u64),
 
     #[error("the script host already holds {MAX_HOST_SOCKETS} sockets")]
     HostFull,
@@ -151,16 +155,18 @@ pub(crate) struct Sockets {
 }
 
 impl Sockets {
-    // Accepts a socket for `name`, whose shard is `shard` of `class`; its
-    // client attaches once the upgrade's response leaves.
+    // Accepts a socket for `name`, whose shard is `shard` of `class`, while
+    // it holds fewer than `limit`; its client attaches once the upgrade's
+    // response leaves.
     pub(crate) fn accept(
         &self,
         class: DurableClassId,
         name: &ObjectName,
         shard: u16,
-        tags: Vec<String>,
-        attachment: Option<String>,
+        limit: u64,
+        accepted: Accepted,
     ) -> Result<u64, SocketError> {
+        let Accepted { tags, attachment } = accepted;
         if attachment
             .as_ref()
             .is_some_and(|attachment| attachment.len() > MAX_ATTACHMENT_BYTES)
@@ -176,9 +182,9 @@ impl Sockets {
         if inner
             .by_object
             .get(name)
-            .is_some_and(|ids| ids.len() >= MAX_OBJECT_SOCKETS)
+            .is_some_and(|ids| len_u64(ids.len()) >= limit)
         {
-            return Err(SocketError::ObjectFull(name.clone()));
+            return Err(SocketError::ObjectFull(name.clone(), limit));
         }
 
         inner.next += 1;
@@ -242,6 +248,15 @@ impl Sockets {
                 attachment: entry.attachment.clone(),
             })
             .collect()
+    }
+
+    // How many sockets the objects of each shard hold.
+    pub(crate) fn per_shard(&self) -> BTreeMap<(DurableClassId, u16), u64> {
+        let mut counts = BTreeMap::new();
+        for entry in lock(&self.inner).entries.values() {
+            *counts.entry((entry.class, entry.shard)).or_default() += 1;
+        }
+        counts
     }
 
     pub(crate) fn attachment(&self, name: &ObjectName, id: u64) -> Option<String> {

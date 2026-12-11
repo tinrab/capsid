@@ -14,6 +14,7 @@ use capsid_model::{
     AttemptId, EgressPolicy, Instance, InstanceId, Name, RequestId, Runtime, SecretBindings,
     Selector, Validate,
     api::route,
+    durable::parse_target,
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
         MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, RollbackRequest, SCRIPT_HEADER, Script,
@@ -92,6 +93,13 @@ pub(crate) enum Command {
 
         #[arg(short, long, help = "Keep printing records as the hosts write them")]
         follow: bool,
+
+        #[arg(
+            long,
+            value_name = "CLASS/KEY",
+            help = "Print only the records of one durable object of a class the script exports"
+        )]
+        durable: Option<String>,
     },
 
     #[command(
@@ -272,7 +280,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             data,
             headers,
         } => return fetch(client, &name, &path, &method, data.as_deref(), &headers).await,
-        Command::Logs { name, follow } => logs(client, &name, follow).await?,
+        Command::Logs {
+            name,
+            follow,
+            durable,
+        } => {
+            if let Some(target) = &durable {
+                parse_target(target)?;
+            }
+
+            logs(client, &name, follow, durable.as_deref()).await?;
+        }
         Command::Host(args) => host(client, args, output).await?,
     }
     Ok(ExitCode::SUCCESS)
@@ -525,6 +543,7 @@ fn describe_host(out: &mut impl Write, status: &HostStatus) -> io::Result<()> {
         )?,
         None => writeln!(out, "workload: none; the project has no scripts")?,
     }
+
     for instance in &status.instances {
         writeln!(
             out,
@@ -570,9 +589,9 @@ async fn fetch(
     http::exchange(&mut remote, method, path, &lines, data.unwrap_or_default()).await
 }
 
-// Prints the invocation records the script hosts logged for `name`; a host
-// keeps its recent output only.
-async fn logs(client: &Client, name: &str, follow: bool) -> Result<()> {
+// Prints the invocation records the script hosts logged for `name`, or only
+// those of the object `durable` names; a host keeps its recent output only.
+async fn logs(client: &Client, name: &str, follow: bool, durable: Option<&str>) -> Result<()> {
     let mut stdout = output::stdout();
     // Where each host attempt's log was read up to, and its unfinished line.
     let mut cursors: HashMap<(InstanceId, AttemptId), (u64, Vec<u8>)> = HashMap::new();
@@ -615,7 +634,10 @@ async fn logs(client: &Client, name: &str, follow: bool) -> Result<()> {
                 let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
                     continue;
                 };
-                if record.get("script").and_then(serde_json::Value::as_str) == Some(name) {
+                let field = |field: &str| record.get(field).and_then(serde_json::Value::as_str);
+                if field("script") == Some(name)
+                    && durable.is_none_or(|durable| field("durable") == Some(durable))
+                {
                     stdout.write_all(line)?;
                     stdout.write_all(b"\n")?;
                 }

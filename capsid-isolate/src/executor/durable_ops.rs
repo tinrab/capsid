@@ -14,7 +14,9 @@ use crate::{
         state::Settled,
     },
     invocation::{Call, HttpRequest, ObjectName},
-    sockets::{CLOSE_NORMAL, MAX_MESSAGE_BYTES, MAX_TAG_BYTES, MAX_TAGS, Outgoing, parse_id},
+    sockets::{
+        Accepted, CLOSE_NORMAL, MAX_MESSAGE_BYTES, MAX_TAG_BYTES, MAX_TAGS, Outgoing, parse_id,
+    },
     storage::{Database, Rows, StorageError},
 };
 
@@ -402,9 +404,13 @@ fn socket_accept(
         let objects = lock(&objects);
         objects.table.get(&name).map(|object| {
             let address = &object.address;
-            objects
-                .sockets
-                .accept(address.class, &name, address.shard, tags, attachment)
+            objects.sockets.accept(
+                address.class,
+                &name,
+                address.shard,
+                address.limits.sockets,
+                Accepted { tags, attachment },
+            )
         })
     };
     match accepted {

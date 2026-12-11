@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, DesiredState, DurableClassId, Instance, InstanceId, Name, NetworkId, NodeId,
     ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
-    WorkloadId,
+    WorkloadId, durable,
     error::{Error, Result},
     name::NameRule,
 };
@@ -657,6 +657,11 @@ pub struct DurableRoute {
 
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub fencing: Fencing,
+
+    // The project's durables hold more than its `durable_mib` quota, so a
+    // commit that would grow an object is refused.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub storage_full: bool,
 }
 
 impl DurableRoute {
@@ -699,6 +704,9 @@ pub struct Seat {
     // The key's shard, when its class keeps storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shard: Option<u16>,
+
+    // The project's ceilings on one durable.
+    pub limits: durable::Limits,
 }
 
 // One worker's share of the private service policy, which the controller

@@ -7,9 +7,11 @@ use capsid_model::{
     checkpoint::{self, Checkpoint},
     durable::{
         self, Activity, Backing, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
-        KeyAlarm, MAX_DURABLES_PER_CLASS, State,
+        KeyAlarm, KeySize, MAX_DURABLES_PER_CLASS, Shard, State,
     },
+    event::Detail,
     private_network::Seat,
+    profile::Ceiling,
     project::Limit,
     run::{RunSource, State as RunState},
     time::UnixMillis,
@@ -25,13 +27,13 @@ use serde::{Deserialize, Serialize};
 pub use shards::WorkerContact;
 use shards::gone;
 pub(crate) use shards::{
-    durable_routes, forget as forget_shard_replicas, host_classes, shard_routes,
-    storage_class_exists,
+    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
+    report_objects, shard_routes, storage_class_exists, stored_mib,
 };
 
 use crate::{
     controller::{
-        ControllerStore, bundles, events,
+        ControllerStore, bundles, events, measures,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
         runs::NewInstance,
@@ -339,7 +341,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<DurableClass> {
         let project = self.project();
-        let spec = spec.into_inner();
+        let mut spec = spec.into_inner();
         let input = records::encode(&(None::<&str>, &spec))?;
         let tx = self.connection.write()?;
         if let Some(class) = replayed(&tx, self.scope, request, &input)? {
@@ -347,6 +349,7 @@ impl ControllerStore {
         }
 
         quota::admit_record(&tx, self.home, project, Limit::DurableClasses)?;
+        projects::terms_for(&tx, project, self.home)?.admit_durable_class(&mut spec)?;
         admit_backing(&tx, self.home, project, &spec, source.as_ref())?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("durable class name is already owned"));
@@ -399,7 +402,7 @@ impl ControllerStore {
         spec: Valid<ClassSpec>,
         source: Option<ClassSource>,
     ) -> Result<DurableClass> {
-        let spec = spec.into_inner();
+        let mut spec = spec.into_inner();
         let input = records::encode(&(Some(target), &spec))?;
         let tx = self.connection.write()?;
         if let Some(class) = replayed(&tx, self.scope, request, &input)? {
@@ -425,6 +428,21 @@ impl ControllerStore {
             return Err(StoreError::invalid(
                 "a durable class keeps its backing; make a new class to change it",
             ));
+        }
+
+        // What the class was created with stays when the change leaves it
+        // out.
+        if spec.shards.is_none() {
+            spec.shards = class.spec.shards;
+        }
+
+        if spec.is_script() && spec.storage_mib.is_none() {
+            spec.storage_mib = class.spec.storage_mib;
+        }
+
+        if let Some(storage_mib) = spec.storage_mib {
+            projects::terms_for(&tx, class.project, self.home)?
+                .check(Ceiling::DurableStorageMib, u64::from(storage_mib))?;
         }
 
         if spec.has_shards() != class.spec.has_shards() {
@@ -488,6 +506,8 @@ impl ControllerStore {
         if class.spec.has_shards() {
             shards::remove(&tx, class.id)?;
         }
+
+        measures::forget(&tx, &class.id.to_string())?;
         tx.commit()?;
         Ok(class)
     }
@@ -582,6 +602,7 @@ impl ControllerStore {
                 state: State::Creating,
                 replace: false,
                 active_until: now,
+                stored_bytes: None,
                 alarm: None,
                 blocked: None,
                 created_at: now,
@@ -713,6 +734,8 @@ impl ControllerStore {
             if current.alarm != before.alarm {
                 durable.alarm = current.alarm;
             }
+
+            durable.stored_bytes = current.stored_bytes;
 
             if current.state == State::Removing && durable.state != State::Removed {
                 durable.state = State::Removing;
@@ -1229,9 +1252,11 @@ impl ControllerStore {
                 OperationKind::Stop,
             )?;
         }
+
         if !durable.abandoned.contains(&instance.id) {
             durable.abandoned.push(instance.id);
         }
+
         // The candidates are the workers in contact, which the gone one
         // isn't.
         let (_, spec) = self.sandbox_spec(durable, class)?;
@@ -1239,6 +1264,17 @@ impl ControllerStore {
             .replaces(instance.id)
             .scheduled(steps.candidates);
         self.create_instance(new)?;
+        let tx = self.connection.write()?;
+        events::noted(
+            &tx,
+            &*durable,
+            Detail::FailedOver {
+                worker: instance.worker,
+                instance: instance.id,
+            },
+            steps.now,
+        )?;
+        tx.commit()?;
         durable.revision = class.revision;
         durable.replace = false;
         durable.state = State::Starting;
@@ -1271,8 +1307,10 @@ impl ControllerStore {
                     OperationKind::Remove,
                 )?;
             }
+
             kept.push(id);
         }
+
         durable.abandoned = kept;
         Ok(())
     }
@@ -1289,6 +1327,11 @@ impl ControllerStore {
     ) -> Result<Inspection> {
         let record = self.find_durable_class(Target::parse(class))?;
         with_sandboxes(&record)?;
+        // A used-up budget on a durable meter refuses requests to sandboxes.
+        let terms = projects::terms(&self.connection, record.project)?;
+        quota::check_budgets(&self.connection, &terms, |measure| {
+            measure.drawn_by_durables(false)
+        })?;
         if let Some(durable) =
             records::get::<Durable>(&self.connection, BY_KEY, params![record.id, key])?
             && durable.active_until > now.after(REACH_MARGIN_MS)
@@ -1357,6 +1400,7 @@ impl ControllerStore {
         for durable in &changed {
             save(&tx, durable)?;
         }
+
         tx.commit()?;
         Ok(())
     }
@@ -1367,6 +1411,39 @@ impl ControllerStore {
         Ok(storage_class_exists(&self.connection)?
             || records::exists(&self.connection, ANY_DURABLE, [])?)
     }
+}
+
+// The live classes with storage of the projects in `scope`, each with its
+// shards, for the metrics.
+pub(crate) fn measured(
+    connection: &Connection,
+    scope: Scope,
+) -> Result<Vec<(DurableClass, Vec<Shard>)>> {
+    let mut measured = Vec::new();
+    for class in records::list::<DurableClass>(connection, CLASSES, [scope.glob()])? {
+        if class.spec.has_shards() {
+            let shards = shards::of_class(connection, class.id)?;
+            measured.push((class, shards));
+        }
+    }
+    Ok(measured)
+}
+
+// Notes what the databases of durable sandboxes hold, as their workers
+// reported; a report about an older generation of a key changes nothing.
+pub(crate) fn note_sizes(connection: &Connection, sizes: &[KeySize]) -> Result<()> {
+    for size in sizes {
+        let Some(mut durable) =
+            records::get::<Durable>(connection, BY_KEY, params![size.class, size.key])?
+        else {
+            continue;
+        };
+        if durable.generation == size.generation && durable.stored_bytes != Some(size.bytes) {
+            durable.stored_bytes = Some(size.bytes);
+            save(connection, &durable)?;
+        }
+    }
+    Ok(())
 }
 
 // The durable sandboxes whose current instance runs on `node`, each at its
@@ -1394,6 +1471,7 @@ pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> 
                 .spec
                 .has_shards()
                 .then(|| durable::shard_of(&durable.key, class.spec.shard_count())),
+            limits: projects::terms(connection, durable.project)?.durable_limits(),
         });
     }
     Ok(seats)

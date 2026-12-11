@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, diagnostic, sync::lock};
+use capsid_core::{ErrorReport as _, diagnostic, len_u64, sync::lock};
 use capsid_model::time::UnixMillis;
 use capsid_protocol::{
     ContentDigest,
@@ -21,7 +21,7 @@ use crate::{
     alarms::{Note, Target},
     executor::{
         Breach, Executor, Forgotten, Job,
-        objects::{MAX_QUEUED, Object, Phase, Queued, RunningAlarm},
+        objects::{Object, Phase, Queued, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
     },
     invocation::{
@@ -44,19 +44,24 @@ enum Cause {
 
     // Its isolate broke a limit.
     Exceeded(Breach),
+
+    // Its commit would have grown it past its project's quota; its local
+    // database is discarded too.
+    Full(String),
 }
 
 impl Cause {
     fn answer(&self) -> Answer {
         match self {
             Self::Reset(reason) => Answer::Reset(reason.clone()),
+            Self::Full(reason) => Answer::Full(reason.clone()),
             Self::Exceeded(breach) => Answer::Exceeded(*breach),
         }
     }
 
     fn reason(&self) -> String {
         match self {
-            Self::Reset(reason) => format!("the durable was reset: {reason}"),
+            Self::Reset(reason) | Self::Full(reason) => format!("the durable was reset: {reason}"),
             Self::Exceeded(breach) => breach.describe().to_owned(),
         }
     }
@@ -148,9 +153,10 @@ impl Executor {
                 .iter()
                 .filter(|queued| matches!(queued.event, ObjectEvent::Fetch(_)))
                 .count();
-            if matches!(queued.event, ObjectEvent::Fetch(_)) && requests >= MAX_QUEUED {
+            let waiting = queued.address.limits.waiting;
+            if matches!(queued.event, ObjectEvent::Fetch(_)) && len_u64(requests) >= waiting {
                 let _ = queued.reply.send(Answer::Unavailable(format!(
-                    "{MAX_QUEUED} requests already wait for {}",
+                    "{waiting} requests already wait for {}",
                     name.describe()
                 )));
                 return;
@@ -380,7 +386,10 @@ impl Executor {
             let Some(object) = objects.table.get_mut(name) else {
                 return;
             };
-            let failure = object.failure.take();
+            let failure = object
+                .failure
+                .take()
+                .map(|reason| (reason, mem::take(&mut object.storage_full)));
             if failure.is_none() {
                 for (socket, outgoing) in object.settle_gates() {
                     sockets.send(socket, outgoing);
@@ -388,8 +397,13 @@ impl Executor {
             }
             failure
         };
-        if let Some(reason) = failure {
-            self.break_object(name, &Cause::Reset(reason));
+        if let Some((reason, full)) = failure {
+            let cause = if full {
+                Cause::Full(reason)
+            } else {
+                Cause::Reset(reason)
+            };
+            self.break_object(name, &cause);
             return;
         }
 
@@ -473,6 +487,10 @@ impl Executor {
                             acknowledged,
                         };
                         object.failure = Some(error.to_string());
+                    }
+                    Err(CommitError::Full(reason)) => {
+                        object.failure = Some(reason);
+                        object.storage_full = true;
                     }
                     Err(error) => {
                         object.failure = Some(format!("its commit failed: {}", error.report()));
@@ -565,7 +583,11 @@ impl Executor {
                         let _ = reply.send(Answer::Completed);
                         continue;
                     };
-                    alarm = Some(AlarmMark { at, last: run.last });
+                    alarm = Some(AlarmMark {
+                        at,
+                        last: run.last,
+                        wall: address.alarm_wall(),
+                    });
                     Dispatch::Alarm {
                         scheduled: at,
                         retry: run.retry,
@@ -777,7 +799,7 @@ impl Executor {
     // its database, and runs its waiting requests again on a new instance.
     fn break_object(&mut self, name: &ObjectName, cause: &Cause) {
         let reason = cause.reason();
-        let (version, incarnation, queue, discarded, opened) = {
+        let (version, incarnation, queue, discarded, opened, address) = {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
             let path = objects.path(name);
@@ -796,7 +818,8 @@ impl Executor {
             }
 
             sockets.close_object(name, CLOSE_ERROR, "the durable was reset");
-            let discarded = matches!(cause, Cause::Reset(_)) || object.gate_closed();
+            let discarded =
+                matches!(cause, Cause::Reset(_) | Cause::Full(_)) || object.gate_closed();
             // Dropping the database closes it, which rolls back an open
             // transaction, before its files go.
             object.phase = Phase::Broken;
@@ -804,6 +827,7 @@ impl Executor {
             object.exclusive = None;
             let version = object.version.clone();
             let incarnation = object.incarnation;
+            let address = (object.address.class, object.address.shard);
             let queue = if object.sending.is_some() {
                 VecDeque::new()
             } else {
@@ -818,9 +842,12 @@ impl Executor {
                 queue,
                 discarded.then_some(path),
                 opened,
+                address,
             )
         };
         diagnostic::warning!("capsid-isolate: {} was reset: {reason}", name.describe());
+        let (class, shard) = address;
+        self.meters.reset(class, shard, &name.key, &reason);
         if let Some(path) = discarded
             && let Err(error) = discard(&path)
         {

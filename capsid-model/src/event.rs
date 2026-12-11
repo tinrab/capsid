@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, NodeId, ProjectId, ReplicaId, RevisionId, admission::Outcome,
-    error::Result, run::RunStage, time::UnixMillis,
+    durable::MoveReason, error::Result, run::RunStage, time::UnixMillis,
 };
 
 // Events older than a day are dropped, and those past the newest 100,000, or
@@ -31,6 +31,8 @@ named_enum! {
         Run = "run",
         Volume = "volume",
         Durable = "durable",
+        // A shard of a durable class with storage got a new owner.
+        DurableShard = "durable_shard",
         JobGroup = "job_group",
         Function = "function",
         Pool = "pool",
@@ -212,6 +214,28 @@ pub enum Detail {
     Reason {
         reason: String,
     },
+
+    // A durable shard's new owner, a host attempt's instance, and the
+    // generation it serves at.
+    ShardMoved {
+        reason: MoveReason,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<InstanceId>,
+
+        to: InstanceId,
+
+        before: u64,
+
+        generation: u64,
+    },
+
+    // A durable sandbox's worker was gone, and the key starts elsewhere.
+    FailedOver {
+        worker: NodeId,
+
+        instance: InstanceId,
+    },
 }
 
 impl fmt::Display for Detail {
@@ -284,6 +308,25 @@ impl fmt::Display for Detail {
             Self::Sandboxes { warm, max } => write!(formatter, "warm={warm} max={max}"),
             Self::Route { address, target } => write!(formatter, "{address} to {target}"),
             Self::Reason { reason } => write!(formatter, "reason: {reason}"),
+            Self::ShardMoved {
+                reason,
+                from,
+                to,
+                before,
+                generation,
+            } => {
+                write!(formatter, "{reason} ")?;
+                if let Some(from) = from {
+                    write!(formatter, "from={from} ")?;
+                }
+                write!(formatter, "to={to} generation={before}->{generation}")
+            }
+            Self::FailedOver { worker, instance } => {
+                write!(
+                    formatter,
+                    "failover from worker={worker} instance={instance}"
+                )
+            }
         }
     }
 }

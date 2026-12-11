@@ -140,7 +140,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn create() -> Result<Self> {
         Self::with(FakeHost::new())
     }
 
@@ -203,7 +203,7 @@ impl Fixture {
 
 #[test]
 fn test_statements_run_in_one_transaction_and_their_rows_outlive_the_sandbox() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let (status, answer) = fixture.sql(json!([
         {"sql": "CREATE TABLE rows (id INTEGER PRIMARY KEY, name TEXT, data BLOB)"},
         {"sql": "INSERT INTO rows (name, data) VALUES (?1, ?2)", "params": ["first", {"blob": "AAEC"}]},
@@ -245,7 +245,7 @@ fn test_statements_run_in_one_transaction_and_their_rows_outlive_the_sandbox() -
 
 #[test]
 fn test_a_write_the_replicas_refuse_answers_503_and_reloads_the_database() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let (status, _) = fixture.request("PUT", "/v1/storage/kv/greeting", Some(&json!("hello")))?;
     assert_eq!(status, 204);
 
@@ -266,7 +266,7 @@ fn test_a_write_the_replicas_refuse_answers_503_and_reloads_the_database() -> Re
 
 #[test]
 fn test_values_are_listed_by_prefix_and_deleted() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     for (key, value) in [
         ("user:1", json!({"name": "ada"})),
         ("user:2", json!(2)),
@@ -330,7 +330,7 @@ fn wall() -> u64 {
 
 #[test]
 fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let later = wall() + 60_000;
     let (status, _) = fixture.request("PUT", "/v1/alarm", Some(&json!({"time": later})))?;
     assert_eq!(status, 204);
@@ -376,7 +376,7 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
 
 #[test]
 fn test_an_alarm_the_sandbox_never_takes_is_dropped() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     fixture.storage.set_alarm(Some(wall() - 1))?;
     lock(&fixture.host.replicas).answers = VecDeque::from([500; 6]);
     let mut delivery = Delivery::default();

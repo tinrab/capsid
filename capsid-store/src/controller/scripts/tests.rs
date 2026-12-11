@@ -213,6 +213,9 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
             invocations: 6,
             cpu_ms: 40,
         }],
+        objects: Vec::new(),
+        sockets: Vec::new(),
+        resets: Vec::new(),
     };
     store.report_script_meters(attempt, &report, start)?;
     // A host that did not hear the answer sends the same report again.

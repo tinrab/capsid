@@ -180,6 +180,7 @@ impl ControllerStore {
             });
             save_running(&tx, &found)?;
         }
+
         tx.commit()?;
         Ok(Slept { until, done })
     }

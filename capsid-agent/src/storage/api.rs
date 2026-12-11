@@ -179,6 +179,7 @@ fn body(head: &Head, local: &mut impl Read) -> Result<Vec<u8>> {
 
         body.extend_from_slice(&chunk[..read]);
     }
+
     body.truncate(length);
     Ok(body)
 }

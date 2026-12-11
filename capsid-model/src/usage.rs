@@ -49,12 +49,21 @@ named_enum! {
         // bodies of both directions.
         RouteRequests = "route_requests",
         RouteMib = "route_mib",
+        // What durables store, from the sizes their shards' workers report.
+        DurableMibSeconds = "durable_mib_seconds",
+        // Requests, alarms, and socket messages that reached durables of
+        // either backing.
+        DurableRequests = "durable_requests",
     }
 }
 
 impl Meter {
     pub fn is_script(self) -> bool {
         matches!(self, Self::ScriptInvocations | Self::ScriptCpuMs)
+    }
+
+    pub fn is_durable(self) -> bool {
+        matches!(self, Self::DurableMibSeconds | Self::DurableRequests)
     }
 }
 

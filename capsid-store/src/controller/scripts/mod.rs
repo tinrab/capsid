@@ -1,3 +1,5 @@
+mod hosts;
+
 use std::collections::BTreeMap;
 
 use capsid_core::units::MINUTE_MS;
@@ -28,8 +30,6 @@ use crate::{
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
-
-mod hosts;
 
 pub use self::hosts::HostChange;
 pub(crate) use self::hosts::{
@@ -467,16 +467,21 @@ impl ControllerStore {
         let spent = quota::spent(&self.connection, &terms, Overrun::Refuse, |_, measure| {
             measure.drawn_by_scripts()
         })?;
+        let durables_spent =
+            quota::spent(&self.connection, &terms, Overrun::Refuse, |_, measure| {
+                measure.drawn_by_durables(true)
+            })?;
         Ok(HostView {
             scripts: view,
             durables: durables::host_classes(&self.connection, project, attempt)?,
             refused: spent.map(|spent| spent.reason),
+            refused_durables: durables_spent.map(|spent| spent.reason),
         })
     }
 
-    // Adds what a script host's invocations used to the usage buckets of the
-    // hour it reported in. A report whose sequence number the attempt
-    // already sent was counted then.
+    // Adds what a script host's invocations and objects used to the usage
+    // buckets of the hour it reported in. A report whose sequence number the
+    // attempt already sent was counted then.
     pub fn report_script_meters(
         &mut self,
         attempt: AttemptId,
@@ -512,6 +517,7 @@ impl ControllerStore {
             }
         }
 
+        durables::report_objects(&tx, &mut ledger, project, attempt, report, now)?;
         ledger.write(&tx)?;
         tx.commit()?;
         Ok(())

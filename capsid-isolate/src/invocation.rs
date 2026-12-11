@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, millis};
-use capsid_model::{script::LoadedVersion, time::UnixMillis};
+use capsid_model::{durable::Limits, script::LoadedVersion, time::UnixMillis};
 use capsid_protocol::{ContentDigest, DurableClassId};
 use hyper::StatusCode;
 use serde::Serialize;
@@ -135,6 +135,15 @@ pub(crate) struct Address {
     pub(crate) storage_mib: u32,
 
     pub(crate) idle: Duration,
+
+    // The project's ceilings on one object.
+    pub(crate) limits: Limits,
+}
+
+impl Address {
+    pub(crate) fn alarm_wall(&self) -> Duration {
+        Duration::from_millis(self.limits.alarm_ms)
+    }
 }
 
 // An object on this host: the name of its class and its key.
@@ -407,6 +416,11 @@ pub(crate) enum Answer {
     // starts it again from its last acknowledged commit.
     Reset(String),
 
+    // The object's commit would have grown it while its project's durables
+    // are over their quota; it starts again from its last acknowledged
+    // commit.
+    Full(String),
+
     // The object could not take the request.
     Unavailable(String),
 }
@@ -441,6 +455,7 @@ impl Answer {
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("the durable was reset: {reason}"),
             )),
+            Self::Full(reason) => Err(failure(StatusCode::INSUFFICIENT_STORAGE, reason)),
             Self::Unavailable(reason) => Err(failure(StatusCode::SERVICE_UNAVAILABLE, reason)),
         }
     }
@@ -490,6 +505,10 @@ pub(crate) struct Record<'a> {
 
     event: &'a str,
 
+    // The durable whose event it was, as `CLASS/KEY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    durable: Option<String>,
+
     outcome: Outcome,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -523,6 +542,10 @@ impl<'a> Record<'a> {
             script,
             version,
             event: invocation.event,
+            durable: invocation
+                .object
+                .as_ref()
+                .map(|name| format!("{}/{}", name.class, name.key)),
             outcome,
             status: invocation.status,
             cpu_ms: millis(invocation.cpu),
@@ -541,6 +564,7 @@ impl<'a> Record<'a> {
             script: version.script.as_str(),
             version: &version.id,
             event,
+            durable: None,
             outcome: Outcome::LoadFailed,
             status: None,
             cpu_ms: 0,
@@ -554,12 +578,18 @@ impl<'a> Record<'a> {
 
     // A request the host refused because a budget on a script meter was
     // used up.
-    pub(crate) fn refused(script: &'a str, version: &'a ContentDigest, reason: &'a str) -> Self {
+    pub(crate) fn refused(
+        script: &'a str,
+        version: &'a ContentDigest,
+        reason: &'a str,
+        durable: Option<String>,
+    ) -> Self {
         Self {
             finished_at: UnixMillis::now(),
             script,
             version,
             event: "fetch",
+            durable,
             outcome: Outcome::Budget,
             status: Some(429),
             cpu_ms: 0,

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use capsid_core::{ErrorReport, diagnostic, millis, sync::lock};
+use capsid_core::{Category, ErrorReport, diagnostic, millis, sync::lock};
 use capsid_durable_sqlite::{Database, Meta, StorageError, discard};
 use capsid_guest::{Error, Result};
 use capsid_protocol::durable::{Commit, SandboxSeat};
@@ -194,7 +194,12 @@ impl Storage {
             pages: frames.pages,
             alarm: opened.database.alarm().map_err(stored)?,
         };
+        // A project over its `durable_mib` quota stays 507, so the sandbox
+        // sees why; anything else is the replicas'.
         self.host.commit(&commit).map_err(|error| {
+            if error.category() == Category::StorageFull {
+                return error;
+            }
             Error::busy("the durable's replicas did not take the write").with_source(error)
         })?;
         opened.sequence = meta.sequence;

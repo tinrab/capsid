@@ -38,6 +38,11 @@ pub(crate) enum CommitError {
     #[error("the worker refused the commit: {0}")]
     Refused(String),
 
+    // The commit would grow the object while its project's durables are
+    // over their quota.
+    #[error("{0}")]
+    Full(String),
+
     #[error("the worker did not answer")]
     Failed(#[source] Error),
 

@@ -10,7 +10,7 @@ use std::{
 
 use capsid_core::{sync::lock, testing::Result};
 use capsid_model::{
-    durable::{METHOD_HEADER, shard_of},
+    durable::{self, METHOD_HEADER, shard_of},
     script::{DurableBinding, HostClass, HostScript, HostView, Limits, LoadedVersion, OwnedShard},
 };
 use capsid_protocol::{
@@ -189,6 +189,9 @@ pub(crate) struct Host {
     data: tempfile::TempDir,
 
     pub(crate) id: DurableClassId,
+
+    // The project's ceilings on one object, which `deploy` sends.
+    pub(crate) limits: durable::Limits,
 }
 
 pub(crate) fn host(source: &str) -> Result<Host> {
@@ -228,6 +231,7 @@ pub(crate) fn host_on(source: &str, memory: Memory, id: DurableClassId) -> Resul
         memory,
         data,
         id,
+        limits: durable::Limits::default(),
     };
     host.deploy(source)?;
     Ok(host)
@@ -292,6 +296,7 @@ impl Host {
                 shards: SHARDS,
                 storage_mib: 16,
                 idle_ms: u64::try_from(IDLE.as_millis())?,
+                limits: self.limits,
                 owned: (0..SHARDS)
                     .filter(|index| *index != FOREIGN_SHARD)
                     .map(|index| OwnedShard {
@@ -301,6 +306,7 @@ impl Host {
                     .collect(),
             }],
             refused: None,
+            refused_durables: None,
         });
         self.catalog.preload(loaded);
         Ok(())
@@ -331,6 +337,7 @@ impl Host {
             scripts: vec![script],
             durables: Vec::new(),
             refused: None,
+            refused_durables: None,
         });
         Ok(())
     }

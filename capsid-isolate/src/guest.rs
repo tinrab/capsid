@@ -201,6 +201,11 @@ async fn send_commit(
         return Err(CommitError::Refused(message.trim().to_owned()));
     }
 
+    if response.status() == StatusCode::INSUFFICIENT_STORAGE {
+        let message = response.text().await.unwrap_or_default();
+        return Err(CommitError::Full(message.trim().to_owned()));
+    }
+
     let acknowledged: Acknowledged = decode(response).await.map_err(CommitError::Failed)?;
     Ok(acknowledged.sequence)
 }

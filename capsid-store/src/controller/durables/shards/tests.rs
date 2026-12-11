@@ -1,17 +1,27 @@
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::MIB};
 use capsid_model::{
     Instance, NodeId, ObservedState, RequestId, Valid,
     drain::DrainRequest,
-    durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Settled, Shard, shard_of},
+    durable::{
+        ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, MoveReason, Settled, Shard,
+        ShardReport, ShardUse, shard_of,
+    },
     edge::{Destination, KeySource, RouteSpec},
+    event::{Detail, Kind},
     private_network::Endpoint,
+    profile::{Ceiling, LimitsUpdate},
+    project::Limit,
     script::{Module, ModuleKind, Spec},
     time::UnixMillis,
+    usage::{Meter, Query},
 };
 
 use crate::{
-    ControllerStore, NewInstance, WorkerContact,
-    testing::{new_instance, node, scripts::script_host_replica, small_spec, store},
+    ControllerStore, EventFilter, NewInstance, WorkerContact,
+    scope::Scope,
+    testing::{
+        limited_project, new_instance, node, scripts::script_host_replica, small_spec, store,
+    },
 };
 
 const SHARDS: u16 = 4;
@@ -169,18 +179,29 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
     assert_eq!(changed.revision, 2);
     assert_eq!(changed.spec.storage_limit_mib(), Some(64));
 
-    for refused in [
-        serde_json::json!({"name": "rooms", "script": "chat", "export": "Room", "shards": 8}),
-        serde_json::json!({"name": "rooms", "script": "chat", "export": "Room"}),
-    ] {
-        let result = store.update_durable_class(
-            "rooms",
-            RequestId::new(),
-            Valid::create(update(refused.clone())?)?,
-            None,
-        );
-        assert!(result.is_err(), "accepted {refused}");
-    }
+    let refused =
+        serde_json::json!({"name": "rooms", "script": "chat", "export": "Room", "shards": 8});
+    let result = store.update_durable_class(
+        "rooms",
+        RequestId::new(),
+        Valid::create(update(refused.clone())?)?,
+        None,
+    );
+    assert!(result.is_err(), "accepted {refused}");
+
+    // A change that leaves the shards and the storage out keeps them.
+    let kept = store.update_durable_class(
+        "rooms",
+        RequestId::new(),
+        Valid::create(update(
+            serde_json::json!({"name": "rooms", "script": "chat", "export": "Room"}),
+        )?)?,
+        None,
+    )?;
+    assert_eq!(
+        (kept.spec.shard_count(), kept.spec.storage_mib),
+        (SHARDS, Some(64))
+    );
     Ok(())
 }
 
@@ -609,5 +630,193 @@ fn test_a_host_on_any_live_worker_takes_shards_with_their_storage() -> Result {
     // A shard still being copied stays where it is.
     store.assign_durable_shards(UnixMillis::from_ms(90_000), &contacts)?;
     assert_eq!(store.list_durable_shards("rooms")?, spread);
+    Ok(())
+}
+
+// A worker's report counts once: requests to its sandboxes for the meter and
+// the metrics, its commits, and, from the worker that keeps a shard, the
+// shard's size, which the quota counts and, past it, the routes say.
+#[test]
+fn test_shard_reports_meter_requests_and_sizes_that_fill_the_quota() -> Result {
+    let mut store = store()?;
+    let team = limited_project(&mut store, "team", vec![(Limit::DurableMib, Some(2))])?;
+    store.set_scope(Scope::Project(team.id));
+    deploy(&mut store)?;
+    class(&mut store)?;
+    let first = host(&mut store)?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
+    let class = store.find_durable_class("rooms")?;
+    let report = ShardReport {
+        sequence: 7,
+        shards: vec![ShardUse {
+            class: class.id,
+            shard: 1,
+            requests: 3,
+            commits: 2,
+            stored_bytes: Some(MIB),
+        }],
+        commit_times: Vec::new(),
+        keys: Vec::new(),
+    };
+    let now = UnixMillis::from_ms(20);
+    store.report_durable_shards(first.worker, &report, now)?;
+    // The same report again, as after a lost answer, counts nothing more.
+    store.report_durable_shards(first.worker, &report, now)?;
+    // Another worker keeps no copy here, so its size says nothing.
+    let other = ShardReport {
+        sequence: 1,
+        shards: vec![ShardUse {
+            stored_bytes: Some(64 * MIB),
+            ..report.shards[0].clone()
+        }],
+        ..report.clone()
+    };
+    store.report_durable_shards(NodeId::new(), &other, now)?;
+    let shards = store.list_durable_shards("rooms")?;
+    assert_eq!(shards[1].stored_bytes, MIB);
+    assert_eq!(store.project_usage(class.project)?.durable_mib, 1);
+    let measures = store.measures(Scope::All)?;
+    let shard = &measures.durables[0].shards[1];
+    // The second worker's report of the same shard counts as its own.
+    assert_eq!((shard.requests, shard.commits), (6, 4));
+    let requests = store
+        .usage_totals(Scope::Project(team.id), &Query::default())?
+        .iter()
+        .find(|total| total.meter == Meter::DurableRequests)
+        .map(|total| total.milli);
+    assert_eq!(requests, Some(6000));
+    assert!(
+        store
+            .private_routes(first.worker)?
+            .durables
+            .iter()
+            .all(|route| !route.storage_full)
+    );
+
+    // At the quota, commits that grow an object stop.
+    let full = ShardReport {
+        sequence: 8,
+        shards: vec![ShardUse {
+            requests: 0,
+            commits: 0,
+            stored_bytes: Some(2 * MIB),
+            ..report.shards[0].clone()
+        }],
+        ..report
+    };
+    store.report_durable_shards(first.worker, &full, now)?;
+    assert!(
+        store
+            .private_routes(first.worker)?
+            .durables
+            .iter()
+            .all(|route| route.storage_full)
+    );
+    Ok(())
+}
+
+// A shard's new owner is an event of its class, with the generation it moves
+// from and to, and why.
+#[test]
+fn test_an_owner_change_is_an_event_with_its_reason() -> Result {
+    let mut store = store()?;
+    deploy(&mut store)?;
+    class(&mut store)?;
+    let first = host(&mut store)?;
+    let second = host(&mut store)?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
+    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
+    let page = store.list_events(&EventFilter {
+        scope: Scope::All,
+        after: None,
+        kinds: vec![Kind::DurableShard],
+        name: None,
+        limit: 100,
+    })?;
+    let reasons: Vec<(MoveReason, u64)> = page
+        .events
+        .iter()
+        .flat_map(|event| &event.details)
+        .filter_map(|detail| match detail {
+            Detail::ShardMoved {
+                reason,
+                to,
+                generation,
+                ..
+            } if *to == second.id || *to == first.id => Some((*reason, *generation)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons
+            .iter()
+            .filter(|(reason, _)| *reason == MoveReason::Assign)
+            .count(),
+        usize::from(SHARDS)
+    );
+    assert_eq!(
+        reasons
+            .iter()
+            .filter(|(reason, generation)| *reason == MoveReason::Failover && *generation == 2)
+            .count(),
+        2
+    );
+    assert!(page.events.iter().all(|event| {
+        event
+            .name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("rooms/"))
+    }));
+    Ok(())
+}
+
+// A class takes its shards and storage from the profile's defaults, and a
+// ceiling below what it asks for refuses it.
+#[test]
+fn test_a_class_takes_its_shards_and_storage_within_the_ceilings() -> Result {
+    let mut store = store()?;
+    let team = limited_project(&mut store, "team", Vec::new())?;
+    store.set_scope(Scope::Project(team.id));
+    deploy(&mut store)?;
+    store.restrict_project(&LimitsUpdate {
+        ceilings: vec![
+            (Ceiling::DurableShards, Some(8)),
+            (Ceiling::DurableStorageMib, Some(512)),
+            (Ceiling::DurableWaiting, Some(16)),
+        ],
+        ..LimitsUpdate::default()
+    })?;
+    let spec: ClassSpec = serde_json::from_value(serde_json::json!({
+        "name": "rooms", "script": "chat", "export": "Room"
+    }))?;
+    let created = store.create_durable_class(
+        RequestId::new(),
+        Valid::create(spec)?,
+        None,
+        UnixMillis::from_ms(0),
+    )?;
+    assert_eq!(
+        (created.spec.shards, created.spec.storage_mib),
+        (Some(8), Some(512))
+    );
+
+    let spec: ClassSpec = serde_json::from_value(serde_json::json!({
+        "name": "big", "script": "chat", "export": "Room", "shards": 16
+    }))?;
+    assert!(
+        store
+            .create_durable_class(
+                RequestId::new(),
+                Valid::create(spec)?,
+                None,
+                UnixMillis::from_ms(0)
+            )
+            .is_err()
+    );
+
+    let host = host(&mut store)?;
+    let view = store.script_host_view(host.attempt)?;
+    assert_eq!(view.durables[0].limits.waiting, 16);
     Ok(())
 }

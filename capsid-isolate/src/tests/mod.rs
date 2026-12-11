@@ -90,7 +90,9 @@ fn response(answer: Answer) -> Result<HttpResponse> {
         Answer::Exceeded(breach) => Err(Unexpected(breach.describe()).into()),
         Answer::Completed => Err(Unexpected("no response").into()),
         Answer::TimedOut => Err(Unexpected("timed out").into()),
-        Answer::Reset(reason) | Answer::Unavailable(reason) => Err(reason.into()),
+        Answer::Reset(reason) | Answer::Full(reason) | Answer::Unavailable(reason) => {
+            Err(reason.into())
+        }
     }
 }
 

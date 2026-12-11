@@ -3,6 +3,7 @@ use std::{fs, io::Read as _};
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     NodeId,
+    durable::Limits,
     private_network::{Endpoint, Fencing},
 };
 use capsid_protocol::durable::Page;
@@ -173,6 +174,7 @@ fn fixture(count: usize) -> Result<Fixture> {
         storage_mib: 1,
         call_only: false,
         fencing: Fencing::Shard,
+        storage_full: false,
     };
     let mut fixture = Fixture {
         _directory: directory,
@@ -471,6 +473,73 @@ async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
     Ok(())
 }
 
+// While the project is over its `durable_mib` quota, a commit that grows an
+// object is refused with 507, and one that keeps its size goes on.
+#[tokio::test]
+async fn test_a_full_project_grows_no_object_and_the_owner_reports_sizes() -> Result {
+    let mut fixture = fixture(3)?;
+    let (route, caller) = (fixture.route.clone(), fixture.caller);
+    let key = key_in(1)?;
+    fixture
+        .shards()
+        .commit(caller, commit(&route, &key, 1))
+        .await?;
+    let full = DurableRoute {
+        storage_full: true,
+        ..route.clone()
+    };
+    fixture.route(full.clone())?;
+    let mut larger = commit(&full, &key, 2);
+    larger.size_pages = 2;
+    larger.pages.push(Page {
+        number: 2,
+        data: vec![2; 4096],
+    });
+    let refused = fixture
+        .shards()
+        .commit(caller, larger)
+        .await
+        .err()
+        .ok_or("a full project's object grew")?;
+    assert_eq!(refused.category(), Category::StorageFull);
+    fixture
+        .shards()
+        .commit(caller, commit(&full, &key, 2))
+        .await?;
+
+    let state = fixture
+        .shards()
+        .describe(caller, full.class, &key, full.shard, full.generation)
+        .await?
+        .ok_or("the object has no state")?;
+    assert_eq!(
+        (state.bytes, state.sequence, state.generation),
+        (4096, 2, 2)
+    );
+
+    // Only the owner's worker reports the shard's size; every worker that
+    // took commits counts them.
+    let report = fixture
+        .shards()
+        .report()
+        .await?
+        .ok_or("the owner had nothing to report")?;
+    let used = report
+        .shards
+        .iter()
+        .find(|used| used.shard == full.shard)
+        .ok_or("the shard is not in the report")?;
+    assert_eq!((used.commits, used.stored_bytes), (2, Some(4096)));
+    assert!(
+        fixture.workers[1]
+            .shards
+            .report()
+            .await?
+            .is_none_or(|report| report.shards.iter().all(|used| used.stored_bytes.is_none()))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_a_new_owner_claims_the_newest_copies_and_fences_the_old() -> Result {
     let mut fixture = fixture(3)?;
@@ -636,6 +705,7 @@ fn seat(route: &DurableRoute, key: &str, generation: u64, since: u64) -> Seat {
         port: std::num::NonZeroU16::MIN,
         serial: false,
         shard: Some(route.shard),
+        limits: Limits::default(),
     }
 }
 

@@ -213,7 +213,10 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
-    use crate::{AttemptId, NodeId, ProjectId, private_network::Fencing, workload::MAX_REPLICAS};
+    use crate::{
+        AttemptId, NodeId, ProjectId, durable::Limits, private_network::Fencing,
+        workload::MAX_REPLICAS,
+    };
 
     fn endpoints(count: u16) -> Vec<Endpoint> {
         (0..count)
@@ -267,6 +270,7 @@ mod tests {
                 storage_mib: 1024,
                 call_only: false,
                 fencing: Fencing::Key,
+                storage_full: true,
             }],
             removed_durables: vec![DurableClassId::new()],
             seats: vec![Seat {
@@ -279,6 +283,7 @@ mod tests {
                 port: NonZeroU16::MIN,
                 serial: true,
                 shard: Some(3),
+                limits: Limits::default(),
             }],
         };
         // One backend admits fewer, and keeps a list of its own.

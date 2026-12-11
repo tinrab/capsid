@@ -208,6 +208,9 @@ pub(crate) struct AlarmMark {
     pub(crate) at: u64,
 
     pub(crate) last: bool,
+
+    // How long the handler may run, under the project's ceiling.
+    pub(crate) wall: Duration,
 }
 
 // An alarm handler that finished, and whether it succeeded.

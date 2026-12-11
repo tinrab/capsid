@@ -1,14 +1,14 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     future,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, diagnostic, sync::lock};
+use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
 use capsid_model::{
     DURABLE_KEY, DurableClassId,
-    durable::shard_of,
+    durable::{ObjectState, StoredState, shard_of},
     job::schedule::Schedule,
     script::{
         Claimed, CronClaim, HostClass, HostScript, HostView, LoadedVersion, OwnedShard, Validation,
@@ -17,7 +17,7 @@ use capsid_model::{
 };
 use capsid_protocol::{
     ContentDigest,
-    durable::{AlarmQuery, StoredAlarm, alarms_path},
+    durable::{AlarmQuery, ObjectQuery, StoredAlarm, alarms_path, object_state_path},
 };
 use hyper::StatusCode;
 use tokio::{
@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    alarms::{ALARM_WALL, AlarmSchedule, Due, Note, Ran},
+    alarms::{AlarmSchedule, Due, Note, Ran},
     error::{Error, Result},
     executor::{Job, Pool, stopped},
     guest::Guest,
@@ -58,6 +58,10 @@ pub(crate) struct Catalog {
 
     // Why a used-up budget refuses invocations, while one does.
     refused: Mutex<Option<String>>,
+
+    // The same for events of objects, which budgets on durable meters also
+    // refuse.
+    refused_durables: Mutex<Option<String>>,
 
     versions: Mutex<HashMap<ContentDigest, Arc<LoadedVersion>>>,
 
@@ -123,6 +127,7 @@ impl Catalog {
             scripts: Mutex::new(Arc::new(Vec::new())),
             classes: Mutex::new(Arc::new(Vec::new())),
             refused: Mutex::new(None),
+            refused_durables: Mutex::new(None),
             versions: Mutex::new(HashMap::new()),
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
@@ -198,6 +203,7 @@ impl Catalog {
             scripts,
             durables,
             refused,
+            refused_durables,
         } = view;
         self.retain(&scripts);
         self.limit(&scripts);
@@ -205,6 +211,7 @@ impl Catalog {
         *lock(&self.scripts) = Arc::new(scripts);
         *lock(&self.classes) = Arc::new(durables);
         *lock(&self.refused) = refused;
+        *lock(&self.refused_durables) = refused_durables;
     }
 
     // Lets go of what belongs to shards this host no longer owns: their
@@ -348,16 +355,33 @@ impl Catalog {
             retry: due.retry,
             last: due.last(),
         });
-        match self
-            .object(&served, owned, key, event, Some(ALARM_WALL))
-            .await
-        {
+        let answer = self
+            .object(
+                &served,
+                owned,
+                key,
+                event,
+                Some(Duration::from_millis(served.limits.alarm_ms)),
+            )
+            .await;
+        let ran = match answer {
             Ok(Answer::Completed | Answer::Response(_)) => Ran::Done,
-            Ok(Answer::Failed | Answer::Exceeded(_) | Answer::TimedOut | Answer::Reset(_)) => {
-                Ran::Failed
-            }
+            Ok(
+                Answer::Failed
+                | Answer::Exceeded(_)
+                | Answer::TimedOut
+                | Answer::Reset(_)
+                | Answer::Full(_),
+            ) => Ran::Failed,
             Ok(Answer::Unavailable(_) | Answer::Unloadable(_)) | Err(_) => Ran::Undelivered,
+        };
+        let meters = &self.pool.meters;
+        match ran {
+            Ran::Done => meters.alarm(served.id, owned.index, true),
+            Ran::Failed => meters.alarm(served.id, owned.index, false),
+            Ran::Undelivered => {}
         }
+        ran
     }
 
     // Sends an event of one of an object's sockets to the object, when this
@@ -443,6 +467,82 @@ impl Catalog {
         self.object(&served, owned, key, event, None).await
     }
 
+    // What this host and its worker know of the object `key` of `class`,
+    // without waking it, when this host owns the key's shard.
+    pub(crate) async fn inspect(
+        &self,
+        class: DurableClassId,
+        key: &str,
+    ) -> Result<ObjectState, Failure> {
+        let served = self.class(|served| served.id == class).ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!("this script host does not serve durable class {class}"),
+            )
+        })?;
+        let owned = owned(&served, key)?.ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!("durable {}/{key} is on another host", served.name),
+            )
+        })?;
+        let query = ObjectQuery {
+            shard: owned.index,
+            generation: owned.generation,
+        };
+        let stored: Option<StoredState> = self
+            .guest
+            .get(&object_state_path(class, key, query))
+            .await
+            .map_err(|error| failure(StatusCode::BAD_GATEWAY, error.report().to_string()))?;
+        let name = ObjectName {
+            class: served.name.to_string(),
+            key: key.to_owned(),
+        };
+        let awake = match self
+            .named(served.script.as_str())
+            .and_then(|target| target.active)
+        {
+            Some(active) => {
+                let version = self.version(active).await.map_err(|error| {
+                    failure(StatusCode::BAD_GATEWAY, error.report().to_string())
+                })?;
+                let (reply, answer) = oneshot::channel();
+                self.pool
+                    .submit(Job::Inspect {
+                        version,
+                        name: name.clone(),
+                        reply,
+                    })
+                    .map_err(|error| {
+                        failure(StatusCode::SERVICE_UNAVAILABLE, error.report().to_string())
+                    })?;
+                answer.await.unwrap_or_default()
+            }
+            None => false,
+        };
+        let sockets = self.sockets.list(&name, None);
+        let mut tags: BTreeMap<String, u64> = BTreeMap::new();
+        for socket in &sockets {
+            for tag in &socket.tags {
+                *tags.entry(tag.clone()).or_default() += 1;
+            }
+        }
+        Ok(ObjectState {
+            class,
+            key: key.to_owned(),
+            shard: owned.index,
+            generation: owned.generation,
+            awake,
+            alarm: stored
+                .and_then(|stored| stored.alarm)
+                .map(UnixMillis::from_ms),
+            stored,
+            sockets: len_u64(sockets.len()),
+            tags,
+        })
+    }
+
     // Runs an event on an object of a shard this host owns, waiting for it
     // as long as `wall`, or the script's wall time.
     async fn object(
@@ -464,9 +564,14 @@ impl Catalog {
                     format!("script {script} of durable class {class} has no version loaded yet"),
                 )
             })?;
-        if let Some(reason) = self.refused() {
-            Record::refused(script, &active, &reason).print();
+        if let Some(reason) = lock(&self.refused_durables).clone() {
+            let durable = format!("{class}/{key}");
+            Record::refused(script, &active, &reason, Some(durable)).print();
             return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
+        }
+
+        if !matches!(event, ObjectEvent::Delete) {
+            self.pool.meters.request(served.id, owned.index);
         }
 
         let version = self.version(active).await.map_err(|error| {
@@ -486,6 +591,7 @@ impl Catalog {
             generation: owned.generation,
             storage_mib: served.storage_mib,
             idle: Duration::from_millis(served.idle_ms),
+            limits: served.limits,
         };
         let wall = wall.unwrap_or_else(|| Duration::from_millis(version.limits.wall_ms));
         self.invoke(wall, |reply| Job::Durable {
@@ -546,7 +652,7 @@ impl Catalog {
         let mut interval = time::interval(REPORT_INTERVAL);
         loop {
             interval.tick().await;
-            let Some(report) = self.pool.meters.report() else {
+            let Some(report) = self.pool.meters.report(self.sockets.per_shard()) else {
                 continue;
             };
             match self.guest.send("/script-meters", &report).await {

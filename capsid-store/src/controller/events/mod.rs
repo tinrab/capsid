@@ -5,7 +5,7 @@ use capsid_database::{
 };
 use capsid_model::{
     Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
-    durable::Durable,
+    durable::{Durable, DurableClass},
     edge::Route,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, MAX_SHARE, Page, Phase, RETENTION_MS},
     function::Function,
@@ -30,6 +30,11 @@ use crate::{
 };
 
 const REMOVED: &str = "removed";
+
+// The state of a durable shard's event, which only an owner change writes.
+const OWNED: &str = "owned";
+
+const RESET: &str = "reset";
 
 const INSERT_EVENT: &str = "
     INSERT INTO events (at, project, kind, object, name, record, top)
@@ -647,6 +652,54 @@ pub(crate) fn admission(
             name,
             state: state.to_owned(),
             details,
+        },
+        at,
+    )
+}
+
+// A shard of a durable class got a new owner. The event names the class
+// and the shard, as `CLASS/SHARD`.
+pub(crate) fn shard_moved(
+    connection: &Connection,
+    class: &DurableClass,
+    shard: u16,
+    detail: Detail,
+    at: UnixMillis,
+) -> Result<()> {
+    append(
+        connection,
+        Some(OWNED.to_owned()),
+        Draft {
+            project: class.project,
+            kind: Kind::DurableShard,
+            object: class.id.to_string(),
+            name: Some(format!("{}/{shard}", class.spec.name)),
+            state: OWNED.to_owned(),
+            details: vec![detail],
+        },
+        at,
+    )
+}
+
+// An object of a script class was reset; the event names its class's ID and
+// its key, as a sandbox durable's names the key.
+pub(crate) fn object_reset(
+    connection: &Connection,
+    class: &DurableClass,
+    key: &str,
+    reason: String,
+    at: UnixMillis,
+) -> Result<()> {
+    append(
+        connection,
+        Some(RESET.to_owned()),
+        Draft {
+            project: class.project,
+            kind: Kind::Durable,
+            object: class.id.to_string(),
+            name: Some(key.to_owned()),
+            state: RESET.to_owned(),
+            details: vec![Detail::Reason { reason }],
         },
         at,
     )

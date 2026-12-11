@@ -10,6 +10,7 @@ use crate::{
     access::Principal,
     autoscale::{Policy, Source},
     conversion::to_u32,
+    durable,
     error::{Error, Result},
     job::schedule::Schedule,
     profile::{Ceiling, Terms},
@@ -724,6 +725,9 @@ pub struct HostClass {
     // An object with no event for this long leaves memory.
     pub idle_ms: u64,
 
+    // The project's ceilings on one object.
+    pub limits: durable::Limits,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owned: Vec<OwnedShard>,
 }
@@ -748,6 +752,11 @@ pub struct HostView {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+
+    // Why the host refuses events for objects while a budget on a script or
+    // durable meter is used up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_durables: Option<String>,
 }
 
 // What a script host's invocations used since its last acknowledged report.
@@ -760,6 +769,18 @@ pub struct MeterReport {
     pub sequence: u64,
 
     pub scripts: Vec<ScriptMeter>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectMeter>,
+
+    // The sockets open on each shard the host owns, where that changed
+    // since its last report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sockets: Vec<ShardSockets>,
+
+    // Objects that were reset, the first of them since the last report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resets: Vec<ObjectReset>,
 }
 
 impl Validate for MeterReport {
@@ -769,9 +790,70 @@ impl Validate for MeterReport {
                 "a meter report covers at most {MAX_METERED_SCRIPTS} scripts"
             )));
         }
+
+        if self.objects.len() > durable::MAX_REPORTED || self.sockets.len() > durable::MAX_REPORTED
+        {
+            return Err(Error::invalid(format!(
+                "a meter report covers at most {} shards",
+                durable::MAX_REPORTED
+            )));
+        }
+
+        if self.resets.len() > MAX_REPORTED_RESETS {
+            return Err(Error::invalid(format!(
+                "a meter report names at most {MAX_REPORTED_RESETS} reset objects"
+            )));
+        }
         Ok(())
     }
 }
+
+// What the objects of one shard used: the events that reached them, and how
+// many of them were reset and ran their alarm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectMeter {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    // Requests, alarm runs, and socket messages.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub requests: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub resets: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub alarms: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub failed_alarms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShardSockets {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    pub open: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectReset {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub reason: String,
+
+    pub at: UnixMillis,
+}
+
+pub const MAX_REPORTED_RESETS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

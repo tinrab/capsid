@@ -3,14 +3,16 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_core::sync::lock;
+use capsid_core::{len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{
     DurableClassId,
-    durable::{Activity, KeyAlarm, MAX_WAITING},
+    durable::{Activity, KeyAlarm},
     private_network::Seat,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::meters::Meters;
 
 type Name = (DurableClassId, String);
 
@@ -53,7 +55,7 @@ impl Key {
 // leader's idle stops instead of a commit each, the turns of serial ones,
 // and the alarms their storage holds.
 #[derive(Clone, Default)]
-pub struct Keys(Arc<Mutex<BTreeMap<Name, Key>>>);
+pub struct Keys(Arc<Mutex<BTreeMap<Name, Key>>>, Meters);
 
 // A request or a connection to a sandbox, open until dropped; for a serial
 // class it holds the key's turn.
@@ -91,8 +93,14 @@ impl Drop for Waiting<'_> {
 }
 
 impl Keys {
+    // What the worker counted for its shards' meters.
+    pub fn meters(&self) -> &Meters {
+        &self.1
+    }
+
     // Counts a request to the sandbox of `seat`, and for a serial class
-    // waits for the key's turn behind at most `MAX_WAITING` others.
+    // waits for the key's turn behind at most as many others as the
+    // project's ceiling allows.
     pub async fn enter(&self, seat: &Seat) -> Result<Turn> {
         let name = (seat.class, seat.key.clone());
         let turn = {
@@ -105,10 +113,10 @@ impl Keys {
                 key.requests = 0;
             }
 
-            if seat.serial && key.waiting >= MAX_WAITING {
+            if seat.serial && len_u64(key.waiting) >= seat.limits.waiting {
                 return Err(Error::busy(format!(
-                    "{MAX_WAITING} requests already wait for durable {}/{}",
-                    seat.class, seat.key
+                    "{} requests already wait for durable {}/{}",
+                    seat.limits.waiting, seat.class, seat.key
                 )));
             }
 
@@ -119,6 +127,10 @@ impl Keys {
             }
             seat.serial.then(|| Arc::clone(&key.turn))
         };
+        if let Some(shard) = seat.shard {
+            self.1.request(seat.class, shard);
+        }
+
         let open = Open {
             keys: self.clone(),
             name,

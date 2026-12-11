@@ -380,3 +380,30 @@ fn test_destinations_narrow_to_what_both_levels_allow() {
         );
     }
 }
+
+#[test]
+fn test_a_durable_class_takes_the_defaults_and_its_durables_the_ceilings() -> Result {
+    let mut profile = Profile::named("small");
+    profile.ceilings.set(Ceiling::DurableShards, Some(16));
+    profile.defaults.set(Ceiling::DurableStorageMib, Some(64));
+    profile.ceilings.set(Ceiling::DurableSockets, Some(100));
+    profile.validate()?;
+    let terms = one_level(profile);
+
+    let script = |shards: Option<u16>| -> Result<durable::ClassSpec> {
+        let mut spec: durable::ClassSpec = serde_json::from_value(serde_json::json!({
+            "name": "rooms", "script": "chat", "export": "Room"
+        }))?;
+        spec.shards = shards;
+        Ok(spec)
+    };
+    let mut spec = script(None)?;
+    terms.admit_durable_class(&mut spec)?;
+    assert_eq!((spec.shards, spec.storage_mib), (Some(16), Some(64)));
+    assert!(terms.admit_durable_class(&mut script(Some(32))?).is_err());
+
+    let limits = terms.durable_limits();
+    assert_eq!(limits.sockets, 100);
+    assert_eq!(limits.waiting, durable::Limits::default().waiting);
+    Ok(())
+}

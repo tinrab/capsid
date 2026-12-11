@@ -205,6 +205,13 @@ They resume when the worker returns, or when you forget it, which leaves one cop
 
 Three or more workers keep three copies and lose nothing acknowledged when any one worker is lost.
 
+## Sizes and the quota
+
+The worker that keeps a shard first, the first of its replicas, adds up the sizes of the shard's object files every 30 seconds and sends them with its counts of requests and commits in its report to the leader.
+The leader keeps the size on the shard's record, sums the shards of each project, and compares the sum with the `durable_mib` quota of the project and of each level above it.
+When a project is at a quota, the routes it sends to workers mark its shards full, and a worker refuses a commit that would make an object bigger than the version it holds, before the commit goes to any replica.
+Since the sizes are up to 30 seconds old, a project can pass its quota by what it writes in that time.
+
 ## What isn't fenced
 
 - A side effect outside storage, such as a `fetch` to another service, can run twice: once from the old owner before its lease ran out, and again on the new one.
@@ -216,12 +223,12 @@ Three or more workers keep three copies and lose nothing acknowledged when any o
 
 ## Where the code is
 
-| Crate                    | What it holds                                                                                                                                                                                                     |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, and the requests and alarms of its sandboxes in `src/keys/` |
-| `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                  |
-| `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                          |
-| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                                                                             |
-| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                                                                               |
-| `capsid-store`           | Owners, replicas, failover, and settling, in `src/controller/durables/shards/`, and the failover of sandboxes in `src/controller/durables/`                                                                       |
-| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                                                                                        |
+| Crate                    | What it holds                                                                                                                                                                                                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, the requests and alarms of its sandboxes in `src/keys/`, and what it reports to the leader in `src/meters/` |
+| `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                                                                  |
+| `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                                                                          |
+| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                                                                                                                             |
+| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                                                                                                                               |
+| `capsid-store`           | Owners, replicas, failover, and settling, in `src/controller/durables/shards/`, and the failover of sandboxes in `src/controller/durables/`                                                                                                                       |
+| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                                                                                                                                        |

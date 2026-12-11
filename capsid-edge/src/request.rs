@@ -198,6 +198,7 @@ async fn handle(
         let script = HeaderValue::from_str(script.as_str()).map_err(|_| Refusal::Invalid)?;
         parts.headers.insert(SCRIPT_HEADER, script);
     }
+
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }

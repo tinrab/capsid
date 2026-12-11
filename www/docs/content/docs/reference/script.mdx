@@ -309,3 +309,5 @@ A replica reads secrets when it loads a version, and keeps those values while th
 Each request writes one line of JSON to its host's output.
 `capsid script logs NAME` collects them from all of the host's replicas.
 A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
+A request, alarm, or WebSocket event of a [durable](#durables) object also has `durable`, its class and key as `CLASS/KEY`.
+`capsid script logs NAME --durable CLASS/KEY` prints only that object's lines.

@@ -9,7 +9,7 @@ use std::{
 use capsid_core::{IgnoreNotFound as _, files};
 use capsid_error::{Error, Result};
 use capsid_host::{DurableShardDir, StateRoot};
-use capsid_model::{DurableClassId, private_network::Fencing};
+use capsid_model::{DurableClassId, durable::StoredState, private_network::Fencing};
 use capsid_protocol::{
     ContentDigest,
     durable::{Commit, StoredAlarm},
@@ -468,6 +468,39 @@ impl ShardStore {
             length,
             sequence: record.sequence,
         }))
+    }
+
+    // What the shard keeps of the object `key`: the size of its database,
+    // the version of its last commit, and its alarm; none before its first
+    // commit.
+    pub fn describe(&self, key: &str) -> Result<Option<StoredState>> {
+        let name = object_name(key);
+        let Some(record) = self.recover(&name)? else {
+            return Ok(None);
+        };
+        Ok(Some(StoredState {
+            bytes: self.object_bytes(&name)?,
+            generation: record.generation,
+            sequence: record.sequence,
+            alarm: record.alarm,
+        }))
+    }
+
+    // What the database of the object `name` holds now; nothing when it has
+    // no file.
+    pub fn object_bytes(&self, name: &str) -> Result<u64> {
+        Ok(fs::metadata(self.directory.object(name))
+            .ignore_not_found()?
+            .map_or(0, |metadata| metadata.len()))
+    }
+
+    // What every object of the shard holds together.
+    pub fn stored_bytes(&self) -> Result<u64> {
+        let mut total = 0;
+        for name in self.inventory()?.into_keys() {
+            total += self.object_bytes(&name)?;
+        }
+        Ok(total)
     }
 
     // The record goes first: an object without one is empty, whatever is

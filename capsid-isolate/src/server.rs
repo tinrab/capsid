@@ -3,7 +3,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 use capsid_core::ErrorReport;
 use capsid_model::{
     DurableClassId,
-    durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, KEY_HEADER},
+    durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, INSPECT_HEADER, KEY_HEADER},
     script::SCRIPT_HEADER,
 };
 use http_body_util::{BodyExt, Full, Limited};
@@ -32,7 +32,13 @@ use crate::{
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 // Headers that route a request on this host and never reach a script.
-const ROUTING: [&str; 4] = [SCRIPT_HEADER, CLASS_HEADER, KEY_HEADER, DELETE_HEADER];
+const ROUTING: [&str; 5] = [
+    SCRIPT_HEADER,
+    CLASS_HEADER,
+    KEY_HEADER,
+    DELETE_HEADER,
+    INSPECT_HEADER,
+];
 
 // The one WebSocket version (RFC 6455).
 const WEBSOCKET_VERSION: &str = "13";
@@ -111,6 +117,18 @@ async fn respond(catalog: &Arc<Catalog>, mut request: Request<Incoming>) -> Resu
             return answered(&name, answer);
         }
 
+        if request.headers().contains_key(INSPECT_HEADER) {
+            let state = catalog.inspect(class, &key).await?;
+            let body = serde_json::to_vec(&state)
+                .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            let mut reply = Response::new(Full::new(Bytes::from(body)));
+            reply.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return Ok(reply);
+        }
+
         let socket_key = websocket_key(&request)?;
         let upgrade = socket_key.as_ref().map(|_| upgrade::on(&mut request));
         let mut request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
@@ -140,7 +158,7 @@ async fn respond(catalog: &Arc<Catalog>, mut request: Request<Incoming>) -> Resu
         )
     })?;
     if let Some(reason) = catalog.refused() {
-        Record::refused(&name, &active, &reason).print();
+        Record::refused(&name, &active, &reason, None).print();
         return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
     }
 

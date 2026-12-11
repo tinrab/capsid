@@ -6,12 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, millis, sync::lock, units::MIB};
+use capsid_core::{ErrorReport as _, len_u64, millis, sync::lock, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DurableClassId, InstanceId, NodeId, ProjectId,
-    durable::{OWNER_LEASE_MS, ObjectCall, Settled, shard_of},
+    durable::{OWNER_LEASE_MS, ObjectCall, Settled, ShardReport, StoredState, shard_of},
     private_network::{DurableRoute, Endpoint, Fencing, Routes, Seat},
 };
 use capsid_protocol::durable::{Acknowledged, Commit, SandboxSeat, StoredAlarm};
@@ -129,6 +129,9 @@ struct Held {
     shard_generation: u64,
 
     version: Option<Version>,
+
+    // What its database holds as of `version`.
+    bytes: u64,
 }
 
 // An object's database as a key's sandbox opens it: the newest version, and
@@ -388,14 +391,21 @@ impl Shards {
             &commit.key,
         )?;
         self.ready(&route).await?;
+        let started = Instant::now();
         let limit = limit_bytes(&route);
+        let full = route.storage_full;
         let commit = Arc::new(commit);
         let base = {
             let (shards, commit) = (self.clone(), Arc::clone(&commit));
             task::spawn_blocking(move || {
                 shards.with_store(commit.class, commit.shard, |store| {
                     store.claim(commit.generation, route.generation)?;
-                    let base = store.version(&object_name(&commit.key))?;
+                    let name = object_name(&commit.key);
+                    if full {
+                        refuse_growth(&commit, store.object_bytes(&name)?)?;
+                    }
+
+                    let base = store.version(&name)?;
                     let last = base.map_or(0, |base| base.sequence);
                     if commit.sequence != last + 1 {
                         return Err(Error::conflict(format!(
@@ -431,6 +441,10 @@ impl Shards {
             .collect();
         self.replicate(route, &commit, round, first, apply, &targets)
             .await?;
+        self.0
+            .keys
+            .meters()
+            .commit(commit.class, commit.shard, started.elapsed());
         Ok(Acknowledged {
             sequence: commit.sequence,
         })
@@ -494,6 +508,59 @@ impl Shards {
             })
         })
         .await?
+    }
+
+    // What this worker keeps of an object, for the shard's owner, once its
+    // worker claimed the shard's generation.
+    pub async fn describe(
+        &self,
+        caller: Caller,
+        class: DurableClassId,
+        key: &str,
+        shard: u16,
+        generation: u64,
+    ) -> Result<Option<StoredState>> {
+        let route = self.owned(caller, class, shard, generation, key)?;
+        self.ready(&route).await?;
+        let (shards, key) = (self.clone(), key.to_owned());
+        task::spawn_blocking(move || {
+            shards.with_store(class, shard, |store| {
+                store.claim(generation, route.generation)?;
+                store.describe(&key)
+            })
+        })
+        .await?
+    }
+
+    // What to tell the leader about durable shards: what was counted since
+    // the last report taken, and the sizes of the shards whose storage this
+    // worker keeps first.
+    pub async fn report(&self) -> Result<Option<ShardReport>> {
+        let Ok(node) = self.node() else {
+            return Ok(None);
+        };
+
+        let kept: Vec<Key> = lock(&self.0.table)
+            .routes
+            .iter()
+            .filter(|(_, route)| keeps(node, route) && route.keeper() == Some(node))
+            .map(|(key, _)| *key)
+            .collect();
+        let shards = self.clone();
+        let stored = task::spawn_blocking(move || {
+            kept.into_iter()
+                .filter_map(|(class, shard)| {
+                    let bytes = shards.with_store(class, shard, |store| store.stored_bytes());
+                    bytes.ok().map(|bytes| ((class, shard), bytes))
+                })
+                .collect()
+        })
+        .await?;
+        Ok(self.0.keys.meters().report(stored))
+    }
+
+    pub fn reported(&self, sequence: u64) {
+        self.0.keys.meters().taken(sequence);
     }
 
     // The alarms of a shard's objects, for the shard's owner, once its
@@ -621,14 +688,20 @@ impl Shards {
         }
 
         let version = newest.map(|(version, _)| version);
+        let bytes = file.as_ref().map_or(0, |file| len_u64(file.data.len()));
         lock(&self.0.objects).insert(
             (seat.class, seat.key.clone()),
             Held {
                 key_generation: seat.generation,
                 shard_generation: route.generation,
                 version,
+                bytes,
             },
         );
+        self.0
+            .keys
+            .meters()
+            .key_size(seat.class, &seat.key, seat.generation, bytes);
         Ok(Loaded {
             sequence: version.map_or(0, |version| version.sequence),
             // What a removed key of the same name stored reads as nothing.
@@ -653,13 +726,14 @@ impl Shards {
         }
 
         let route = self.sandbox_route(seat).await?;
+        let started = Instant::now();
         let name = (seat.class, seat.key.clone());
         let current = |held: &Held| {
             held.key_generation == seat.generation && held.shard_generation == route.generation
         };
         let known = lock(&self.0.objects).get(&name).copied().filter(current);
-        let base = match known {
-            Some(held) => held.version,
+        let held = match known {
+            Some(held) => held,
             // The shard's replicas changed since the claim, or this worker
             // restarted: claim again, which fences any older sandbox.
             None => {
@@ -671,9 +745,13 @@ impl Shards {
                     .ok_or_else(|| {
                         Error::busy(format!("durable {}/{} moved", seat.class, seat.key))
                     })?
-                    .version
             }
         };
+        if route.storage_full {
+            refuse_growth(&commit, held.bytes)?;
+        }
+
+        let base = held.version;
         let last = base.map_or(0, |base| base.sequence);
         if commit.sequence != last + 1 {
             lock(&self.0.objects).remove(&name);
@@ -697,13 +775,19 @@ impl Shards {
         let mut objects = lock(&self.0.objects);
         match replicated {
             Ok(()) => {
+                let bytes = commit_bytes(&commit);
                 if let Some(held) = objects.get_mut(&name) {
                     held.version = Some(Version {
                         generation: commit.generation,
                         sequence: commit.sequence,
                     });
+                    held.bytes = bytes;
                 }
+
                 self.0.keys.alarm(seat, commit.alarm);
+                let meters = self.0.keys.meters();
+                meters.commit(commit.class, commit.shard, started.elapsed());
+                meters.key_size(seat.class, &seat.key, seat.generation, bytes);
                 Ok(Acknowledged {
                     sequence: commit.sequence,
                 })
@@ -1147,6 +1231,7 @@ impl Follow {
                     }
                     _ => next = self.round.receive(node, None),
                 }
+
                 continue;
             }
 
@@ -1186,6 +1271,25 @@ fn gone(class: DurableClassId, shard: u16) -> Error {
 
 fn limit_bytes(route: &DurableRoute) -> u64 {
     u64::from(route.storage_mib) * MIB
+}
+
+// What an object's database holds after the commit.
+fn commit_bytes(commit: &Commit) -> u64 {
+    u64::from(commit.size_pages) * u64::from(commit.page_size)
+}
+
+// Refuses a commit that would make an object hold more than its `held`
+// bytes while its project's durables are over their quota; one that keeps
+// or shrinks it goes on, so a full project can still delete.
+fn refuse_growth(commit: &Commit, held: u64) -> Result<()> {
+    let bytes = commit_bytes(commit);
+    if bytes > held {
+        return Err(Error::storage_full(format!(
+            "durable {}/{} would grow from {held} to {bytes} bytes while its project's durables hold more than its durable_mib quota",
+            commit.class, commit.key
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

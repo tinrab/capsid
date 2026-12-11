@@ -17,8 +17,8 @@ use capsid_model::{
     access::ObjectKind,
     api::route,
     durable::{
-        ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, Inspection, Removed,
-        SHARD_WAIT_MS, Shard, StoredKey,
+        ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, INSPECT_HEADER,
+        Inspected, Inspection, Removed, SHARD_WAIT_MS, Shard, StoredKey,
     },
     script::CONTROL_PORT,
 };
@@ -79,11 +79,27 @@ async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Dur
     state.reply(control::List { class }).await
 }
 
+// A sandbox durable with its instance, or what the host that owns a script
+// durable's shard knows of its object, without waking it.
 async fn inspect(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
-) -> Result<Json<Inspection>> {
-    state.reply(control::Get { class, key }).await
+) -> Result<Json<Inspected>> {
+    let found = state
+        .call(control::GetClass {
+            target: class.clone(),
+        })
+        .await?;
+    if !found.spec.is_script() {
+        let inspection = state.call(control::Get { class, key }).await?;
+        return Ok(Json(Inspected::Sandbox(Box::new(inspection))));
+    }
+
+    let body = script_call(&state, &class, &key, Method::GET, INSPECT_HEADER).await?;
+    let object = serde_json::from_slice(&body).map_err(|error| {
+        Error::invalid("the durable's host sent an invalid inspection").with_source(error)
+    })?;
+    Ok(Json(Inspected::Object(object)))
 }
 
 // Keeps the sandbox up for the class's idle time and answers once it is ready,
@@ -194,7 +210,7 @@ async fn fetch(
         })
         .await?;
     let response = if found.spec.is_script() {
-        script_fetch(&state, &class, &key, parts, body, false).await?
+        script_fetch(&state, &class, &key, parts, body, None).await?
     } else {
         let port = found.spec.port.ok_or_else(|| {
             Error::corrupt(format!("image class {} has no port", found.spec.name))
@@ -219,15 +235,16 @@ async fn fetch(
 
 // Sends the request to the host that owns the shard of `key`, and again,
 // until `SHARD_WAIT` passes, while the shard has no owner or its host answers
-// that it doesn't hold it. With `delete`, the host deletes the object's
-// storage instead of passing the request to its code.
+// that it doesn't hold it. With `marker`, the delete or inspect header, the
+// host answers for the object itself instead of passing the request to its
+// code.
 async fn script_fetch(
     state: &ApiState,
     class: &str,
     key: &str,
     mut parts: request::Parts,
     body: Bytes,
-    delete: bool,
+    marker: Option<&'static str>,
 ) -> Result<HyperResponse<Incoming>> {
     let deadline = Instant::now() + SHARD_WAIT;
     loop {
@@ -248,10 +265,8 @@ async fn script_fetch(
                 match opened {
                     Ok(stream) => {
                         durables::address(&mut parts.headers, id, key, Sender::Cluster)?;
-                        if delete {
-                            parts
-                                .headers
-                                .insert(DELETE_HEADER, HeaderValue::from_static("1"));
+                        if let Some(marker) = marker {
+                            parts.headers.insert(marker, HeaderValue::from_static("1"));
                         }
 
                         let request = Request::from_parts(parts.clone(), Body::from(body.clone()));
@@ -298,13 +313,31 @@ async fn remove(
         return Ok(Json(Removed::Sandbox(Box::new(durable))));
     }
 
+    script_call(&state, &class, &key, Method::DELETE, DELETE_HEADER).await?;
+    Ok(Json(Removed::Stored(StoredKey {
+        class: found.id,
+        key,
+    })))
+}
+
+// Asks the host that owns the shard of `key` to answer for its object, with
+// the delete or inspect header, and reads the answer.
+async fn script_call(
+    state: &ApiState,
+    class: &str,
+    key: &str,
+    method: Method,
+    marker: &'static str,
+) -> Result<Bytes> {
     let (parts, ()) = request::Builder::new()
-        .method(Method::DELETE)
+        .method(method)
         .uri("/")
         .body(())
-        .map_err(|error| Error::internal("a deletion request failed").with_source(error))?
+        .map_err(|error| {
+            Error::internal("a request to a durable's host failed").with_source(error)
+        })?
         .into_parts();
-    let response = script_fetch(&state, &class, &key, parts, Bytes::new(), true).await?;
+    let response = script_fetch(state, class, key, parts, Bytes::new(), Some(marker)).await?;
     let status = response.status();
     let limit = usize::try_from(MAX_FETCH_BYTES)?;
     let body = body::to_bytes(Body::new(response.into_body()), limit)
@@ -313,11 +346,7 @@ async fn remove(
     if status != StatusCode::OK {
         return Err(Error::response(status, &body));
     }
-
-    Ok(Json(Removed::Stored(StoredKey {
-        class: found.id,
-        key,
-    })))
+    Ok(body)
 }
 
 // A sandbox is reached through its class, which grants cover.

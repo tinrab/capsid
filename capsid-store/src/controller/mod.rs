@@ -74,7 +74,9 @@ pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
-pub use measures::{FunctionMeasures, Measures, ProjectMeasures, RouteMeasures};
+pub use measures::{
+    DurableMeasures, FunctionMeasures, Measures, ProjectMeasures, RouteMeasures, ShardMeasures,
+};
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
 pub use runs::{NewInstance, Placement};

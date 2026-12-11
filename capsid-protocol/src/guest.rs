@@ -18,6 +18,9 @@ pub const STORAGE_COMMITS_PATH: &str = "/storage/commits";
 // key, when it first opens the durable.
 pub const STORAGE_OBJECTS_PATH: &str = "/storage/objects";
 
+// What the worker keeps of one object: its size, version, and alarm.
+pub const STORAGE_OBJECT_STATES_PATH: &str = "/storage/object-states";
+
 // A script host lists the alarms of a shard it took here, from the worker's
 // index, so that it schedules them without opening every object.
 pub const STORAGE_ALARMS_PATH: &str = "/storage/alarms";

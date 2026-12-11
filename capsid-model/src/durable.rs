@@ -4,8 +4,8 @@ use std::{
 };
 
 use capsid_core::{
-    is_default, named_enum, range,
-    units::{DAY_MS, SECOND_MS},
+    is_default, len_u64, named_enum, range,
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
 };
 use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::{
     access::Principal,
     bundle,
     error::{Error, Result},
+    metrics::Times,
     placement::Rules,
     private_network::{Endpoint, Fencing},
     time::UnixMillis,
@@ -65,6 +66,37 @@ pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10_000;
 // next ones get a 503.
 pub const MAX_WAITING: usize = 128;
 
+// How long one run of an alarm may take, as Cloudflare allows an alarm
+// handler.
+pub const MAX_ALARM_MS: u64 = 15 * MINUTE_MS;
+
+pub const MIN_ALARM_MS: u64 = SECOND_MS;
+
+// The most WebSockets one script durable holds.
+pub const MAX_OBJECT_SOCKETS: usize = 32_768;
+
+// What one durable may do at a time under its project's ceilings; the
+// script host and the worker enforce them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub waiting: u64,
+
+    pub alarm_ms: u64,
+
+    pub sockets: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            waiting: len_u64(MAX_WAITING),
+            alarm_ms: MAX_ALARM_MS,
+            sockets: len_u64(MAX_OBJECT_SOCKETS),
+        }
+    }
+}
+
 // A worker that has not reached its controller for this long refuses the
 // commits and reads of the shards it owns, so an owner cut off from the
 // cluster stops writing before the controller moves its shards.
@@ -93,6 +125,10 @@ pub const METHOD_HEADER: &str = "x-capsid-durable-method";
 // reaching its code; only the API sets it, after the worker removed every
 // durable header a caller sent.
 pub const DELETE_HEADER: &str = "x-capsid-durable-delete";
+
+// A request with this header asks the object's host what it knows of the
+// object, without waking it; only the API sets it.
+pub const INSPECT_HEADER: &str = "x-capsid-durable-inspect";
 
 // What every header above starts with. Workers remove the ones a client sent
 // and set their own, so a request reaches only the object they checked.
@@ -563,6 +599,10 @@ pub struct Durable {
     // requests move it later.
     pub active_until: UnixMillis,
 
+    // What its database holds, as its worker last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_bytes: Option<u64>,
+
     // When the alarm its storage holds is due, as its worker last reported
     // it; a stopped sandbox starts for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -606,6 +646,111 @@ pub struct Shard {
     pub waiting: Option<String>,
 
     pub moved_at: UnixMillis,
+
+    // What its objects hold together, as the worker that keeps it last
+    // reported.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub stored_bytes: u64,
+
+    // The WebSockets open to its objects, as its owner last reported.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub sockets: u64,
+}
+
+named_enum! {
+    // Why a shard got a new owner.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum MoveReason {
+        // It had none.
+        Assign = "assign",
+        // Another host had at least two fewer shards.
+        Rebalance = "rebalance",
+        // The owner's worker was gone for its lease and the margin, or the
+        // owner's attempt ended.
+        Failover = "failover",
+        // The owner's host was being replaced, scaled down, or drained, or
+        // its worker drained.
+        Drain = "drain",
+    }
+}
+
+// What a worker counted for the durable shards it keeps or whose sandboxes
+// run there since its last report, and the sizes it holds. A worker sends a
+// report again with the same sequence number until the controller takes it,
+// and the controller counts each sequence number of a worker once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShardReport {
+    pub sequence: u64,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shards: Vec<ShardUse>,
+
+    // How long commits took to become durable, by class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commit_times: Vec<ClassTimes>,
+
+    // What the database of each key whose sandbox runs here holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<KeySize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShardUse {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    // Requests to the shard's sandboxes that the worker passed on.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub requests: u64,
+
+    // Commits acknowledged at a majority of the shard's replicas.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub commits: u64,
+
+    // What the shard's objects hold, from the worker that keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTimes {
+    pub class: DurableClassId,
+
+    pub times: Times,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeySize {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub generation: u64,
+
+    pub bytes: u64,
+}
+
+// The most entries of each kind that one shard report holds; what is left
+// goes in the next.
+pub const MAX_REPORTED: usize = 1024;
+
+impl Validate for ShardReport {
+    fn validate(&self) -> Result<()> {
+        if self.shards.len() > MAX_REPORTED
+            || self.commit_times.len() > MAX_REPORTED
+            || self.keys.len() > MAX_REPORTED
+        {
+            return Err(Error::invalid(format!(
+                "a shard report holds at most {MAX_REPORTED} entries of each kind"
+            )));
+        }
+        Ok(())
+    }
 }
 
 // A shard that its owner's worker claimed at `generation` and copied to the
@@ -742,6 +887,61 @@ pub struct Inspection {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<Instance>,
+}
+
+// One object of a script class, as the host that owns its shard sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectState {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub shard: u16,
+
+    // The shard's generation at its owner.
+    pub generation: u64,
+
+    // Whether the object is in its host's memory.
+    pub awake: bool,
+
+    // The version of its last acknowledged commit: the generation it was
+    // made at and its number; none before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoredState>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alarm: Option<UnixMillis>,
+
+    pub sockets: u64,
+
+    // Open sockets by tag.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, u64>,
+}
+
+// What the worker of a shard's owner keeps of one object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredState {
+    pub bytes: u64,
+
+    pub generation: u64,
+
+    pub sequence: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alarm: Option<u64>,
+}
+
+// What `capsid durable inspect` shows: a sandbox durable and its instance,
+// or the object of a script durable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Inspected {
+    Sandbox(Box<Inspection>),
+
+    Object(ObjectState),
 }
 
 impl Inspection {
