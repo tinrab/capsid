@@ -143,7 +143,7 @@ A write that fails answers 503, and the sandbox loads its database again from th
 The alarm is a time stored with the database.
 When it's due, the guest agent sends `POST /__capsid/alarm` to the class port, and a sandbox that stopped is started for it.
 A key that is removed and made again starts with an empty database.
-`capsid durable inspect` shows what the key's database holds, as `stored_bytes`, as its worker last reported, about every 30 seconds, along with the key's `generation` and `alarm`.
+`capsid durable inspect` shows what the key's database holds, as `stored_bytes`, as its worker last reported, about every 30 seconds, along with the key's `generation` and `alarm_at`.
 
 `capsid durable shards CLASS` lists the shards with their replicas; the first replica copies a shard to new replicas when they change.
 A class can't gain or lose `storage_mib` once it exists.
@@ -184,15 +184,15 @@ For an image class, it shows the key's record and its sandbox's instance.
 
 For a script class, it asks the host that owns the key's shard, without waking the object:
 
-| Field        | Meaning                                                                                                                 |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `shard`      | The key's shard                                                                                                         |
-| `generation` | The shard's generation at its owner                                                                                     |
-| `awake`      | Whether the object is in its host's memory                                                                              |
-| `stored`     | The owner's worker's copy: `bytes`, the `generation` and `sequence` of its last commit, and its `alarm`; none before it |
-| `alarm`      | When its alarm is due, in milliseconds since the Unix epoch                                                             |
-| `sockets`    | The WebSockets open to it, which stay open while it sleeps                                                              |
-| `tags`       | How many of them have each tag                                                                                          |
+| Field        | Meaning                                                                                                                    |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `shard`      | The key's shard                                                                                                            |
+| `generation` | The shard's generation at its owner                                                                                        |
+| `awake`      | Whether the object is in its host's memory                                                                                 |
+| `stored`     | The owner's worker's copy: `bytes`, the `generation` and `sequence` of its last commit, and its `alarm_at`; none before it |
+| `alarm_at`   | When its alarm is due, in milliseconds since the Unix epoch                                                                |
+| `sockets`    | The WebSockets open to it, which stay open while it sleeps                                                                 |
+| `tags`       | How many of them have each tag                                                                                             |
 
 It needs `durable.read` on the class.
 

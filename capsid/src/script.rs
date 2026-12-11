@@ -515,15 +515,6 @@ async fn host(client: &Client, args: HostArgs, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn egress_name(egress: EgressPolicy) -> String {
-    match egress {
-        EgressPolicy::None => "none".to_owned(),
-        EgressPolicy::Public => "public".to_owned(),
-        EgressPolicy::Restricted(policy) => format!("restricted:{policy}"),
-        EgressPolicy::Brokered(policy) => format!("brokered:{policy}"),
-    }
-}
-
 fn describe_host(out: &mut impl Write, status: &HostStatus) -> io::Result<()> {
     let settings = &status.settings;
     writeln!(
@@ -533,7 +524,7 @@ fn describe_host(out: &mut impl Write, status: &HostStatus) -> io::Result<()> {
     )?;
     writeln!(out, "cpus: {}", settings.vcpus)?;
     writeln!(out, "memory_mib: {}", settings.memory_mib)?;
-    writeln!(out, "egress: {}", egress_name(settings.egress))?;
+    writeln!(out, "egress: {}", settings.egress)?;
     writeln!(out, "runtime: {}", settings.runtime)?;
     match status.workload {
         Some(workload) => writeln!(

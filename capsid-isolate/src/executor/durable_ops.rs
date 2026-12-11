@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use capsid_core::{ErrorReport as _, sync::lock};
 use capsid_model::function::{MAX_STEP_BYTES, StepName};
-use rusqlite::types::Value;
 use tokio::{sync::oneshot, task};
 
 use crate::{
@@ -17,7 +16,7 @@ use crate::{
     sockets::{
         Accepted, CLOSE_NORMAL, MAX_MESSAGE_BYTES, MAX_TAG_BYTES, MAX_TAGS, Outgoing, parse_id,
     },
-    storage::{Database, Rows, StorageError},
+    storage::{Database, Rows, StorageError, Value},
 };
 
 // The largest integer a JavaScript number holds exactly; larger ones come

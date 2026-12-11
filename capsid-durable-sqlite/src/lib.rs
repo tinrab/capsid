@@ -1,7 +1,7 @@
 mod conversion;
 mod database;
 mod error;
-mod wal;
+pub mod wal;
 
 use std::{
     fs,
@@ -10,10 +10,8 @@ use std::{
 
 use capsid_core::IgnoreNotFound as _;
 pub use database::{Database, Meta, Rows};
-use error::Result;
-pub use error::StorageError;
+pub use error::{Error, Result};
 pub use rusqlite::types::Value;
-pub use wal::Frames;
 
 // The database file of an object and the files SQLite keeps beside it.
 pub fn files(path: &Path) -> [PathBuf; 3] {

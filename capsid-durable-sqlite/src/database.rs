@@ -21,9 +21,8 @@ use rusqlite::{
 };
 
 use crate::{
-    StorageError,
     conversion::to_i32,
-    error::Result,
+    error::{Error, Result},
     files,
     wal::{self, Frames},
 };
@@ -162,7 +161,7 @@ impl Database {
         let mode: String =
             connection.pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
-            return Err(StorageError::JournalMode(mode));
+            return Err(Error::JournalMode(mode));
         }
 
         connection.pragma_update(None, "wal_autocheckpoint", 0)?;
@@ -408,7 +407,7 @@ impl Database {
 
         let bytes = len_u64(frames.pages.len()).saturating_mul(u64::from(self.page_size));
         if bytes > MAX_COMMIT_BYTES {
-            return Err(StorageError::TooLarge { bytes });
+            return Err(Error::TooLarge { bytes });
         }
         Ok(Some(frames))
     }

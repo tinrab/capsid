@@ -9,7 +9,7 @@ use axum::{
 use capsid_error::{Error, Result};
 use capsid_model::{
     DURABLE_KEY, DurableClassId, Name,
-    durable::{FAILURE_HEADER, ObjectCall, SHARD_WAIT_MS},
+    durable::{FAILURE_HEADER, ObjectCall, SHARD_WAIT},
 };
 use tokio::time::{self, Duration, Instant};
 
@@ -21,8 +21,6 @@ use crate::{
 
 // How long a call waits before it tries a moving shard again.
 const RETRY_INTERVAL: Duration = Duration::from_millis(200);
-
-const SHARD_WAIT: Duration = Duration::from_millis(SHARD_WAIT_MS);
 
 // How long a request waits for the sandbox of an image class's key to start.
 const READY_WAIT: Duration = Duration::from_secs(120);

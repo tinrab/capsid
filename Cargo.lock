@@ -1164,6 +1164,7 @@ name = "capsid-durable-storage"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-core",
+ "capsid-durable-sqlite",
  "capsid-error",
  "capsid-host",
  "capsid-model",
@@ -1449,7 +1450,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
- "rusqlite",
  "rustix 1.1.5",
  "rustls",
  "rustls-native-certs",
@@ -1656,6 +1656,7 @@ dependencies = [
  "base64 0.22.1",
  "capsid-core",
  "capsid-oci-spec",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.10.9",

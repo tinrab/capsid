@@ -1,3 +1,3 @@
-use crate::StorageError;
+use crate::Error;
 
-capsid_core::checked_conversions!(StorageError { to_i32 -> i32, to_usize -> usize });
+capsid_core::checked_conversions!(Error { to_i32 -> i32, to_usize -> usize });

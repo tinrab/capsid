@@ -24,6 +24,8 @@ fn seat(serial: bool) -> Seat {
 // What the project's `durable_waiting` ceiling allows in the test below.
 const WAITING: u64 = 4;
 
+const DUE_AT: UnixMillis = UnixMillis::from_ms(1_700_000_000_000);
+
 #[tokio::test(start_paused = true)]
 async fn test_a_serial_sandbox_takes_one_request_at_a_time_and_refuses_past_the_queue() -> Result {
     let keys = Keys::default();
@@ -98,20 +100,20 @@ async fn test_an_alarm_is_reported_once_and_a_failed_report_puts_everything_back
     let keys = Keys::default();
     let seat = seat(false);
     drop(keys.enter(&seat).await?);
-    keys.alarm(&seat, Some(1_700_000_000_000));
+    keys.alarm(&seat, Some(DUE_AT));
     let (activity, alarms) = keys.report();
     assert_eq!(alarms.len(), 1);
-    assert_eq!(alarms[0].at, Some(1_700_000_000_000));
+    assert_eq!(alarms[0].due_at, Some(DUE_AT));
     assert_eq!(alarms[0].generation, 3);
 
     keys.restore(&activity, &alarms);
     let (again, alarms) = keys.report();
     assert_eq!(again, activity);
-    assert_eq!(alarms[0].at, Some(1_700_000_000_000));
+    assert_eq!(alarms[0].due_at, Some(DUE_AT));
 
     keys.alarm(&seat, None);
     let (_, alarms) = keys.report();
-    assert_eq!(alarms[0].at, None);
+    assert_eq!(alarms[0].due_at, None);
     assert_eq!(keys.report().1, [] as [KeyAlarm; 0]);
     Ok(())
 }

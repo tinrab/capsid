@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
+    time::Duration,
 };
 
 use capsid_core::{
@@ -119,7 +120,7 @@ pub const FAILURE_HEADER: &str = "x-capsid-durable-failure";
 
 // How long a request waits for a shard that is moving, or has no owner yet,
 // before it is refused.
-pub const SHARD_WAIT_MS: u64 = 10 * SECOND_MS;
+pub const SHARD_WAIT: Duration = Duration::from_secs(10);
 
 fn default_ready_timeout_ms() -> u64 {
     60_000
@@ -504,7 +505,7 @@ pub struct DurableClass {
     // with storage, which fence each key by its generation, take its
     // sandbox's commits.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
-    pub generations: u64,
+    pub last_generation: u64,
 
     pub spec: ClassSpec,
 
@@ -606,7 +607,7 @@ pub struct Durable {
     // When the alarm its storage holds is due, as its worker last reported
     // it; a stopped sandbox starts for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alarm: Option<UnixMillis>,
+    pub alarm_at: Option<UnixMillis>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
@@ -823,9 +824,9 @@ pub struct KeyAlarm {
 
     pub generation: u64,
 
-    // Milliseconds since the Unix epoch; none once it is cleared.
+    // None once it is cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<u64>,
+    pub due_at: Option<UnixMillis>,
 }
 
 // The shard of a class with storage that holds `key`: the first two bytes of the
@@ -919,7 +920,7 @@ pub struct ObjectState {
     pub stored: Option<StoredState>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alarm: Option<UnixMillis>,
+    pub alarm_at: Option<UnixMillis>,
 
     pub sockets: u64,
 
@@ -939,7 +940,7 @@ pub struct StoredState {
     pub sequence: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alarm: Option<u64>,
+    pub alarm_at: Option<UnixMillis>,
 }
 
 // What `capsid durable inspect` shows: a sandbox durable and its instance,

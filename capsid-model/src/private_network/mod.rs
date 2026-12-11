@@ -664,14 +664,20 @@ pub struct DurableRoute {
     pub storage_full: bool,
 }
 
-impl DurableRoute {
-    // The worker that claims the shard at a new generation and copies it to
+impl Fencing {
+    // The worker that claims a shard at a new generation and copies it to
     // new replicas: the owner's, or for a key-fenced shard its first replica.
-    pub fn keeper(&self) -> Option<NodeId> {
-        match self.fencing {
-            Fencing::Shard => self.owner.map(|owner| owner.node),
-            Fencing::Key => self.replicas.first().copied(),
+    pub fn keeper(self, owner: Option<Endpoint>, replicas: &[NodeId]) -> Option<NodeId> {
+        match self {
+            Self::Shard => owner.map(|owner| owner.node),
+            Self::Key => replicas.first().copied(),
         }
+    }
+}
+
+impl DurableRoute {
+    pub fn keeper(&self) -> Option<NodeId> {
+        self.fencing.keeper(self.owner, &self.replicas)
     }
 }
 

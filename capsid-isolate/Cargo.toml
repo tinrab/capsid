@@ -26,7 +26,6 @@ reqwest = { workspace = true, features = ["rustls-no-provider", "json"] }
 # toolchain.
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-native-certs.workspace = true
-rusqlite.workspace = true
 rustix = { workspace = true, features = ["rand", "time"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -688,7 +688,7 @@ impl World {
                     let indexed = alarms
                         .iter()
                         .find(|alarm| alarm.key == key)
-                        .map(|alarm| alarm.at);
+                        .map(|alarm| alarm.due_at_ms);
                     if indexed != Some(alarm_of(copy.version)) {
                         return Err(format!(
                             "the alarm index has {indexed:?} for {key} at {:?}",
@@ -933,7 +933,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm: Some(alarm_of(version)),
+            alarm_at_ms: Some(alarm_of(version)),
         });
         if node.store.apply(&commit, commit.generation, base, LIMIT)? != Applied::Applied {
             return Err("an owner's own copy was behind".into());
@@ -997,7 +997,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm: Some(alarm_of(version)),
+            alarm_at_ms: Some(alarm_of(version)),
         });
         let round = CommitRound::new(None, &route.replicas);
         let targets = round.targets();
@@ -1433,7 +1433,7 @@ fn test_messages_round_trip() -> Result {
             generation: 3,
             sequence: 1,
         })],
-        alarm: Some(1_700_000_000_000),
+        alarm_at_ms: Some(1_700_000_000_000),
     });
     let copy = Arc::new(ObjectFile {
         version: Version {
@@ -1442,7 +1442,7 @@ fn test_messages_round_trip() -> Result {
         },
         page_size: PAGE_SIZE,
         key: "k".to_owned(),
-        alarm: Some(1_700_000_000_000),
+        alarm_at_ms: Some(1_700_000_000_000),
         data: vec![5; 1024],
     });
     for request in [

@@ -1,4 +1,5 @@
 use capsid_core::{len_u64, units::MIB};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -26,6 +27,13 @@ const MAX_KEY_BYTES: usize = 128;
 // The sequence of the last commit in the database file a host reads.
 pub const SEQUENCE_HEADER: &str = "x-capsid-durable-sequence";
 
+// What a key in a path escapes: all but RFC 3986's unreserved characters.
+const KEY_ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
 // One transaction of one object's SQLite database: the pages it wrote and
 // the database's length after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,10 +56,9 @@ pub struct Commit {
     // In ascending page order, each `page_size` bytes long.
     pub pages: Vec<Page>,
 
-    // When the object's alarm is due after the commit, in milliseconds since
-    // the Unix epoch, so that replicas index alarms without opening the
-    // database.
-    pub alarm: Option<u64>,
+    // When the object's alarm is due after the commit, so that replicas index
+    // alarms without opening the database.
+    pub alarm_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,10 +91,15 @@ struct Header {
     pages: Vec<u32>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm: Option<u64>,
+    alarm_at_ms: Option<u64>,
 }
 
 impl Commit {
+    // The length of the object's database after the commit.
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.size_pages) * u64::from(self.page_size)
+    }
+
     fn page_bytes(&self) -> u64 {
         len_u64(self.pages.len()).saturating_mul(u64::from(self.page_size))
     }
@@ -104,7 +116,7 @@ impl Commit {
             page_size: self.page_size,
             size_pages: self.size_pages,
             pages: self.pages.iter().map(|page| page.number).collect(),
-            alarm: self.alarm,
+            alarm_at_ms: self.alarm_at_ms,
         };
         let mut encoded = serde_json::to_vec(&header)?;
         encoded.push(b'\n');
@@ -158,7 +170,7 @@ impl Commit {
             page_size: header.page_size,
             size_pages: header.size_pages,
             pages,
-            alarm: header.alarm,
+            alarm_at_ms: header.alarm_at_ms,
         };
         commit.validate()?;
         Ok(commit)
@@ -250,8 +262,16 @@ pub struct AlarmQuery {
 pub struct StoredAlarm {
     pub key: String,
 
-    // Milliseconds since the Unix epoch.
-    pub at: u64,
+    pub due_at_ms: u64,
+}
+
+// The alarm a durable sandbox's storage holds as it opens, which its guest
+// agent tells the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotedAlarm {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alarm_at_ms: Option<u64>,
 }
 
 // What the guest agent of a durable sandbox commits as: the key its sandbox
@@ -293,20 +313,11 @@ pub fn object_state_path(class: DurableClassId, key: &str, query: ObjectQuery) -
 }
 
 fn object_route(prefix: &str, class: DurableClassId, key: &str, query: ObjectQuery) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut encoded = String::with_capacity(key.len());
-    for byte in key.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-    }
     format!(
-        "{prefix}/{class}/{encoded}?shard={}&generation={}",
-        query.shard, query.generation
+        "{prefix}/{class}/{}?shard={}&generation={}",
+        utf8_percent_encode(key, KEY_ESCAPED),
+        query.shard,
+        query.generation
     )
 }
 
@@ -337,7 +348,7 @@ mod tests {
                     data: vec![3; 4096],
                 },
             ],
-            alarm: Some(1_700_000_000_000),
+            alarm_at_ms: Some(1_700_000_000_000),
         }
     }
 

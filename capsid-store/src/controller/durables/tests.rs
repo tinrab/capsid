@@ -586,7 +586,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
         class,
         key: "room-1".to_owned(),
         generation: 1,
-        at: Some(30_000),
+        due_at: Some(UnixMillis::from_ms(30_000)),
     };
     fixture
         .store
@@ -596,7 +596,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
             .store
             .inspect_durable("chat", "room-1")?
             .durable
-            .alarm,
+            .alarm_at,
         Some(UnixMillis::from_ms(30_000))
     );
 
@@ -609,7 +609,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
     assert_eq!(fixture.advance(20_000)?.durable.state, State::Stopped);
     let woken = fixture.advance(30_000)?;
     assert_eq!(woken.durable.state, State::Starting);
-    assert_eq!(woken.durable.alarm, None);
+    assert_eq!(woken.durable.alarm_at, None);
     Ok(())
 }
 

@@ -1,6 +1,7 @@
-use std::{collections::BTreeMap, fs, io::Read as _, mem, path::Path};
+use std::{fs, io::Read as _, path::Path};
 
 use capsid_core::{Category, testing::Result};
+use capsid_durable_sqlite::wal::{self, Frames};
 use capsid_protocol::durable::Page;
 use rusqlite::Connection;
 
@@ -11,57 +12,6 @@ const PAGE_SIZE: u32 = 4096;
 const LIMIT: u64 = 64 * 1024 * 1024;
 
 const KEY: &str = "room-42";
-
-// The pages of the transactions committed in a SQLite write-ahead log after
-// offset `from`, as a script host reads them
-// (https://sqlite.org/fileformat.html, "The WAL File Format").
-struct Frames {
-    pages: Vec<Page>,
-
-    size_pages: u32,
-
-    end: u64,
-}
-
-fn word(bytes: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
-
-fn frames(wal: &Path, from: u64) -> Result<Frames> {
-    let log = fs::read(wal)?;
-    let salts = &log[16..24];
-    let page = usize::try_from(PAGE_SIZE)?;
-    let frame = 24 + page;
-    let mut at = usize::try_from(from.max(32))?;
-    let (mut committed, mut open) = (BTreeMap::new(), Vec::new());
-    let mut result = Frames {
-        pages: Vec::new(),
-        size_pages: 0,
-        end: from,
-    };
-    while at + frame <= log.len() {
-        let header = &log[at..at + 24];
-        if &header[8..16] != salts {
-            break;
-        }
-
-        open.push((word(header, 0), log[at + 24..at + frame].to_vec()));
-        at += frame;
-        let size = word(header, 4);
-        if size != 0 {
-            committed.extend(mem::take(&mut open));
-            result.size_pages = size;
-            result.end = u64::try_from(at)?;
-        }
-    }
-
-    result.pages = committed
-        .into_iter()
-        .filter(|(number, _)| *number <= result.size_pages)
-        .map(|(number, data)| Page { number, data })
-        .collect();
-    Ok(result)
-}
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -121,7 +71,7 @@ fn commit(class: DurableClassId, sequence: u64, frames: &Frames) -> Commit {
         page_size: PAGE_SIZE,
         size_pages: frames.size_pages,
         pages: frames.pages.clone(),
-        alarm: None,
+        alarm_at_ms: None,
     }
 }
 
@@ -164,13 +114,13 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
     let mut fixture = fixture()?;
     let scratch = tempfile::tempdir()?;
     let path = scratch.path().join("object.db");
-    let wal = scratch.path().join("object.db-wal");
+    let log = scratch.path().join("object.db-wal");
     let connection = Connection::open(&path)?;
     connection.pragma_update(None, "page_size", PAGE_SIZE)?;
     connection.pragma_update(None, "journal_mode", "wal")?;
     connection.pragma_update(None, "wal_autocheckpoint", 0)?;
     connection.execute_batch("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)")?;
-    let mut shipped = frames(&wal, 0)?;
+    let mut shipped = wal::read(&log, 0, PAGE_SIZE)?;
     let mut sequence = 1;
     local(
         &mut fixture.store,
@@ -186,7 +136,7 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
             )?;
         }
         connection.execute_batch("COMMIT")?;
-        shipped = frames(&wal, shipped.end)?;
+        shipped = wal::read(&log, shipped.end, PAGE_SIZE)?;
         sequence += 1;
         let applied = local(
             &mut fixture.store,
@@ -358,7 +308,7 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
         version: version(2, 1),
         page_size: PAGE_SIZE,
         key: KEY.to_owned(),
-        alarm: None,
+        alarm_at_ms: None,
         data: vec![7; 4096],
     };
     assert!(
@@ -435,23 +385,23 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
         Ok(store
             .alarms()?
             .into_iter()
-            .map(|alarm| (alarm.key, alarm.at))
+            .map(|alarm| (alarm.key, alarm.due_at_ms))
             .collect())
     };
     assert_eq!(alarms(&fixture.store)?, Vec::new());
 
     let mut first = filled(class, 1, 1, 1);
-    first.alarm = Some(5_000);
+    first.alarm_at_ms = Some(5_000);
     local(&mut fixture.store, &first, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 5_000)]);
 
     // A commit that leaves the alarm as it was doesn't touch the index; one
     // that moves it does.
     let mut second = filled(class, 2, 1, 2);
-    second.alarm = Some(5_000);
+    second.alarm_at_ms = Some(5_000);
     local(&mut fixture.store, &second, LIMIT)?;
     let mut third = filled(class, 3, 1, 3);
-    third.alarm = Some(9_000);
+    third.alarm_at_ms = Some(9_000);
     local(&mut fixture.store, &third, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 9_000)]);
 
@@ -459,11 +409,11 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     // removes it.
     let mut other = filled(class, 1, 1, 4);
     other.key = "other".to_owned();
-    other.alarm = Some(7_000);
+    other.alarm_at_ms = Some(7_000);
     local(&mut fixture.store, &other, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?.len(), 2);
     let mut cleared = filled(class, 4, 1, 5);
-    cleared.alarm = None;
+    cleared.alarm_at_ms = None;
     local(&mut fixture.store, &cleared, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?, vec![("other".to_owned(), 7_000)]);
 
@@ -473,10 +423,10 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
         .export(&object_name("other"))?
         .ok_or("nothing to export")?;
     assert_eq!(exported.key, "other");
-    assert_eq!(exported.alarm, Some(7_000));
+    assert_eq!(exported.alarm_at_ms, Some(7_000));
     let mut copy = exported.clone();
     copy.version = version(2, 1);
-    copy.alarm = Some(8_000);
+    copy.alarm_at_ms = Some(8_000);
     fixture.store.claim(2, 2)?;
     fixture
         .store
@@ -497,7 +447,7 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     // next read, alarm and all.
     let mut fourth = filled(class, 5, 1, 6);
     fourth.generation = 2;
-    fourth.alarm = Some(11_000);
+    fourth.alarm_at_ms = Some(11_000);
     let name = object_name(KEY);
     let directory = fixture.root.durable_shard(class, 3);
     fs::write(directory.object_pending(&name), fourth.encode()?)?;

@@ -16,7 +16,7 @@ use capsid_model::{
     api::route,
     durable::{
         ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, INSPECT_HEADER,
-        Inspected, Inspection, Removed, SHARD_WAIT_MS, Shard, StoredKey,
+        Inspected, Inspection, Removed, SHARD_WAIT, Shard, StoredKey,
     },
     script::CONTROL_PORT,
 };
@@ -33,8 +33,6 @@ use crate::{
 // How often an activation checks whether its sandbox became ready, and a
 // request to a script durable whether its shard has an owner.
 const READY_POLL: Duration = Duration::from_millis(100);
-
-const SHARD_WAIT: Duration = Duration::from_millis(SHARD_WAIT_MS);
 
 // What the headers that clients send the API start with.
 const API_HEADER_PREFIX: &str = "x-capsid-";

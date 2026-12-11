@@ -1,6 +1,8 @@
 use std::{future::Future, pin::Pin};
 
-pub(crate) use capsid_durable_sqlite::{Database, Meta, Rows, StorageError, discard, files};
+pub(crate) use capsid_durable_sqlite::{
+    Database, Error as StorageError, Meta, Rows, Value, discard, files,
+};
 use capsid_protocol::{
     DurableClassId,
     durable::{Commit, ObjectQuery},

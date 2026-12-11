@@ -383,7 +383,7 @@ def rooms(report, state, args):
     report.check(
         "the_room_sleeps_with_both_sockets_open_and_wakes_on_the_next_message",
         asleep["sockets"] == 2
-        and asleep.get("alarm") is not None
+        and asleep.get("alarm_at") is not None
         and all(m["name"] == "bob" and m["text"] == "still here" for m in woken)
         and inspect()["awake"],
     )

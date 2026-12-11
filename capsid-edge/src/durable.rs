@@ -1,9 +1,7 @@
-use std::time::Duration;
-
 use capsid_client::Attachment;
 use capsid_model::{
     DURABLE_KEY,
-    durable::{ObjectCall, SHARD_WAIT_MS, shard_of},
+    durable::{ObjectCall, SHARD_WAIT, shard_of},
     edge::{Destination, KeySource, TableRoute},
 };
 use hyper::HeaderMap;
@@ -14,8 +12,6 @@ use crate::{
     refusal::Refusal,
     upstream::{Connected, Upstream},
 };
-
-const SHARD_WAIT: Duration = Duration::from_millis(SHARD_WAIT_MS);
 
 // The key of the durable a request to `path` reaches through a route at
 // `route_path`: the first path segment below it, or the value of the header

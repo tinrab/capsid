@@ -11,17 +11,16 @@ use capsid_attempt::local_channel;
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
 use capsid_host::net::Framed;
-use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat};
+use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat, time::UnixMillis};
 use capsid_protocol::{
     durable::{
-        Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, ObjectQuery, SEQUENCE_HEADER,
-        SandboxSeat, StoredAlarm,
+        Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, NotedAlarm, ObjectQuery,
+        SEQUENCE_HEADER, SandboxSeat, StoredAlarm,
     },
     forwarding,
     guest::ALARM_DELIVERY_PATH,
     ports,
 };
-use serde::Deserialize;
 use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
 
@@ -108,12 +107,6 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
     response.map_err(|error| Error::internal("durable database response failed").with_source(error))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NotedAlarm {
-    time: Option<u64>,
-}
-
 // Notes the alarm that the asking sandbox's storage holds as it opens, for
 // the leader, which starts a stopped sandbox for it.
 pub(crate) async fn note_alarm(
@@ -121,7 +114,11 @@ pub(crate) async fn note_alarm(
     Json(alarm): Json<NotedAlarm>,
 ) -> Result<StatusCode> {
     let seat = sandbox(&context)?;
-    context.gateway.shards.keys().alarm(&seat, alarm.time);
+    context
+        .gateway
+        .shards
+        .keys()
+        .alarm(&seat, alarm.alarm_at_ms.map(UnixMillis::from_ms));
     Ok(StatusCode::NO_CONTENT)
 }
 

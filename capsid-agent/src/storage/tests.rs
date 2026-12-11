@@ -95,8 +95,8 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn note_alarm(&self, time: Option<u64>) -> Result<(), Error> {
-        lock(&self.replicas).noted.push(time);
+    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<(), Error> {
+        lock(&self.replicas).noted.push(alarm_at_ms);
         Ok(())
     }
 

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use capsid_core::Category;
 use capsid_model::{
-    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT_MS},
+    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT},
     script::MAX_WALL_MS,
 };
 use capsid_protocol::{
@@ -28,7 +28,7 @@ const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A call to an object on another host takes as long as the longest request
 // may, after waiting for a shard that moves.
-const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS + SHARD_WAIT_MS);
+const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS).saturating_add(SHARD_WAIT);
 
 // The guest API on the agent's loopback listener.
 pub(crate) struct Guest {

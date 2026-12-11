@@ -188,7 +188,7 @@ def storage_checks(session, report, root, image, pool):
         and session.wait(
             lambda: (
                 session.json("durable", "inspect", "notes/alarm")["durable"].get(
-                    "alarm"
+                    "alarm_at"
                 )
                 is None
                 and state("notes/alarm") == "stopped"

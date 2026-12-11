@@ -1,18 +1,19 @@
 use std::{io, result};
 
+use capsid_core::{Categorized, Category, Failure};
 use capsid_protocol::durable::MAX_COMMIT_BYTES;
 use rusqlite::ErrorCode;
 
 #[derive(Debug, thiserror::Error)]
-pub enum StorageError {
+pub enum Error {
+    #[error(transparent)]
+    Failure(Failure),
+
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
 
     #[error("the durable's database file could not be used")]
     Io(#[from] io::Error),
-
-    #[error("{0} is out of range")]
-    OutOfRange(String),
 
     #[error(
         "the transaction wrote {bytes} bytes of pages, more than the {MAX_COMMIT_BYTES} one commit carries"
@@ -32,9 +33,29 @@ pub enum StorageError {
     Closed,
 }
 
-impl StorageError {
-    pub(crate) fn out_of_range(name: &str) -> Self {
-        Self::OutOfRange(name.to_owned())
+pub type Result<T, E = Error> = result::Result<T, E>;
+
+impl Error {
+    capsid_core::failure_constructors!();
+
+    // A full database is out of room; SQL that SQLite refused is the
+    // caller's mistake; the rest is the runtime's.
+    pub fn category(&self) -> Category {
+        if self.is_full() {
+            return Category::StorageFull;
+        }
+
+        match self {
+            Self::Failure(failure) => failure.category(),
+            Self::Sqlite(_) if !self.is_critical() => Category::InvalidInput,
+            Self::Sqlite(_)
+            | Self::Io(_)
+            | Self::Closed
+            | Self::TooLarge { .. }
+            | Self::PageSize { .. }
+            | Self::LogHeader
+            | Self::JournalMode(_) => Category::Internal,
+        }
     }
 
     // The database reached its storage limit, or one commit would carry more
@@ -63,8 +84,8 @@ impl StorageError {
                     | ErrorCode::OperationInterrupted
             ),
             Self::Sqlite(_) | Self::Closed => false,
-            Self::Io(_)
-            | Self::OutOfRange(_)
+            Self::Failure(_)
+            | Self::Io(_)
             | Self::TooLarge { .. }
             | Self::PageSize { .. }
             | Self::LogHeader
@@ -73,4 +94,8 @@ impl StorageError {
     }
 }
 
-pub(crate) type Result<T, E = StorageError> = result::Result<T, E>;
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
+}

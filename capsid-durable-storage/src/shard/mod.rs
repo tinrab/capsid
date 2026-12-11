@@ -9,7 +9,9 @@ use std::{
 use capsid_core::{IgnoreNotFound as _, files};
 use capsid_error::{Error, Result};
 use capsid_host::{DurableShardDir, StateRoot};
-use capsid_model::{DurableClassId, durable::StoredState, private_network::Fencing};
+use capsid_model::{
+    DurableClassId, durable::StoredState, private_network::Fencing, time::UnixMillis,
+};
 use capsid_protocol::{
     ContentDigest,
     durable::{Commit, StoredAlarm},
@@ -59,7 +61,7 @@ struct Record {
     key: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm: Option<u64>,
+    alarm_at_ms: Option<u64>,
 }
 
 impl Version {
@@ -99,7 +101,7 @@ pub struct ObjectFile {
 
     pub key: String,
 
-    pub alarm: Option<u64>,
+    pub alarm_at_ms: Option<u64>,
 
     pub data: Vec<u8>,
 }
@@ -309,7 +311,7 @@ impl ShardStore {
             )));
         }
 
-        let size = commit_bytes(commit);
+        let size = commit.bytes();
         if size > limit_bytes {
             return Err(Error::storage_full(format!(
                 "durable {}/{} would hold {size} bytes, more than its class's {limit_bytes}",
@@ -372,7 +374,7 @@ impl ShardStore {
             version: record.version(),
             page_size: record.page_size,
             key: record.key,
-            alarm: record.alarm,
+            alarm_at_ms: record.alarm_at_ms,
             data,
         }))
     }
@@ -429,8 +431,8 @@ impl ShardStore {
         }
 
         self.prepare()?;
-        if held.as_ref().and_then(|record| record.alarm) != copy.alarm {
-            self.index_alarm(name, &copy.key, copy.alarm)?;
+        if held.as_ref().and_then(|record| record.alarm_at_ms) != copy.alarm_at_ms {
+            self.index_alarm(name, &copy.key, copy.alarm_at_ms)?;
         }
 
         fs::remove_file(self.directory.object_record(name)).ignore_not_found()?;
@@ -443,7 +445,7 @@ impl ShardStore {
             sequence: copy.version.sequence,
             page_size: copy.page_size,
             key: copy.key.clone(),
-            alarm: copy.alarm,
+            alarm_at_ms: copy.alarm_at_ms,
         };
         capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
         Ok(())
@@ -484,7 +486,7 @@ impl ShardStore {
             bytes: self.object_bytes(&name)?,
             generation: record.generation,
             sequence: record.sequence,
-            alarm: record.alarm,
+            alarm_at: record.alarm_at_ms.map(UnixMillis::from_ms),
         }))
     }
 
@@ -574,14 +576,14 @@ impl ShardStore {
             file.write_all_at(&page.data, u64::from(page.number - 1) * page_size)?;
         }
 
-        file.set_len(commit_bytes(commit))?;
+        file.set_len(commit.bytes())?;
         file.sync_all()?;
         if created {
             capsid_host::sync_directory(self.directory.objects())?;
         }
 
-        if held.and_then(|record| record.alarm) != commit.alarm {
-            self.index_alarm(name, &commit.key, commit.alarm)?;
+        if held.and_then(|record| record.alarm_at_ms) != commit.alarm_at_ms {
+            self.index_alarm(name, &commit.key, commit.alarm_at_ms)?;
         }
 
         let record = Record {
@@ -589,7 +591,7 @@ impl ShardStore {
             sequence: commit.sequence,
             page_size: commit.page_size,
             key: commit.key.clone(),
-            alarm: commit.alarm,
+            alarm_at_ms: commit.alarm_at_ms,
         };
         capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
         Ok(record)
@@ -600,13 +602,13 @@ impl ShardStore {
     }
 
     // Records the alarm of the object `name`, or that it has none.
-    fn index_alarm(&self, name: &str, key: &str, alarm: Option<u64>) -> Result<()> {
+    fn index_alarm(&self, name: &str, key: &str, alarm_at_ms: Option<u64>) -> Result<()> {
         let mut index = self.alarm_index()?;
-        let changed = match alarm {
-            Some(at) => {
+        let changed = match alarm_at_ms {
+            Some(due_at_ms) => {
                 let entry = StoredAlarm {
                     key: key.to_owned(),
-                    at,
+                    due_at_ms,
                 };
                 index.insert(name.to_owned(), entry.clone()) != Some(entry)
             }
@@ -673,11 +675,6 @@ pub(crate) fn object_name(key: &str) -> String {
 
 fn valid_name(name: &str) -> bool {
     ContentDigest::from_hex(name).is_ok()
-}
-
-// What an object's database holds after the commit.
-pub(crate) fn commit_bytes(commit: &Commit) -> u64 {
-    u64::from(commit.size_pages) * u64::from(commit.page_size)
 }
 
 // Another worker names objects; a name is only ever a key's hash.

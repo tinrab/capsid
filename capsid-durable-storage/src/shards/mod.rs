@@ -13,6 +13,7 @@ use capsid_model::{
     AttemptId, DurableClassId, InstanceId, NodeId, ProjectId,
     durable::{OWNER_LEASE_MS, ObjectCall, Settled, ShardReport, StoredState, shard_of},
     private_network::{DurableRoute, Endpoint, Fencing, Routes, Seat},
+    time::UnixMillis,
 };
 use capsid_protocol::durable::{Acknowledged, Commit, SandboxSeat, StoredAlarm};
 use tokio::{
@@ -26,9 +27,7 @@ use crate::{
     replica::{
         self, ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed, Transfer,
     },
-    shard::{
-        Applied, ObjectFile, ShardStore, Stored, Version, commit_bytes, object_name, remove_others,
-    },
+    shard::{Applied, ObjectFile, ShardStore, Stored, Version, object_name, remove_others},
 };
 
 const OWNER_LEASE: Duration = Duration::from_millis(OWNER_LEASE_MS);
@@ -681,13 +680,15 @@ impl Shards {
         let mut objects = lock(&self.0.objects);
         match replicated {
             Ok(()) => {
-                let bytes = commit_bytes(&commit);
+                let bytes = commit.bytes();
                 if let Some(held) = objects.get_mut(&name) {
                     held.version = Some(Version::of(&commit));
                     held.bytes = bytes;
                 }
 
-                self.0.keys.alarm(seat, commit.alarm);
+                self.0
+                    .keys
+                    .alarm(seat, commit.alarm_at_ms.map(UnixMillis::from_ms));
                 let meters = self.0.keys.meters();
                 meters.commit(commit.class, commit.shard, started.elapsed());
                 meters.key_size(seat.class, &seat.key, seat.generation, bytes);
@@ -1229,7 +1230,7 @@ fn check_key_shard(route: &DurableRoute, key: &str, shard: u16) -> Result<()> {
 // bytes while its project's durables are over their quota; one that keeps
 // or shrinks it goes on, so a full project can still delete.
 fn refuse_growth(commit: &Commit, held: u64) -> Result<()> {
-    let bytes = commit_bytes(commit);
+    let bytes = commit.bytes();
     if bytes > held {
         return Err(Error::storage_full(format!(
             "durable {}/{} would grow from {held} to {bytes} bytes while its project's durables hold more than its durable_mib quota",

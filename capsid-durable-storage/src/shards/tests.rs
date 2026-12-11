@@ -209,7 +209,7 @@ fn commit(route: &DurableRoute, key: &str, sequence: u64) -> Commit {
             number: 1,
             data: vec![u8::try_from(sequence % 256).unwrap_or_default(); 4096],
         }],
-        alarm: None,
+        alarm_at_ms: None,
     }
 }
 
@@ -731,7 +731,7 @@ fn written(seat: &Seat, sequence: u64, byte: u8) -> Commit {
             number: 1,
             data: vec![byte; 4096],
         }],
-        alarm: None,
+        alarm_at_ms: None,
     }
 }
 

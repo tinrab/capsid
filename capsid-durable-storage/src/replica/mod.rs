@@ -652,7 +652,7 @@ struct CopyHeader {
     page_size: u32,
     key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm: Option<u64>,
+    alarm_at_ms: Option<u64>,
 }
 
 impl CopyHeader {
@@ -661,7 +661,7 @@ impl CopyHeader {
             version: copy.version,
             page_size: copy.page_size,
             key: copy.key.clone(),
-            alarm: copy.alarm,
+            alarm_at_ms: copy.alarm_at_ms,
         }
     }
 
@@ -670,7 +670,7 @@ impl CopyHeader {
             version: self.version,
             page_size: self.page_size,
             key: self.key,
-            alarm: self.alarm,
+            alarm_at_ms: self.alarm_at_ms,
             data: data.to_vec(),
         }
     }

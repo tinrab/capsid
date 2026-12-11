@@ -303,7 +303,7 @@ impl Catalog {
         {
             let mut schedule = lock(&self.schedule);
             for alarm in alarms {
-                schedule.listed((query.class, alarm.key), alarm.at);
+                schedule.listed((query.class, alarm.key), alarm.due_at_ms);
             }
         }
 
@@ -534,9 +534,7 @@ impl Catalog {
             shard: owned.index,
             generation: owned.generation,
             awake,
-            alarm: stored
-                .and_then(|stored| stored.alarm)
-                .map(UnixMillis::from_ms),
+            alarm_at: stored.and_then(|stored| stored.alarm_at),
             stored,
             sockets: len_u64(sockets.len()),
             tags,

@@ -782,8 +782,11 @@ impl ControllerStore {
             else {
                 continue;
             };
+            let Some(class) = named::get_id::<DurableClass>(&tx, &report.class)? else {
+                continue;
+            };
             if shard.generation == report.generation
-                && keeper(&shard) == Some(node)
+                && class.spec.fencing().keeper(shard.owner, &shard.replicas) == Some(node)
                 && !shard.previous.is_empty()
             {
                 shard.previous.clear();
@@ -845,7 +848,7 @@ impl ControllerStore {
             if let Some(bytes) = used.stored_bytes
                 && let Some(mut shard) =
                     records::get::<Shard>(&tx, SHARD, params![used.class, used.shard])?
-                && keeper(&shard) == Some(node)
+                && class.spec.fencing().keeper(shard.owner, &shard.replicas) == Some(node)
                 && shard.stored_bytes != bytes
             {
                 shard.stored_bytes = bytes;
@@ -936,15 +939,6 @@ pub(crate) fn report_objects(
         }
     }
     Ok(())
-}
-
-// The worker that keeps a shard's storage whole: its owner's, or a
-// key-fenced shard's first replica.
-fn keeper(shard: &Shard) -> Option<NodeId> {
-    match shard.owner {
-        Some(owner) => Some(owner.node),
-        None => shard.replicas.first().copied(),
-    }
 }
 
 // A durable class's share of the metrics' counters.

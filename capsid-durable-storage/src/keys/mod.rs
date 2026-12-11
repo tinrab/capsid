@@ -8,6 +8,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     durable::{Activity, KeyAlarm},
     private_network::Seat,
+    time::UnixMillis,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -33,7 +34,7 @@ struct Key {
 
 #[derive(Clone, Copy)]
 struct NotedAlarm {
-    at: Option<u64>,
+    due_at: Option<UnixMillis>,
 }
 
 impl Key {
@@ -160,13 +161,13 @@ impl Keys {
     }
 
     // Notes the alarm that the storage of `seat`'s key holds.
-    pub fn alarm(&self, seat: &Seat, at: Option<u64>) {
+    pub fn alarm(&self, seat: &Seat, due_at: Option<UnixMillis>) {
         let mut keys = lock(&self.seen);
         let key = keys
             .entry((seat.class, seat.key.clone()))
             .or_insert_with(|| Key::new(seat.generation));
         key.generation = seat.generation;
-        key.alarm = Some(NotedAlarm { at });
+        key.alarm = Some(NotedAlarm { due_at });
     }
 
     // What to tell the leader: each key that had requests since the last
@@ -191,7 +192,7 @@ impl Keys {
                     class: *class,
                     key: name.clone(),
                     generation: key.generation,
-                    at: noted.at,
+                    due_at: noted.due_at,
                 });
             }
 
@@ -219,7 +220,9 @@ impl Keys {
                 .entry((alarm.class, alarm.key.clone()))
                 .or_insert_with(|| Key::new(alarm.generation));
             if key.generation == alarm.generation && key.alarm.is_none() {
-                key.alarm = Some(NotedAlarm { at: alarm.at });
+                key.alarm = Some(NotedAlarm {
+                    due_at: alarm.due_at,
+                });
             }
         }
     }

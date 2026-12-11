@@ -94,7 +94,7 @@ const PENDING: &str = "
     WHERE (state <> 'removed'
             AND (state <> 'stopped'
                 OR json_extract(record, '$.active_until') > ?1
-                OR json_extract(record, '$.alarm') <= ?1))
+                OR json_extract(record, '$.alarm_at') <= ?1))
         OR json_array_length(record, '$.abandoned') > 0
     ORDER BY rowid";
 
@@ -373,7 +373,7 @@ impl ControllerStore {
             project,
             request_id: request,
             revision: 1,
-            generations: 0,
+            last_generation: 0,
             spec,
             manifest: source.as_ref().map(|source| source.manifest.clone()),
             sandbox: source.map(|source| source.sandbox),
@@ -603,8 +603,8 @@ impl ControllerStore {
                 revision: record.revision,
                 // Past every generation of a removed key of the same name,
                 // whose storage the replicas still fence by it.
-                generation: record.generations,
-                since: record.generations + 1,
+                generation: record.last_generation,
+                since: record.last_generation + 1,
                 cycle: 0,
                 volume: None,
                 instance: None,
@@ -615,7 +615,7 @@ impl ControllerStore {
                 replace: false,
                 active_until: now,
                 stored_bytes: None,
-                alarm: None,
+                alarm_at: None,
                 blocked: None,
                 created_at: now,
             };
@@ -743,8 +743,8 @@ impl ControllerStore {
             // step ran.
             let current = find(&tx, id)?;
             durable.active_until = current.active_until.max(durable.active_until);
-            if current.alarm != before.alarm {
-                durable.alarm = current.alarm;
+            if current.alarm_at != before.alarm_at {
+                durable.alarm_at = current.alarm_at;
             }
 
             durable.stored_bytes = current.stored_bytes;
@@ -754,8 +754,8 @@ impl ControllerStore {
             }
 
             let mut class: DurableClass = named::find_id(&tx, &durable.class)?;
-            if durable.generation > class.generations {
-                class.generations = durable.generation;
+            if durable.generation > class.last_generation {
+                class.last_generation = durable.generation;
                 save_class(&tx, &class)?;
             }
 
@@ -802,8 +802,8 @@ impl ControllerStore {
         self.settle_checkpoint(durable, instance.as_ref())?;
         // A stopped sandbox starts for its alarm, and forgets it: its
         // storage holds the truth, which its worker reports again.
-        if durable.state == State::Stopped && durable.alarm.is_some_and(|at| at <= now) {
-            durable.alarm = None;
+        if durable.state == State::Stopped && durable.alarm_at.is_some_and(|at| at <= now) {
+            durable.alarm_at = None;
             durable.active_until = durable.active_until.max(now.after(class.spec.idle_ms()));
         }
 
@@ -1394,7 +1394,7 @@ impl ControllerStore {
                     None => continue,
                 },
             };
-            durable.alarm = alarm.at.map(UnixMillis::from_ms);
+            durable.alarm_at = alarm.due_at;
             changed.push(durable);
         }
 
