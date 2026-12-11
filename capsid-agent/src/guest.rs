@@ -106,7 +106,7 @@ fn answer<S: Local>(mut local: S, transport: &Transport, storage: &Arc<Storage>)
         return Ok(());
     }
 
-    splice(local, &head, transport, ports::GUEST_API)
+    splice(local, &head, transport)
 }
 
 trait Local: Read + Write + Send + Sized + 'static {
@@ -135,8 +135,8 @@ impl Local for TcpStream {
     }
 }
 
-fn splice<S: Local>(local: S, head: &Head, transport: &Transport, port: u32) -> Result<()> {
-    let mut host = transport.connect(port)?;
+fn splice<S: Local>(local: S, head: &Head, transport: &Transport) -> Result<()> {
+    let mut host = transport.connect(ports::GUEST_API)?;
     host.write_all(&head.bytes)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;

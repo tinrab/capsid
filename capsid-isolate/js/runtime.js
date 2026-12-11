@@ -1297,7 +1297,7 @@
     return false;
   };
 
-  const json = (id, status, value) =>
+  const respondJson = (id, status, value) =>
     ops.respond(
       id,
       status,
@@ -1384,10 +1384,10 @@
           throw new TypeError(`class ${event.export} has no method ${method}`);
         const args = await request.json();
         if (!Array.isArray(args)) throw new TypeError("a method call's body is a JSON array");
-        json(id, 200, await record.instance[method](...args));
+        respondJson(id, 200, await record.instance[method](...args));
       } catch (error) {
         report(error);
-        json(id, 500, { error: error instanceof Error ? error.message : String(error) });
+        respondJson(id, 500, { error: error instanceof Error ? error.message : String(error) });
       }
       return;
     }

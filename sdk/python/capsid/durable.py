@@ -20,12 +20,13 @@ stops after `idle` seconds without a call, and the storage stays.
 
 import base64
 import datetime
+import functools
 import json
 import os
 import sys
 import urllib.parse
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 from capsid import guest
 from capsid.remote import RemoteError
@@ -33,6 +34,7 @@ from capsid.remote import RemoteError
 if TYPE_CHECKING:
     from capsid.app import App
     from capsid.host import Cli
+    from capsid.options import Keeping, Options
 
 # These match `capsid_model::durable` and `capsid_protocol::guest`.
 METHOD_HEADER = "x-capsid-durable-method"
@@ -44,16 +46,6 @@ KEY_VARIABLE = "CAPSID_DURABLE_KEY"
 PORT_VARIABLE = "CAPSID_DURABLE_PORT"
 PORT = 8000
 STORAGE_WAIT_SECONDS = 120
-
-
-class Keeping(NamedTuple):
-    """How the sandboxes of a durable class run."""
-
-    storage_mib: int
-    idle: float
-    ready_timeout: float
-    shards: int | None
-    name: str | None
 
 
 def _blob(value):
@@ -244,18 +236,13 @@ class DurableClass:
     __name__: str
     __qualname__: str
 
-    def __init__(self, app: "App", cls: type, options: Any, keeping: Keeping):
-        import functools
-
+    def __init__(
+        self, app: "App", cls: type, options: "Options", keeping: "Keeping"
+    ) -> None:
         self.app = app
         self.function = cls
         self.options = options
         self.keeping = keeping
-        self.methods = [
-            name
-            for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_") and name != "alarm"
-        ]
         functools.update_wrapper(self, cls, updated=())
 
     @property
@@ -269,22 +256,13 @@ class DurableClass:
         cli = None if in_sandbox() else self.app.cli
         return Durable(self.deployed_name, key, cli=cli)
 
-    def _spec(self, launch: Mapping[str, Any], durables: list[str]) -> dict[str, Any]:
-        """The class file, from what a function of the app runs."""
+    def _spec(self, launch: Mapping[str, Any]) -> dict[str, Any]:
+        """The class file, from what a sandbox of the app runs."""
         keeping = self.keeping
         spec = {
+            **launch,
             "name": self.app._name(self),
-            "image": launch["image"],
             "port": PORT,
-            "argv": launch["argv"],
-            "working_directory": launch["working_directory"],
-            "environment": launch["environment"],
-            "bundles": launch["bundles"],
-            "functions": launch["functions"],
-            "durables": durables,
-            "egress": launch["egress"],
-            "runtime": launch["runtime"],
-            "resources": launch["resources"],
             "storage_mib": keeping.storage_mib,
             "serial": True,
             "idle_ms": round(keeping.idle * 1000),
@@ -293,8 +271,6 @@ class DurableClass:
         }
         if keeping.shards is not None:
             spec["shards"] = keeping.shards
-        if "placement" in launch:
-            spec["placement"] = launch["placement"]
         return spec
 
 

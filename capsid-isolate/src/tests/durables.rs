@@ -153,7 +153,7 @@ impl Committer for Memory {
 
             apply(file, &commit).map_err(CommitError::Failed)?;
             *sequence = commit.sequence;
-            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm);
+            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at_ms);
             copies.commits.fetch_add(1, Ordering::SeqCst);
             Ok(commit.sequence)
         })

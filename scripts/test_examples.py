@@ -3,7 +3,7 @@
 
 `chat` needs a GPU, and the server's image from `just fixtures --large`. `batch` needs none.
 `platform` pretends to have two kinds of GPU, which needs a fault-injection build.
-`durable` runs the chat rooms of `examples/rooms`: two WebSockets in one room
+`rooms` runs the chat rooms of `examples/rooms`: two WebSockets in one room
 through an edge route, a room that sleeps and wakes, its history and the alarm
 that clears it, the rate limit of one API key, and the Python durable that
 counts a room's messages.
@@ -24,7 +24,7 @@ from acceptance_suite import REPO, Blocked, suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
 from cluster_fixture import free_endpoint, stop_attempts
-from host_prerequisites import runsc
+from host_prerequisites import prerequisites, runsc
 from pretended_gpus import A100, H100, listing, pretend
 
 sys.path.insert(0, str(REPO / "sdk/python"))
@@ -43,7 +43,9 @@ def main():
         "--accept-gpu-driver", help="a version that this runsc does not know"
     )
     args = parser.parse_args()
-    with suite(args, "cex", requires=runsc, example=args.example) as report:
+    # The chat rooms run in Firecracker, and the other examples under gVisor.
+    requires = prerequisites if args.example == "rooms" else runsc
+    with suite(args, "cex", requires=requires, example=args.example) as report:
         os.environ["CAPSID_CONFIG_DIR"] = str(report.root / "client")
         state = report.root / "s"
         state.mkdir(mode=0o700)
@@ -267,7 +269,7 @@ def platform(report, state, args):
     report.check("the_bills_add_up")
 
 
-def durable(report, state, args):
+def rooms(report, state, args):
     edge = unused_port()
     report.defer(lambda: stop_attempts(state))
     session = create_session(report, state, args, "--edge", f"127.0.0.1:{edge}")
@@ -305,7 +307,7 @@ def durable(report, state, args):
         "script", "deploy", example / "chat", "--timeout", "300s", timeout=360
     )
     report.check(
-        "the script and its two classes deploy, and Capsid runs their host",
+        "the_script_and_its_two_classes_deploy_and_capsid_runs_their_host",
         deployed["state"] == "ready",
     )
     route = session.json("route", "put", "chat", "--durable", "rooms")
@@ -319,7 +321,7 @@ def durable(report, state, args):
         output = python(report, session, "rooms/digest.py", "lobby", timeout=900)
         return json.loads(output.strip().splitlines()[-1])
 
-    report.check("the Python durable counts nothing in an empty room", digest() == {})
+    report.check("the_python_durable_counts_nothing_in_an_empty_room", digest() == {})
 
     def request(method, path, name, body=None):
         """The status and JSON body of a request through the edge."""
@@ -361,7 +363,7 @@ def durable(report, state, args):
     second = [heard(ana), heard(bob)]
     report["room"] = {"joined": joined, "first": first, "second": second}
     report.check(
-        "two clients in one room hear each other through the edge route",
+        "two_clients_in_one_room_hear_each_other_through_the_edge_route",
         joined == [{"joined": "bob"}] * 2
         and all(m["name"] == "ana" and m["text"] == "hi" for m in first)
         and all(m["name"] == "bob" and m["text"] == "hello" for m in second),
@@ -379,16 +381,16 @@ def durable(report, state, args):
     woken = [heard(ana), heard(bob)]
     report["sleep"] = {"asleep": asleep, "woken": woken}
     report.check(
-        "the room sleeps with both sockets open, and wakes on the next message",
+        "the_room_sleeps_with_both_sockets_open_and_wakes_on_the_next_message",
         asleep["sockets"] == 2
-        and asleep.get("alarm") is not None
+        and asleep.get("alarm_at") is not None
         and all(m["name"] == "bob" and m["text"] == "still here" for m in woken)
         and inspect()["awake"],
     )
 
     kept = history()
     report.check(
-        "the room's history comes from its SQLite database",
+        "the_rooms_history_comes_from_its_sqlite_database",
         [(m["name"], m["text"]) for m in kept]
         == [("ana", "hi"), ("bob", "hello"), ("bob", "still here")],
     )
@@ -406,7 +408,7 @@ def durable(report, state, args):
     other, _ = request("POST", "/lobby/messages?name=bob", "bob", "my turn")
     report["limit"] = {"statuses": statuses, "refused": answer}
     report.check(
-        "one API key hits its rate limit, and another still sends",
+        "one_api_key_hits_its_rate_limit_and_another_still_sends",
         10 <= statuses.count(200) <= 11
         and statuses[-1] == refused == 429
         and answer["error"] == "too many messages"
@@ -414,7 +416,7 @@ def durable(report, state, args):
     )
     ana.send("over the limit")
     report.check(
-        "a refused socket message comes back only to its sender",
+        "a_refused_socket_message_comes_back_only_to_its_sender",
         heard(ana)["name"] == "bob" and heard(ana)["error"] == "too many messages",
     )
     heard(bob)
@@ -423,14 +425,14 @@ def durable(report, state, args):
     counted = digest()
     report["digest"] = counted
     report.check(
-        "a Python function reads the room and counts it in a Python durable",
+        "a_python_function_reads_the_room_and_counts_it_in_a_python_durable",
         counted == expected,
     )
 
     cleared = session.wait(lambda: history() == [], timeout=180)
-    report.check("the room's alarm deletes the messages it no longer keeps", cleared)
+    report.check("the_rooms_alarm_deletes_the_messages_it_no_longer_keeps", cleared)
     report.check(
-        "the Python durable keeps its counts after the room deleted the messages",
+        "the_python_durable_keeps_its_counts_after_the_room_deleted_the_messages",
         digest() == expected,
     )
 
@@ -454,10 +456,10 @@ def durable(report, state, args):
     session.command("durable", "class", "rm", "limits")
     session.command("script", "rm", "chat", timeout=60)
     session.wait(lambda: session.json("ps") == [], timeout=180)
-    report.check("nothing is left running")
+    report.check("nothing_is_left_running")
 
 
-CHECKS = {"chat": chat, "batch": batch, "platform": platform, "durable": durable}
+CHECKS = {"chat": chat, "batch": batch, "platform": platform, "rooms": rooms}
 
 
 if __name__ == "__main__":

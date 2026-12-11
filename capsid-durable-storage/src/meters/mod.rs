@@ -13,7 +13,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 
-type ShardKey = (DurableClassId, u16);
+use crate::{KeyName, ShardKey};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Tally {
@@ -30,7 +30,7 @@ struct Inner {
 
     // What the database of each key whose sandbox runs here holds, by the
     // key's generation, until reported.
-    keys: BTreeMap<(DurableClassId, String), (u64, u64)>,
+    keys: BTreeMap<KeyName, (u64, u64)>,
 
     // The report the controller has not taken yet.
     pending: Option<ShardReport>,
@@ -44,7 +44,7 @@ struct Inner {
 // requests its sandboxes took, the commits it made durable and how long they
 // took, and the sizes of its sandboxes' databases.
 #[derive(Clone)]
-pub struct Meters(Arc<Mutex<Inner>>);
+pub(crate) struct Meters(Arc<Mutex<Inner>>);
 
 impl Default for Meters {
     fn default() -> Self {
@@ -56,20 +56,20 @@ impl Default for Meters {
 }
 
 impl Meters {
-    pub fn request(&self, class: DurableClassId, shard: u16) {
+    pub(crate) fn request(&self, class: DurableClassId, shard: u16) {
         let mut inner = lock(&self.0);
         let tally = inner.shards.entry((class, shard)).or_default();
         tally.requests = tally.requests.saturating_add(1);
     }
 
-    pub fn commit(&self, class: DurableClassId, shard: u16, took: Duration) {
+    pub(crate) fn commit(&self, class: DurableClassId, shard: u16, took: Duration) {
         let mut inner = lock(&self.0);
         let tally = inner.shards.entry((class, shard)).or_default();
         tally.commits = tally.commits.saturating_add(1);
         inner.times.entry(class).or_default().observe(took);
     }
 
-    pub fn key_size(&self, class: DurableClassId, key: &str, generation: u64, bytes: u64) {
+    pub(crate) fn key_size(&self, class: DurableClassId, key: &str, generation: u64, bytes: u64) {
         lock(&self.0)
             .keys
             .insert((class, key.to_owned()), (generation, bytes));
@@ -79,7 +79,7 @@ impl Meters {
     // counted since and the sizes of the shards this worker keeps first, for
     // at most `MAX_REPORTED` entries of each kind; none when there is
     // nothing to say.
-    pub fn report(&self, stored: Vec<(ShardKey, u64)>) -> Option<ShardReport> {
+    pub(crate) fn report(&self, stored: Vec<(ShardKey, u64)>) -> Option<ShardReport> {
         let mut inner = lock(&self.0);
         if let Some(pending) = &inner.pending {
             return Some(pending.clone());
@@ -144,7 +144,7 @@ impl Meters {
         Some(report)
     }
 
-    pub fn taken(&self, sequence: u64) {
+    pub(crate) fn taken(&self, sequence: u64) {
         let mut inner = lock(&self.0);
         if inner
             .pending

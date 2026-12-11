@@ -6,14 +6,13 @@ use std::{
 use capsid_core::Category;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
-    durable::{Commit, SEQUENCE_HEADER, SandboxSeat},
+    durable::{Commit, NotedAlarm, SEQUENCE_HEADER, SandboxSeat},
     guest::{
         PATH_PREFIX, STORAGE_ALARM_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
         STORAGE_SEAT_PATH,
     },
     ports,
 };
-use serde::Serialize;
 
 use crate::storage::{Host, Loaded};
 
@@ -35,11 +34,6 @@ struct Reply {
     sequence: Option<u64>,
 
     body: Vec<u8>,
-}
-
-#[derive(Serialize)]
-struct NotedAlarm {
-    time: Option<u64>,
 }
 
 impl Gateway {
@@ -156,8 +150,8 @@ impl Host for Gateway {
         Ok(())
     }
 
-    fn note_alarm(&self, time: Option<u64>) -> Result<()> {
-        let body = serde_json::to_vec(&NotedAlarm { time })?;
+    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<()> {
+        let body = serde_json::to_vec(&NotedAlarm { alarm_at_ms })?;
         success(self.request("PUT", STORAGE_ALARM_PATH, &body, "application/json")?)?;
         Ok(())
     }

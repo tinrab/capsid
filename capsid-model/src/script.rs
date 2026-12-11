@@ -35,7 +35,7 @@ pub const HOST_WORKLOAD: &str = "script-host";
 
 // Where the image that the daemon provides for script hosts keeps
 // `capsid-isolate`.
-pub const HOST_PROGRAM: &str = "/capsid-isolate";
+const HOST_PROGRAM: &str = "/capsid-isolate";
 
 // What a host's workload names as its image; the image comes from the
 // daemon's assets, never from a registry or the project's catalog.

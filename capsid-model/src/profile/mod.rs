@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ProjectId, Runtime, Validate,
     cluster::Labels,
+    conversion::{to_u16, to_u32},
     durable,
     edge::Hosts,
     error::{Error, Result},
@@ -960,7 +961,8 @@ impl Terms {
         if spec.is_script() && spec.storage_mib.is_none() {
             spec.storage_mib = self
                 .resolve(Ceiling::DurableStorageMib, None)?
-                .and_then(|mib| u32::try_from(mib).ok());
+                .map(|mib| to_u32(mib, "durable storage MiB"))
+                .transpose()?;
         }
 
         if let Some(storage_mib) = spec.storage_mib {
@@ -970,7 +972,8 @@ impl Terms {
         if spec.has_shards() && spec.shards.is_none() {
             spec.shards = self
                 .resolve(Ceiling::DurableShards, None)?
-                .and_then(|shards| u16::try_from(shards).ok());
+                .map(|shards| to_u16(shards, "durable shards"))
+                .transpose()?;
         }
 
         if spec.has_shards() {
@@ -982,11 +985,10 @@ impl Terms {
     // What one durable of the project may do at a time, under the current
     // ceilings, so a lower ceiling reaches classes that exist.
     pub fn durable_limits(&self) -> durable::Limits {
-        let ceiling = |ceiling: Ceiling| self.ceiling(ceiling);
         durable::Limits {
-            waiting: ceiling(Ceiling::DurableWaiting),
-            alarm_ms: ceiling(Ceiling::DurableAlarmMs),
-            sockets: ceiling(Ceiling::DurableSockets),
+            waiting: self.ceiling(Ceiling::DurableWaiting),
+            alarm_ms: self.ceiling(Ceiling::DurableAlarmMs),
+            sockets: self.ceiling(Ceiling::DurableSockets),
         }
     }
 

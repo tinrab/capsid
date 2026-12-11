@@ -6,28 +6,21 @@ use axum::{
     http::{HeaderValue, StatusCode, Uri, request::Parts},
     response::{IntoResponse as _, Response},
 };
-use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
-use capsid_host::net::hop;
 use capsid_model::{
     DURABLE_KEY, DurableClassId, Name,
-    durable::{FAILURE_HEADER, ObjectCall, SHARD_WAIT_MS},
+    durable::{FAILURE_HEADER, ObjectCall, SHARD_WAIT},
 };
 use tokio::time::{self, Duration, Instant};
 
 use crate::{
     GuestOperation, Reach,
-    durables::{self, Sender},
+    durables::{self, MAX_REQUEST_BYTES, Sender},
     gateway::{Context, authority},
 };
 
-// As much as a script host takes in a request.
-const MAX_BODY_BYTES: u64 = 32 * MIB;
-
 // How long a call waits before it tries a moving shard again.
 const RETRY_INTERVAL: Duration = Duration::from_millis(200);
-
-const SHARD_WAIT: Duration = Duration::from_millis(SHARD_WAIT_MS);
 
 // How long a request waits for the sandbox of an image class's key to start.
 const READY_WAIT: Duration = Duration::from_secs(120);
@@ -89,10 +82,7 @@ async fn reach(
                         let mut parts = request.parts.clone();
                         durables::address(&mut parts.headers, call.class, &key, Sender::Cluster)?;
                         let request = Request::from_parts(parts, Body::from(request.body.clone()));
-                        let response = durables::send(stream, request).await?;
-                        let (mut parts, incoming) = response.into_parts();
-                        hop::strip(&mut parts.headers)?;
-                        return Ok(Response::from_parts(parts, Body::new(incoming)));
+                        return durables::received(durables::send(stream, request).await?);
                     }
                     Err(error) if Instant::now() + RETRY_INTERVAL > deadline => {
                         return Err(error);
@@ -123,10 +113,10 @@ struct Prepared {
 
 impl Prepared {
     async fn create(mut parts: Parts, body: Body, path: &str) -> Result<Self> {
-        let limit = usize::try_from(MAX_BODY_BYTES)?;
+        let limit = usize::try_from(MAX_REQUEST_BYTES)?;
         let body = body::to_bytes(body, limit).await.map_err(|error| {
             Error::invalid(format!(
-                "a request to a durable holds at most {MAX_BODY_BYTES} bytes"
+                "a request to a durable holds at most {MAX_REQUEST_BYTES} bytes"
             ))
             .with_source(error)
         })?;
@@ -190,17 +180,13 @@ async fn forward(
                         // Once sent, a request may have run, so only a refusal
                         // is tried again.
                         let response = durables::send(stream, request).await?;
-                        if response.status() == StatusCode::MISDIRECTED_REQUEST {
-                            // The owner's host has not learned that the shard
-                            // is its own yet, or that it is no longer.
-                            Error::busy(format!(
-                                "the host of durable {class}/{key} does not own it"
-                            ))
-                        } else {
-                            let (mut parts, incoming) = response.into_parts();
-                            hop::strip(&mut parts.headers)?;
-                            return Ok(Response::from_parts(parts, Body::new(incoming)));
+                        if response.status() != StatusCode::MISDIRECTED_REQUEST {
+                            return durables::received(response);
                         }
+
+                        // The owner's host has not learned that the shard is
+                        // its own yet, or that it is no longer.
+                        Error::busy(format!("the host of durable {class}/{key} does not own it"))
                     }
                     Err(error) => error,
                 }

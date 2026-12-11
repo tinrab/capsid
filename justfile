@@ -134,7 +134,7 @@ test-logs *args:
 test-snapshots *args:
     {{ python }} scripts/test_snapshots.py "$@"
 
-# Reach durable sandboxes by class and key: per-key state on volumes, idle stops and checkpoints, class updates, and removal.
+# Reach durable sandboxes by class and key: per-key state on volumes and in SQLite storage, idle stops and checkpoints, alarms, class updates, and removal; `--cluster` loses the worker of a key.
 [positional-arguments]
 test-durables *args:
     {{ python }} scripts/test_durables.py "$@"
@@ -149,7 +149,7 @@ test-durable-execution *args:
 test-scripts *args:
     {{ python }} scripts/test_scripts.py "$@"
 
-# Keep the objects of a script-backed durable class in SQLite, stored on the worker, across a restart of their host; `--cluster` loses the owner's worker of three.
+# Keep the objects of a script-backed durable class in SQLite on the worker as their host moves, with alarms, edge routes, and WebSockets; `--cluster` loses the worker of a shard's owner.
 [positional-arguments]
 test-durable-scripts *args:
     {{ python }} scripts/test_durable_scripts.py "$@"
@@ -276,7 +276,7 @@ build-crawler-image output:
 build-batch-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/batch
 
-# Run one of the examples, `chat`, `batch`, `platform`, or `durable`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, or `rooms`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"

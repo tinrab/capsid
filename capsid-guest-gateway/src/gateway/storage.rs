@@ -10,18 +10,17 @@ use axum::{
 use capsid_attempt::local_channel;
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
-use capsid_host::net;
-use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat};
+use capsid_host::net::Framed;
+use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat, time::UnixMillis};
 use capsid_protocol::{
     durable::{
-        Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, ObjectQuery, SEQUENCE_HEADER,
-        SandboxSeat, StoredAlarm,
+        Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, NotedAlarm, ObjectQuery,
+        SEQUENCE_HEADER, SandboxSeat, StoredAlarm,
     },
     forwarding,
     guest::ALARM_DELIVERY_PATH,
     ports,
 };
-use serde::Deserialize;
 use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
 
@@ -32,8 +31,6 @@ use crate::{
         routes::{Parameters, parameters},
     },
 };
-
-const ALARM_BUFFER_BYTES: usize = 64 * 1024;
 
 // As much of an alarm's answer as the worker reads before it lets go.
 const ALARM_BODY_BYTES: usize = 64 * 1024;
@@ -110,12 +107,6 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
     response.map_err(|error| Error::internal("durable database response failed").with_source(error))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NotedAlarm {
-    time: Option<u64>,
-}
-
 // Notes the alarm that the asking sandbox's storage holds as it opens, for
 // the leader, which starts a stopped sandbox for it.
 pub(crate) async fn note_alarm(
@@ -123,7 +114,11 @@ pub(crate) async fn note_alarm(
     Json(alarm): Json<NotedAlarm>,
 ) -> Result<StatusCode> {
     let seat = sandbox(&context)?;
-    context.gateway.shards.keys().alarm(&seat, alarm.time);
+    context
+        .gateway
+        .shards
+        .keys()
+        .alarm(&seat, alarm.alarm_at_ms.map(UnixMillis::from_ms));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -151,13 +146,9 @@ pub(crate) async fn deliver_alarm(State(context): State<Arc<Context>>) -> Result
         Ok(socket)
     })
     .await??;
-    // The guest's port speaks forwarding frames; the request goes in as
-    // bytes at the other end of a pipe.
-    let (raw, mut relay) = io::duplex(ALARM_BUFFER_BYTES);
-    let mut guest = UnixStream::from_std(guest)?;
-    tokio::spawn(async move {
-        let _ = net::relay_framed(&mut relay, &mut guest).await;
-    });
+    // The guest's port speaks forwarding frames.
+    let (reader, writer) = io::split(UnixStream::from_std(guest)?);
+    let guest = Framed::new(reader, writer);
     let request = http::Request::builder()
         .method(Method::POST)
         .uri(ALARM_DELIVERY_PATH)
@@ -168,12 +159,12 @@ pub(crate) async fn deliver_alarm(State(context): State<Arc<Context>>) -> Result
     // A run longer than the project's ceiling counts as failed, and the
     // alarm is tried again.
     let run = async {
-        let response = durables::send(Box::new(raw), request).await?;
+        let response = durables::send(Box::new(guest), request).await?;
         let status = response.status();
         // The answer is read to its end, so the application sees the
         // request done.
         let _ = body::to_bytes(Body::new(response.into_body()), ALARM_BODY_BYTES).await;
-        Ok::<_, Error>(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY))
+        Ok::<_, Error>(status)
     };
     match time::timeout(Duration::from_millis(seat.limits.alarm_ms), run).await {
         Ok(status) => status,

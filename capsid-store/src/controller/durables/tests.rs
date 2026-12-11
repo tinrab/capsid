@@ -125,6 +125,26 @@ impl Fixture {
     }
 }
 
+fn other_node() -> NodeId {
+    NodeId::from_uuid(uuid::Uuid::from_u128(2))
+}
+
+fn silent(node: NodeId) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: false,
+        silent_ms: 3_600_000,
+    }
+}
+
+fn online(node: NodeId) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: true,
+        silent_ms: 0,
+    }
+}
+
 #[test]
 fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
     let mut fixture = Fixture::create()?;
@@ -402,18 +422,6 @@ fn test_a_start_that_outlasts_every_waiting_request_is_stopped() -> Result {
     Ok(())
 }
 
-fn other_node() -> NodeId {
-    NodeId::from_uuid(uuid::Uuid::from_u128(2))
-}
-
-fn silent(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms: 3_600_000,
-    }
-}
-
 #[test]
 fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Result {
     let mut fixture = Fixture::with(serde_json::json!({"storage_mib": 8, "shards": 4}))?;
@@ -578,7 +586,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
         class,
         key: "room-1".to_owned(),
         generation: 1,
-        at: Some(30_000),
+        due_at: Some(UnixMillis::from_ms(30_000)),
     };
     fixture
         .store
@@ -588,7 +596,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
             .store
             .inspect_durable("chat", "room-1")?
             .durable
-            .alarm,
+            .alarm_at,
         Some(UnixMillis::from_ms(30_000))
     );
 
@@ -601,7 +609,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
     assert_eq!(fixture.advance(20_000)?.durable.state, State::Stopped);
     let woken = fixture.advance(30_000)?;
     assert_eq!(woken.durable.state, State::Starting);
-    assert_eq!(woken.durable.alarm, None);
+    assert_eq!(woken.durable.alarm_at, None);
     Ok(())
 }
 
@@ -639,14 +647,6 @@ fn test_a_key_made_again_starts_past_the_generations_of_the_removed_one() -> Res
     let running = fixture.advance(110)?;
     assert_eq!(running.durable.generation, 2);
     Ok(())
-}
-
-fn online(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-    }
 }
 
 #[test]

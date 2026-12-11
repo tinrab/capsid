@@ -7,7 +7,6 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, diagnostic, len_u64, sync::lock};
-use capsid_model::time::UnixMillis;
 use capsid_protocol::{
     ContentDigest,
     durable::{Commit, ObjectQuery},
@@ -18,10 +17,10 @@ use tokio::{
 };
 
 use crate::{
-    alarms::{Note, Target},
+    alarms::{Note, Target, now_ms},
     executor::{
         Breach, Executor, Forgotten, Job,
-        objects::{Object, Phase, Queued, RunningAlarm},
+        objects::{EXCLUSIVE_LIMIT, Object, Phase, Queued, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
     },
     invocation::{
@@ -98,11 +97,6 @@ fn target(object: &Object) -> Target {
     (object.address.class, object.address.name.key.clone())
 }
 
-// The time on the host's clock, as alarms are stored.
-fn now_ms() -> u64 {
-    UnixMillis::now().as_ms()
-}
-
 fn write(path: &Path, data: &[u8]) -> Result<(), StorageError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -147,14 +141,19 @@ impl Executor {
                 return;
             };
             // Each socket and alarm has at most one event waiting, so only
-            // requests count against the limit.
+            // requests count against the limit; the request that creates the
+            // object always enters, since an object refused its first event
+            // would never open.
             let requests = object
                 .queue
                 .iter()
                 .filter(|queued| matches!(queued.event, ObjectEvent::Fetch(_)))
                 .count();
             let waiting = queued.address.limits.waiting;
-            if matches!(queued.event, ObjectEvent::Fetch(_)) && len_u64(requests) >= waiting {
+            if !created
+                && matches!(queued.event, ObjectEvent::Fetch(_))
+                && len_u64(requests) >= waiting
+            {
                 let _ = queued.reply.send(Answer::Unavailable(format!(
                     "{waiting} requests already wait for {}",
                     name.describe()
@@ -222,7 +221,7 @@ impl Executor {
             return;
         }
 
-        let wakes = self.completions.clone();
+        let wakes = self.wakes.clone();
         let name = name.clone();
         task::spawn_local(async move {
             let query = ObjectQuery {
@@ -335,7 +334,7 @@ impl Executor {
                         page_size: database.page_size(),
                         size_pages: frames.size_pages,
                         pages: frames.pages,
-                        alarm: database.alarm()?,
+                        alarm_at_ms: database.alarm()?,
                     }))
                 })
             } else {
@@ -437,8 +436,8 @@ impl Executor {
         };
         let sequence = commit.sequence;
         object.sending = Some(sequence);
-        object.sending_alarm = commit.alarm;
-        let wakes = self.completions.clone();
+        object.sending_alarm = commit.alarm_at_ms;
+        let wakes = self.wakes.clone();
         let name = name.clone();
         task::spawn_local(async move {
             let result = time::timeout(STORAGE_TIMEOUT, committer.commit(commit))
@@ -694,22 +693,16 @@ impl Executor {
         };
         self.finish_turn(true);
         {
+            let answer = if ok {
+                Answer::Completed
+            } else {
+                Answer::Failed
+            };
             let mut objects = lock(&self.objects);
             match objects.table.get_mut(&name) {
-                Some(object) if clearing => {
-                    let answer = if ok {
-                        Answer::Completed
-                    } else {
-                        Answer::Failed
-                    };
-                    object.hold(reply, answer);
-                }
+                Some(object) if clearing => object.hold(reply, answer),
                 _ => {
-                    let _ = reply.send(if ok {
-                        Answer::Completed
-                    } else {
-                        Answer::Failed
-                    });
+                    let _ = reply.send(answer);
                 }
             }
 
@@ -972,10 +965,11 @@ impl Executor {
             (overdue, idle)
         };
         for name in overdue {
-            self.break_object(
-                &name,
-                &Cause::Reset("its exclusive section ran longer than 30 seconds".to_owned()),
+            let reason = format!(
+                "its exclusive section ran longer than {} seconds",
+                EXCLUSIVE_LIMIT.as_secs()
             );
+            self.break_object(&name, &Cause::Reset(reason));
         }
 
         for (name, version) in idle {

@@ -404,11 +404,11 @@ impl Object {
             }
         }
 
-        let mut released = Vec::new();
         for sent in &mut self.sent {
             sent.after.get_or_insert(committed);
         }
 
+        let mut released = Vec::new();
         while self
             .sent
             .front()

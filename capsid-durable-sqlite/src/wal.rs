@@ -9,7 +9,10 @@ use std::{
 use capsid_core::IgnoreNotFound as _;
 use capsid_protocol::durable::Page;
 
-use crate::{StorageError, to_usize};
+use crate::{
+    conversion::to_usize,
+    error::{Error, Result},
+};
 
 // The layout of SQLite's write-ahead log (https://sqlite.org/fileformat.html,
 // "The WAL File Format"): a 32-byte header, then frames of a 24-byte header
@@ -42,7 +45,7 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 // The frames of the transactions committed after offset `from` of the log at
 // `path`. A frame of a transaction not yet committed, or one left from
 // before the log restarted, which carries other salts, ends the read.
-pub(crate) fn read(path: &Path, from: u64, page_size: u32) -> Result<Frames, StorageError> {
+pub fn read(path: &Path, from: u64, page_size: u32) -> Result<Frames> {
     let unchanged = Frames {
         end: from,
         ..Frames::default()
@@ -59,12 +62,12 @@ pub(crate) fn read(path: &Path, from: u64, page_size: u32) -> Result<Frames, Sto
     let mut header = [0; 32];
     file.read_exact(&mut header)?;
     if !MAGIC.contains(&word(&header, 0)) {
-        return Err(StorageError::LogHeader);
+        return Err(Error::LogHeader);
     }
 
     let found = word(&header, 8);
     if found != page_size {
-        return Err(StorageError::PageSize {
+        return Err(Error::PageSize {
             expected: page_size,
             found,
         });
@@ -224,7 +227,7 @@ mod tests {
 
         assert!(matches!(
             read(&wal, 0, 1024),
-            Err(StorageError::PageSize { found: 4096, .. })
+            Err(Error::PageSize { found: 4096, .. })
         ));
         Ok(())
     }

@@ -22,7 +22,7 @@ use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
 use capsid_protocol::durable::Page;
 
 use super::*;
-use crate::shard::{Applied, object_name};
+use crate::shard::{Applied, object_name, remove_others};
 
 const SHARD: u16 = 0;
 
@@ -497,7 +497,7 @@ impl World {
         match &mut **phase {
             Phase::Asking => {
                 round.receive(from, reply.as_ref());
-                if !round.finished() {
+                if !round.pending.is_empty() {
                     return Ok(());
                 }
                 if let Ok(plan) = round.plan() {
@@ -688,7 +688,7 @@ impl World {
                     let indexed = alarms
                         .iter()
                         .find(|alarm| alarm.key == key)
-                        .map(|alarm| alarm.at);
+                        .map(|alarm| alarm.due_at_ms);
                     if indexed != Some(alarm_of(copy.version)) {
                         return Err(format!(
                             "the alarm index has {indexed:?} for {key} at {:?}",
@@ -761,8 +761,7 @@ impl World {
         });
         // A worker that keeps no replica of the shard deletes it.
         if !route.replicas.contains(&id) && !route.previous.contains(&id) {
-            let store = mem::replace(&mut node.store, ShardStore::open(&node.root, class, SHARD)?);
-            store.remove_shard()?;
+            remove_others(&node.root, |_, _| false)?;
             node.store = ShardStore::open(&node.root, class, SHARD)?;
         }
         node.route = route;
@@ -934,7 +933,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm: Some(alarm_of(version)),
+            alarm_at_ms: Some(alarm_of(version)),
         });
         if node.store.apply(&commit, commit.generation, base, LIMIT)? != Applied::Applied {
             return Err("an owner's own copy was behind".into());
@@ -998,7 +997,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm: Some(alarm_of(version)),
+            alarm_at_ms: Some(alarm_of(version)),
         });
         let round = CommitRound::new(None, &route.replicas);
         let targets = round.targets();
@@ -1434,7 +1433,7 @@ fn test_messages_round_trip() -> Result {
             generation: 3,
             sequence: 1,
         })],
-        alarm: Some(1_700_000_000_000),
+        alarm_at_ms: Some(1_700_000_000_000),
     });
     let copy = Arc::new(ObjectFile {
         version: Version {
@@ -1443,7 +1442,7 @@ fn test_messages_round_trip() -> Result {
         },
         page_size: PAGE_SIZE,
         key: "k".to_owned(),
-        alarm: Some(1_700_000_000_000),
+        alarm_at_ms: Some(1_700_000_000_000),
         data: vec![5; 1024],
     });
     for request in [

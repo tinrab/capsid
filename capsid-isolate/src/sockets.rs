@@ -22,13 +22,13 @@ pub(crate) const SOCKET_HEADER: &str = "x-capsid-socket";
 
 // Sockets one host holds; each is a connection, and so a file descriptor, in
 // the guest and on the worker.
-pub(crate) const MAX_HOST_SOCKETS: usize = 65_536;
+const MAX_HOST_SOCKETS: usize = 65_536;
 
 // The largest message a client may send, in one frame or several.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 // The JSON a socket keeps for its object across evictions.
-pub(crate) const MAX_ATTACHMENT_BYTES: usize = 16 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = 16 * 1024;
 
 pub(crate) const MAX_TAGS: usize = 10;
 
@@ -36,7 +36,7 @@ pub(crate) const MAX_TAG_BYTES: usize = 256;
 
 // Messages a socket holds for a client that reads too slowly; past them the
 // host closes it.
-pub(crate) const MAX_QUEUED_MESSAGES: usize = 1024;
+const MAX_QUEUED_MESSAGES: usize = 1024;
 
 // How long an accepted socket waits for its client's upgrade to finish.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -44,7 +44,7 @@ const ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
 // Close codes the host sends (RFC 6455, section 7.4.1).
 pub(crate) const CLOSE_NORMAL: u16 = 1000;
 
-pub(crate) const CLOSE_POLICY: u16 = 1008;
+const CLOSE_POLICY: u16 = 1008;
 
 pub(crate) const CLOSE_ERROR: u16 = 1011;
 
@@ -125,6 +125,16 @@ struct Entry {
     accepted: Instant,
 }
 
+impl Entry {
+    fn describe(&self, id: u64) -> Described {
+        Described {
+            id: id.to_string(),
+            tags: self.tags.clone(),
+            attachment: self.attachment.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     next: u64,
@@ -167,13 +177,7 @@ impl Sockets {
         accepted: Accepted,
     ) -> Result<u64, SocketError> {
         let Accepted { tags, attachment } = accepted;
-        if attachment
-            .as_ref()
-            .is_some_and(|attachment| attachment.len() > MAX_ATTACHMENT_BYTES)
-        {
-            return Err(SocketError::Attachment);
-        }
-
+        check_attachment(attachment.as_deref())?;
         let mut inner = lock(&self.inner);
         if inner.entries.len() >= MAX_HOST_SOCKETS {
             return Err(SocketError::HostFull);
@@ -225,11 +229,10 @@ impl Sockets {
     }
 
     pub(crate) fn describe(&self, id: u64) -> Option<Described> {
-        lock(&self.inner).entries.get(&id).map(|entry| Described {
-            id: id.to_string(),
-            tags: entry.tags.clone(),
-            attachment: entry.attachment.clone(),
-        })
+        lock(&self.inner)
+            .entries
+            .get(&id)
+            .map(|entry| entry.describe(id))
     }
 
     // The sockets of `name`, those with `tag` when one is given, oldest
@@ -242,11 +245,7 @@ impl Sockets {
         ids.iter()
             .filter_map(|id| inner.entries.get(id).map(|entry| (*id, entry)))
             .filter(|(_, entry)| tag.is_none_or(|tag| entry.tags.iter().any(|held| held == tag)))
-            .map(|(id, entry)| Described {
-                id: id.to_string(),
-                tags: entry.tags.clone(),
-                attachment: entry.attachment.clone(),
-            })
+            .map(|(id, entry)| entry.describe(id))
             .collect()
     }
 
@@ -273,13 +272,7 @@ impl Sockets {
         id: u64,
         attachment: Option<String>,
     ) -> Result<(), SocketError> {
-        if attachment
-            .as_ref()
-            .is_some_and(|attachment| attachment.len() > MAX_ATTACHMENT_BYTES)
-        {
-            return Err(SocketError::Attachment);
-        }
-
+        check_attachment(attachment.as_deref())?;
         let mut inner = lock(&self.inner);
         let entry = inner
             .entries
@@ -327,11 +320,7 @@ impl Sockets {
     pub(crate) fn left(&self, id: u64) -> Option<Described> {
         lock(&self.inner)
             .remove(id, CLOSE_NORMAL, "")
-            .map(|entry| Described {
-                id: id.to_string(),
-                tags: entry.tags,
-                attachment: entry.attachment,
-            })
+            .map(|entry| entry.describe(id))
     }
 
     // Closes every socket of `name`.
@@ -346,8 +335,7 @@ impl Sockets {
         }
     }
 
-    // Closes the sockets of the objects of `class` whose shard `keep` does
-    // not take.
+    // Closes the sockets whose class and shard `keep` does not take.
     pub(crate) fn close_shards(
         &self,
         keep: impl Fn(DurableClassId, u16) -> bool,
@@ -391,6 +379,14 @@ impl Sockets {
     pub(crate) fn count(&self) -> usize {
         lock(&self.inner).entries.len()
     }
+}
+
+fn check_attachment(attachment: Option<&str>) -> Result<(), SocketError> {
+    if attachment.is_some_and(|attachment| attachment.len() > MAX_ATTACHMENT_BYTES) {
+        return Err(SocketError::Attachment);
+    }
+
+    Ok(())
 }
 
 // The ID a script sees, as the registry's number.

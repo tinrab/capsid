@@ -3,8 +3,9 @@ title: Durable storage
 description: How the storage of durables is kept on three workers, how a commit is acknowledged, how generations fence an old owner or an old sandbox, and how a shard or a key moves on its own when its worker is lost.
 ---
 
-A [script durable](/docs/reference/durable-class#shards) keeps its data in a SQLite database inside its script host, and a [durable sandbox with storage](/docs/reference/durable-class#storage) in one inside its sandbox.
-This page explains how each commit of that database also reaches the disks of up to three workers before the object answers, and how a shard comes back on another worker when its owner's worker is lost, without an operator and without losing a commit that an object was told had succeeded.
+An [object](/docs/reference/script#durable-objects) of a script-backed class keeps its data in a SQLite database inside the script host, and a [durable sandbox with storage](/docs/reference/durable-class#storage) in one inside its sandbox.
+Each commit of that database also reaches the disks of up to three workers before the object answers.
+When the worker of a shard's owner is lost, the shard comes back on another worker without an operator, with every commit that an object was told had succeeded.
 
 ## Where the data is
 

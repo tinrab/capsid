@@ -4,7 +4,9 @@
 # The guest agent serves the database on the guest API at
 # http://127.0.0.1:7377/v1/storage/sql, and the alarm at /v1/alarm, which
 # reaches the sandbox as `POST /__capsid/alarm` when it is due, starting the
-# sandbox first if it stopped.
+# sandbox first if it stopped. `/slow` answers the most requests that ran at
+# once, which `serial = true` keeps at one, and `/call?target=CLASS/KEY` calls
+# a durable of a class that the class's `durables` lists.
 #
 # capsid pull docker.io/library/python:3.13-slim
 # capsid durable class create notes.toml

@@ -122,6 +122,14 @@ fn owned_by(shards: &[Shard], instance: &Instance) -> usize {
         .count()
 }
 
+// Three more workers, ordered as the leader fills replicas when each keeps
+// as many.
+fn workers() -> [NodeId; 3] {
+    let mut nodes = [NodeId::new(), NodeId::new(), NodeId::new()];
+    nodes.sort();
+    nodes
+}
+
 #[test]
 fn test_a_script_class_gets_its_shards_without_owners() -> Result {
     let mut store = store()?;
@@ -428,14 +436,6 @@ fn test_a_durable_route_names_the_owner_of_each_shard() -> Result {
     store.remove_durable_class("rooms")?;
     assert_eq!(to(&store)?, Destination::Missing);
     Ok(())
-}
-
-// Three more workers, ordered as the leader fills replicas when each keeps
-// as many.
-fn workers() -> [NodeId; 3] {
-    let mut nodes = [NodeId::new(), NodeId::new(), NodeId::new()];
-    nodes.sort();
-    nodes
 }
 
 #[test]

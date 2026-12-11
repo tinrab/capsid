@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import socketserver
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -30,6 +31,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
+from acceptance_http import unused_port
 from acceptance_suite import REPO
 
 SDK = REPO / "sdk/python"
@@ -469,7 +471,7 @@ class Daemon:
         finally:
             connection.close()
 
-    def durable_class(self, method, parts, body):
+    def durable_class(self, parts, body):
         if len(parts) == 1:
             self.classes[body["spec"]["name"]] = body["spec"]
             return 200, body["spec"]
@@ -493,7 +495,7 @@ class Daemon:
                 return 503, {"category": "busy", "error": "no controller leads"}
         parts = path.split("/")
         if parts[0] == "durable-classes":
-            return self.durable_class(method, parts, body)
+            return self.durable_class(parts, body)
         if path == "functions":
             name = body["spec"]["name"]
             self.functions[name] = {"id": str(uuid.uuid4()), **body}
@@ -742,8 +744,6 @@ class Agent:
     """The storage that a durable sandbox's guest agent serves, in one SQLite database."""
 
     def __init__(self, path):
-        import sqlite3
-
         self.database = sqlite3.connect(":memory:", check_same_thread=False)
         self.kv = {}
         self.alarm = None
@@ -790,14 +790,6 @@ class Agent:
         rows = [[shown(item) for item in row] for row in cursor.fetchall()]
         self.database.commit()
         return {"columns": columns, "rows": rows}
-
-
-def unused_port():
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 class Sdk(unittest.TestCase):

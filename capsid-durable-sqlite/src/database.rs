@@ -13,7 +13,7 @@ use capsid_core::{
 };
 use capsid_protocol::durable::MAX_COMMIT_BYTES;
 use rusqlite::{
-    Connection, OpenFlags,
+    Connection, OpenFlags, OptionalExtension as _,
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
     params_from_iter,
@@ -21,7 +21,9 @@ use rusqlite::{
 };
 
 use crate::{
-    StorageError, files, to_i32,
+    conversion::to_i32,
+    error::{Error, Result},
+    files,
     wal::{self, Frames},
 };
 
@@ -115,7 +117,7 @@ impl Drop for Trusted {
 impl Database {
     // A new database, its schema written in a transaction that the caller
     // commits as the object's first commit.
-    pub fn create(path: &Path, storage_mib: u32) -> Result<Self, StorageError> {
+    pub fn create(path: &Path, storage_mib: u32) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -133,7 +135,7 @@ impl Database {
     }
 
     // The database already at `path`, with the commit it holds.
-    pub fn open(path: &Path, storage_mib: u32) -> Result<(Self, Meta), StorageError> {
+    pub fn open(path: &Path, storage_mib: u32) -> Result<(Self, Meta)> {
         let connection = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -155,15 +157,11 @@ impl Database {
         Ok((database, meta))
     }
 
-    fn configure(
-        connection: Connection,
-        path: &Path,
-        storage_mib: u32,
-    ) -> Result<Self, StorageError> {
+    fn configure(connection: Connection, path: &Path, storage_mib: u32) -> Result<Self> {
         let mode: String =
             connection.pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
-            return Err(StorageError::JournalMode(mode));
+            return Err(Error::JournalMode(mode));
         }
 
         connection.pragma_update(None, "wal_autocheckpoint", 0)?;
@@ -211,7 +209,7 @@ impl Database {
 
     // Opens the transaction of the current turn; true when this call opened
     // it.
-    pub fn begin(&mut self) -> Result<bool, StorageError> {
+    pub fn begin(&mut self) -> Result<bool> {
         if self.transaction.is_some() {
             return Ok(false);
         }
@@ -232,7 +230,7 @@ impl Database {
     }
 
     // Runs one statement of user SQL and returns every row it yields.
-    pub fn sql(&mut self, query: &str, params: &[Value]) -> Result<Rows, StorageError> {
+    pub fn sql(&mut self, query: &str, params: &[Value]) -> Result<Rows> {
         let mut statement = self.connection.prepare(query)?;
         if !statement.readonly()
             && let Some(dirty) = &mut self.transaction
@@ -257,19 +255,16 @@ impl Database {
         Ok(Rows { columns, rows })
     }
 
-    pub fn get(&self, key: &str) -> Result<Option<String>, StorageError> {
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
         let _trusted = self.trust();
-        let mut statement = self
+        Ok(self
             .connection
-            .prepare_cached("SELECT value FROM _capsid_kv WHERE key = ?1")?;
-        let mut rows = statement.query([key])?;
-        Ok(match rows.next()? {
-            Some(row) => Some(row.get(0)?),
-            None => None,
-        })
+            .prepare_cached("SELECT value FROM _capsid_kv WHERE key = ?1")?
+            .query_row([key], |row| row.get(0))
+            .optional()?)
     }
 
-    pub fn put(&mut self, key: &str, value: &str) -> Result<(), StorageError> {
+    pub fn put(&mut self, key: &str, value: &str) -> Result<()> {
         {
             let _trusted = self.trust();
             self.connection
@@ -284,7 +279,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn delete(&mut self, key: &str) -> Result<bool, StorageError> {
+    pub fn delete(&mut self, key: &str) -> Result<bool> {
         let deleted = {
             let _trusted = self.trust();
             self.connection
@@ -298,20 +293,17 @@ impl Database {
     }
 
     // The JSON result a step of this name recorded.
-    pub fn step(&self, name: &str) -> Result<Option<String>, StorageError> {
+    pub fn step(&self, name: &str) -> Result<Option<String>> {
         let _trusted = self.trust();
-        let mut statement = self
+        Ok(self
             .connection
-            .prepare_cached("SELECT value FROM _capsid_steps WHERE name = ?1")?;
-        let mut rows = statement.query([name])?;
-        Ok(match rows.next()? {
-            Some(row) => Some(row.get(0)?),
-            None => None,
-        })
+            .prepare_cached("SELECT value FROM _capsid_steps WHERE name = ?1")?
+            .query_row([name], |row| row.get(0))
+            .optional()?)
     }
 
     // The first result of a name counts.
-    pub fn record_step(&mut self, name: &str, value: &str) -> Result<(), StorageError> {
+    pub fn record_step(&mut self, name: &str, value: &str) -> Result<()> {
         let recorded = {
             let _trusted = self.trust();
             self.connection
@@ -327,7 +319,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn delete_step(&mut self, name: &str) -> Result<bool, StorageError> {
+    pub fn delete_step(&mut self, name: &str) -> Result<bool> {
         let deleted = {
             let _trusted = self.trust();
             self.connection
@@ -341,11 +333,7 @@ impl Database {
     }
 
     // The keys that start with `prefix`, in order, with their JSON values.
-    pub fn list(
-        &self,
-        prefix: &str,
-        limit: Option<usize>,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    pub fn list(&self, prefix: &str, limit: Option<usize>) -> Result<Vec<(String, String)>> {
         let _trusted = self.trust();
         let mut statement = self
             .connection
@@ -368,7 +356,7 @@ impl Database {
     }
 
     // The object's alarm, as the open transaction sees it.
-    pub fn alarm(&self) -> Result<Option<u64>, StorageError> {
+    pub fn alarm(&self) -> Result<Option<u64>> {
         let _trusted = self.trust();
         Ok(self
             .connection
@@ -378,7 +366,7 @@ impl Database {
     }
 
     // Sets or clears the object's alarm in the open transaction.
-    pub fn set_alarm(&mut self, alarm: Option<u64>) -> Result<(), StorageError> {
+    pub fn set_alarm(&mut self, alarm: Option<u64>) -> Result<()> {
         {
             let _trusted = self.trust();
             self.connection
@@ -396,7 +384,7 @@ impl Database {
     // Ported in spirit from workerd's `ActorSqlite` implicit transaction
     // (`src/workerd/io/actor-sqlite.c++`, Apache-2.0): every write of one
     // turn of the event loop lands in one transaction, committed after it.
-    pub fn finish(&mut self, meta: Meta) -> Result<Option<Frames>, StorageError> {
+    pub fn finish(&mut self, meta: Meta) -> Result<Option<Frames>> {
         let Some(dirty) = self.transaction.take() else {
             return Ok(None);
         };
@@ -419,12 +407,12 @@ impl Database {
 
         let bytes = len_u64(frames.pages.len()).saturating_mul(u64::from(self.page_size));
         if bytes > MAX_COMMIT_BYTES {
-            return Err(StorageError::TooLarge { bytes });
+            return Err(Error::TooLarge { bytes });
         }
         Ok(Some(frames))
     }
 
-    pub fn rollback(&mut self) -> Result<(), StorageError> {
+    pub fn rollback(&mut self) -> Result<()> {
         if self.transaction.take().is_some() {
             let _trusted = self.trust();
             self.connection.execute_batch("ROLLBACK")?;
@@ -434,7 +422,7 @@ impl Database {
 
     // Moves the log into the database file once it is long; call it only
     // when the worker holds every commit in the log.
-    pub fn checkpoint(&mut self) -> Result<(), StorageError> {
+    pub fn checkpoint(&mut self) -> Result<()> {
         let length = fs::metadata(&self.wal)
             .ignore_not_found()?
             .map_or(0, |metadata| metadata.len());

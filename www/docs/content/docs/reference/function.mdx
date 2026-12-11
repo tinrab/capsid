@@ -185,7 +185,7 @@ The Python SDK has [`capsid.step`, `capsid.sleep`, and `capsid.receive`](/docs/r
 
 A call sent as a stream can't sleep or wait, since its reader would see the stream start again.
 A call holds one message of each name: a different second one is refused, and the same one again changes nothing.
-So is a message whose wait already timed out.
+A message whose wait already timed out is refused too.
 Steps, sleeps, and messages each have their own names, so a step and a message can share one.
 A message to a call that has ended is refused.
 

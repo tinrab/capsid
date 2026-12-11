@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use capsid_core::Category;
 use capsid_model::{
-    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT_MS},
+    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT},
     script::MAX_WALL_MS,
 };
 use capsid_protocol::{
@@ -10,7 +10,10 @@ use capsid_protocol::{
     durable::{Acknowledged, Commit, ObjectQuery, SEQUENCE_HEADER, object_path},
     guest::{DURABLES_PATH, LOOPBACK, PATH_PREFIX, STORAGE_COMMITS_PATH},
 };
-use reqwest::{Method, StatusCode, header::HOST};
+use reqwest::{
+    Method, StatusCode,
+    header::{CONTENT_TYPE, HOST},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::runtime::Handle;
 use url::Url;
@@ -25,7 +28,7 @@ const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A call to an object on another host takes as long as the longest request
 // may, after waiting for a shard that moves.
-const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS + SHARD_WAIT_MS);
+const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS).saturating_add(SHARD_WAIT);
 
 // The guest API on the agent's loopback listener.
 pub(crate) struct Guest {
@@ -86,9 +89,7 @@ impl Guest {
         accepted(response).await?;
         Ok(())
     }
-}
 
-impl Guest {
     // Sends a request through the worker to the object `key` of `class`,
     // whose shard another host owns. A response that Capsid gave instead of
     // the object is a failure, as it is for an object on this host.
@@ -191,7 +192,7 @@ async fn send_commit(
 ) -> Result<u64, CommitError> {
     let response = client
         .post(url)
-        .header("content-type", "application/octet-stream")
+        .header(CONTENT_TYPE, "application/octet-stream")
         .body(body)
         .send()
         .await

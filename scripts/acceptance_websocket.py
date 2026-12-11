@@ -34,6 +34,8 @@ class Closed(Exception):
 
 
 class WebSocket:
+    """One client connection, upgraded on construction; `Refused` if the server declines."""
+
     def __init__(self, port, path, headers=None, address="127.0.0.1", timeout=30):
         self.sock = socket.create_connection((address, port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
@@ -146,7 +148,7 @@ class WebSocket:
                 return data.decode() if kind == TEXT else data
 
     def close(self, code=1000, reason=""):
-        """Closes the socket and waits for the server's close."""
+        """Close the socket, and wait for the server's close."""
         try:
             self._send(CLOSE, struct.pack("!H", code) + reason.encode())
             while True:

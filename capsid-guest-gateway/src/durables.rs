@@ -1,7 +1,11 @@
 use std::{error::Error as StdError, future::Future, pin::Pin};
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response};
+use axum::{
+    body::Body as AxumBody,
+    http::{HeaderMap, HeaderName, HeaderValue, Request, Response},
+};
 use capsid_client::Attachment;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::{
@@ -14,6 +18,9 @@ use hyper::{
     client::conn::http1,
 };
 use hyper_util::rt::TokioIo;
+
+// As much as a durable takes in one request through a worker or the API.
+pub const MAX_REQUEST_BYTES: u64 = 32 * MIB;
 
 pub type Opening<'a> = Pin<Box<dyn Future<Output = Result<Attachment>> + Send + 'a>>;
 
@@ -91,6 +98,14 @@ where
         .send_request(request)
         .await
         .map_err(|error| Error::busy("the durable's host closed the request").with_source(error))
+}
+
+// The durable's response as the caller gets it, without the headers of its
+// hop.
+pub fn received(response: Response<Incoming>) -> Result<Response<AxumBody>> {
+    let (mut parts, incoming) = response.into_parts();
+    hop::strip(&mut parts.headers)?;
+    Ok(Response::from_parts(parts, AxumBody::new(incoming)))
 }
 
 #[cfg(test)]

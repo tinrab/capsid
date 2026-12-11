@@ -102,8 +102,8 @@ directory! {
         checkpoints = "checkpoints";
         checkpoint_lock = "checkpoints.lock";
         checkpoint_promises = "checkpoint-promises";
-        // The storage of script durables: a directory for each class, with
-        // one for each shard this worker keeps.
+        // The storage of durables: a directory for each class, with one for
+        // each shard this worker keeps.
         durables = "durables";
         storage_options = "storage.json";
         snapshots = "snapshots";

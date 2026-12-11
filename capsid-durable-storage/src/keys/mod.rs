@@ -6,15 +6,13 @@ use std::{
 use capsid_core::{len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DurableClassId,
     durable::{Activity, KeyAlarm},
     private_network::Seat,
+    time::UnixMillis,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::meters::Meters;
-
-type Name = (DurableClassId, String);
+use crate::{KeyName, meters::Meters};
 
 // What the worker saw of one key's sandbox since its last report.
 struct Key {
@@ -36,7 +34,7 @@ struct Key {
 
 #[derive(Clone, Copy)]
 struct NotedAlarm {
-    at: Option<u64>,
+    due_at: Option<UnixMillis>,
 }
 
 impl Key {
@@ -60,7 +58,11 @@ impl Key {
 // leader's idle stops instead of a commit each, the turns of serial ones,
 // and the alarms their storage holds.
 #[derive(Clone, Default)]
-pub struct Keys(Arc<Mutex<BTreeMap<Name, Key>>>, Meters);
+pub struct Keys {
+    seen: Arc<Mutex<BTreeMap<KeyName, Key>>>,
+
+    meters: Meters,
+}
 
 // A request or a connection to a sandbox, open until dropped; for a serial
 // class it holds the key's turn.
@@ -71,12 +73,12 @@ pub struct Turn {
 
 struct Open {
     keys: Keys,
-    name: Name,
+    name: KeyName,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        if let Some(key) = lock(&self.keys.0).get_mut(&self.name) {
+        if let Some(key) = lock(&self.keys.seen).get_mut(&self.name) {
             key.open = key.open.saturating_sub(1);
         }
     }
@@ -86,12 +88,12 @@ impl Drop for Open {
 // gives up.
 struct Waiting<'a> {
     keys: &'a Keys,
-    name: &'a Name,
+    name: &'a KeyName,
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if let Some(key) = lock(&self.keys.0).get_mut(self.name) {
+        if let Some(key) = lock(&self.keys.seen).get_mut(self.name) {
             key.waiting = key.waiting.saturating_sub(1);
         }
     }
@@ -99,8 +101,8 @@ impl Drop for Waiting<'_> {
 
 impl Keys {
     // What the worker counted for its shards' meters.
-    pub fn meters(&self) -> &Meters {
-        &self.1
+    pub(crate) fn meters(&self) -> &Meters {
+        &self.meters
     }
 
     // Counts a request to the sandbox of `seat`, and for a serial class
@@ -109,7 +111,7 @@ impl Keys {
     pub async fn enter(&self, seat: &Seat) -> Result<Turn> {
         let name = (seat.class, seat.key.clone());
         let turn = {
-            let mut keys = lock(&self.0);
+            let mut keys = lock(&self.seen);
             let key = keys
                 .entry(name.clone())
                 .or_insert_with(|| Key::new(seat.generation));
@@ -133,7 +135,7 @@ impl Keys {
             seat.serial.then(|| Arc::clone(&key.turn))
         };
         if let Some(shard) = seat.shard {
-            self.1.request(seat.class, shard);
+            self.meters.request(seat.class, shard);
         }
 
         let open = Open {
@@ -159,19 +161,19 @@ impl Keys {
     }
 
     // Notes the alarm that the storage of `seat`'s key holds.
-    pub fn alarm(&self, seat: &Seat, at: Option<u64>) {
-        let mut keys = lock(&self.0);
+    pub fn alarm(&self, seat: &Seat, due_at: Option<UnixMillis>) {
+        let mut keys = lock(&self.seen);
         let key = keys
             .entry((seat.class, seat.key.clone()))
             .or_insert_with(|| Key::new(seat.generation));
         key.generation = seat.generation;
-        key.alarm = Some(NotedAlarm { at });
+        key.alarm = Some(NotedAlarm { due_at });
     }
 
     // What to tell the leader: each key that had requests since the last
     // report or has a connection open, and the alarms that changed.
     pub fn report(&self) -> (Vec<Activity>, Vec<KeyAlarm>) {
-        let mut keys = lock(&self.0);
+        let mut keys = lock(&self.seen);
         let mut activity = Vec::new();
         let mut alarms = Vec::new();
         for ((class, name), key) in keys.iter_mut() {
@@ -190,7 +192,7 @@ impl Keys {
                     class: *class,
                     key: name.clone(),
                     generation: key.generation,
-                    at: noted.at,
+                    due_at: noted.due_at,
                 });
             }
 
@@ -203,7 +205,7 @@ impl Keys {
 
     // Puts back what a report that failed would have said.
     pub fn restore(&self, activity: &[Activity], alarms: &[KeyAlarm]) {
-        let mut keys = lock(&self.0);
+        let mut keys = lock(&self.seen);
         for seen in activity {
             let key = keys
                 .entry((seen.class, seen.key.clone()))
@@ -218,7 +220,9 @@ impl Keys {
                 .entry((alarm.class, alarm.key.clone()))
                 .or_insert_with(|| Key::new(alarm.generation));
             if key.generation == alarm.generation && key.alarm.is_none() {
-                key.alarm = Some(NotedAlarm { at: alarm.at });
+                key.alarm = Some(NotedAlarm {
+                    due_at: alarm.due_at,
+                });
             }
         }
     }

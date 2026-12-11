@@ -3,7 +3,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{is_default, named_enum, units::DAY_MS};
+use capsid_core::{is_default, len_u64, named_enum, units::DAY_MS};
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
@@ -18,6 +18,7 @@ use crate::{
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     cluster::Labels,
     dataset,
+    durable::MAX_CLASSES,
     error::{Error, Result},
     event,
     image::PreparedRecord,
@@ -307,9 +308,9 @@ impl Validate for Launch {
 
         validate_secrets(&self.secrets, &self.environment)?;
         validate_lifetime(self.lifetime_ms)?;
-        if self.durables.len() > MAX_DURABLE_CLASSES {
+        if len_u64(self.durables.len()) > MAX_CLASSES {
             return Err(Error::invalid(format!(
-                "a launch names at most {MAX_DURABLE_CLASSES} durable classes"
+                "a launch names at most {MAX_CLASSES} durable classes"
             )));
         }
 
@@ -387,9 +388,6 @@ impl Validate for Launch {
         Ok(())
     }
 }
-
-// The most durable classes one launch may call, as many as a cluster holds.
-const MAX_DURABLE_CLASSES: usize = 64;
 
 // An attempt runs at most this long; the supervisor stops it then.
 const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;

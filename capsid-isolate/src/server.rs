@@ -104,50 +104,14 @@ async fn handle(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Reply {
     }
 }
 
-async fn respond(catalog: &Arc<Catalog>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
+async fn respond(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Result<Reply, Failure> {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     if let Some((class, key)) = durable(&request)? {
-        let name = format!("durable {class}/{key}");
-        if request.headers().contains_key(DELETE_HEADER) {
-            let answer = catalog.durable(class, &key, ObjectEvent::Delete).await?;
-            return answered(&name, answer);
-        }
-
-        if request.headers().contains_key(INSPECT_HEADER) {
-            let state = catalog.inspect(class, &key).await?;
-            let body = serde_json::to_vec(&state)
-                .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-            let mut reply = Response::new(Full::new(Bytes::from(body)));
-            reply.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            return Ok(reply);
-        }
-
-        let socket_key = websocket_key(&request)?;
-        let upgrade = socket_key.as_ref().map(|_| upgrade::on(&mut request));
-        let mut request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
-        // The object sees that the client asked for a socket.
-        if socket_key.is_some() {
-            request
-                .headers
-                .push((header::UPGRADE.as_str().to_owned(), "websocket".to_owned()));
-        }
-
-        let answer = catalog
-            .durable(class, &key, ObjectEvent::Fetch(request))
-            .await?;
-        return match answer {
-            Answer::Response(response) if response.status == 101 => {
-                switched(catalog, class, &key, &response, socket_key, upgrade)
-            }
-            answer => answered(&name, answer),
-        };
+        return respond_durable(catalog, request, host.as_deref(), class, &key).await;
     }
 
     let Target { name, active } = target(catalog, &request)?;
@@ -180,6 +144,56 @@ async fn respond(catalog: &Arc<Catalog>, mut request: Request<Incoming>) -> Resu
     answered(&format!("script {name}"), answer)
 }
 
+// Deletes, inspects, or sends a request to the object `key` of `class`,
+// and switches the connection to a socket the object accepts.
+async fn respond_durable(
+    catalog: &Arc<Catalog>,
+    mut request: Request<Incoming>,
+    host: Option<&str>,
+    class: DurableClassId,
+    key: &str,
+) -> Result<Reply, Failure> {
+    let name = format!("durable {class}/{key}");
+    if request.headers().contains_key(DELETE_HEADER) {
+        let answer = catalog.durable(class, key, ObjectEvent::Delete).await?;
+        return answered(&name, answer);
+    }
+
+    if request.headers().contains_key(INSPECT_HEADER) {
+        let state = catalog.inspect(class, key).await?;
+        let body = serde_json::to_vec(&state)
+            .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let mut reply = Response::new(Full::new(Bytes::from(body)));
+        reply.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        return Ok(reply);
+    }
+
+    let socket_key = websocket_key(&request)?;
+    let upgrade = socket_key.as_ref().map(|_| upgrade::on(&mut request));
+    let mut request = incoming(request, host.unwrap_or("durable")).await?;
+    // The object sees that the client asked for a socket.
+    if socket_key.is_some() {
+        request
+            .headers
+            .push((header::UPGRADE.as_str().to_owned(), "websocket".to_owned()));
+    }
+
+    let answer = catalog
+        .durable(class, key, ObjectEvent::Fetch(request))
+        .await?;
+    match answer {
+        Answer::Response(response)
+            if response.status == StatusCode::SWITCHING_PROTOCOLS.as_u16() =>
+        {
+            switched(catalog, class, key, &response, socket_key, upgrade)
+        }
+        answer => answered(&name, answer),
+    }
+}
+
 // The object a request on the control port names, by its class's ID and its
 // key, when it names one.
 fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String)>, Failure> {
@@ -192,10 +206,10 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String
     };
     match (header(CLASS_HEADER), header(KEY_HEADER)) {
         (Some(class), Some(key)) => {
-            let class = class.parse().map_err(|_| {
+            let class = class.parse().map_err(|error| {
                 failure(
                     StatusCode::BAD_REQUEST,
-                    format!("{CLASS_HEADER} holds a durable class ID"),
+                    format!("{CLASS_HEADER} holds a durable class ID: {error}"),
                 )
             })?;
             Ok(Some((class, key)))

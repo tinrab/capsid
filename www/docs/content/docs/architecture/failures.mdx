@@ -54,7 +54,7 @@ What happens then depends on what was running there:
 | Services without volumes                     | Waits, or starts a replacement if the manifest says `failover = "replace_unreachable"` |
 | Anything with a volume                       | Waits                                                                                  |
 | Jobs and sandboxes                           | Waits                                                                                  |
-| Script durables' shards                      | Moves them to a host on another worker after 20 seconds                                |
+| Shards of script durable classes             | Moves them to a host on another worker after 20 seconds                                |
 | Durable sandboxes with storage and no volume | Starts each key on another worker after 20 seconds, or at its next request             |
 | The project's script host                    | Starts a replacement replica, since it has `failover = "replace_unreachable"`          |
 
@@ -67,7 +67,7 @@ If the worker returns, it carries on, and nothing was lost.
 
 ### Durables
 
-A shard of a script durable keeps its storage on three workers, and a commit counts once two of them have it.
+A shard of a script-backed durable class keeps its storage on three workers, and a commit counts once two of them have it.
 The lost worker stops serving its shards 10 seconds after its last heartbeat, even if it's only cut off.
 After 20 seconds, the leader gives each shard it owned to a script host on another worker, at a newer generation, if two of the shard's three workers answer.
 The new owner copies the newest version of each object from them before it serves, so no commit that an object was told had succeeded is lost.

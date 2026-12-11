@@ -40,7 +40,7 @@ if __name__ == "__main__":
 `capsid.step("charge", ...)` runs `charge` and records what it returned under the call and the name `charge`.
 `capsid.sleep(30)` records when the sleep ends and ends the attempt.
 When the time is over, the call runs again from the top: the step returns the recorded receipt without charging, and the sleep is over.
-`capsid.receive("approval", ...)` does the same until a message named `approval` arrives, for at most an hour.
+`capsid.receive("approval", ...)` does the same until a message named `approval` arrives; after an hour without one, it raises `TimeoutError`.
 
 ## Start it
 

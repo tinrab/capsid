@@ -537,7 +537,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     streams: Streams,
     shards: &Shards,
 ) -> Result<()> {
-    let (turn, prepared) = match enter(shards, &ticket).await {
+    let (_turn, prepared) = match enter(shards, &ticket).await {
         Ok(turn) => {
             let directory = root.to_owned();
             let prepared =
@@ -546,7 +546,6 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         }
         Err(error) => (None, Err(error)),
     };
-    let _turn = turn;
     let failure = prepared.as_ref().err().map(|error| Failure {
         category: error.category(),
         message: reason::of(&error),

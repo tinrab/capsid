@@ -109,8 +109,7 @@ def main():
         )
 
         def host(project):
-            """The replica of the project's script host that passed its readiness
-            probe, as a script hook needs."""
+            """The ID of a serving replica of the project's script host."""
 
             def serving():
                 status = session.json("--project", project, "script", "host")

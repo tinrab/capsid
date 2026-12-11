@@ -13,7 +13,7 @@ use std::{
 };
 
 use capsid_core::{Category, ErrorReport, diagnostic, millis, sync::lock};
-use capsid_durable_sqlite::{Database, Meta, StorageError, discard};
+use capsid_durable_sqlite::{Database, Error as StorageError, Meta, discard};
 use capsid_guest::{Error, Result};
 use capsid_protocol::durable::{Commit, SandboxSeat};
 
@@ -52,7 +52,7 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn commit(&self, commit: &Commit) -> Result<()>;
 
     // Tells the worker the alarm the storage holds as it opens.
-    fn note_alarm(&self, time: Option<u64>) -> Result<()>;
+    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<()>;
 
     // Delivers the due alarm to the sandbox's class port in turn with its
     // requests, and answers with the application's status.
@@ -107,13 +107,9 @@ impl Storage {
         })
     }
 
-    // Opens the storage as the sandbox starts, without waiting for a
-    // request, so that its alarm is delivered.
-    pub(crate) fn preload(self: &Arc<Self>) {
-        self.start_alarms();
-    }
-
-    fn start_alarms(self: &Arc<Self>) {
+    // Starts the thread that opens the storage and delivers its alarm when it
+    // is due; once is enough.
+    pub(crate) fn start_alarms(self: &Arc<Self>) {
         if self.alarms_started.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -189,7 +185,7 @@ impl Storage {
             page_size: opened.database.page_size(),
             size_pages: frames.size_pages,
             pages: frames.pages,
-            alarm: opened.database.alarm().map_err(stored)?,
+            alarm_at_ms: opened.database.alarm().map_err(stored)?,
         };
         // A project over its `durable_mib` quota stays 507, so the sandbox
         // sees why; anything else is the replicas'.
@@ -350,16 +346,12 @@ struct Delivery {
     retry: Option<Instant>,
 }
 
-// A storage error as the guest API answers it: a full database is out of
-// room; SQL that SQLite refused is the caller's mistake; the rest is the
-// runtime's.
+// A storage error as the guest API answers it.
 fn stored(error: StorageError) -> Error {
-    let failure = if error.is_full() {
-        Error::storage_full("the durable's storage is full")
-    } else if matches!(error, StorageError::Sqlite(_)) && !error.is_critical() {
-        Error::invalid("SQLite refused the statement")
-    } else {
-        Error::internal("the durable's storage failed")
+    let failure = match error.category() {
+        Category::StorageFull => Error::storage_full("the durable's storage is full"),
+        Category::InvalidInput => Error::invalid("SQLite refused the statement"),
+        _ => Error::internal("the durable's storage failed"),
     };
     failure.with_source(error)
 }

@@ -6,7 +6,7 @@ use capsid_core::{ErrorReport as _, diagnostic, len_u64, units::MIB};
 use capsid_durable_storage::{Peers, Reply, Request, Sending, Shards};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
-use capsid_membership::{load_membership, p2p};
+use capsid_membership::load_membership;
 use capsid_model::{DurableClassId, NodeId, cluster::Role, durable::MAX_STORAGE_MIB};
 use capsid_protocol::forwarding;
 use tokio::{
@@ -15,7 +15,7 @@ use tokio::{
 };
 use tokio_rustls::server;
 
-use crate::private_services::RouteTable;
+use crate::private_services;
 
 // How often the worker claims the shards that moved to its hosts.
 const CLAIM_INTERVAL: Duration = Duration::from_secs(1);
@@ -32,22 +32,7 @@ impl ReplicaPeers {
     }
 
     async fn request(&self, node: NodeId, request: Request) -> Result<Reply> {
-        let member = load_membership(&self.root, Role::Worker)?;
-        let table = RouteTable::require(&self.root)?;
-        let ingress = table.ingress.get(&node).copied().ok_or_else(|| {
-            Error::busy(format!(
-                "this worker has no route to worker {node}, which keeps a replica"
-            ))
-        })?;
-        let socket = p2p::connect_data(&self.root, ingress).await?;
-        let mut stream = capsid_cluster_protocol::connect_worker(
-            &member.cluster,
-            member.credentials(),
-            node,
-            REPLICA_ALPN,
-            socket,
-        )
-        .await?;
+        let mut stream = private_services::connect_peer(&self.root, node, REPLICA_ALPN).await?;
         write_message(&mut stream, &request.encode()?).await?;
         Reply::decode(&read_message(&mut stream).await?)
     }

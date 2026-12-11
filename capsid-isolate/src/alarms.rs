@@ -15,10 +15,11 @@
 use std::collections::HashMap;
 
 use capsid_core::units::SECOND_MS;
+use capsid_model::time::UnixMillis;
 use capsid_protocol::DurableClassId;
 
 // Retries after a first run that failed.
-pub(crate) const MAX_RETRIES: u32 = 6;
+const MAX_RETRIES: u32 = 6;
 
 // The wait before the first retry, doubled for each one after it.
 const RETRY_START_MS: u64 = 2 * SECOND_MS;
@@ -208,8 +209,13 @@ impl AlarmSchedule {
     }
 }
 
+// The time on the host's clock, as alarms are stored.
+pub(crate) fn now_ms() -> u64 {
+    UnixMillis::now().as_ms()
+}
+
 // The wait before retry `retry`, counted from 1.
-pub(crate) fn retry_delay_ms(retry: u32) -> u64 {
+fn retry_delay_ms(retry: u32) -> u64 {
     RETRY_START_MS.saturating_mul(1 << retry.saturating_sub(1).min(16))
 }
 

@@ -5,12 +5,11 @@ description: Give every chat room, user, or document its own Capsid sandbox with
 
 In this guide, you build a counter with a separate count for each chat room.
 Each room gets its own VM and its own disk, and the VM is on only while someone uses it.
-
-This is called a [durable sandbox](/docs/concepts/durables).
+Each room is a [durable](/docs/concepts/durables) of a class backed by an image, which runs it in a sandbox of its own.
 
 ## Write the class
 
-A class describes what the sandbox for each room looks like:
+A class file describes the sandbox that each room gets:
 
 ```toml title="counter.toml"
 name = "counter"
@@ -91,7 +90,7 @@ The first request to a room takes a few seconds, because its VM starts.
 `room-7` has its own VM, so it has its own count.
 
 `fetch` takes `-X` for the method and `-d` for a body.
-For anything else than HTTP, or to use your own client, open a local port:
+For anything other than HTTP, or to use your own client, open a local port:
 
 ```sh
 capsid durable forward counter/room-42 9000
@@ -188,7 +187,7 @@ capsid durable fetch notes/kitchen '/notes?text=milk' -X POST   # 1
 capsid durable fetch notes/kitchen /notes                        # milk
 ```
 
-If the worker of `kitchen` is lost, the leader starts it on another worker 20 seconds later, and the notes are there.
+If the worker of `kitchen` is lost, the leader starts the key on another worker 20 seconds after that worker's last heartbeat, and the notes are there.
 The sandbox can also set an alarm with `PUT /v1/alarm`; when it's due, Capsid starts the sandbox if it stopped and sends it `POST /__capsid/alarm`.
 With `serial = true`, the sandbox gets one request at a time.
 

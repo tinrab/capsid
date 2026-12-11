@@ -8,13 +8,10 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::{
-    controller::{
-        ControllerStore,
-        functions::calls::{self, Readable, files, find_any, save},
-        projects::terms_for,
-    },
-    scope::Scope,
+use crate::controller::{
+    ControllerStore,
+    functions::calls::{self, Readable, files, find_any, save},
+    projects::terms_for,
 };
 
 const STEP: &str = "
@@ -35,6 +32,10 @@ const TAKE_MESSAGE: &str = "DELETE FROM function_call_messages WHERE call = ?1 A
 
 const MESSAGES: &str = "SELECT COUNT(*) FROM function_call_messages WHERE call = ?1";
 
+const DELETE_STEPS: &str = "DELETE FROM function_call_steps WHERE call = ?1";
+
+const DELETE_MESSAGES: &str = "DELETE FROM function_call_messages WHERE call = ?1";
+
 pub(crate) const FILES: &str = "
     SELECT files FROM function_call_steps WHERE files IS NOT NULL
     UNION
@@ -42,16 +43,8 @@ pub(crate) const FILES: &str = "
 
 // What the call recorded goes with its record.
 pub(crate) fn forget(tx: &Connection, call: CallId) -> Result<()> {
-    records::execute(
-        tx,
-        "DELETE FROM function_call_steps WHERE call = ?1",
-        [call],
-    )?;
-    records::execute(
-        tx,
-        "DELETE FROM function_call_messages WHERE call = ?1",
-        [call],
-    )?;
+    records::execute(tx, DELETE_STEPS, [call])?;
+    records::execute(tx, DELETE_MESSAGES, [call])?;
     Ok(())
 }
 
@@ -62,6 +55,11 @@ fn find(
     name: &StepName,
 ) -> Result<Option<Recorded>> {
     records::get(connection, STEP, params![call, kind, name])
+}
+
+// A message sent to the call that no wait has received yet.
+fn message(connection: &Connection, call: CallId, name: &StepName) -> Result<Option<Stored>> {
+    records::get(connection, MESSAGE, params![call, name])
 }
 
 fn put(
@@ -210,38 +208,37 @@ impl ControllerStore {
                 now.after(timeout_ms)
             }
         };
-        let receipt =
-            if let Some(value) = records::get::<Stored>(&tx, MESSAGE, params![call, name])? {
-                put(
-                    &tx,
-                    call,
-                    StepKind::Message,
-                    name,
-                    &Recorded::Value {
-                        value: value.clone(),
-                    },
-                )?;
-                records::execute(&tx, TAKE_MESSAGE, params![call, name])?;
-                Receipt::Message { value }
-            } else if until.reached_by(now) {
-                put(&tx, call, StepKind::Message, name, &Recorded::TimedOut)?;
-                Receipt::TimedOut
-            } else {
-                may_wait(&found)?;
-                put(
-                    &tx,
-                    call,
-                    StepKind::Message,
-                    name,
-                    &Recorded::Receiving { until },
-                )?;
-                found.waiting = Some(Waiting::Message {
-                    name: name.clone(),
-                    until,
-                });
-                save_running(&tx, &found)?;
-                Receipt::Waiting { until }
-            };
+        let receipt = if let Some(value) = message(&tx, call, name)? {
+            put(
+                &tx,
+                call,
+                StepKind::Message,
+                name,
+                &Recorded::Value {
+                    value: value.clone(),
+                },
+            )?;
+            records::execute(&tx, TAKE_MESSAGE, params![call, name])?;
+            Receipt::Message { value }
+        } else if until.reached_by(now) {
+            put(&tx, call, StepKind::Message, name, &Recorded::TimedOut)?;
+            Receipt::TimedOut
+        } else {
+            may_wait(&found)?;
+            put(
+                &tx,
+                call,
+                StepKind::Message,
+                name,
+                &Recorded::Receiving { until },
+            )?;
+            found.waiting = Some(Waiting::Message {
+                name: name.clone(),
+                until,
+            });
+            save_running(&tx, &found)?;
+            Receipt::Waiting { until }
+        };
         tx.commit()?;
         Ok(receipt)
     }
@@ -256,16 +253,14 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let found: Option<Call> =
-            records::get(&tx, calls::CALL, params![request.call, Scope::All.glob()])?;
-        let Some(mut call) =
-            found.filter(|call| call.function == function && readable.includes(call))
-        else {
+        let mut call = find_any(&tx, request.call)?;
+        if call.function != function || !readable.includes(&call) {
             return Err(StoreError::missing(
                 Resource::Call,
                 request.call.to_string(),
             ));
-        };
+        }
+
         if !call.state.unfinished() {
             return Err(StoreError::conflict("the call has ended"));
         }
@@ -275,7 +270,7 @@ impl ControllerStore {
         let held = match find(&tx, call.id, StepKind::Message, name)? {
             Some(Recorded::Value { value }) => Some(Some(value)),
             Some(Recorded::TimedOut) => Some(None),
-            _ => records::get::<Stored>(&tx, MESSAGE, params![call.id, name])?.map(Some),
+            _ => message(&tx, call.id, name)?.map(Some),
         };
         match held {
             Some(Some(value)) if value == request.value => return Ok(()),
@@ -318,7 +313,7 @@ pub(crate) fn wakes_at(tx: &Connection, call: &Call, now: UnixMillis) -> Result<
     Ok(match &call.waiting {
         Some(Waiting::Sleep { until, .. }) => *until,
         Some(Waiting::Message { name, until }) => {
-            if records::get::<Stored>(tx, MESSAGE, params![call.id, name])?.is_some() {
+            if message(tx, call.id, name)?.is_some() {
                 now
             } else {
                 *until

@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    alarms::{AlarmSchedule, Due, Note, Ran},
+    alarms::{AlarmSchedule, Due, Note, Ran, now_ms},
     error::{Error, Result},
     executor::{Job, Pool, stopped},
     guest::Guest,
@@ -118,12 +118,6 @@ impl Catalog {
         Self {
             guest,
             pool,
-            sockets,
-            schedule: Mutex::new(AlarmSchedule::default()),
-            scheduled: Notify::new(),
-            notes,
-            listed: Mutex::new(HashMap::new()),
-            listing: Mutex::new(HashSet::new()),
             scripts: Mutex::new(Arc::new(Vec::new())),
             classes: Mutex::new(Arc::new(Vec::new())),
             refused: Mutex::new(None),
@@ -132,6 +126,12 @@ impl Catalog {
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
             changed: Notify::new(),
+            sockets,
+            schedule: Mutex::new(AlarmSchedule::default()),
+            scheduled: Notify::new(),
+            notes,
+            listed: Mutex::new(HashMap::new()),
+            listing: Mutex::new(HashSet::new()),
         }
     }
 
@@ -303,7 +303,7 @@ impl Catalog {
         {
             let mut schedule = lock(&self.schedule);
             for alarm in alarms {
-                schedule.listed((query.class, alarm.key), alarm.at);
+                schedule.listed((query.class, alarm.key), alarm.due_at_ms);
             }
         }
 
@@ -431,7 +431,7 @@ impl Catalog {
         }
     }
 
-    // The project's script class that `pick` chooses.
+    // The durable class that `pick` chooses.
     fn class(&self, pick: impl Fn(&HostClass) -> bool) -> Option<HostClass> {
         lock(&self.classes)
             .iter()
@@ -439,15 +439,13 @@ impl Catalog {
             .cloned()
     }
 
-    // Sends a request on the control port to the object `key` of class
-    // `class`, when this host owns the key's shard: one for the object's
-    // `fetch`, or, from the API, one that deletes its storage.
-    pub(crate) async fn durable(
+    // The class `class` and the shard of `key` in it, when this host serves
+    // the class and owns the shard.
+    fn owned_shard(
         &self,
         class: DurableClassId,
         key: &str,
-        event: ObjectEvent,
-    ) -> Result<Answer, Failure> {
+    ) -> Result<(HostClass, OwnedShard), Failure> {
         let served = self.class(|served| served.id == class).ok_or_else(|| {
             failure(
                 StatusCode::MISDIRECTED_REQUEST,
@@ -464,6 +462,19 @@ impl Catalog {
                 ),
             )
         })?;
+        Ok((served, owned))
+    }
+
+    // Sends a request on the control port to the object `key` of class
+    // `class`, when this host owns the key's shard: one for the object's
+    // `fetch`, or, from the API, one that deletes its storage.
+    pub(crate) async fn durable(
+        &self,
+        class: DurableClassId,
+        key: &str,
+        event: ObjectEvent,
+    ) -> Result<Answer, Failure> {
+        let (served, owned) = self.owned_shard(class, key)?;
         self.object(&served, owned, key, event, None).await
     }
 
@@ -474,18 +485,7 @@ impl Catalog {
         class: DurableClassId,
         key: &str,
     ) -> Result<ObjectState, Failure> {
-        let served = self.class(|served| served.id == class).ok_or_else(|| {
-            failure(
-                StatusCode::MISDIRECTED_REQUEST,
-                format!("this script host does not serve durable class {class}"),
-            )
-        })?;
-        let owned = owned(&served, key)?.ok_or_else(|| {
-            failure(
-                StatusCode::MISDIRECTED_REQUEST,
-                format!("durable {}/{key} is on another host", served.name),
-            )
-        })?;
+        let (served, owned) = self.owned_shard(class, key)?;
         let query = ObjectQuery {
             shard: owned.index,
             generation: owned.generation,
@@ -534,9 +534,7 @@ impl Catalog {
             shard: owned.index,
             generation: owned.generation,
             awake,
-            alarm: stored
-                .and_then(|stored| stored.alarm)
-                .map(UnixMillis::from_ms),
+            alarm_at: stored.and_then(|stored| stored.alarm_at),
             stored,
             sockets: len_u64(sockets.len()),
             tags,
@@ -833,11 +831,6 @@ fn owned(served: &HostClass, key: &str) -> Result<Option<OwnedShard>, Failure> {
         .iter()
         .find(|owned| owned.index == shard)
         .copied())
-}
-
-// The time on the host's clock, as alarms are stored.
-fn now_ms() -> u64 {
-    UnixMillis::now().as_ms()
 }
 
 // Sleeps for `wait`, or forever without one.

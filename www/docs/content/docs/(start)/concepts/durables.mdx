@@ -51,9 +51,11 @@ An image class names an image and a port instead, and in Python, `@app.durable` 
 
 ## When to use one
 
-- A **function** is for work that needs no memory of earlier calls: each call can run anywhere.
-- A **service** is for a server whose replicas share nothing, or keep their state in a database of their own.
-- A **durable** is for state that belongs to one key, where requests for that key must see each other's writes in order.
+| You have                                                                   | Use                                            |
+| -------------------------------------------------------------------------- | ---------------------------------------------- |
+| Work that needs no memory of earlier calls, so each call can run anywhere  | A [function](/docs/concepts/functions)         |
+| A server whose replicas share nothing, or keep state in their own store    | A [service](/docs/concepts/workloads#services) |
+| State of one key, where requests for that key must see each other's writes | A durable                                      |
 
 A chat room is the usual example: every message to a room goes to the room's one object, which stores it and passes it on to the room's sockets.
 A rate limit per API key, a game in progress, and a document that several people edit fit the same way.
@@ -69,10 +71,10 @@ In a cluster, three workers keep each key's database, and a write is on two of t
 If the worker that runs a key is lost, the key starts on another one with every answered write, without an operator.
 On a single host, the database has one copy.
 
-There are limits that every system of this kind shares.
-Work outside the database, such as a call to another server, can happen twice after a crash.
-And there are no transactions across keys.
-[Durable storage](/docs/architecture/durable-storage) explains both.
+Two things stay outside what the database guarantees.
+Work outside it, such as a call to another server, can happen twice after a crash.
+And a transaction never spans two keys.
+[Durable storage](/docs/architecture/durable-storage#what-isnt-fenced) lists what can run twice.
 
 An image class can keep a [volume](/docs/concepts/storage) for each key instead of a database.
 Then the key stays on the worker that holds the volume, and comes back elsewhere only from a backup.

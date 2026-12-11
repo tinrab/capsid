@@ -106,7 +106,7 @@ capsid events --follow --kind workload --name web
 ```
 
 You see instances starting and stopping, updates moving along, and why something is waiting.
-With `--kind durable_shard`, you see the shards of [durable classes](/docs/reference/durable-class#shards) change owner, and why; `--kind durable` also shows sandbox durables that start on another worker and script objects that are reset.
+With `--kind durable_shard`, you see the shards of [durable classes](/docs/reference/durable-class#shards) change owner, and why; `--kind durable` also shows durable sandboxes that start on another worker and script objects that are reset.
 Capsid keeps events for a day, and at most the last 100,000.
 
 A program in a sandbox can follow the events of its own project, if you allow it with `--events`.

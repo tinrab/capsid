@@ -134,7 +134,7 @@ capsid script deploy examples/rooms/chat
 chat version 1 ready
 ```
 
-The classes bring up the project's [script host](/docs/reference/script#the-script-host), which runs the objects; there's nothing to start yourself.
+The first class starts the project's [script host](/docs/reference/script#the-script-host), which runs the objects, so there's nothing to start yourself.
 
 Put a route to the class, and make a key for each person:
 
@@ -236,7 +236,7 @@ curl -H "Authorization: Bearer $ANA_KEY" "http://chat.localhost:8000/lobby/messa
 
 ## Hit the rate limit
 
-Ana's key can send 10 messages a minute, and she has sent 3:
+Ana's key gets 10 messages a minute, refilled at one every 6 seconds, so her earlier messages have left it about 9:
 
 ```sh
 for i in $(seq 1 10); do
@@ -250,7 +250,7 @@ done
 ```
 
 The tenth gets a 429 with `{"error":"too many messages","retry_ms":5625}`.
-The limit is per key, not per room, since the `limits` object of `ana` counts for every room; Bob's key still sends.
+The limit is per key, not per room: the `limits` object of `ana` counts her messages in every room, and Bob's key still sends.
 
 ## Watch old messages go
 
@@ -269,11 +269,12 @@ curl -s -H "Authorization: Bearer $ANA_KEY" http://chat.localhost:8000/lobby/his
 ```
 
 `capsid durable inspect rooms/lobby` shows the next alarm, two minutes after `still here`.
-An alarm is stored with the room's database, so it runs even if the host that owns the room is replaced in the meantime.
+The alarm is stored with the room's database, so it runs even if the room's shard moves to another host in the meantime.
 
 ## Count the messages in Python
 
-`examples/rooms/digest.py` deploys a Python app whose function reads a room's history with `capsid.Durable("rooms", room).history.remote()` and counts each person's messages in a Python durable, `chat-digest`, that keeps the counts after the room deleted the messages:
+`examples/rooms/digest.py` deploys a Python app whose function reads a room's history with `capsid.Durable("rooms", room).history.remote()`.
+It counts each person's messages in a Python durable, `chat-digest`, which keeps the counts after the room has deleted the messages:
 
 ```sh
 python3 examples/rooms/digest.py lobby

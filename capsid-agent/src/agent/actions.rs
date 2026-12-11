@@ -231,7 +231,7 @@ impl Agent {
         // A durable sandbox's storage opens as it starts, so that its alarm
         // is delivered even before a request.
         if launch.env.contains_key(DURABLE_KEY_VARIABLE) {
-            self.storage.preload();
+            self.storage.start_alarms();
         }
 
         self.boot = BootMode::Application {

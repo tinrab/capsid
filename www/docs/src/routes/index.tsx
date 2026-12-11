@@ -129,7 +129,7 @@ if __name__ == "__main__":
     id: 'scripts',
     label: 'Scripts',
     summary:
-      'Deploy JavaScript handlers that run in V8 isolates, with CPU and memory limits per script. Capsid runs the hosts for them, and an edge route makes a script reachable from outside.',
+      'Deploy JavaScript handlers that run in V8 isolates, with CPU and memory limits per script. An edge route makes a script reachable from outside.',
     guide: 'guides/run-javascript-handlers',
     file: {
       name: 'index.js',
@@ -182,7 +182,7 @@ if __name__ == "__main__":
 const facts = [
   {
     title: 'Isolation chosen per workload',
-    text: 'Sandboxes run as Firecracker microVMs by default, each with its own kernel. A workload can use gVisor or Docker instead, and trusted images can run as host processes.',
+    text: 'Sandboxes run as Firecracker microVMs by default, each with its own kernel. A workload can use gVisor or Docker instead, trusted images can run as host processes, and JavaScript handlers run in V8 isolates inside a sandbox of their project.',
   },
   {
     title: 'One control plane',
@@ -217,13 +217,17 @@ function Home() {
     >
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-20 px-5 pt-16 pb-24 md:px-8 md:pt-24">
         <section className="flex flex-col gap-6">
-          <h1 className="max-w-4xl text-4xl leading-[1.05] font-semibold tracking-tight text-balance md:text-6xl">
-            Universal workload orchestrator
-          </h1>
+          <hgroup className="flex flex-col gap-3">
+            <h1 className="text-5xl leading-none font-semibold tracking-tight md:text-7xl">
+              Capsid
+            </h1>
+            <p className="text-2xl font-medium tracking-tight text-balance md:text-3xl">
+              Universal workload orchestrator
+            </p>
+          </hgroup>
           <p className="max-w-[62ch] text-lg leading-relaxed text-fd-muted-foreground">
             Capsid runs sandboxes for AI agents, services, batch jobs, Python functions, JavaScript
-            handlers, and stateful objects on your own servers. You manage all of them through one
-            CLI, whether you have one server or a cluster.
+            handlers, and stateful objects on your own servers.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Link
@@ -240,9 +244,6 @@ function Home() {
             >
               Install on a server
             </Link>
-            <span className="text-sm text-fd-muted-foreground">
-              Alpha software for x86-64 Linux with KVM.
-            </span>
           </div>
         </section>
 
@@ -259,18 +260,19 @@ function Home() {
 
         <nav
           aria-label="Documentation"
-          className="grid gap-px overflow-hidden rounded-xl border bg-fd-border sm:grid-cols-2 lg:grid-cols-4"
+          className="grid gap-x-10 gap-y-6 sm:grid-cols-2 lg:grid-cols-4"
         >
           {sections.map((section) => (
-            <Link
-              key={section.href}
-              to="/docs/$"
-              params={{ _splat: section.href }}
-              className="flex flex-col gap-1 bg-fd-background p-5 transition-colors hover:bg-fd-accent/60 focus-visible:bg-fd-accent focus-visible:outline-none"
-            >
-              <span className="font-medium">{section.title}</span>
-              <span className="text-sm text-fd-muted-foreground">{section.text}</span>
-            </Link>
+            <div key={section.href} className="flex flex-col gap-1">
+              <Link
+                to="/docs/$"
+                params={{ _splat: section.href }}
+                className="font-medium underline decoration-fd-primary/50 underline-offset-4 hover:decoration-fd-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-fd-ring focus-visible:outline-none"
+              >
+                {section.title}
+              </Link>
+              <p className="text-sm text-fd-muted-foreground">{section.text}</p>
+            </div>
           ))}
         </nav>
       </main>
