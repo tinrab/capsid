@@ -10,7 +10,7 @@ export const Route = createFileRoute('/')({
   component: Home,
 });
 
-type Line = { kind: 'command' | 'output' | 'note'; text: string };
+type Line = { kind: 'command' | 'output'; text: string };
 
 type Example = {
   id: string;
@@ -23,16 +23,15 @@ type Example = {
 
 const command = (text: string): Line => ({ kind: 'command', text });
 const output = (text: string): Line => ({ kind: 'output', text });
-const note = (text: string): Line => ({ kind: 'note', text });
 
-// Commands and outputs come from the guides each example links to; keep
-// them in step when a guide changes.
+// Commands and outputs come from the guides each example links to, and the
+// files are trimmed from theirs; keep them in step when a guide changes.
 const examples: Example[] = [
   {
     id: 'sandboxes',
     label: 'Sandboxes',
     summary:
-      'Give an agent a VM that stops itself after ten minutes, run its code there, and fork the VM from a checkpoint to try three ideas at once.',
+      'Start a sandbox for an agent with a ten-minute lifetime, copy code in, and run it. Checkpoint the sandbox and fork it to try several approaches from the same state.',
     guide: 'guides/run-untrusted-code',
     session: [
       command(
@@ -48,7 +47,7 @@ const examples: Example[] = [
     id: 'services',
     label: 'Services',
     summary:
-      'Describe a service in a file and deploy it. Scale it, update it without downtime, and put it behind a host name.',
+      'Declare a service in a manifest. Capsid keeps its replicas running, waits for them to pass the readiness check, and replaces them gradually when the manifest changes.',
     guide: 'guides/deploy-a-web-service',
     file: {
       name: 'web.toml',
@@ -66,16 +65,43 @@ path = "/"`,
     },
     session: [
       command('capsid deploy web.toml'),
-      command('curl http://127.0.0.1:8080'),
       command('capsid scale web --replicas 4'),
       command('capsid route put web --service web --port 80 --host web.example.com'),
+    ],
+  },
+  {
+    id: 'jobs',
+    label: 'Jobs',
+    summary:
+      'Submit jobs to a group that runs a fixed number at a time. A job that fails is retried up to its attempt limit.',
+    guide: 'guides/run-a-batch-of-jobs',
+    file: {
+      name: 'page.toml',
+      lang: 'toml',
+      code: `name = "page-1"
+kind = "job"
+image = "docker.io/library/alpine:3.22"
+argv = ["/bin/sh", "-c", "echo page $PAGE; sleep 2"]
+
+[environment]
+PAGE = "1"
+
+[job]
+timeout_ms = 60000
+retry = "on_failure"
+max_attempts = 3`,
+    },
+    session: [
+      command('capsid job-group create pages --concurrency 2'),
+      command('capsid job-group submit pages page.toml'),
+      command('capsid job-group wait pages'),
     ],
   },
   {
     id: 'functions',
     label: 'Functions',
     summary:
-      'Deploy Python functions from a script. Each call runs in a fresh VM, with retries and a limit on how many run at once.',
+      'Write Python functions and deploy them from the same file. Each call runs in its own sandbox, with a timeout, retries, and a limit on how many sandboxes run at once.',
     guide: 'guides/deploy-python-functions',
     file: {
       name: 'texts.py',
@@ -100,10 +126,32 @@ if __name__ == "__main__":
     ],
   },
   {
-    id: 'durables',
-    label: 'State per key',
+    id: 'scripts',
+    label: 'Scripts',
     summary:
-      'A durable class gives each key its own object with a SQLite database. In a cluster, writes are copied to other servers, and the object moves when its server is lost.',
+      'Deploy JavaScript handlers that run in V8 isolates, with CPU and memory limits per script. Capsid runs the hosts for them, and an edge route makes a script reachable from outside.',
+    guide: 'guides/run-javascript-handlers',
+    file: {
+      name: 'index.js',
+      lang: 'js',
+      code: `export default {
+  async fetch(request, env) {
+    const name = new URL(request.url).searchParams.get('name') ?? 'world';
+    return new Response(\`\${env.GREETING}, \${name}\\n\`);
+  },
+};`,
+    },
+    session: [
+      command('capsid script deploy examples/scripts/hello'),
+      command(`capsid script fetch hello '/?name=Ana'`),
+      command('capsid route put hello --script hello'),
+    ],
+  },
+  {
+    id: 'durables',
+    label: 'Durables',
+    summary:
+      'Give each key, such as a chat room or a customer, its own object with a SQLite database that persists between calls. In a cluster, writes are copied to other workers before a call returns.',
     guide: 'guides/keep-state-per-key',
     file: {
       name: 'rooms.py',
@@ -129,44 +177,32 @@ if __name__ == "__main__":
     },
     session: [command('python3 rooms.py'), output('1')],
   },
-  {
-    id: 'clusters',
-    label: 'More servers',
-    summary:
-      'Start on one server. When it is full, turn it into a cluster and add workers; the commands you already use stay the same.',
-    guide: 'guides/add-workers',
-    session: [
-      command('sudo capsid cluster init --endpoint 10.0.0.10:7000'),
-      command('sudo capsid cluster token --output /root/worker-1.json'),
-      note('On the new server, with the token copied over:'),
-      command(
-        'sudo capsid node join --state-dir /var/lib/capsid-worker \\\n    --enrollment-file /root/worker-1.json',
-      ),
-      command('sudo capsid cluster nodes'),
-    ],
-  },
 ];
 
 const facts = [
   {
-    title: 'A kernel per sandbox',
-    text: 'Each instance is a Firecracker microVM with its own kernel and disk, and no network until you allow it. The same commands can start gVisor sandboxes or Docker containers instead.',
+    title: 'Isolation chosen per workload',
+    text: 'Sandboxes run as Firecracker microVMs by default, each with its own kernel. A workload can use gVisor or Docker instead, and trusted images can run as host processes.',
   },
   {
-    title: 'The images you already have',
-    text: 'Capsid pulls OCI images from a registry and turns them into VM disks, so there is nothing to rebuild.',
+    title: 'One control plane',
+    text: 'Every kind of workload shares the same projects, quotas, secrets, edge routes, events, and usage meters, managed through one CLI and API.',
   },
   {
-    title: 'One server, then many',
-    text: 'A single Linux server with KVM runs everything. Add workers later, or three controllers to survive losing one.',
+    title: 'From one server to a cluster',
+    text: 'Capsid starts on a single Linux server. Add workers when it fills up, and run three controllers so that losing one stops nothing.',
   },
 ];
 
 const sections = [
-  { title: 'Concepts', href: 'concepts', text: 'What instances, workloads, and durables are.' },
-  { title: 'Guides', href: 'guides', text: 'One task each, from start to finish.' },
-  { title: 'Reference', href: 'reference', text: 'Every command, field, and limit.' },
-  { title: 'Architecture', href: 'architecture', text: 'How the parts work inside.' },
+  { title: 'Concepts', href: 'concepts', text: 'The kinds of workload and how they relate.' },
+  { title: 'Guides', href: 'guides', text: 'Step-by-step instructions for one task each.' },
+  { title: 'Reference', href: 'reference', text: 'Every command, manifest field, and limit.' },
+  {
+    title: 'Architecture',
+    href: 'architecture',
+    text: 'How the controllers, workers, and guests work.',
+  },
 ];
 
 function Home() {
@@ -182,12 +218,12 @@ function Home() {
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-20 px-5 pt-16 pb-24 md:px-8 md:pt-24">
         <section className="flex flex-col gap-6">
           <h1 className="max-w-4xl text-4xl leading-[1.05] font-semibold tracking-tight text-balance md:text-6xl">
-            Run any Docker image in its own virtual machine.
+            Universal workload orchestrator
           </h1>
           <p className="max-w-[62ch] text-lg leading-relaxed text-fd-muted-foreground">
-            Capsid starts Firecracker microVMs from ordinary container images, and manages them with
-            one CLI: sandboxes for AI agents, services, jobs, Python functions, and state that lives
-            with a key.
+            Capsid runs sandboxes for AI agents, services, batch jobs, Python functions, JavaScript
+            handlers, and stateful objects on your own servers. You manage all of them through one
+            CLI, whether you have one server or a cluster.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Link
@@ -205,7 +241,7 @@ function Home() {
               Install on a server
             </Link>
             <span className="text-sm text-fd-muted-foreground">
-              Alpha, for x86-64 Linux with KVM.
+              Alpha software for x86-64 Linux with KVM.
             </span>
           </div>
         </section>
@@ -274,7 +310,7 @@ function Examples() {
       <div
         role="tablist"
         aria-label="Examples"
-        className="-mx-5 flex gap-1 overflow-x-auto border-b px-5 md:mx-0 md:px-0"
+        className="-mx-5 flex [scrollbar-width:none] gap-1 overflow-x-auto overflow-y-hidden px-5 shadow-[inset_0_-1px_0_var(--color-fd-border)] md:mx-0 md:px-0"
       >
         {examples.map((item, index) => (
           <button
@@ -291,7 +327,7 @@ function Examples() {
             onClick={() => setActive(index)}
             onKeyDown={onKeyDown}
             className={cn(
-              '-mb-px shrink-0 border-b-2 px-3 py-2.5 text-sm font-medium whitespace-nowrap transition-colors focus-visible:rounded-t-md focus-visible:bg-fd-accent focus-visible:outline-none',
+              'shrink-0 border-b-2 px-3 py-2.5 text-sm font-medium whitespace-nowrap transition-colors focus-visible:rounded-t-md focus-visible:bg-fd-accent focus-visible:outline-none',
               index === active
                 ? 'border-fd-primary text-fd-foreground'
                 : 'border-transparent text-fd-muted-foreground hover:text-fd-foreground',
@@ -306,7 +342,7 @@ function Examples() {
         role="tabpanel"
         id={`panel-${example.id}`}
         aria-labelledby={`tab-${example.id}`}
-        className="flex flex-col gap-5 lg:min-h-[30rem]"
+        className="flex flex-col gap-5"
       >
         <p className="max-w-[70ch] text-fd-muted-foreground">
           {example.summary}{' '}
@@ -352,9 +388,6 @@ function Terminal({ lines }: { lines: Line[] }) {
               )}
               {line.kind === 'output' && (
                 <span className="text-fd-muted-foreground">{line.text}</span>
-              )}
-              {line.kind === 'note' && (
-                <span className="text-fd-muted-foreground select-none"># {line.text}</span>
               )}
             </span>
           ))}
