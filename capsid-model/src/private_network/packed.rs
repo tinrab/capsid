@@ -259,6 +259,7 @@ mod tests {
                 owner: Some(backends[0]),
                 replicas: vec![backends[0].node],
                 storage_mib: 1024,
+                call_only: false,
             }],
             removed_durables: vec![DurableClassId::new()],
         };

@@ -49,6 +49,7 @@ fn fixture() -> Result<Fixture> {
         }),
         replicas: Vec::new(),
         storage_mib: 1,
+        call_only: false,
     };
     let shards = Shards::new(root.clone());
     shards.route(&Routes {
@@ -188,5 +189,90 @@ fn test_a_removed_class_loses_its_storage_and_its_requests() -> Result {
             .commit(fixture.caller, &commit(&fixture.route, &key, 2))
     ));
     assert!(!class.exists());
+    Ok(())
+}
+
+#[test]
+fn test_a_request_reaches_only_an_owner_here_at_the_current_generation() -> Result {
+    let fixture = fixture()?;
+    let route = &fixture.route;
+    let owner = route.owner.ok_or("the route has no owner")?;
+    let call = ObjectCall {
+        class: route.class,
+        key: key_in(1)?,
+        shard: 1,
+        generation: 2,
+    };
+    // Without a lease, nothing is served.
+    assert!(fixture.shards.serving(owner.node, &call).is_err());
+
+    fixture.shards.contacted(Instant::now());
+    assert_eq!(fixture.shards.serving(owner.node, &call)?, owner);
+    assert!(conflict(fixture.shards.serving(NodeId::new(), &call)));
+    for wrong in [
+        ObjectCall {
+            generation: 1,
+            ..call.clone()
+        },
+        ObjectCall {
+            key: key_in(2)?,
+            ..call.clone()
+        },
+        ObjectCall {
+            shard: 2,
+            ..call.clone()
+        },
+    ] {
+        assert!(
+            fixture.shards.serving(owner.node, &wrong).is_err(),
+            "{wrong:?}"
+        );
+    }
+
+    // A route only for calling serves no request, and takes no commit.
+    fixture.shards.route(&Routes {
+        durables: vec![DurableRoute {
+            call_only: true,
+            ..route.clone()
+        }],
+        ..Routes::default()
+    })?;
+    assert!(conflict(fixture.shards.serving(owner.node, &call)));
+    assert!(conflict(
+        fixture
+            .shards
+            .commit(fixture.caller, &commit(route, &call.key, 1))
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_a_caller_finds_the_route_of_a_keys_shard_in_its_own_project() -> Result {
+    let fixture = fixture()?;
+    let route = &fixture.route;
+    let key = key_in(1)?;
+    assert_eq!(
+        fixture.shards.calling(route.project, route.class, &key)?,
+        *route
+    );
+    // The worker has no route to the shard of this key.
+    assert!(
+        fixture
+            .shards
+            .calling(route.project, route.class, &key_in(2)?)
+            .is_err()
+    );
+    assert!(
+        fixture
+            .shards
+            .calling(ProjectId::new(), route.class, &key)
+            .is_err()
+    );
+    assert!(
+        fixture
+            .shards
+            .calling(route.project, DurableClassId::new(), &key)
+            .is_err()
+    );
     Ok(())
 }

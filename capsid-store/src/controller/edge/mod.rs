@@ -5,9 +5,10 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target as L
 use capsid_model::{
     ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
     cluster::Labels,
+    durable::{ClassState, DurableClass},
     edge::{
-        self, Access, ApiKey, Destination, Exposed, Hosts, LOCAL_DOMAIN, Route, RouteSpec, Table,
-        TableKey, TableRoute, Target, Traffic,
+        self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Route,
+        RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
     },
     function::Function,
     private_network::{Canary, Endpoint},
@@ -22,6 +23,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
+        durables::shard_routes,
         events::{self, Routed},
         functions::find_callable,
         measures::{self, Counted, Counter},
@@ -301,6 +303,19 @@ impl ControllerStore {
             return Err(StoreError::denied(
                 "the project's routes need a key; the provider can allow others with `capsid profile set PROFILE --public-routes true`",
             ));
+        }
+
+        if let Target::Durable { durable, .. } = &spec.target {
+            let found: Option<DurableClass> = records::get(
+                &tx,
+                DurableClass::BY_NAME,
+                params![durable.as_str(), Scope::Project(project).glob()],
+            )?;
+            if found.is_some_and(|class| !class.spec.is_script()) {
+                return Err(StoreError::unsupported(format!(
+                    "durable class {durable} is backed by an image; routes lead to script classes"
+                )));
+            }
         }
 
         let host = host(&tx, project, name, &spec)?;
@@ -632,6 +647,7 @@ impl ControllerStore {
                 )?,
             )),
             Target::Service { .. } => Err(StoreError::denied("the route leads to a service")),
+            Target::Durable { .. } => Err(StoreError::denied("the route leads to a durable class")),
         }
     }
 
@@ -646,6 +662,29 @@ impl ControllerStore {
                     Err(error) if error.is_not_found() => Ok(Destination::Missing),
                     Err(error) => Err(error),
                 }
+            }
+            Target::Durable {
+                durable,
+                key_header,
+            } => {
+                let found: Option<DurableClass> = records::get(
+                    &self.connection,
+                    DurableClass::BY_NAME,
+                    params![durable.as_str(), Scope::Project(route.project).glob()],
+                )?;
+                let Some(class) = found
+                    .filter(|class| class.state == ClassState::Active && class.spec.is_script())
+                else {
+                    return Ok(Destination::Missing);
+                };
+                Ok(Destination::Durable {
+                    class: class.id,
+                    name: class.spec.name,
+                    key: key_header
+                        .clone()
+                        .map_or(KeySource::Path, |header| KeySource::Header { header }),
+                    shards: shard_routes(&self.connection, class.id)?,
+                })
             }
             Target::Service { service, port } => {
                 let found: Option<Workload> = records::get(

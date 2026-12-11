@@ -17,3 +17,7 @@ pub const STORAGE_COMMITS_PATH: &str = "/storage/commits";
 // A script host reads a durable's database file under this path, by class and
 // key, when it first opens the durable.
 pub const STORAGE_OBJECTS_PATH: &str = "/storage/objects";
+
+// A script host sends a request to an object whose shard another host owns
+// under this path, by class and key, followed by the object's own path.
+pub const DURABLES_PATH: &str = "/durables";

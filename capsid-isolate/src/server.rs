@@ -2,7 +2,8 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use capsid_core::ErrorReport;
 use capsid_model::{
-    durable::{CLASS_HEADER, KEY_HEADER},
+    DurableClassId,
+    durable::{CLASS_HEADER, FAILURE_HEADER, KEY_HEADER},
     script::SCRIPT_HEADER,
 };
 use http_body_util::{BodyExt, Full, Limited};
@@ -81,9 +82,19 @@ fn plain(status: StatusCode, message: &str) -> Reply {
 }
 
 async fn handle(catalog: &Catalog, port: Port, request: Request<Incoming>) -> Reply {
+    // A caller of an object tells Capsid's answers from the object's own.
+    let durable = matches!(port, Port::Control) && request.headers().contains_key(CLASS_HEADER);
     match respond(catalog, port, request).await {
         Ok(reply) => reply,
-        Err((status, message)) => plain(status, &message),
+        Err((status, message)) => {
+            let mut reply = plain(status, &message);
+            if durable {
+                reply
+                    .headers_mut()
+                    .insert(FAILURE_HEADER, HeaderValue::from_static("1"));
+            }
+            reply
+        }
     }
 }
 
@@ -100,8 +111,8 @@ async fn respond(
     if matches!(port, Port::Control)
         && let Some((class, key)) = durable(&request)?
     {
-        let request = incoming(request, host.as_deref().unwrap_or(&class)).await?;
-        let answer = catalog.durable(&class, &key, request).await?;
+        let request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
+        let answer = catalog.durable(class, &key, request).await?;
         return answered(&format!("durable {class}/{key}"), answer);
     }
 
@@ -135,8 +146,9 @@ async fn respond(
     answered(&format!("script {name}"), answer)
 }
 
-// The object a request on the control port names, when it names one.
-fn durable(request: &Request<Incoming>) -> Result<Option<(String, String)>, Failure> {
+// The object a request on the control port names, by its class's ID and its
+// key, when it names one.
+fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String)>, Failure> {
     let header = |name: &str| {
         request
             .headers()
@@ -145,7 +157,15 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(String, String)>, Fail
             .map(str::to_owned)
     };
     match (header(CLASS_HEADER), header(KEY_HEADER)) {
-        (Some(class), Some(key)) => Ok(Some((class, key))),
+        (Some(class), Some(key)) => {
+            let class = class.parse().map_err(|_| {
+                failure(
+                    StatusCode::BAD_REQUEST,
+                    format!("{CLASS_HEADER} holds a durable class ID"),
+                )
+            })?;
+            Ok(Some((class, key)))
+        }
         (None, None) => Ok(None),
         _ => Err(failure(
             StatusCode::BAD_REQUEST,

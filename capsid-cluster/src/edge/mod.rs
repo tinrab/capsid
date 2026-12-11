@@ -11,8 +11,10 @@ use std::{
 use capsid_client::Stream;
 use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
 use capsid_core::{IgnoreNotFound as _, diagnostic, len_u64};
+use capsid_durable_storage::Shards;
 use capsid_edge::{Calling, Connected, Connecting, Upstream, Waiting};
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::durables::Sender;
 use capsid_host::{
     StateRoot,
     net::{self, read_frame, write_frame},
@@ -21,6 +23,7 @@ use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
     NodeId, ProjectId, RouteId, WorkloadId,
     cluster::{Role, WorkerSession},
+    durable::ObjectCall,
     edge::{Destination, Exposed, Table, Used, calls::RouteCall},
     private_network::Endpoint,
     time::UnixMillis,
@@ -34,6 +37,7 @@ use tokio::{net::UnixStream, sync::watch, task};
 use tokio_rustls::server;
 
 use crate::{
+    durables,
     edge::{calls::RouteCallRequest, traffic::Uncounted},
     private_calls::CallCounter,
 };
@@ -63,6 +67,8 @@ pub(crate) struct Share {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<Exposed>,
 
+    // The edges that may reach this worker's ports and the owners of
+    // durable shards here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub edges: BTreeSet<NodeId>,
 }
@@ -121,25 +127,42 @@ impl Share {
                 })?;
                 let mut ingress = BTreeMap::new();
                 for route in &mut table.routes {
-                    if let Destination::Service { backends, .. } = &mut route.to {
-                        backends.retain(|backend| {
-                            reachable.get(&backend.node).is_some_and(|address| {
-                                ingress.insert(backend.node, *address);
-                                true
-                            })
-                        });
+                    match &mut route.to {
+                        Destination::Service { backends, .. } => {
+                            backends.retain(|backend| {
+                                reachable.get(&backend.node).is_some_and(|address| {
+                                    ingress.insert(backend.node, *address);
+                                    true
+                                })
+                            });
+                        }
+                        // A shard whose owner can't be reached waits as one
+                        // without an owner does.
+                        Destination::Durable { shards, .. } => {
+                            for shard in shards {
+                                let address = shard
+                                    .owner
+                                    .and_then(|owner| reachable.get(&owner.node).copied());
+                                match (shard.owner, address) {
+                                    (Some(owner), Some(address)) => {
+                                        ingress.insert(owner.node, address);
+                                    }
+                                    _ => shard.owner = None,
+                                }
+                            }
+                        }
+                        Destination::Function { .. } | Destination::Missing => {}
                     }
                 }
                 Ok(Serving { table, ingress })
             })
             .transpose()?;
+        // Edges reach this worker for its ports and for the shards that its
+        // script hosts own.
+        let reached = !ports.is_empty() || store.owns_durable_shards(node)?;
         Ok(Self {
             serving,
-            edges: if ports.is_empty() {
-                BTreeSet::new()
-            } else {
-                edges
-            },
+            edges: if reached { edges } else { BTreeSet::new() },
             ports,
         })
     }
@@ -165,10 +188,10 @@ impl Share {
         Ok(capsid_host::atomic_json(&root.edge_share(), self)?)
     }
 
-    fn port(&self, call: &Call) -> Option<&Exposed> {
+    fn port(&self, backend: Endpoint, port: NonZeroU16) -> Option<&Exposed> {
         self.ports
             .iter()
-            .find(|exposed| exposed.backend == call.backend && exposed.port == call.port)
+            .find(|exposed| exposed.backend == backend && exposed.port == port)
     }
 }
 
@@ -265,12 +288,14 @@ fn table(share: &Share) -> Arc<Table> {
     )
 }
 
-// What an edge asks of a replica's worker for one request.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    backend: Endpoint,
-    port: NonZeroU16,
+// What an edge asks of a worker for one request: a replica's port, or the
+// owner of a durable's shard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Call {
+    Replica { backend: Endpoint, port: NonZeroU16 },
+
+    Durable { call: ObjectCall },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +303,9 @@ struct Call {
 enum Answer {
     Open,
     Full,
+
+    // The worker has no owner of the shard at the call's generation.
+    Moved,
 }
 
 // The edge's way to replicas through their workers.
@@ -303,21 +331,21 @@ impl Replicas {
         }
     }
 
-    async fn dial(&self, call: Call) -> Result<Connected> {
+    async fn dial(&self, node: NodeId, call: Call) -> Result<Connected> {
         let root = &self.shares.root;
         let member = load_membership(root, Role::Worker)?;
         let share = self.shares.current();
         let ingress = share
             .serving
             .as_ref()
-            .and_then(|serving| serving.ingress.get(&call.backend.node))
+            .and_then(|serving| serving.ingress.get(&node))
             .copied()
             .ok_or_else(|| Error::busy("the replica's worker can't be reached"))?;
         let socket = p2p::connect_data(root, ingress).await?;
         let mut stream = capsid_cluster_protocol::connect_worker(
             &member.cluster,
             member.credentials(),
-            call.backend.node,
+            node,
             EDGE_ALPN,
             socket,
         )
@@ -326,6 +354,7 @@ impl Replicas {
         Ok(match read_frame(&mut stream).await? {
             Answer::Open => Connected::Open(Box::new(stream)),
             Answer::Full => Connected::Full,
+            Answer::Moved => Connected::Moved,
         })
     }
 }
@@ -340,7 +369,18 @@ impl Upstream for Replicas {
             capsid_host::with_deadline(
                 BACKEND_TIMEOUT,
                 "connection to a replica",
-                self.dial(Call { backend, port }),
+                self.dial(backend.node, Call::Replica { backend, port }),
+            )
+            .await?
+        })
+    }
+
+    fn connect_durable(&self, owner: Endpoint, call: ObjectCall) -> Connecting<'_> {
+        Box::pin(async move {
+            capsid_host::with_deadline(
+                BACKEND_TIMEOUT,
+                "connection to a durable's owner",
+                self.dial(owner.node, Call::Durable { call }),
             )
             .await?
         })
@@ -370,12 +410,14 @@ impl Upstream for Replicas {
     }
 }
 
-// Takes a request from an edge to a replica on this worker. Only this worker
-// sees the requests of every edge, so the limit is checked here.
+// Takes a request from an edge to a replica on this worker, or to the owner
+// of a durable's shard. Only this worker sees the requests of every edge, so
+// the limit is checked here.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
     shares: Shares,
     calls: CallCounter,
+    shards: Shards,
     mut stream: server::TlsStream<T>,
 ) -> Result<()>
 where
@@ -395,31 +437,48 @@ where
         read_frame(&mut stream),
     )
     .await??;
+    let node = member.certificate.member.node;
+    let (backend, port) = match call {
+        Call::Replica { backend, port } => (backend, port),
+        Call::Durable { call } => {
+            if !shares.current().edges.contains(&edge) {
+                return Err(Error::denied("the worker may not be an edge"));
+            }
+
+            let Ok((guest, _open)) = durables::host(&root, &shards, &calls, node, &call).await
+            else {
+                write_frame(&mut stream, &Answer::Moved).await?;
+                return Ok(());
+            };
+            write_frame(&mut stream, &Answer::Open).await?;
+            let (stream, guest) = (durables::framed(stream), durables::framed(guest));
+            return durables::proxy(stream, guest, call, Sender::Edge).await;
+        }
+    };
     // Before it reads the share, so that a drain cannot miss it.
-    let open = calls.open_from_edge(call.backend.attempt);
+    let open = calls.open_from_edge(backend.attempt);
     let share = shares.current();
     if !share.edges.contains(&edge) {
         return Err(Error::denied("the worker may not be an edge"));
     }
 
     let exposed = share
-        .port(&call)
+        .port(backend, port)
         .ok_or_else(|| Error::denied("no route leads to the port"))?;
     if open.position() > exposed.max_concurrency {
         write_frame(&mut stream, &Answer::Full).await?;
         return Ok(());
     }
 
-    let node = member.certificate.member.node;
     let guest = task::spawn_blocking(move || {
         let backend = Backend {
             node,
-            instance: call.backend.instance,
-            attempt: call.backend.attempt,
-            port: call.port,
+            instance: backend.instance,
+            attempt: backend.attempt,
+            port,
         };
         backend.open(&root, |running| {
-            if !running.instance.spec.exposed_ports.contains(&call.port) {
+            if !running.instance.spec.exposed_ports.contains(&port) {
                 return Err(Error::denied("the replica doesn't expose the port"));
             }
             Ok(())

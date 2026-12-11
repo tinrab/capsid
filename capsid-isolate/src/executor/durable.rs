@@ -129,9 +129,20 @@ impl Executor {
                 return;
             }
 
-            // A request sent at a newer generation of the shard brings the
-            // generation the object's commits carry from now on.
-            if queued.address.generation >= object.address.generation {
+            // A newer generation means the shard was another host's since
+            // this object opened, so what it holds may be stale: it resets,
+            // and the requests waiting for it open it again from the
+            // worker's copy.
+            let newer = queued.address.generation > object.address.generation;
+            if newer && object.failure.is_none() {
+                object.failure = Some(format!(
+                    "its shard came back to this host at generation {}",
+                    queued.address.generation
+                ));
+            }
+
+            // One at the same generation may bring the class's new limits.
+            if queued.address.generation == object.address.generation {
                 object.address = queued.address.clone();
             }
 

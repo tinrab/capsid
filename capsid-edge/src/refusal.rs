@@ -15,6 +15,7 @@ const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
 pub(crate) enum Refusal {
     Invalid,
     Arguments,
+    Key,
     NoRoute,
     Unauthorized,
     Rate,
@@ -22,6 +23,7 @@ pub(crate) enum Refusal {
     TooLarge,
     Busy,
     Unavailable,
+    Moving,
     Failed,
     TimedOut,
     Raised,
@@ -31,12 +33,12 @@ pub(crate) enum Refusal {
 impl Refusal {
     pub(crate) fn status(self) -> StatusCode {
         match self {
-            Self::Invalid | Self::Arguments => StatusCode::BAD_REQUEST,
+            Self::Invalid | Self::Arguments | Self::Key => StatusCode::BAD_REQUEST,
             Self::NoRoute => StatusCode::NOT_FOUND,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Rate | Self::Spent => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Busy | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::Unavailable | Self::Moving => StatusCode::SERVICE_UNAVAILABLE,
             Self::Failed => StatusCode::BAD_GATEWAY,
             Self::TimedOut => StatusCode::GATEWAY_TIMEOUT,
             Self::Raised => StatusCode::INTERNAL_SERVER_ERROR,
@@ -51,6 +53,7 @@ impl Refusal {
             Self::Arguments => {
                 r#"{"error":{"message":"the request body has to be a JSON object with the arguments"}}"#
             }
+            Self::Key => r#"{"error":{"message":"the request names no valid durable key"}}"#,
             Self::NoRoute => r#"{"error":{"message":"there is nothing at this address"}}"#,
             Self::Unauthorized => r#"{"error":{"message":"the route needs a valid API key"}}"#,
             Self::Rate => r#"{"error":{"message":"the API key has made too many requests"}}"#,
@@ -58,6 +61,9 @@ impl Refusal {
             Self::TooLarge => r#"{"error":{"message":"the request body is too large"}}"#,
             Self::Busy => r#"{"error":{"message":"too many requests are waiting"}}"#,
             Self::Unavailable => r#"{"error":{"message":"the service is not running"}}"#,
+            Self::Moving => {
+                r#"{"error":{"message":"the durable is moving to another host; try again"}}"#
+            }
             Self::Failed => r#"{"error":{"message":"the service closed the connection"}}"#,
             Self::TimedOut => r#"{"error":{"message":"the service took too long"}}"#,
             Self::Raised => r#"{"error":{"message":"the function failed"}}"#,
@@ -78,7 +84,7 @@ impl Refusal {
             Self::Unauthorized => {
                 headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             }
-            Self::Rate | Self::Busy | Self::Unavailable => {
+            Self::Rate | Self::Busy | Self::Unavailable | Self::Moving => {
                 headers.insert(header::RETRY_AFTER, RETRY_AFTER);
             }
             _ => {}

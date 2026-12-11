@@ -6,6 +6,7 @@ pub mod controllers;
 mod conversion;
 mod delivery;
 mod dispatch;
+mod durables;
 mod edge;
 pub mod egress_authority;
 pub mod enrolled;

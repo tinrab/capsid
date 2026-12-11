@@ -33,6 +33,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     // The host is in use, whatever the path.
     let taken = dispatch(
         Put {
+            caller: world.caller.clone(),
             name: "web".parse()?,
             spec: web_route("/other")?,
         },

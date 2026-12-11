@@ -92,6 +92,15 @@ When there's no more room, the client gets a 503.
 The edge makes up the call's ID.
 If the leader changes in the middle, it repeats the step, and the call runs once.
 
+## Durables
+
+A route to a script [durable class](/docs/reference/durable-class#requests) has no replicas to choose from: each key belongs to one shard, and each shard to one script host.
+The table carries the class's shards, each with its generation and its owner, so the edge hashes the key, picks the shard, and connects to the owner's worker without asking the leader.
+It names the class, the key, the shard, and the generation, and the worker answers that the shard moved unless its own routes give that owner the shard at that generation and its lease on the controller holds.
+Nothing has been sent at that point, so the edge waits for its next table and tries the new owner, for at most 10 seconds.
+The worker then sets the headers that name the object, removing any that the client sent, and passes the request to the host's control port.
+A host that has lost the shard since, or hasn't learned it has it, answers 421, and the edge gives the client a 503 with `Retry-After`, because the body is gone.
+
 ## Counting
 
 Edges count requests and bytes for each route, and send them to the leader every 10 seconds in numbered batches.
@@ -100,9 +109,9 @@ If an edge crashes, up to 10 seconds of traffic are missing from the bill.
 
 ## Where the code is
 
-| Crate            | What it holds                                                        |
-| ---------------- | -------------------------------------------------------------------- |
-| `capsid-edge`    | The HTTP server, admission, streaming, and calls of functions        |
-| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/` |
-| `capsid-store`   | Routes, keys, and the table, in `src/controller/edge/`               |
-| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`   |
+| Crate            | What it holds                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `capsid-edge`    | The HTTP server, admission, streaming, and calls of functions                                                       |
+| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/`; the requests to durables in `src/durables.rs` |
+| `capsid-store`   | Routes, keys, and the table, in `src/controller/edge/`                                                              |
+| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`                                                  |

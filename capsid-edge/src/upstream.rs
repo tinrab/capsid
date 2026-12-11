@@ -4,6 +4,7 @@ use capsid_client::Attachment;
 use capsid_error::Result;
 use capsid_model::{
     RouteId, WorkloadId,
+    durable::ObjectCall,
     edge::{
         Table, Used,
         calls::{Reply, RouteCall},
@@ -25,6 +26,10 @@ pub enum Connected {
 
     // The replica has as many requests as it takes, some from other edges.
     Full,
+
+    // The worker no longer has an owner of the durable's shard at the
+    // generation the edge named.
+    Moved,
 }
 
 // The way to the replicas; the cluster implements it, so the edge doesn't
@@ -34,6 +39,10 @@ pub trait Upstream: Send + Sync + 'static {
     fn table(&self) -> watch::Receiver<Arc<Table>>;
 
     fn connect(&self, backend: Endpoint, port: NonZeroU16) -> Connecting<'_>;
+
+    // A stream for one request to the object `call` names, at the worker of
+    // `owner`, which holds its shard.
+    fn connect_durable(&self, owner: Endpoint, call: ObjectCall) -> Connecting<'_>;
 
     // Tells the controller that a request waits for a replica of the service.
     fn wait(&self, workload: WorkloadId) -> Waiting;

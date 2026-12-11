@@ -11,15 +11,21 @@ It checks that the host owns every shard, that the count of one key rises
 through `capsid script fetch`, that the worker keeps each commit in its copy
 of the object's database, that a restart of the host moves the shards to its
 new attempt at a new generation and the count goes on from the worker's copy,
-that two keys count apart, and that removing the class removes its storage
-from the worker.
+and that two keys count apart.
+A second host then takes half of the shards once they have settled, and the
+default handler on either host reaches objects on both through `env`.
+An edge route with `--durable` reaches objects from outside, by path and by
+header, and `capsid durable fetch` reaches them through the API.
+Last, removing the class removes its storage from the worker.
 """
 
 import hashlib
+import http.client
 import json
 import sys
 
 from acceptance_arguments import ISOLATE, suite_parser
+from acceptance_http import unused_port
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
@@ -30,6 +36,7 @@ from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 BUNDLE_PATH = "/opt/capsid-isolate"
 HOST = "counter-host"
+SECOND_HOST = "counter-host-2"
 SHARDS = 4
 
 CLASS = f"""name = "counters"
@@ -95,12 +102,14 @@ def main():
         base, output = report.root, report.directory
         root = base / "state"
         root.mkdir(mode=0o700)
+        edge = unused_port()
         session = CliSession(
             args.capsid.resolve(),
             root,
             output,
             args.diagnostic_unjailed,
             args.assets.resolve(),
+            daemon_args=["--edge", f"127.0.0.1:{edge}"],
         )
         report.defer(session.stop_daemon)
 
@@ -132,6 +141,52 @@ def main():
 
         def shards():
             return session.json("durable", "shards", "counters")
+
+        def call(host, path, key, headers=None):
+            """The status and body of a request through the edge."""
+            client = http.client.HTTPConnection("127.0.0.1", edge, timeout=60)
+            sent = {"Host": host, "Authorization": f"Bearer {key}", **(headers or {})}
+            try:
+                client.request("GET", path, headers=sent)
+                response = client.getresponse()
+                return response.status, response.read().decode().strip()
+            finally:
+                client.close()
+
+        def counted(host, path, key, headers=None):
+            """The count an object answers through the edge, or None."""
+            status, text = call(host, path, key, headers)
+            return int(text) if status == 200 and text.isdigit() else None
+
+        def durable_fetch(target, *arguments):
+            """The count `capsid durable fetch` prints, or None."""
+            result = session.execute(
+                "durable", "fetch", target, *arguments, expected=None, timeout=60
+            )
+            text = result.stdout.strip()
+            return int(text) if result.returncode == 0 and text.isdigit() else None
+
+        def start_host(name):
+            session.command(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--script-host",
+                "--memory-mib",
+                512,
+                "--bundle",
+                f"{bundle['id']}:{BUNDLE_PATH}",
+                args.image,
+                "--pull",
+                "never",
+                "--",
+                f"{BUNDLE_PATH}/capsid-isolate",
+                "serve",
+                "--port",
+                8080,
+                timeout=180,
+            )
 
         def owned_by(attempt):
             current = shards()
@@ -174,26 +229,7 @@ def main():
         )
 
         bundle = session.json("bundle", "push", args.isolate.resolve(), timeout=300)
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            HOST,
-            "--script-host",
-            "--memory-mib",
-            512,
-            "--bundle",
-            f"{bundle['id']}:{BUNDLE_PATH}",
-            args.image,
-            "--pull",
-            "never",
-            "--",
-            f"{BUNDLE_PATH}/capsid-isolate",
-            "serve",
-            "--port",
-            8080,
-            timeout=180,
-        )
+        start_host(HOST)
         directory = base / "counter"
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
@@ -264,6 +300,81 @@ def main():
             fetch("/beta") == 1 and fetch("/beta") == 2 and fetch("/alpha/get") == 6,
         )
 
+        # A second host takes half of the shards once they have stayed 30
+        # seconds where they moved last.
+        start_host(SECOND_HOST)
+        second = session.inspect(SECOND_HOST)
+
+        def spread():
+            current = shards()
+            owners = [(shard.get("owner") or {}).get("instance") for shard in current]
+            even = owners.count(host_id) == owners.count(second["id"]) == SHARDS // 2
+            return current if even else None
+
+        balanced = session.wait(spread, timeout=180)
+        report.check(
+            "a new host takes half of the shards, each at a newer generation",
+            all(
+                new["generation"] == old["generation"] + 1
+                for old, new in zip(moved, balanced, strict=True)
+                if new["owner"]["instance"] == second["id"]
+            ),
+        )
+
+        def key_of(instance):
+            """A new key whose shard `instance` owns."""
+            for index in range(1000):
+                key = f"key-{index}"
+                owner = balanced[shard_of(key, SHARDS)]["owner"]["instance"]
+                if owner == instance:
+                    return key
+            raise AssertionError("no key on that host")
+
+        near, far = key_of(host_id), key_of(second["id"])
+        counts = [session.wait(lambda: fetch(f"/{near}"), timeout=60)]
+        counts.append(session.wait(lambda: fetch(f"/{far}"), timeout=60))
+        counts += [fetch(f"/{near}"), fetch(f"/{far}"), fetch(f"/{far}/get")]
+        report.check(
+            "a script reaches objects on its own host and on the other through env",
+            counts == [1, 1, 2, 2, 2],
+        )
+        report.check(
+            "the count of a key goes on after its shard may have moved",
+            fetch("/alpha") == 7,
+        )
+
+        api_key = session.json("key", "create", "counters-app")["secret"]
+        put = session.json("route", "put", "counters", "--durable", "counters")
+        by_header = session.json(
+            "route",
+            "put",
+            "counters-by-header",
+            "--durable",
+            "counters",
+            "--key-header",
+            "x-counter",
+        )
+        session.wait(lambda: counted(put["host"], "/alpha/edge", api_key), timeout=60)
+        report.check(
+            "an edge route reaches an object by the first segment of its path",
+            counted(put["host"], "/alpha", api_key) == 9
+            and counted(put["host"], f"/{far}", api_key) == 3,
+        )
+        missing, _ = call(put["host"], "/", api_key)
+        report.check("a request without a key is refused", missing == 400)
+        by_name = session.wait(
+            lambda: counted(by_header["host"], "/", api_key, {"x-counter": near}),
+            timeout=60,
+        )
+        report.check("an edge route reaches an object by a header", by_name == 3)
+
+        report.check(
+            "capsid durable fetch reaches the object of a script class",
+            durable_fetch("counters/alpha") == 10
+            and durable_fetch("counters/alpha", "/again", "-X", "POST", "-d", "x") == 11
+            and durable_fetch(f"counters/{far}") == 4,
+        )
+
         removed = session.json("durable", "class", "rm", "counters")
         report.check("the class is removed", removed["state"] == "removed")
         session.wait(
@@ -273,9 +384,12 @@ def main():
         )
         report.check("the worker deletes the storage of the removed class")
 
+        session.command("route", "rm", "counters")
+        session.command("route", "rm", "counters-by-header")
         session.command("script", "rm", "counter", timeout=60)
-        session.command("stop", HOST, timeout=120)
-        session.command("rm", HOST, timeout=60)
+        for name in (HOST, SECOND_HOST):
+            session.command("stop", name, timeout=120)
+            session.command("rm", name, timeout=60)
         session.wait(lambda: session.json("ps") == [], timeout=120)
         report.succeed()
 

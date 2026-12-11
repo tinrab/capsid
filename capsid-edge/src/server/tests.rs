@@ -11,9 +11,12 @@ use capsid_core::{len_u64, sync::lock, testing::Result};
 use capsid_host::net::Framed;
 use capsid_identity::workload::{generate_token_key, jwk, sign_token};
 use capsid_model::{
-    ApiKeyId, AttemptId, CallId, FunctionId, InstanceId, NodeId, ProjectId, RouteId, WorkloadId,
+    ApiKeyId, AttemptId, CallId, DurableClassId, FunctionId, InstanceId, NodeId, ProjectId,
+    RouteId, WorkloadId,
+    durable::{ObjectCall, shard_of},
     edge::{
-        Access, Destination, KEY_PREFIX, KeyGrant, Limits, Table, TableKey, TableRoute, Used,
+        Access, Destination, KEY_PREFIX, KeyGrant, KeySource, Limits, ShardRoute, Table, TableKey,
+        TableRoute, Used,
         calls::{Reply, RouteCall, Step},
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
@@ -52,6 +55,10 @@ struct Fake {
     steps: Mutex<Vec<RouteCall>>,
     used: Mutex<HashMap<RouteId, Used>>,
     answers: Mutex<BTreeMap<(RouteId, u16), u64>>,
+    // The requests to durables, with the owners they went to, and the
+    // generations whose owners answer that the shard moved.
+    durables: Mutex<Vec<(Endpoint, ObjectCall)>>,
+    moved: Mutex<Vec<u64>>,
 }
 
 impl Fake {
@@ -149,6 +156,30 @@ impl Upstream for Fake {
                 let service = service_fn(move |request| {
                     let (released, held) = (Arc::clone(&released), Arc::clone(&held));
                     async move { Ok::<_, hyper::Error>(echo(number, &released, &held, request).await) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(Framed::new(reader, writer)), service)
+                    .await;
+            });
+            Ok(Connected::Open(Box::new(near)))
+        })
+    }
+
+    fn connect_durable(&self, owner: Endpoint, call: ObjectCall) -> Connecting<'_> {
+        Box::pin(async move {
+            let generation = call.generation;
+            lock(&self.durables).push((owner, call));
+            if lock(&self.moved).contains(&generation) {
+                return Ok(Connected::Moved);
+            }
+
+            let (near, far) = io::duplex(1 << 16);
+            let (released, held) = (Arc::clone(&self.released), Arc::clone(&self.held));
+            tokio::spawn(async move {
+                let (reader, writer) = io::split(far);
+                let service = service_fn(move |request| {
+                    let (released, held) = (Arc::clone(&released), Arc::clone(&held));
+                    async move { Ok::<_, hyper::Error>(echo(0, &released, &held, request).await) }
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(Framed::new(reader, writer)), service)
@@ -271,6 +302,8 @@ impl World {
             steps: Mutex::default(),
             used: Mutex::default(),
             answers: Mutex::default(),
+            durables: Mutex::default(),
+            moved: Mutex::default(),
         });
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
@@ -808,5 +841,135 @@ async fn test_a_sandbox_calls_with_its_identity_made_for_the_host() -> Result {
         let refused = call(token(project, audience)?).await?;
         assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
     }
+    Ok(())
+}
+
+// A route to a class of four shards at generation `generation`, each with
+// its owner, whose wait for a moving shard is `wait_ms`.
+fn rooms(
+    template: &TableRoute,
+    class: DurableClassId,
+    owners: &[Endpoint],
+    generation: u64,
+    wait_ms: u64,
+) -> Result<TableRoute> {
+    Ok(TableRoute {
+        id: RouteId::new(),
+        name: "rooms".parse()?,
+        host: "rooms.example".into(),
+        path: "/rooms".into(),
+        limits: Limits {
+            wait_timeout_ms: wait_ms,
+            ..Limits::default()
+        },
+        to: Destination::Durable {
+            class,
+            name: "rooms".parse()?,
+            key: KeySource::Path,
+            shards: owners
+                .iter()
+                .map(|owner| ShardRoute {
+                    generation,
+                    owner: Some(*owner),
+                })
+                .collect(),
+        },
+        ..template.clone()
+    })
+}
+
+#[tokio::test]
+async fn test_a_durable_route_sends_each_key_to_its_shards_owner() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let class = DurableClassId::new();
+    let owners: Vec<Endpoint> = (0..4).map(|_| endpoint()).collect();
+    let template = world.fake.table.borrow().routes[0].clone();
+    let route = rooms(&template, class, &owners, 3, 60_000)?;
+    let id = route.id;
+    world.change(|table| table.routes.push(route));
+    let good = bearer(SECRET);
+
+    let answer = world
+        .get("rooms.example", "/rooms/room-42/messages", &good)
+        .await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(answer.contains("GET /rooms/room-42/messages\n"), "{answer}");
+    let shard = shard_of("room-42", 4);
+    let expected = ObjectCall {
+        class,
+        key: "room-42".to_owned(),
+        shard,
+        generation: 3,
+    };
+    assert_eq!(
+        lock(&world.fake.durables).clone(),
+        vec![(owners[usize::from(shard)], expected.clone())]
+    );
+
+    for path in ["/rooms", "/rooms/", "/rooms/bad:key"] {
+        let refused = world.get("rooms.example", path, &good).await?;
+        assert_eq!(status(&refused), "400", "{path}: {refused}");
+    }
+
+    // An owner that no longer has the shard holds the request until the
+    // table names the new one.
+    lock(&world.fake.moved).push(3);
+    let mut stream = world
+        .open(&get("rooms.example", "/rooms/room-42", &good))
+        .await?;
+    let waiting = tokio::spawn(async move {
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.map(|_| answer)
+    });
+    while lock(&world.fake.durables).len() < 2 {
+        time::sleep(Duration::from_millis(2)).await;
+    }
+    let mut moved = owners.clone();
+    moved[usize::from(shard)] = endpoint();
+    let newer = TableRoute {
+        id,
+        ..rooms(&template, class, &moved, 4, 60_000)?
+    };
+    world.change(|table| {
+        if let Some(route) = table.routes.iter_mut().find(|route| route.id == id) {
+            *route = newer;
+        }
+    });
+    let answer = waiting.await??;
+    assert_eq!(status(&answer), "200", "{answer}");
+    let last = lock(&world.fake.durables).last().cloned();
+    assert_eq!(
+        last,
+        Some((
+            moved[usize::from(shard)],
+            ObjectCall {
+                generation: 4,
+                ..expected
+            }
+        ))
+    );
+
+    // Without an owner, a request waits as long as the route lets it, then
+    // is refused with a time to try again.
+    world.change(|table| {
+        for route in &mut table.routes {
+            if route.id == id {
+                route.limits.wait_timeout_ms = 1_000;
+                if let Destination::Durable { shards, .. } = &mut route.to {
+                    for shard in shards {
+                        shard.owner = None;
+                    }
+                }
+            }
+        }
+    });
+    let started = Instant::now();
+    let refused = world.get("rooms.example", "/rooms/room-42", &good).await?;
+    assert_eq!(status(&refused), "503", "{refused}");
+    assert!(
+        refused.to_ascii_lowercase().contains("retry-after"),
+        "{refused}"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(900));
     Ok(())
 }

@@ -60,7 +60,7 @@ pub(crate) const MAX_MEMORY_MIB: u32 = 512;
 
 pub(crate) const MIN_MEMORY_MIB: u32 = 16;
 
-pub(crate) const MAX_WALL_MS: u64 = 600_000;
+pub const MAX_WALL_MS: u64 = 600_000;
 
 pub(crate) const MAX_SUBREQUESTS: u32 = 10_000;
 

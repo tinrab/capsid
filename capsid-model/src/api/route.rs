@@ -219,6 +219,7 @@ routes! {
         DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);
         DURABLE_RESTART, durable_restart = "/v1/durable-classes/{target}/durables/{key}/restart" (target, key);
         DURABLE_REMOVE, durable_remove = "/v1/durable-classes/{target}/durables/{key}/remove" (target, key);
+        DURABLE_FETCH, durable_fetch = "/v1/durable-classes/{target}/durables/{key}/fetch" (target, key);
 
         SCRIPT, script = "/v1/scripts/{target}" (target);
         SCRIPT_ROLLBACK, script_rollback = "/v1/scripts/{target}/rollback" (target);

@@ -1,6 +1,7 @@
 mod authority;
 pub mod calls;
 pub mod children;
+pub mod durables;
 pub mod gateway;
 mod operation;
 mod reply;

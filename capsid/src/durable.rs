@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_client::{Attachment, Client};
+use capsid_client::{Attachment, Client, forward::Forwarder};
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
@@ -18,6 +18,9 @@ use capsid_model::{
 };
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use http_body_util::BodyExt as _;
+use hyper::{Method, body::Bytes};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     io,
     net::{TcpListener, TcpStream},
@@ -82,7 +85,9 @@ pub(crate) enum Command {
         local_port: u16,
     },
 
-    #[command(about = "Send one HTTP request to the class port and print the response body")]
+    #[command(
+        about = "Send one HTTP request to the durable and print the response body: to the class port of a sandbox, which starts for it, or to the object of a script class"
+    )]
     Fetch {
         target: String,
 
@@ -156,6 +161,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     }
                 ));
             }
+
             output.table(&shards, table)?;
         }
         Command::Inspect { target } => {
@@ -318,6 +324,7 @@ async fn relay(client: &Client, target: &str, class: &DurableClass, mut socket: 
     }
 }
 
+// Through the API, which reaches the durable wherever it runs.
 async fn fetch(
     client: &Client,
     target: &str,
@@ -326,8 +333,30 @@ async fn fetch(
     data: Option<&str>,
 ) -> Result<ExitCode> {
     http::check_request(method, path)?;
-    let class = find_class(client, target).await?;
-    let mut remote = connect(client, target, &class).await?;
-    let body = data.unwrap_or_default();
-    http::exchange(&mut remote, method, path, "Host: localhost\r\n", body).await
+    let (class, key) = parse_target(target)?;
+    let uri = format!(
+        "{}?path={}",
+        route::durable_fetch(class, key),
+        utf8_percent_encode(path, NON_ALPHANUMERIC)
+    );
+    let method = Method::from_bytes(method.as_bytes())
+        .map_err(|error| Error::invalid("invalid request method").with_source(error))?;
+    let request = hyper::Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Bytes::from(data.unwrap_or_default().to_owned()))
+        .map_err(|error| Error::invalid("invalid durable request").with_source(error))?;
+    let response = Forwarder::new(client.clone()).forward(request).await?;
+    let status = response.status();
+    let body = match response.into_body().collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(never) => match never {},
+    };
+    std::io::stdout().write_all(&body)?;
+    if status.is_success() || status.is_redirection() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("HTTP status {}", status.as_u16());
+        Ok(ExitCode::FAILURE)
+    }
 }

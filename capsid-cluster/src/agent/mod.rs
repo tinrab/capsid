@@ -44,6 +44,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     attachments::worker::Attachments,
     delivery::Delivery,
+    durables::ShardOwners,
     edge::{Replicas, Shares},
     enrolled::Enrolled,
     ingress_server, log_export,
@@ -606,12 +607,18 @@ impl Services {
             shards.route(&table.routes)?;
         }
 
+        let calls = CallCounter::default();
         let guest_gateway = guest::Service::start(
             root.clone(),
             mode,
             link.clone(),
             streams.clone(),
             shards.clone(),
+            Arc::new(ShardOwners::new(
+                root.clone(),
+                shards.clone(),
+                calls.clone(),
+            )),
         );
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
@@ -623,7 +630,6 @@ impl Services {
         })?;
 
         let worker = Enrolled::start(worker)?;
-        let calls = CallCounter::default();
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
             &root,
@@ -647,6 +653,7 @@ impl Services {
         let local = ingress_server::Serving {
             calls: calls.clone(),
             shares: shares.clone(),
+            shards: shards.clone(),
         };
         let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());

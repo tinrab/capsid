@@ -140,7 +140,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, and direct grants with the `Delegator`.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
-- `capsid-edge`: the HTTP edge: routes by host and path, API keys, TLS certificates, requests that wait for a replica, limits that hold across edges, and calls of functions over HTTP.
+- `capsid-edge`: the HTTP edge: routes by host and path, API keys, TLS certificates, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, and requests to the owners of durable shards.
 
 ### The worker
 
@@ -154,8 +154,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-relocation`: checkpoint capture, automatic restarts, and sandbox moves.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
-- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, and the gateway each worker runs.
-- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
+- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, and the gateway each worker runs.
+  Its `durables` module has the `Owners` trait that reaches a shard's owner, which `capsid-cluster` implements.
+- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `durables` the requests to durable shard owners from edges and other workers, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 

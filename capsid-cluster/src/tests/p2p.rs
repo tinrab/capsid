@@ -5,6 +5,7 @@ use capsid_cluster_protocol::{
     AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic,
 };
 use capsid_core::{Category, files, testing::Result};
+use capsid_durable_storage::Shards;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
@@ -712,6 +713,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                         Some(Serving {
                             calls: CallCounter::default(),
                             shares: shares.clone(),
+                            shards: Shards::new(destination.clone()),
                         }),
                         Some(origin),
                     )

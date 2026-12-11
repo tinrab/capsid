@@ -628,6 +628,11 @@ pub struct DurableRoute {
 
     // The most storage one object's database may hold.
     pub storage_mib: u32,
+
+    // The worker keeps none of the shard's storage, and has the route only
+    // to send its script hosts' calls to the shard's owner.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub call_only: bool,
 }
 
 // One worker's share of the private service policy, which the controller

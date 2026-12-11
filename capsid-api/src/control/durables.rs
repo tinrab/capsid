@@ -1,8 +1,9 @@
+use capsid_attachment::Target;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, Valid,
+    DurableClassId, RequestId, Valid,
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Shard},
 };
 use capsid_store::ClassSource;
@@ -196,5 +197,28 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Durable> {
         Ok(context.store.remove_durable(&self.class, &self.key)?)
+    }
+}
+
+// The host attempt that owns the shard of a script durable's key now, as an
+// attachment reaches it; none while the shard has no owner.
+pub(crate) struct ScriptOwner {
+    pub class: String,
+
+    pub key: String,
+}
+
+impl Request for ScriptOwner {
+    type Reply = (DurableClassId, Option<Target>);
+
+    fn run(self, context: Context<'_>) -> Result<(DurableClassId, Option<Target>)> {
+        let (class, shard) = context.store.durable_owner(&self.class, &self.key)?;
+        let target = shard.owner.map(|owner| Target {
+            project: class.project,
+            node: owner.node,
+            instance: owner.instance,
+            attempt: owner.attempt,
+        });
+        Ok((class.id, target))
     }
 }

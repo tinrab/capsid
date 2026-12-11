@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DurableClassId, Instance, NodeId, ProjectId,
-    durable::{Backing, DEFAULT_STORAGE_MIB, DurableClass, Shard},
+    AttemptId, DURABLE_KEY, DurableClassId, Instance, NodeId, ProjectId,
+    durable::{Backing, ClassState, DEFAULT_STORAGE_MIB, DurableClass, Shard, shard_of},
+    edge::ShardRoute,
     private_network::{DurableRoute, Endpoint},
     script::{HostClass, OwnedShard},
     time::UnixMillis,
@@ -11,6 +12,10 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{controller::ControllerStore, named};
+
+// How long a shard stays with a new owner before it may move again to even
+// out the hosts' shares.
+const SETTLE: Duration = Duration::from_secs(30);
 
 const INSERT_SHARD: &str =
     "INSERT INTO durable_shards (class, idx, generation, record) VALUES (?1, ?2, ?3, ?4)";
@@ -44,6 +49,15 @@ const NODE_SHARDS: &str = "
     WHERE json_extract(record, '$.owner.node') = ?1
         OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
     ORDER BY class, idx";
+
+const NODE_OWNS: &str = "
+    SELECT EXISTS(SELECT 1 FROM durable_shards WHERE json_extract(record, '$.owner.node') = ?1)";
+
+// The projects of the script hosts on a node.
+const NODE_SCRIPT_PROJECTS: &str = "
+    SELECT DISTINCT project FROM instances
+    WHERE state <> 'removed' AND json_extract(record, '$.spec.script_host') = 1
+        AND json_extract(record, '$.worker') = ?1";
 
 // Removed script classes stay until the reaper deletes them, which is how
 // long workers are told to delete their storage.
@@ -122,21 +136,23 @@ fn hosts(connection: &Connection, project: ProjectId) -> Result<Vec<Endpoint>> {
 }
 
 // Gives each shard of the class whose owner is gone the host with the fewest
-// of the class's shards. A new owner raises the generation; without a host,
-// a shard has no owner and keeps its generation and replicas.
+// of the class's shards, then moves shards from the hosts with the most to
+// those with the fewest until their counts differ by at most one. A new owner
+// raises the generation; without a host, a shard has no owner and keeps its
+// generation and replicas.
 fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Result<()> {
     let mut load: BTreeMap<Endpoint, usize> = hosts(connection, class.project)?
         .into_iter()
         .map(|host| (host, 0))
         .collect();
-    let shards: Vec<Shard> = records::list(connection, SHARDS, [class.id])?;
+    let mut shards: Vec<Shard> = records::list(connection, SHARDS, [class.id])?;
     for owner in shards.iter().filter_map(|shard| shard.owner) {
         if let Some(held) = load.get_mut(&owner) {
             *held += 1;
         }
     }
 
-    for mut shard in shards {
+    for shard in &mut shards {
         if shard.owner.is_some_and(|owner| load.contains_key(&owner)) {
             continue;
         }
@@ -147,10 +163,7 @@ fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Res
             .map(|(host, _)| *host);
         match next {
             Some(owner) => {
-                shard.owner = Some(owner);
-                shard.generation += 1;
-                shard.replicas = vec![owner.node];
-                shard.moved_at = now;
+                give(shard, owner, now);
                 if let Some(held) = load.get_mut(&owner) {
                     *held += 1;
                 }
@@ -159,9 +172,71 @@ fn assign(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Res
             None => continue,
         }
 
-        save(connection, &shard)?;
+        save(connection, shard)?;
+    }
+
+    while let Some((index, to)) = rebalancing(&shards, &load, now) {
+        let shard = &mut shards[index];
+        if let Some(from) = shard.owner
+            && let Some(held) = load.get_mut(&from)
+        {
+            *held -= 1;
+        }
+
+        // The old owner may still be running a request on the shard. The new
+        // generation fences it: its worker refuses the old owner's commits
+        // and reads once its routes carry the new generation, which they must
+        // before the new owner's first read, and that read raises the
+        // generation the shard's storage accepts.
+        give(shard, to, now);
+        if let Some(held) = load.get_mut(&to) {
+            *held += 1;
+        }
+
+        save(connection, shard)?;
     }
     Ok(())
+}
+
+fn give(shard: &mut Shard, owner: Endpoint, now: UnixMillis) {
+    shard.owner = Some(owner);
+    shard.generation += 1;
+    shard.replicas = vec![owner.node];
+    shard.moved_at = now;
+}
+
+// The next shard to move from a host with more shards to one with at least
+// two fewer, by its position in `shards`, trying the hosts with the most and
+// the fewest first. A shard that moved within `SETTLE` stays, so that hosts
+// coming and going don't move shards back and forth, and an object that left
+// a host is out of its memory before the shard can come back. Until replicas
+// copy storage between workers, a shard moves only to a host on a worker
+// that keeps its storage.
+fn rebalancing(
+    shards: &[Shard],
+    load: &BTreeMap<Endpoint, usize>,
+    now: UnixMillis,
+) -> Option<(usize, Endpoint)> {
+    let mut hosts: Vec<(Endpoint, usize)> =
+        load.iter().map(|(host, held)| (*host, *held)).collect();
+    hosts.sort_by_key(|(host, held)| (*held, *host));
+    for (donor, given) in hosts.iter().rev() {
+        for (receiver, taken) in &hosts {
+            if taken + 1 >= *given {
+                break;
+            }
+
+            let movable = shards.iter().position(|shard| {
+                shard.owner == Some(*donor)
+                    && now.duration_since(shard.moved_at) >= SETTLE
+                    && shard.replicas.contains(&receiver.node)
+            });
+            if let Some(index) = movable {
+                return Some((index, *receiver));
+            }
+        }
+    }
+    None
 }
 
 impl ControllerStore {
@@ -175,6 +250,32 @@ impl ControllerStore {
             )));
         }
         records::list(&self.connection, SHARDS, [class.id])
+    }
+
+    // The live script class `target`, the shard of `key`, and the host
+    // attempt that owns it, if one does.
+    pub fn durable_owner(&self, target: &str, key: &str) -> Result<(DurableClass, Shard)> {
+        let class: DurableClass =
+            named::find_named(&self.connection, self.scope, Target::parse(target))?;
+        if class.state == ClassState::Removed || !class.spec.is_script() {
+            return Err(StoreError::unsupported(format!(
+                "durable class {} has no shards: it is removed or backed by an image",
+                class.spec.name
+            )));
+        }
+
+        DURABLE_KEY.validate(key)?;
+        let index = shard_of(key, class.spec.shard_count());
+        let shard = records::list::<Shard>(&self.connection, SHARDS, [class.id])?
+            .into_iter()
+            .find(|shard| shard.index == index)
+            .ok_or_else(|| {
+                StoreError::corrupt(format!(
+                    "durable class {} lacks shard {index}",
+                    class.spec.name
+                ))
+            })?;
+        Ok((class, shard))
     }
 
     // Gives the shards of every script class an owner among the live script
@@ -191,8 +292,10 @@ impl ControllerStore {
     }
 }
 
-// The routes of the shards that `node` owns or keeps, and the script
-// classes whose storage workers delete.
+// The routes of the shards that `node` owns or keeps, those of every other
+// shard of the script classes whose projects have a script host on `node`,
+// marked as only for calling, and the script classes whose storage workers
+// delete.
 pub(crate) fn durable_routes(
     connection: &Connection,
     node: NodeId,
@@ -202,28 +305,65 @@ pub(crate) fn durable_routes(
             .into_iter()
             .map(|class| (class.id, class))
             .collect();
-    let shards: Vec<Shard> = records::list(connection, NODE_SHARDS, [node])?;
-    let routes = shards
-        .into_iter()
-        .filter_map(|shard| {
-            let class = classes.get(&shard.class)?;
-            Some(DurableRoute {
-                class: shard.class,
-                project: class.project,
-                shard: shard.index,
-                shards: class.spec.shard_count(),
-                generation: shard.generation,
-                owner: shard.owner,
-                replicas: shard.replicas,
-                storage_mib: class
-                    .spec
-                    .storage_limit_mib()
-                    .unwrap_or(DEFAULT_STORAGE_MIB),
-            })
+    let route = |shard: Shard, call_only: bool| {
+        let class = classes.get(&shard.class)?;
+        Some(DurableRoute {
+            class: shard.class,
+            project: class.project,
+            shard: shard.index,
+            shards: class.spec.shard_count(),
+            generation: shard.generation,
+            owner: shard.owner,
+            replicas: shard.replicas,
+            storage_mib: class
+                .spec
+                .storage_limit_mib()
+                .unwrap_or(DEFAULT_STORAGE_MIB),
+            call_only,
         })
-        .collect();
+    };
+    let mut routes: BTreeMap<(DurableClassId, u16), DurableRoute> =
+        records::list::<Shard>(connection, NODE_SHARDS, [node])?
+            .into_iter()
+            .filter_map(|shard| route(shard, false))
+            .map(|route| ((route.class, route.shard), route))
+            .collect();
+    let projects: Vec<ProjectId> = records::values(connection, NODE_SCRIPT_PROJECTS, [node])?;
+    for class in classes
+        .values()
+        .filter(|class| projects.contains(&class.project))
+    {
+        for shard in records::list::<Shard>(connection, SHARDS, [class.id])? {
+            if let Some(route) = route(shard, true) {
+                routes.entry((route.class, route.shard)).or_insert(route);
+            }
+        }
+    }
+
     let removed = records::values(connection, REMOVED_SCRIPT_CLASSES, [])?;
-    Ok((routes, removed))
+    Ok((routes.into_values().collect(), removed))
+}
+
+// The class's shards as an edge routes to them: their generations and
+// owners, by index.
+pub(crate) fn shard_routes(
+    connection: &Connection,
+    class: DurableClassId,
+) -> Result<Vec<ShardRoute>> {
+    Ok(records::list::<Shard>(connection, SHARDS, [class])?
+        .into_iter()
+        .map(|shard| ShardRoute {
+            generation: shard.generation,
+            owner: shard.owner,
+        })
+        .collect())
+}
+
+impl ControllerStore {
+    // Whether a script host on `node` owns a shard, which edges then reach.
+    pub fn owns_durable_shards(&self, node: NodeId) -> Result<bool> {
+        records::exists(&self.connection, NODE_OWNS, [node])
+    }
 }
 
 pub(crate) fn script_class_exists(connection: &Connection) -> Result<bool> {

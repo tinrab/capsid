@@ -70,7 +70,7 @@ Capsid stores `serial` and `storage_mib` for an image class, but its sandboxes d
 | `export` | required | The name of the class that the script's main module exports, other than `default` |
 | `shards` | 64       | How many shards the keys spread over, 1 to 1,024                                  |
 
-A script class has no sandboxes, so `capsid durable ls`, `inspect`, `activate`, `restart`, `rm`, `fetch`, and `forward` refuse its keys.
+A script class has no sandboxes, so `capsid durable ls`, `inspect`, `activate`, `restart`, `rm`, and `forward` refuse its keys.
 To use the class from its script, bind it in the script's [`[durables]`](/docs/reference/script#durables).
 
 A cluster can have 64 classes of either backing, and an image class 4,096 sandboxes.
@@ -83,8 +83,14 @@ A key's shard is the first two bytes of the SHA-256 of the key, read as a big-en
 
 The leader gives each shard to one of the project's script hosts: a running, ready instance whose launch has `script_host`.
 A shard without an owner, or whose owner's attempt has ended, goes to the host with the fewest shards of the class.
+When a host joins, shards move from the hosts with the most to those with the fewest, until their counts differ by at most one.
+Such a move waits until the shard has stayed with its owner for 30 seconds, and goes only to a host on a worker in the shard's `REPLICAS`, which keeps its storage.
 Each new owner raises the shard's generation by one.
 When no host runs, shards have no owner and keep their generation.
+
+The new generation is what keeps two hosts from writing one object.
+The worker takes a commit or a read only from the owner at the current generation, and the new owner's first read of an object raises the generation that the shard's storage accepts.
+A request that the old owner was running when its shard moved fails if it writes, and the object starts again from storage on its new host.
 
 ```sh
 capsid durable shards rooms
@@ -93,6 +99,30 @@ capsid durable shards rooms
 It prints a row for each shard: its index, its generation, the host's instance as `OWNER`, the worker it runs on as `NODE`, and `REPLICAS`.
 `REPLICAS` lists the workers that keep the shard's storage, the owner's first.
 `--json` shows each shard's attempt and when it last moved.
+
+## Requests
+
+Every way to reach a durable sends the request to the one place that runs its key, and none of them waits for the controller:
+
+| From                    | How                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| Outside the cluster     | A [route](/docs/reference/route#durables) with `--durable`                     |
+| A script of the project | Its binding in `env`: `env.ROOMS.get(key).fetch(request)`, or a method by name |
+| The CLI or the API      | `capsid durable fetch CLASS/KEY [PATH]`                                        |
+
+For a script class, the request goes to the script host that owns the key's shard.
+A host sends a script's call to an object of a shard it doesn't own through its worker, which passes it to the owner's worker; that worker checks the shard's generation before the host sees the request.
+While a shard moves, a request waits for up to 10 seconds for the new owner.
+An object takes one request at a time, and up to 128 more wait for it; the next ones get a 503.
+
+For an image class, `capsid durable fetch` starts the sandbox, waits until it's ready, and sends the request to the class port.
+
+```sh
+capsid durable fetch rooms/room-42 /messages
+capsid durable fetch rooms/room-42 /messages -X POST -d 'hello'
+```
+
+`fetch` prints the response's body, and exits with an error for a status of 400 or more.
 
 ## Idle sandboxes
 
@@ -134,6 +164,7 @@ Without `backups`, they can't come back.
 
 ## Access
 
-Starting a sandbox needs `durable.write` on its class, and sending requests to it needs `instance.exec`.
-Listing a class's shards needs `durable.read`.
-`durable.act` is the action for calling a durable, and the `caller` role has it.
+Starting a sandbox needs `durable.write` on its class.
+`capsid durable fetch` needs `durable.act` on the class, for either backing, and the `caller` role has it.
+`capsid durable forward` connects to the sandbox's instance, so it needs `instance.exec`.
+Listing a class's shards needs `durable.read`, and so does putting a route to the class.

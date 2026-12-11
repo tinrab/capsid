@@ -8,9 +8,9 @@ use capsid_core::{millis, sync::lock, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, DurableClassId, InstanceId, ProjectId,
-    durable::{OWNER_LEASE_MS, shard_of},
-    private_network::{DurableRoute, Routes},
+    AttemptId, DurableClassId, InstanceId, NodeId, ProjectId,
+    durable::{OWNER_LEASE_MS, ObjectCall, shard_of},
+    private_network::{DurableRoute, Endpoint, Routes},
 };
 use capsid_protocol::durable::{Acknowledged, Commit};
 
@@ -148,9 +148,10 @@ impl Shards {
                     "this worker has no route to shard {shard} of durable class {class}"
                 ))
             })?;
-        let owns = route.owner.is_some_and(|owner| {
-            owner.instance == caller.instance && owner.attempt == caller.attempt
-        });
+        let owns = !route.call_only
+            && route.owner.is_some_and(|owner| {
+                owner.instance == caller.instance && owner.attempt == caller.attempt
+            });
         if route.project != caller.project || !owns {
             return Err(Error::conflict(format!(
                 "attempt {} does not own shard {shard} of durable class {class}",
@@ -172,6 +173,75 @@ impl Shards {
             )));
         }
         Ok(route)
+    }
+
+    // The route of the shard that holds `key` of `class`, for a script host
+    // of `project` that calls the object.
+    pub fn calling(
+        &self,
+        project: ProjectId,
+        class: DurableClassId,
+        key: &str,
+    ) -> Result<DurableRoute> {
+        let table = lock(&self.0.table);
+        let unknown = || {
+            Error::not_found(format!(
+                "this worker has no route to durable class {class} of the caller's project"
+            ))
+        };
+        let shards = table
+            .routes
+            .range((class, 0)..=(class, u16::MAX))
+            .next()
+            .map(|(_, route)| route.shards)
+            .ok_or_else(unknown)?;
+        let route = table
+            .routes
+            .get(&(class, shard_of(key, shards)))
+            .filter(|route| route.project == project)
+            .ok_or_else(unknown)?;
+        Ok(route.clone())
+    }
+
+    // The owner, on worker `node`, of the shard that a request for `call`
+    // names, while it holds the shard at the call's generation and the
+    // worker's lease holds.
+    pub fn serving(&self, node: NodeId, call: &ObjectCall) -> Result<Endpoint> {
+        self.lease()?;
+        let route = lock(&self.0.table)
+            .routes
+            .get(&(call.class, call.shard))
+            .cloned()
+            .ok_or_else(|| {
+                Error::conflict(format!(
+                    "this worker has no route to shard {} of durable class {}",
+                    call.shard, call.class
+                ))
+            })?;
+        let owner = route
+            .owner
+            .filter(|owner| owner.node == node && !route.call_only)
+            .ok_or_else(|| {
+                Error::conflict(format!(
+                    "shard {} of durable class {} has no owner on this worker",
+                    call.shard, call.class
+                ))
+            })?;
+        if route.generation != call.generation {
+            return Err(Error::conflict(format!(
+                "shard {} of durable class {} is at generation {}, not {}",
+                call.shard, call.class, route.generation, call.generation
+            )));
+        }
+
+        let expected = shard_of(&call.key, route.shards);
+        if expected != call.shard {
+            return Err(Error::conflict(format!(
+                "durable key {:?} of class {} belongs to shard {expected}, not {}",
+                call.key, call.class, call.shard
+            )));
+        }
+        Ok(owner)
     }
 
     // Applies a commit from the shard's owner.

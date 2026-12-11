@@ -27,6 +27,7 @@ use crate::{
     body::{Download, ResponseBody, Upload},
     callers::Callers,
     clock::Clock,
+    durable,
     function::{self, Called},
     memory::Memory,
     meter::{Meter, Timed},
@@ -150,21 +151,39 @@ async fn handle(
         return Err(Refusal::Invalid);
     }
 
+    let (stream, lease) = match &route.to {
+        Destination::Durable { key, .. } => {
+            // Sockets to objects aren't carried yet.
+            if protocol.is_some() {
+                return Err(Refusal::Invalid);
+            }
+
+            let key = durable::key(key, &route.path, &path, request.headers())?;
+            let upstream = context.upstream.as_ref();
+            let deadline = clock.deadline();
+            let stream =
+                durable::enter(upstream, &context.admission, route, &key, deadline).await?;
+            (stream, None)
+        }
+        _ => {
+            let sticky = route
+                .sticky_header
+                .as_ref()
+                .and_then(|name| request.headers().get(name))
+                .map(|value| value.as_bytes().to_vec());
+            let Admitted { stream, lease } = context
+                .admission
+                .enter(
+                    context.upstream.as_ref(),
+                    route,
+                    sticky.as_deref(),
+                    clock.deadline(),
+                )
+                .await?;
+            (stream, Some(lease))
+        }
+    };
     let upgraded = protocol.is_some().then(|| upgrade::on(&mut request));
-    let sticky = route
-        .sticky_header
-        .as_ref()
-        .and_then(|name| request.headers().get(name))
-        .map(|value| value.as_bytes().to_vec());
-    let Admitted { stream, lease } = context
-        .admission
-        .enter(
-            context.upstream.as_ref(),
-            route,
-            sticky.as_deref(),
-            clock.deadline(),
-        )
-        .await?;
     clock.touch();
 
     let (mut parts, incoming) = request.into_parts();
@@ -210,6 +229,15 @@ async fn handle(
         .await
         .map_err(|error| failed(&error, &clock))?;
     clock.touch();
+    // The owner's host doesn't hold the shard: it lost it since the worker
+    // checked, or hasn't learned it has it. The body is gone, so the client
+    // tries again.
+    if matches!(route.to, Destination::Durable { .. })
+        && response.status() == StatusCode::MISDIRECTED_REQUEST
+    {
+        return Err(Refusal::Moving);
+    }
+
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         let (Some(mut protocol), Some(client)) = (protocol, upgraded) else {
             return Err(Refusal::Failed);

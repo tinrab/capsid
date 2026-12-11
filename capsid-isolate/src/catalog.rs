@@ -6,10 +6,12 @@ use std::{
 
 use capsid_core::{ErrorReport, diagnostic, sync::lock};
 use capsid_model::{
-    DURABLE_KEY,
+    DURABLE_KEY, DurableClassId,
     durable::shard_of,
     job::schedule::Schedule,
-    script::{Claimed, CronClaim, HostClass, HostScript, HostView, LoadedVersion, Validation},
+    script::{
+        Claimed, CronClaim, HostClass, HostScript, HostView, LoadedVersion, OwnedShard, Validation,
+    },
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -23,7 +25,10 @@ use crate::{
     error::{Error, Result},
     executor::{Job, Pool, stopped},
     guest::Guest,
-    invocation::{Address, Answer, Call, Event, Failure, HttpRequest, ObjectName, Record, failure},
+    invocation::{
+        Address, Answer, Call, Event, Failure, HttpRequest, HttpResponse, ObjectName, Record,
+        failure,
+    },
 };
 
 // How often the host reads the project's scripts.
@@ -203,40 +208,50 @@ impl Catalog {
         }
     }
 
-    // Sends a request to the object `key` of class `class`, when this host
-    // serves the class and owns the key's shard.
+    // The project's script class that `pick` chooses.
+    fn class(&self, pick: impl Fn(&HostClass) -> bool) -> Option<HostClass> {
+        lock(&self.classes)
+            .iter()
+            .find(|served| pick(served))
+            .cloned()
+    }
+
+    // Sends a request on the control port to the object `key` of class
+    // `class`, when this host owns the key's shard.
     pub(crate) async fn durable(
         &self,
-        class: &str,
+        class: DurableClassId,
         key: &str,
         request: HttpRequest,
     ) -> Result<Answer, Failure> {
-        DURABLE_KEY
-            .validate(key)
-            .map_err(|error| failure(StatusCode::BAD_REQUEST, error.report().to_string()))?;
-        let classes = Arc::clone(&lock(&self.classes));
-        let served = classes
-            .iter()
-            .find(|served| served.name.as_str() == class)
-            .ok_or_else(|| {
-                failure(
-                    StatusCode::MISDIRECTED_REQUEST,
-                    format!("this script host does not serve durable class {class}"),
-                )
-            })?;
-        let shard = shard_of(key, served.shards);
-        let owned = served
-            .owned
-            .iter()
-            .find(|owned| owned.index == shard)
-            .ok_or_else(|| {
-                failure(
-                    StatusCode::MISDIRECTED_REQUEST,
-                    format!(
-                        "durable {class}/{key} is on another host: this one does not own shard {shard}"
-                    ),
-                )
-            })?;
+        let served = self.class(|served| served.id == class).ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!("this script host does not serve durable class {class}"),
+            )
+        })?;
+        let owned = owned(&served, key)?.ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!(
+                    "durable {}/{key} is on another host: this one does not own shard {}",
+                    served.name,
+                    shard_of(key, served.shards)
+                ),
+            )
+        })?;
+        self.object(&served, owned, key, request).await
+    }
+
+    // Runs a request on an object of a shard this host owns.
+    async fn object(
+        &self,
+        served: &HostClass,
+        owned: OwnedShard,
+        key: &str,
+        request: HttpRequest,
+    ) -> Result<Answer, Failure> {
+        let class = served.name.as_str();
         let script = served.script.as_str();
         let active = self
             .named(script)
@@ -265,7 +280,7 @@ impl Catalog {
                 key: key.to_owned(),
             },
             export: served.export.clone(),
-            shard,
+            shard: owned.index,
             generation: owned.generation,
             storage_mib: served.storage_mib,
             idle: Duration::from_millis(served.idle_ms),
@@ -280,6 +295,33 @@ impl Catalog {
         .await
     }
 
+    // Sends a call that a script made through a binding to the object: here
+    // when this host owns the key's shard, otherwise through the worker to the
+    // shard's owner.
+    async fn call(
+        &self,
+        class: &str,
+        key: &str,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, Failure> {
+        let served = self
+            .class(|served| served.name.as_str() == class)
+            .ok_or_else(|| {
+                failure(
+                    StatusCode::NOT_FOUND,
+                    format!("the project has no script durable class {class}"),
+                )
+            })?;
+        let name = format!("durable {class}/{key}");
+        match owned(&served, key)? {
+            Some(owned) => self
+                .object(&served, owned, key, request)
+                .await?
+                .into_reply(&name),
+            None => self.guest.durable(served.id, key, request).await,
+        }
+    }
+
     // Runs the calls that objects make to other objects through `env`.
     pub(crate) async fn calls(self: Arc<Self>, mut calls: mpsc::UnboundedReceiver<Call>) {
         while let Some(call) = calls.recv().await {
@@ -291,11 +333,7 @@ impl Catalog {
                     request,
                     reply,
                 } = call;
-                let result = match catalog.durable(&class, &key, request).await {
-                    Ok(answer) => answer.into_reply(&format!("durable {class}/{key}")),
-                    Err(failure) => Err(failure),
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(catalog.call(&class, &key, request).await);
             });
         }
     }
@@ -473,4 +511,17 @@ impl Catalog {
         let _ = answer.await;
         Ok(())
     }
+}
+
+// The shard of `key` if this host owns it.
+fn owned(served: &HostClass, key: &str) -> Result<Option<OwnedShard>, Failure> {
+    DURABLE_KEY
+        .validate(key)
+        .map_err(|error| failure(StatusCode::BAD_REQUEST, error.report().to_string()))?;
+    let shard = shard_of(key, served.shards);
+    Ok(served
+        .owned
+        .iter()
+        .find(|owned| owned.index == shard)
+        .copied())
 }

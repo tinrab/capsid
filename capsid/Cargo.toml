@@ -63,6 +63,7 @@ zeroize.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+percent-encoding.workspace = true
 
 [dev-dependencies]
 toml = { workspace = true, features = ["parse", "serde", "std"] }

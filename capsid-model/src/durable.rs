@@ -72,6 +72,19 @@ pub const KEY_HEADER: &str = "x-capsid-durable-key";
 // of this name with those arguments.
 pub const METHOD_HEADER: &str = "x-capsid-durable-method";
 
+// What every header above starts with. Workers remove the ones a client sent
+// and set their own, so a request reaches only the object they checked.
+pub const HEADER_PREFIX: &str = "x-capsid-durable-";
+
+// A script host marks the answers it gives itself instead of the object, such
+// as a reset object or a shard it doesn't own, so that a caller tells them from
+// the object's own responses.
+pub const FAILURE_HEADER: &str = "x-capsid-durable-failure";
+
+// How long a request waits for a shard that is moving, or has no owner yet,
+// before it is refused.
+pub const SHARD_WAIT_MS: u64 = 10 * SECOND_MS;
+
 fn default_ready_timeout_ms() -> u64 {
     60_000
 }
@@ -492,6 +505,21 @@ pub struct Shard {
     pub replicas: Vec<NodeId>,
 
     pub moved_at: UnixMillis,
+}
+
+// A request to the object `key` of a script class, as a worker passes it to
+// the worker of the shard's owner, which checks that its owner still holds
+// the shard at `generation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectCall {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub shard: u16,
+
+    pub generation: u64,
 }
 
 // The shard of a script class that holds `key`: the first two bytes of the

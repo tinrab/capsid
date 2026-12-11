@@ -92,6 +92,13 @@ impl RouteTable {
                 })
             });
         }
+
+        // The script hosts here call objects whose owners run elsewhere.
+        for owner in routes.durables.iter().filter_map(|route| route.owner) {
+            if let Some(address) = reachable.get(&owner.node) {
+                ingress.insert(owner.node, *address);
+            }
+        }
         Ok(Self { routes, ingress })
     }
 
@@ -117,7 +124,7 @@ impl RouteTable {
         Ok(capsid_host::atomic_json(&root.private_routes(), self)?)
     }
 
-    fn require(root: &StateRoot) -> Result<Self> {
+    pub(crate) fn require(root: &StateRoot) -> Result<Self> {
         Self::load(root)?.ok_or_else(|| {
             Error::denied("this worker has no private routes yet; it gets them from its controller")
         })

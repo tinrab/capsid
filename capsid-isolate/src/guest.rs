@@ -1,21 +1,31 @@
 use std::time::Duration;
 
 use capsid_core::Category;
+use capsid_model::{
+    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT_MS},
+    script::MAX_WALL_MS,
+};
 use capsid_protocol::{
     DurableClassId,
     durable::{Acknowledged, Commit, ObjectQuery, SEQUENCE_HEADER, object_path},
-    guest::{LOOPBACK, PATH_PREFIX, STORAGE_COMMITS_PATH},
+    guest::{DURABLES_PATH, LOOPBACK, PATH_PREFIX, STORAGE_COMMITS_PATH},
 };
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode, header::HOST};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::runtime::Handle;
+use url::Url;
 
 use crate::{
     error::{Error, Result},
+    invocation::{Failure, HttpRequest, HttpResponse, failure},
     storage::{CommitError, Committer, Pending, Stored},
 };
 
 const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+// A call to an object on another host takes as long as the longest request
+// may, after waiting for a shard that moves.
+const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS + SHARD_WAIT_MS);
 
 // The guest API on the agent's loopback listener.
 pub(crate) struct Guest {
@@ -75,6 +85,86 @@ impl Guest {
             .await?;
         accepted(response).await?;
         Ok(())
+    }
+}
+
+impl Guest {
+    // Sends a request through the worker to the object `key` of `class`,
+    // whose shard another host owns. A response that Capsid gave instead of
+    // the object is a failure, as it is for an object on this host.
+    pub(crate) async fn durable(
+        &self,
+        class: DurableClassId,
+        key: &str,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, Failure> {
+        let unsent = |reason: String| failure(StatusCode::BAD_GATEWAY, reason);
+        let url = Url::parse(&request.url)
+            .map_err(|error| failure(StatusCode::BAD_REQUEST, format!("invalid URL: {error}")))?;
+        let path = match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_owned(),
+        };
+        let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
+            failure(StatusCode::BAD_REQUEST, format!("invalid method: {error}"))
+        })?;
+        let mut builder = self
+            .client
+            .request(
+                method,
+                format!("{}{DURABLES_PATH}/{class}/{key}{path}", self.base),
+            )
+            .timeout(DURABLE_TIMEOUT)
+            .body(request.body);
+        for (name, value) in &request.headers {
+            if !name.eq_ignore_ascii_case(HOST.as_str()) {
+                builder = builder.header(name, value);
+            }
+        }
+
+        // The object sees the URL its caller wrote, as it would on this host.
+        if let Some(host) = url.host_str() {
+            let authority = match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            };
+            builder = builder.header(HOST, authority);
+        }
+
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| unsent(format!("the worker did not pass the call on: {error}")))?;
+        let status = response.status().as_u16();
+        let failed = response.headers().contains_key(FAILURE_HEADER);
+        let headers = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| !name.as_str().starts_with(DURABLE_HEADER_PREFIX))
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| unsent(format!("the durable's response broke off: {error}")))?;
+        if failed {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return Err(failure(
+                status,
+                String::from_utf8_lossy(&body).trim().to_owned(),
+            ));
+        }
+
+        Ok(HttpResponse {
+            status,
+            headers,
+            body: body.to_vec(),
+        })
     }
 }
 

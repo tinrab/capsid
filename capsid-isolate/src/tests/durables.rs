@@ -286,7 +286,7 @@ impl Host {
 
     async fn send(&self, key: &str, request: HttpRequest) -> Result<Answer> {
         let answer =
-            time::timeout(ANSWER_TIMEOUT, self.catalog.durable("rooms", key, request)).await?;
+            time::timeout(ANSWER_TIMEOUT, self.catalog.durable(self.id, key, request)).await?;
         answer.map_err(|(status, message)| format!("{status}: {message}").into())
     }
 
@@ -516,28 +516,28 @@ async fn test_objects_call_each_others_methods_through_env() -> Result {
 async fn test_a_key_on_a_shard_this_host_does_not_own_is_misdirected() -> Result {
     let host = host(COUNTER)?;
     let foreign = key("far", false)?;
-    let Err((status, message)) = host.catalog.durable("rooms", &foreign, get("/")).await else {
+    let Err((status, message)) = host.catalog.durable(host.id, &foreign, get("/")).await else {
         return Err(Unexpected("a foreign key was served").into());
     };
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
     assert!(message.contains("another host"), "{message}");
-    let Err((status, _)) = host.catalog.durable("lobbies", "x", get("/")).await else {
+    let Err((status, _)) = host
+        .catalog
+        .durable(DurableClassId::new(), "x", get("/"))
+        .await
+    else {
         return Err(Unexpected("an unknown class was served").into());
     };
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
 
-    // An object calling one there fails with the same reason.
+    // An object's call to one there goes to the worker, which isn't here.
     let near = key("near", true)?;
     let relayed = response(
         host.send(&near, method("relay", &serde_json::json!([foreign, 1])))
             .await?,
     )?;
     assert_eq!(relayed.status, 500);
-    assert!(
-        body(&relayed).contains("another host"),
-        "{}",
-        body(&relayed)
-    );
+    assert!(body(&relayed).contains("worker"), "{}", body(&relayed));
     Ok(())
 }
 

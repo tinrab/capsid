@@ -5,7 +5,7 @@ use axum::{
     body::{self, Body},
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use capsid_attempt::local_channel;
 use capsid_authority::MAX_READ_WAIT;
@@ -34,7 +34,8 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_COMMITS_PATH, STORAGE_OBJECTS_PATH,
+        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_COMMITS_PATH,
+        STORAGE_OBJECTS_PATH,
     },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -56,7 +57,7 @@ use crate::{
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
-        authority, storage,
+        authority, durables, storage,
     },
     reply::unexpected,
 };
@@ -152,6 +153,14 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route(
             &format!("{STORAGE_OBJECTS_PATH}/{{class}}/{{key}}"),
             get(storage::object),
+        )
+        .route(
+            &format!("{DURABLES_PATH}/{{class}}/{{key}}"),
+            any(durables::call),
+        )
+        .route(
+            &format!("{DURABLES_PATH}/{{class}}/{{key}}/{{*path}}"),
+            any(durables::call_path),
         )
         .route("/calls/next", post(next_call))
         .route("/calls/setup-failed", post(setup_failed))
