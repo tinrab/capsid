@@ -24,6 +24,7 @@ reqwest = { workspace = true, features = ["rustls-no-provider", "json"] }
 # toolchain.
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-native-certs.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
 rustix = { workspace = true, features = ["rand", "time"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +33,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
 v8.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

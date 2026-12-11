@@ -8,6 +8,7 @@ pub mod console;
 mod conversion;
 pub mod copy;
 mod digest;
+pub mod durable;
 mod error;
 pub mod forwarding;
 mod frame;
@@ -39,8 +40,8 @@ pub use frame::{
     read_frame_body, write_frame,
 };
 pub use ids::{
-    AttemptId, CheckpointId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
-    WorkspaceId,
+    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, WorkspaceAttachmentId,
+    WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{
     CommandProbe, ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,

@@ -36,12 +36,12 @@ A file names either `image` or `script`, never both, and each backing refuses th
 
 ## Fields of both backings
 
-| Field              | Default                                         | Meaning                                                          |
-| ------------------ | ----------------------------------------------- | ---------------------------------------------------------------- |
-| `name`             | required                                        | At most 50 characters                                            |
-| `idle_ms`          | 300,000                                         | How long a durable stays up without a request, 1 second to a day |
-| `ready_timeout_ms` | 60,000                                          | How long a request waits for the durable to start, up to 600,000 |
-| `storage_mib`      | 1,024 for a script class, none for an image one | The most storage one durable can hold, 1 to 10,240               |
+| Field              | Default                                             | Meaning                                                          |
+| ------------------ | --------------------------------------------------- | ---------------------------------------------------------------- |
+| `name`             | required                                            | At most 50 characters                                            |
+| `idle_ms`          | 300,000 for an image class, 10,000 for a script one | How long a durable stays up without a request, 1 second to a day |
+| `ready_timeout_ms` | 60,000                                              | How long a request waits for the durable to start, up to 600,000 |
+| `storage_mib`      | 1,024 for a script class, none for an image one     | The most storage one durable can hold, 1 to 10,240               |
 
 ## Fields of an image class
 

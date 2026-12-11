@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -10,9 +10,10 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    executor::{clients::Clients, failure::FetchError},
-    invocation::{Answer, HttpResponse},
+    executor::{clients::Clients, failure::FetchError, objects::Objects},
+    invocation::{Answer, Call, HttpResponse, ObjectName},
     meters::Meters,
+    storage::{CommitError, Stored},
 };
 
 // Lines one invocation keeps, and the length of each.
@@ -40,11 +41,18 @@ pub(crate) struct State {
     // gets their CPU budget.
     pub(crate) limits: Limits,
 
-    pub(crate) completions: mpsc::UnboundedSender<Completion>,
+    pub(crate) completions: mpsc::UnboundedSender<Wake>,
 
     pub(crate) clients: Clients,
 
     pub(crate) meters: Arc<Meters>,
+
+    // The objects of every isolate on this executor; an object's instance
+    // lives in the isolate of the version it runs.
+    pub(crate) objects: Arc<Mutex<Objects>>,
+
+    // Where calls to objects through `env` bindings go.
+    pub(crate) calls: mpsc::UnboundedSender<Call>,
 
     // The next ID of a promise or an invocation.
     next_id: u32,
@@ -60,12 +68,14 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(crate) fn new(
-        version: &LoadedVersion,
-        completions: mpsc::UnboundedSender<Completion>,
-        clients: Clients,
-        meters: Arc<Meters>,
-    ) -> Self {
+    pub(crate) fn new(version: &LoadedVersion, links: Links) -> Self {
+        let Links {
+            completions,
+            clients,
+            meters,
+            objects,
+            calls,
+        } = links;
         Self {
             version: version.id.clone(),
             script: version.script.to_string(),
@@ -73,6 +83,8 @@ impl State {
             completions,
             clients,
             meters,
+            objects,
+            calls,
             next_id: 0,
             promises: HashMap::new(),
             invocations: HashMap::new(),
@@ -88,8 +100,25 @@ impl State {
     }
 }
 
+// What every isolate of one executor gets.
+pub(crate) struct Links {
+    pub(crate) completions: mpsc::UnboundedSender<Wake>,
+
+    pub(crate) clients: Clients,
+
+    pub(crate) meters: Arc<Meters>,
+
+    pub(crate) objects: Arc<Mutex<Objects>>,
+
+    pub(crate) calls: mpsc::UnboundedSender<Call>,
+}
+
 pub(crate) struct Invocation {
     pub(crate) event: &'static str,
+
+    // The object a durable request runs on; its storage and gates are that
+    // object's.
+    pub(crate) object: Option<ObjectName>,
 
     pub(crate) started: Instant,
 
@@ -124,6 +153,7 @@ impl Invocation {
         let started = Instant::now();
         Self {
             event,
+            object: None,
             started,
             deadline: started
                 + Duration::from_millis(limits.wall_ms.saturating_add(limits.wait_until_ms)),
@@ -170,6 +200,27 @@ pub(crate) enum Signal {
     Fail { id: u32, error: String },
 
     Done { id: u32 },
+}
+
+// What wakes an executor besides a new job.
+pub(crate) enum Wake {
+    Settled(Completion),
+
+    // The worker answered commit `sequence` of an object.
+    Acknowledged {
+        name: ObjectName,
+
+        sequence: u64,
+
+        result: Result<u64, CommitError>,
+    },
+
+    // The worker sent an object's database, or said it has none.
+    Loaded {
+        name: ObjectName,
+
+        result: Result<Option<Stored>, CommitError>,
+    },
 }
 
 // An async op that finished on the executor's event loop.

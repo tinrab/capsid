@@ -1,7 +1,10 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use capsid_core::ErrorReport;
-use capsid_model::script::SCRIPT_HEADER;
+use capsid_model::{
+    durable::{CLASS_HEADER, KEY_HEADER},
+    script::SCRIPT_HEADER,
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
@@ -11,17 +14,20 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use tokio::{net::TcpListener, sync::oneshot, time};
+use tokio::net::TcpListener;
 
 use crate::{
     catalog::{Catalog, Target},
     error::Result,
     executor::Job,
-    invocation::{Answer, Event, HttpRequest, HttpResponse, Record},
+    invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, Record, failure},
 };
 
 // The largest request body a script receives.
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+// Headers that route a request on this host and never reach a script.
+const ROUTING: [&str; 3] = [SCRIPT_HEADER, CLASS_HEADER, KEY_HEADER];
 
 // Headers that describe one connection and never pass between a script and
 // its client.
@@ -37,16 +43,14 @@ const HOP_BY_HOP: [&str; 7] = [
 
 type Reply = Response<Full<Bytes>>;
 
-// Why a request got no response from a script, as its client reads it.
-type Failure = (StatusCode, String);
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Port {
     // Routes a request by its host and path.
     Published,
 
-    // Takes the script's name from the script header; `capsid script fetch`
-    // reaches it.
+    // Takes the script's name from the script header, which `capsid script
+    // fetch` sets, or an object's class and key from the durable headers,
+    // which the worker sets.
     Control,
 }
 
@@ -76,10 +80,6 @@ fn plain(status: StatusCode, message: &str) -> Reply {
     reply
 }
 
-fn failure(status: StatusCode, message: impl Into<String>) -> Failure {
-    (status, message.into())
-}
-
 async fn handle(catalog: &Catalog, port: Port, request: Request<Incoming>) -> Reply {
     match respond(catalog, port, request).await {
         Ok(reply) => reply,
@@ -97,6 +97,14 @@ async fn respond(
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    if matches!(port, Port::Control)
+        && let Some((class, key)) = durable(&request)?
+    {
+        let request = incoming(request, host.as_deref().unwrap_or(&class)).await?;
+        let answer = catalog.durable(&class, &key, request).await?;
+        return answered(&format!("durable {class}/{key}"), answer);
+    }
+
     let Target { name, active } = target(catalog, port, host.as_deref(), &request)?;
     let active = active.ok_or_else(|| {
         failure(
@@ -115,32 +123,37 @@ async fn respond(
             format!("script {name} could not be loaded: {}", error.report()),
         )
     })?;
-    let event = event(request, host.as_deref().unwrap_or(&name)).await?;
-
-    let (reply, answer) = oneshot::channel();
+    let event = Event::Fetch(incoming(request, host.as_deref().unwrap_or(&name)).await?);
     let wall = Duration::from_millis(version.limits.wall_ms);
-    catalog
-        .pool
-        .submit(
-            &active,
-            Job::Invoke {
-                version,
-                event,
-                reply,
-            },
-        )
-        .map_err(|error| failure(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
-    let answer = match time::timeout(wall, answer).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(_)) => {
-            return Err(failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the script host dropped the request",
-            ));
-        }
-        Err(_) => Answer::TimedOut,
+    let answer = catalog
+        .invoke(wall, |reply| Job::Invoke {
+            version,
+            event,
+            reply,
+        })
+        .await?;
+    answered(&format!("script {name}"), answer)
+}
+
+// The object a request on the control port names, when it names one.
+fn durable(request: &Request<Incoming>) -> Result<Option<(String, String)>, Failure> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
     };
-    answered(&name, answer)
+    match (header(CLASS_HEADER), header(KEY_HEADER)) {
+        (Some(class), Some(key)) => Ok(Some((class, key))),
+        (None, None) => Ok(None),
+        _ => Err(failure(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "a request to a durable names its class in {CLASS_HEADER} and its key in {KEY_HEADER}"
+            ),
+        )),
+    }
 }
 
 // The script a request reaches on `port`.
@@ -177,8 +190,9 @@ fn target(
     }
 }
 
-// The fetch event a script receives for `request`, addressed to `host`.
-async fn event(request: Request<Incoming>, host: &str) -> Result<Event, Failure> {
+// The request a script or an object receives for `request`, addressed to
+// `host`.
+async fn incoming(request: Request<Incoming>, host: &str) -> Result<HttpRequest, Failure> {
     let (parts, body) = request.into_parts();
     let body = Limited::new(body, MAX_BODY_BYTES)
         .collect()
@@ -194,7 +208,7 @@ async fn event(request: Request<Incoming>, host: &str) -> Result<Event, Failure>
         .headers
         .iter()
         .filter(|(header, _)| {
-            header.as_str() != SCRIPT_HEADER && !HOP_BY_HOP.contains(&header.as_str())
+            !ROUTING.contains(&header.as_str()) && !HOP_BY_HOP.contains(&header.as_str())
         })
         .map(|(header, value)| {
             (
@@ -204,40 +218,17 @@ async fn event(request: Request<Incoming>, host: &str) -> Result<Event, Failure>
         })
         .collect();
     let path = parts.uri.path_and_query().map_or("/", |path| path.as_str());
-    Ok(Event::Fetch(HttpRequest {
+    Ok(HttpRequest {
         method: parts.method.as_str().to_owned(),
         url: format!("http://{host}{path}"),
         headers,
         body: body.to_vec(),
-    }))
+    })
 }
 
-// The reply to the client of script `name` for how its invocation ended.
+// The reply to the client of `name` for how its invocation ended.
 fn answered(name: &str, answer: Answer) -> Result<Reply, Failure> {
-    match answer {
-        Answer::Response(response) => Ok(forwarded(response)),
-        Answer::TimedOut => Err(failure(
-            StatusCode::GATEWAY_TIMEOUT,
-            "the script did not respond in time",
-        )),
-        Answer::Completed => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the script finished without a response",
-        )),
-        // The exception is in the script's logs; a client sees only that it
-        // failed, as from any server.
-        Answer::Failed => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the script failed; see capsid script logs",
-        )),
-        Answer::Unloadable(error) => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("script {name} could not be loaded: {}", error.report()),
-        )),
-        Answer::Exceeded(breach) => {
-            Err(failure(StatusCode::SERVICE_UNAVAILABLE, breach.describe()))
-        }
-    }
+    answer.into_reply(name).map(forwarded)
 }
 
 fn forwarded(response: HttpResponse) -> Reply {

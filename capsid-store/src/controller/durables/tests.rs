@@ -251,7 +251,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         Some(Fixture::source()?),
     )?;
     assert_eq!(updated.revision, 1);
-    assert_eq!(updated.spec.idle_ms, 9000);
+    assert_eq!(updated.spec.idle_ms(), 9000);
     let resized = Fixture::spec(serde_json::json!({
         "name":"notes","idle_ms":9000,"resources":{"vcpus":1,"memory_mib":256,"writable_mib":32}
     }))?;

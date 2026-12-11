@@ -50,9 +50,22 @@ const MIN_READY_TIMEOUT_MS: u64 = 100;
 
 pub const MAX_READY_TIMEOUT_MS: u64 = 600_000;
 
-fn default_idle_ms() -> u64 {
-    300_000
-}
+// How long an image class's sandbox stays up without a request.
+pub const DEFAULT_SANDBOX_IDLE_MS: u64 = 300_000;
+
+// How long a script class's object stays in memory without an event, as
+// Cloudflare evicts an idle Durable Object.
+pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10_000;
+
+// The headers that send a request on a script host's control port to an
+// object instead of a script.
+pub const CLASS_HEADER: &str = "x-capsid-durable-class";
+
+pub const KEY_HEADER: &str = "x-capsid-durable-key";
+
+// A request with this header and a JSON array body calls the object's method
+// of this name with those arguments.
+pub const METHOD_HEADER: &str = "x-capsid-durable-method";
 
 fn default_ready_timeout_ms() -> u64 {
     60_000
@@ -96,9 +109,10 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub serial: bool,
 
-    // A sandbox with no request for this long stops.
-    #[serde(default = "default_idle_ms")]
-    pub idle_ms: u64,
+    // A sandbox with no request for this long stops, and an object with no
+    // event for this long leaves memory; see `idle_ms()` for the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub idle: Idle,
@@ -161,7 +175,7 @@ impl Validate for ClassSpec {
             )));
         }
 
-        range::check("idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
+        range::check("idle_ms", self.idle_ms(), MIN_IDLE_MS..=MAX_IDLE_MS)?;
         range::check(
             "ready_timeout_ms",
             self.ready_timeout_ms,
@@ -204,6 +218,15 @@ impl ClassSpec {
 
     pub fn is_script(&self) -> bool {
         self.script.is_some()
+    }
+
+    pub fn idle_ms(&self) -> u64 {
+        let default = if self.is_script() {
+            DEFAULT_OBJECT_IDLE_MS
+        } else {
+            DEFAULT_SANDBOX_IDLE_MS
+        };
+        self.idle_ms.unwrap_or(default)
     }
 
     // The shards a script class's keys spread over.
@@ -550,6 +573,7 @@ mod tests {
             }
         ));
         assert_eq!(image.storage_limit_mib(), None);
+        assert_eq!(image.idle_ms(), DEFAULT_SANDBOX_IDLE_MS);
 
         let script = class(serde_json::json!({"name":"rooms","script":"chat","export":"Room"}))?;
         script.validate()?;
@@ -559,6 +583,7 @@ mod tests {
         ));
         assert_eq!(script.shard_count(), DEFAULT_SHARDS);
         assert_eq!(script.storage_limit_mib(), Some(DEFAULT_STORAGE_MIB));
+        assert_eq!(script.idle_ms(), DEFAULT_OBJECT_IDLE_MS);
         assert!(script.run(Name::create("probe")?, None).is_err());
 
         let sized = class(serde_json::json!({

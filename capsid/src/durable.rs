@@ -283,7 +283,7 @@ async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
         "forwarding {} -> durable sandbox {target} port {port}",
         listener.local_addr()?
     );
-    let renewal = Duration::from_millis(class.spec.idle_ms / 3).max(MIN_RENEWAL);
+    let renewal = Duration::from_millis(class.spec.idle_ms() / 3).max(MIN_RENEWAL);
     let mut renew = interval(renewal);
     let mut connections = FuturesUnordered::new();
     loop {

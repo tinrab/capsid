@@ -562,7 +562,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("the durable sandbox is being removed"));
         }
 
-        durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms));
+        durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms()));
         save(&tx, &durable)?;
         tx.commit()?;
         self.advance_durable(durable.id, now, candidates)?;
@@ -698,7 +698,7 @@ impl ControllerStore {
         let idle = now >= durable.active_until;
         // The idle time counts from when the sandbox is ready, so a slow boot
         // does not stop it under the request that waits for it.
-        let ready_until = now.after(class.spec.idle_ms);
+        let ready_until = now.after(class.spec.idle_ms());
         match durable.state {
             State::Creating => self.create(durable, class, instance.as_ref(), candidates),
             // No request still waits for a sandbox that is not ready this

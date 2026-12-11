@@ -1,8 +1,9 @@
-use std::{env, ptr, time::Instant};
+use std::{collections::BTreeMap, env, ptr, time::Instant};
 
 use capsid_core::{ErrorReport, units::mib};
-use capsid_model::script::LoadedVersion;
+use capsid_model::{durable::METHOD_HEADER, script::LoadedVersion};
 use capsid_protocol::network::BROKER_URL;
+use serde::Serialize;
 use v8::json;
 
 use crate::{
@@ -15,6 +16,16 @@ use crate::{
 };
 
 const RUNTIME: &str = include_str!("../../js/runtime.js");
+
+// The version's durable bindings, by name in `env`, as the runtime layer
+// takes them.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DurableBindings<'a> {
+    bindings: BTreeMap<&'a str, &'a str>,
+
+    method_header: &'a str,
+}
 
 // One version of a script in its own isolate, with the runtime layer and the
 // script's modules evaluated.
@@ -29,7 +40,9 @@ pub(crate) struct ScriptIsolate {
 
     dispatch: v8::Global<v8::Function>,
 
-    handler: v8::Global<v8::Object>,
+    // The main module's namespace: the default export's handlers and the
+    // classes that durables run.
+    namespace: v8::Global<v8::Object>,
 
     isolate: v8::SharedIsolate,
 
@@ -68,20 +81,20 @@ impl ScriptIsolate {
         isolate: v8::SharedIsolate,
         version: &LoadedVersion,
     ) -> Result<Self, LoadError> {
-        let (context, dispatch, handler) = {
+        let (context, dispatch, namespace) = {
             let mut locker = isolate.lock();
             v8::scope!(let scope, &mut *locker);
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
             let (dispatch, context) = runtime(scope, context, version)?;
             context.set_allow_generation_from_strings(false);
-            let handler = modules::evaluate(scope, &version.modules, &version.main)?;
-            (v8::Global::new(scope, context), dispatch, handler)
+            let namespace = modules::evaluate(scope, &version.modules, &version.main)?;
+            (v8::Global::new(scope, context), dispatch, namespace)
         };
         Ok(Self {
             context,
             dispatch,
-            handler,
+            namespace,
             isolate,
             last_used: Instant::now(),
         })
@@ -97,14 +110,18 @@ impl ScriptIsolate {
         locker.get_slot_mut::<State>().map(f)
     }
 
-    // Runs one event of invocation `id`.
-    pub(crate) fn dispatch(&self, id: u32, kind: &str, meta: &str, body: Option<Vec<u8>>) {
+    // Runs one event of invocation `id`, or one that belongs to no
+    // invocation.
+    pub(crate) fn dispatch(&self, id: Option<u32>, kind: &str, meta: &str, body: Option<Vec<u8>>) {
         let mut locker = self.isolate.lock();
         v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
         v8::tc_scope!(let tc, scope);
-        let marker = v8::Integer::new_from_unsigned(tc, id);
+        let marker: v8::Local<v8::Value> = match id {
+            Some(id) => v8::Integer::new_from_unsigned(tc, id).into(),
+            None => v8::undefined(tc).into(),
+        };
         let (Some(kind), Some(meta)) = (v8::String::new(tc, kind), v8::String::new(tc, meta))
         else {
             return;
@@ -116,20 +133,14 @@ impl ScriptIsolate {
             },
             None => v8::null(tc).into(),
         };
-        let handler = v8::Local::new(tc, &self.handler);
+        let namespace = v8::Local::new(tc, &self.namespace);
         let dispatch = v8::Local::new(tc, &self.dispatch);
-        tc.set_continuation_preserved_embedder_data(marker.into());
+        tc.set_continuation_preserved_embedder_data(marker);
         let receiver = v8::undefined(tc).into();
         dispatch.call(
             tc,
             receiver,
-            &[
-                marker.into(),
-                kind.into(),
-                meta.into(),
-                body,
-                handler.into(),
-            ],
+            &[marker, kind.into(), meta.into(), body, namespace.into()],
         );
         let cleared = v8::undefined(tc).into();
         tc.set_continuation_preserved_embedder_data(cleared);
@@ -169,7 +180,11 @@ impl ScriptIsolate {
             }
             Err(error) => {
                 if let Some(message) = v8::String::new(tc, &error.report().to_string()) {
-                    let error = v8::Exception::type_error(tc, message);
+                    let error = if error.is_type_error() {
+                        v8::Exception::type_error(tc, message)
+                    } else {
+                        v8::Exception::error(tc, message)
+                    };
                     resolver.reject(tc, error);
                 }
             }
@@ -203,11 +218,26 @@ fn runtime<'s>(
     }
 
     let values = serde_json::to_string(&env)?;
-    let (Some(source), Some(values)) = (v8::String::new(tc, RUNTIME), v8::String::new(tc, &values))
-    else {
+    let durables = serde_json::to_string(&DurableBindings {
+        bindings: version
+            .durables
+            .iter()
+            .map(|(name, binding)| (name.as_str(), binding.class.as_str()))
+            .collect(),
+        method_header: METHOD_HEADER,
+    })?;
+    let (Some(source), Some(values), Some(durables)) = (
+        v8::String::new(tc, RUNTIME),
+        v8::String::new(tc, &values),
+        v8::String::new(tc, &durables),
+    ) else {
         return Err(failed(tc, None));
     };
     let Some(values) = json::parse(tc, values) else {
+        let exception = tc.exception();
+        return Err(failed(tc, exception));
+    };
+    let Some(durables) = json::parse(tc, durables) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
@@ -225,7 +255,7 @@ fn runtime<'s>(
         ));
     };
     let receiver = v8::undefined(tc).into();
-    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values]) else {
+    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables]) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };

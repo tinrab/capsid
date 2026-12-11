@@ -58,7 +58,7 @@ fn resolve_name(referrer: &str, specifier: &str) -> Option<String> {
 }
 
 // Compiles every module of a version, links them, evaluates the main module,
-// and returns its default export.
+// and returns its namespace.
 pub(crate) fn evaluate(
     scope: &mut v8::PinScope<'_, '_>,
     modules: &[Module],
@@ -160,15 +160,31 @@ fn load(
     let Ok(namespace) = v8::Local::<v8::Object>::try_from(namespace) else {
         return Err(LoadError::Allocation(main.to_owned()));
     };
-    let Some(key) = v8::String::new(tc, "default") else {
-        return Err(LoadError::Allocation(main.to_owned()));
-    };
-    let exported = namespace.get(tc, key.into());
-    let Some(handler) = exported.and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
+    if !exports_handlers(tc, namespace) {
         return Err(LoadError::NoHandler(main.to_owned()));
+    }
+    Ok(v8::Global::new(tc, namespace))
+}
+
+// A main module exports an object of handlers as its default, or classes
+// that durables run, or both.
+fn exports_handlers(scope: &v8::PinScope<'_, '_>, namespace: v8::Local<v8::Object>) -> bool {
+    let Some(names) = namespace.get_own_property_names(scope, Default::default()) else {
+        return false;
     };
-    Ok(v8::Global::new(tc, handler))
+    (0..names.length()).any(|index| {
+        let Some(name) = names.get_index(scope, index) else {
+            return false;
+        };
+        let Some(value) = namespace.get(scope, name) else {
+            return false;
+        };
+        if name.to_rust_string_lossy(scope) == "default" {
+            value.is_object()
+        } else {
+            value.is_function()
+        }
+    })
 }
 
 // An exception as a script author reads it: its stack when it has one.

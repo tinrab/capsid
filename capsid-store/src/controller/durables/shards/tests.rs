@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     Instance, ObservedState, OperationKind, RequestId, Valid,
-    durable::{ClassSpec, Shard},
+    durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Shard},
     private_network::Endpoint,
     script::{Module, ModuleKind, Spec},
     time::UnixMillis,
@@ -184,6 +184,10 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     assert_eq!(view.durables[0].shards, SHARDS);
     assert_eq!(view.durables[0].export, "Room");
     assert_eq!(view.durables[0].owned.len(), 2);
+    assert_eq!(
+        (view.durables[0].storage_mib, view.durables[0].idle_ms),
+        (DEFAULT_STORAGE_MIB, DEFAULT_OBJECT_IDLE_MS)
+    );
 
     // The first host restarts with a new attempt; its shards go to the
     // second host, which then holds them all, at a new generation.

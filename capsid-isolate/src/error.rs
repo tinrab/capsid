@@ -1,6 +1,7 @@
 use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure, io_category};
+use tokio::task;
 
 pub(crate) type Result<T, E = Error> = result::Result<T, E>;
 
@@ -14,6 +15,12 @@ pub(crate) enum Error {
 
     #[error("guest API request failed")]
     Guest(#[from] reqwest::Error),
+
+    #[error(transparent)]
+    Protocol(#[from] capsid_protocol::Error),
+
+    #[error("a guest API task stopped")]
+    Join(#[from] task::JoinError),
 }
 
 impl Error {
@@ -26,6 +33,8 @@ impl Error {
             Self::Guest(error) => error.status().map_or(Category::Internal, |status| {
                 Category::from_status(status.as_u16())
             }),
+            Self::Protocol(error) => error.category(),
+            Self::Join(_) => Category::Internal,
         }
     }
 }

@@ -671,6 +671,12 @@ pub struct HostClass {
 
     pub shards: u16,
 
+    // The most storage one object's database may hold.
+    pub storage_mib: u32,
+
+    // An object with no event for this long leaves memory.
+    pub idle_ms: u64,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owned: Vec<OwnedShard>,
 }

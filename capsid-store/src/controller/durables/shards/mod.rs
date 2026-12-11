@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DurableClassId, Instance, ProjectId,
-    durable::{Backing, DurableClass, Shard},
+    durable::{Backing, DEFAULT_STORAGE_MIB, DurableClass, Shard},
     private_network::Endpoint,
     script::{HostClass, OwnedShard},
     time::UnixMillis,
@@ -193,6 +193,11 @@ pub(crate) fn host_classes(
                 script: script.clone(),
                 export: export.to_owned(),
                 shards: class.spec.shard_count(),
+                storage_mib: class
+                    .spec
+                    .storage_limit_mib()
+                    .unwrap_or(DEFAULT_STORAGE_MIB),
+                idle_ms: class.spec.idle_ms(),
                 owned: owned
                     .into_iter()
                     .map(|shard| OwnedShard {

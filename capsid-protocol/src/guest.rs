@@ -9,3 +9,11 @@ pub const REQUEST_HEADER: &str = "x-capsid-request-id";
 pub const LEASE_HEADER: &str = "x-capsid-lease";
 
 pub const MAX_CONNECTIONS: usize = 64;
+
+// A script host sends each commit of a durable's database here, and the
+// worker answers once the commit is durable.
+pub const STORAGE_COMMITS_PATH: &str = "/storage/commits";
+
+// A script host reads a durable's database file under this path, by class and
+// key, when it first opens the durable.
+pub const STORAGE_OBJECTS_PATH: &str = "/storage/objects";

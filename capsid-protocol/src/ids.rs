@@ -4,6 +4,7 @@ use uuid::Uuid;
 capsid_core::uuid_id!(
     AttemptId,
     CheckpointId,
+    DurableClassId,
     InstanceId,
     RequestId,
     WorkspaceAttachmentId,
@@ -15,6 +16,7 @@ capsid_core::uuid_id!(
 capsid_core::sql_text!(
     AttemptId,
     CheckpointId,
+    DurableClassId,
     InstanceId,
     RequestId,
     WorkspaceAttachmentId,

@@ -12,8 +12,9 @@ use url::quirks;
 use crate::{
     conversion::{to_u16, to_usize},
     executor::{
+        durable_ops,
         failure::{FetchError, NotBytes},
-        state::{Completion, MAX_TIMERS, Settled, Signal, State},
+        state::{Completion, MAX_TIMERS, Settled, Signal, State, Wake},
     },
     invocation::HttpResponse,
 };
@@ -36,19 +37,20 @@ const SKIPPED_HEADERS: [&str; 5] = [
 ];
 
 #[derive(Deserialize)]
-struct Outbound {
-    method: String,
+pub(crate) struct Outbound {
+    pub(crate) method: String,
 
-    url: String,
+    pub(crate) url: String,
 
-    headers: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
 
+    #[serde(default)]
     redirect: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Inbound {
+pub(crate) struct Inbound {
     status: u16,
 
     status_text: String,
@@ -58,6 +60,21 @@ struct Inbound {
     url: String,
 
     redirected: bool,
+}
+
+impl Inbound {
+    // The fields of a response from an object, as the runtime layer reads
+    // them.
+    pub(crate) fn of(response: &HttpResponse, url: String) -> Result<String, FetchError> {
+        let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::OK);
+        Ok(serde_json::to_string(&Self {
+            status: response.status,
+            status_text: status.canonical_reason().unwrap_or_default().to_owned(),
+            headers: response.headers.clone(),
+            url,
+            redirected: false,
+        })?)
+    }
 }
 
 #[derive(Serialize)]
@@ -89,10 +106,11 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "random", random)?;
     set(scope, ops, "digest", digest)?;
     set(scope, ops, "url", url)?;
+    durable_ops::install(scope, ops)?;
     Some(ops)
 }
 
-fn set(
+pub(crate) fn set(
     scope: &mut v8::PinScope<'_, '_>,
     target: v8::Local<v8::Object>,
     name: &str,
@@ -104,19 +122,19 @@ fn set(
     Some(())
 }
 
-fn throw(scope: &v8::PinScope<'_, '_>, message: &str) {
+pub(crate) fn throw(scope: &v8::PinScope<'_, '_>, message: &str) {
     if let Some(message) = v8::String::new(scope, message) {
         let error = v8::Exception::type_error(scope, message);
         scope.throw_exception(error);
     }
 }
 
-fn text(scope: &v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> String {
+pub(crate) fn text(scope: &v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> String {
     value.to_rust_string_lossy(scope)
 }
 
 // The bytes of a view argument, or none for null and undefined.
-fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, NotBytes> {
+pub(crate) fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, NotBytes> {
     if value.is_null_or_undefined() {
         return Ok(None);
     }
@@ -139,7 +157,7 @@ pub(crate) fn uint8_array<'s>(
 
 // The invocation whose code is running: the runtime sets it before each event
 // and promise continuations carry it.
-fn current(scope: &v8::PinScope<'_, '_>) -> Option<u32> {
+pub(crate) fn current(scope: &v8::PinScope<'_, '_>) -> Option<u32> {
     let marker = scope.get_continuation_preserved_embedder_data();
     marker
         .is_uint32()
@@ -147,7 +165,7 @@ fn current(scope: &v8::PinScope<'_, '_>) -> Option<u32> {
         .flatten()
 }
 
-fn state<'a>(scope: &'a mut v8::PinScope<'_, '_>) -> Option<&'a mut State> {
+pub(crate) fn state<'a>(scope: &'a mut v8::PinScope<'_, '_>) -> Option<&'a mut State> {
     scope.get_slot_mut::<State>()
 }
 
@@ -205,7 +223,9 @@ fn done(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Re
 }
 
 // Registers a promise that an async op settles later, on the event loop.
-fn pending<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<(v8::Local<'s, v8::Promise>, Reporter)> {
+pub(crate) fn pending<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<(v8::Local<'s, v8::Promise>, Reporter)> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let global = v8::Global::new(scope, resolver);
@@ -225,24 +245,24 @@ fn pending<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<(v8::Local<'s, v8::Pr
 }
 
 // What a spawned op needs to settle its promise.
-struct Reporter {
+pub(crate) struct Reporter {
     version: ContentDigest,
 
     promise: u32,
 
     invocation: Option<u32>,
 
-    completions: mpsc::UnboundedSender<Completion>,
+    completions: mpsc::UnboundedSender<Wake>,
 }
 
 impl Reporter {
-    fn complete(self, result: Result<Settled, FetchError>) {
-        let _ = self.completions.send(Completion {
+    pub(crate) fn complete(self, result: Result<Settled, FetchError>) {
+        let _ = self.completions.send(Wake::Settled(Completion {
             version: self.version,
             promise: self.promise,
             invocation: self.invocation,
             result,
-        });
+        }));
     }
 }
 
@@ -295,10 +315,15 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     }
 
     let client = state.clients.client(outbound.redirect == "follow");
+    let gate = durable_ops::gate(scope);
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
     task::spawn_local(async move {
+        if let Err(error) = durable_ops::opened(gate).await {
+            return reporter.complete(Err(error));
+        }
+
         reporter.complete(perform(client, outbound, body).await);
     });
     rv.set(promise.into());

@@ -21,7 +21,7 @@ pub(crate) enum LoadError {
     #[error("{0}: top-level await waits for I/O, which a script cannot do while it loads")]
     PendingAwait(String),
 
-    #[error("{0}: the default export is not an object with fetch or scheduled handlers")]
+    #[error("{0}: the main module exports no handlers and no classes")]
     NoHandler(String),
 
     #[error("the runtime failed to start: {0}")]
@@ -73,8 +73,41 @@ pub(crate) enum FetchError {
 
     #[error("the response cannot be encoded")]
     Encode(#[from] serde_json::Error),
+
+    // The calling object was reset before its output gate opened.
+    #[error("the durable was reset: {0}")]
+    Reset(String),
+
+    // Why a call to another object got no response.
+    #[error("{0}")]
+    Durable(String),
+}
+
+impl FetchError {
+    // A misused API is a TypeError, as in browsers; a failed call to an
+    // object is a plain Error.
+    pub(crate) fn is_type_error(&self) -> bool {
+        !matches!(self, Self::Reset(_) | Self::Durable(_))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("expected bytes")]
 pub(crate) struct NotBytes;
+
+// Why `ctx.storage.sql` refused its parameters; the script receives it as a
+// TypeError.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ParameterError {
+    #[error("SQL parameters are an array")]
+    NotArray,
+
+    #[error("a SQL parameter could not be read")]
+    Unreadable,
+
+    #[error("a SQL parameter is a BigInt that fits in 64 bits")]
+    BigInt,
+
+    #[error("a SQL parameter is null, a boolean, a number, a BigInt, a string, or bytes")]
+    Kind,
+}

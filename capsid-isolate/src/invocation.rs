@@ -1,9 +1,14 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 
-use capsid_core::millis;
+use capsid_core::{ErrorReport as _, millis};
 use capsid_model::{script::LoadedVersion, time::UnixMillis};
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, DurableClassId};
+use hyper::StatusCode;
 use serde::Serialize;
+use tokio::sync::oneshot;
 
 use crate::{
     executor::{Breach, Invocation, LoadError, LogLine},
@@ -34,6 +39,58 @@ pub(crate) enum Event {
     Scheduled { cron: String, slot: UnixMillis },
 }
 
+// The object a durable request goes to, with what its class and shard say
+// about it.
+#[derive(Debug, Clone)]
+pub(crate) struct Address {
+    pub(crate) class: DurableClassId,
+
+    pub(crate) name: ObjectName,
+
+    // The class the script exports.
+    pub(crate) export: String,
+
+    pub(crate) shard: u16,
+
+    pub(crate) generation: u64,
+
+    pub(crate) storage_mib: u32,
+
+    pub(crate) idle: Duration,
+}
+
+// An object on this host: the name of its class and its key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ObjectName {
+    pub(crate) class: String,
+
+    pub(crate) key: String,
+}
+
+impl ObjectName {
+    pub(crate) fn describe(&self) -> String {
+        format!("durable {}/{}", self.class, self.key)
+    }
+}
+
+// A request one object sends another through a binding in `env`.
+pub(crate) struct Call {
+    pub(crate) class: String,
+
+    pub(crate) key: String,
+
+    pub(crate) request: HttpRequest,
+
+    pub(crate) reply: oneshot::Sender<Result<HttpResponse, Failure>>,
+}
+
+// Why a request got no response from a script, as its client reads it.
+pub(crate) type Failure = (StatusCode, String);
+
+pub(crate) fn failure(status: StatusCode, message: impl Into<String>) -> Failure {
+    (status, message.into())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FetchMeta<'a> {
@@ -43,6 +100,70 @@ struct FetchMeta<'a> {
 
     headers: &'a [(String, String)],
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DurableMeta<'a> {
+    method: &'a str,
+
+    url: &'a str,
+
+    headers: &'a [(String, String)],
+
+    class: &'a str,
+
+    key: &'a str,
+
+    export: &'a str,
+
+    // Rises each time the object opens or changes version, so the runtime
+    // builds a new instance instead of reusing one from before.
+    incarnation: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EvictMeta<'a> {
+    class: &'a str,
+
+    key: &'a str,
+
+    incarnation: u64,
+}
+
+// The kind, fields, and body of a request to an object, as the runtime
+// layer takes them.
+pub(crate) fn durable_event(
+    address: &Address,
+    request: HttpRequest,
+    incarnation: u64,
+) -> (&'static str, String, Option<Vec<u8>>) {
+    let meta = serde_json::to_string(&DurableMeta {
+        method: &request.method,
+        url: &request.url,
+        headers: &request.headers,
+        class: &address.name.class,
+        key: &address.name.key,
+        export: &address.export,
+        incarnation,
+    })
+    .unwrap_or_default();
+    (DURABLE_FETCH, meta, Some(request.body))
+}
+
+// The event that drops an object's instance of `incarnation` from the
+// runtime layer.
+pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> (&'static str, String) {
+    let meta = serde_json::to_string(&EvictMeta {
+        class: &name.class,
+        key: &name.key,
+        incarnation,
+    })
+    .unwrap_or_default();
+    ("durable-evict", meta)
+}
+
+pub(crate) const DURABLE_FETCH: &str = "durable-fetch";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +215,48 @@ pub(crate) enum Answer {
     Exceeded(Breach),
 
     TimedOut,
+
+    // The object broke while the request ran or waited; the next request
+    // starts it again from its last acknowledged commit.
+    Reset(String),
+
+    // The object could not take the request.
+    Unavailable(String),
+}
+
+impl Answer {
+    // The response a client of `name` receives for how its invocation ended.
+    pub(crate) fn into_reply(self, name: &str) -> Result<HttpResponse, Failure> {
+        match self {
+            Self::Response(response) => Ok(response),
+            Self::TimedOut => Err(failure(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("{name} did not respond in time"),
+            )),
+            Self::Completed => Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{name} finished without a response"),
+            )),
+            // The exception is in the script's logs; a client sees only that
+            // it failed, as from any server.
+            Self::Failed => Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{name} failed; see capsid script logs"),
+            )),
+            Self::Unloadable(error) => Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{name} could not be loaded: {}", error.report()),
+            )),
+            Self::Exceeded(breach) => {
+                Err(failure(StatusCode::SERVICE_UNAVAILABLE, breach.describe()))
+            }
+            Self::Reset(reason) => Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("the durable was reset: {reason}"),
+            )),
+            Self::Unavailable(reason) => Err(failure(StatusCode::SERVICE_UNAVAILABLE, reason)),
+        }
+    }
 }
 
 // How an invocation ended, as its record names it.
@@ -114,6 +277,9 @@ pub(crate) enum Outcome {
 
     // A budget on a script meter was used up, so the host refused it.
     Budget,
+
+    // The object it ran on broke.
+    Reset,
 }
 
 impl From<Breach> for Outcome {
