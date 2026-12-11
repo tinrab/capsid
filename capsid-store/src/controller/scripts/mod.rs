@@ -8,8 +8,8 @@ use capsid_model::{
     cluster::Labels,
     project::{Limit, Overrun},
     script::{
-        self, CronClaim, HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS,
-        MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
+        self, CronClaim, DurableBinding, HostScript, HostView, Inspection, LoadedVersion,
+        MAX_VERSIONS, MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
     usage::{MILLI, Meter},
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, durables,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -181,6 +181,29 @@ fn prune(connection: &Connection, script: &Script) -> Result<()> {
     Ok(())
 }
 
+// The durable classes a version binds in `env`, each of which its script
+// backs.
+fn bound_classes(
+    connection: &Connection,
+    project: ProjectId,
+    spec: &Spec,
+) -> Result<BTreeMap<String, DurableBinding>> {
+    spec.durables
+        .iter()
+        .map(|(binding, class)| {
+            let found = durables::bound_class(connection, project, &spec.name, class)?;
+            Ok((
+                binding.clone(),
+                DurableBinding {
+                    class: found.spec.name.clone(),
+                    id: found.id,
+                    shards: found.spec.shard_count(),
+                },
+            ))
+        })
+        .collect()
+}
+
 // A retry sends the same modules in the same order, so the receipt keys on
 // them as sent, before validation sorts them.
 fn deploy_input(spec: &Spec, modules: &[Module]) -> Result<String> {
@@ -250,6 +273,7 @@ impl ControllerStore {
             return Ok(version);
         }
 
+        bound_classes(&tx, project, &spec)?;
         let name = Target::Name(spec.name.as_str().to_owned());
         let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
         let mut script = if let Some(script) = existing {
@@ -389,6 +413,13 @@ impl ControllerStore {
     pub fn remove_script(&mut self, target: &str) -> Result<Script> {
         let tx = self.connection.write()?;
         let mut script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        if let Some(class) = durables::backed_by(&tx, script.project, &script.name)? {
+            return Err(StoreError::conflict(format!(
+                "durable class {class} is backed by script {}; remove the class first",
+                script.name
+            )));
+        }
+
         if script.state != ScriptState::Removed {
             script.state = ScriptState::Removed;
             script.active = None;
@@ -400,9 +431,10 @@ impl ControllerStore {
         Ok(script)
     }
 
-    // What a script host of the project routes and runs, and why it refuses
-    // invocations while a budget on a script meter is used up.
-    pub fn script_host_view(&self) -> Result<HostView> {
+    // What a script host of the project routes and runs, with the shards of
+    // durable classes that its `attempt` owns, and why it refuses invocations
+    // while a budget on a script meter is used up.
+    pub fn script_host_view(&self, attempt: AttemptId) -> Result<HostView> {
         let project = self.project();
         let terms = projects::terms(&self.connection, project)?;
         let mut view = Vec::new();
@@ -431,6 +463,7 @@ impl ControllerStore {
         })?;
         Ok(HostView {
             scripts: view,
+            durables: durables::host_classes(&self.connection, project, attempt)?,
             refused: spent.map(|spent| spent.reason),
         })
     }
@@ -499,6 +532,7 @@ impl ControllerStore {
         Ok(LoadedVersion {
             id,
             script: script.name,
+            durables: bound_classes(&tx, project, &version.spec)?,
             main: version.spec.main,
             modules,
             env,

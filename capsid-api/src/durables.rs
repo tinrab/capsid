@@ -9,7 +9,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     access::ObjectKind,
     api::route,
-    durable::{ClassRequest, Durable, DurableClass, Inspection},
+    durable::{ClassRequest, Durable, DurableClass, Inspection, Shard},
 };
 use tokio::time::{Instant, sleep};
 
@@ -47,6 +47,10 @@ async fn update_class(
 
 async fn remove_class(state: ApiState, Path(target): Path<String>) -> Result<Json<DurableClass>> {
     state.reply(control::RemoveClass { target }).await
+}
+
+async fn shards(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Shard>>> {
+    state.reply(control::Shards { target }).await
 }
 
 async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Durable>>> {
@@ -144,6 +148,11 @@ pub(crate) fn routes() -> Routes {
             route::DURABLE_CLASS_REMOVE,
             record(ObjectKind::Durable),
             post(remove_class),
+        )
+        .route(
+            route::DURABLE_CLASS_SHARDS,
+            record(ObjectKind::Durable),
+            get(shards),
         )
         .route(route::DURABLES, record(ObjectKind::Durable), get(list))
         .route(route::DURABLE, record(ObjectKind::Durable), get(inspect))

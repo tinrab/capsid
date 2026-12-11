@@ -1,19 +1,21 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
 use capsid_core::{
-    named_enum, range,
+    is_default, named_enum, range,
     units::{DAY_MS, SECOND_MS},
 };
 use capsid_protocol::{ContentDigest, Probe};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
-    InstanceSpec, Launch, Name, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime,
-    SELECTOR, Validate, VolumeId, VolumeMountRequest,
+    InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
+    Runtime, SELECTOR, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     error::{Error, Result},
     placement::Rules,
+    private_network::Endpoint,
     time::UnixMillis,
     volume::Claim,
 };
@@ -24,11 +26,21 @@ pub const MAX_CLASSES: u64 = 64;
 // The most sandboxes, removed ones aside, that one class holds.
 pub const MAX_DURABLES_PER_CLASS: u64 = 4096;
 
+pub const DEFAULT_SHARDS: u16 = 64;
+
+pub const MAX_SHARDS: u16 = 1024;
+
+pub const DEFAULT_STORAGE_MIB: u32 = 1024;
+
+pub const MAX_STORAGE_MIB: u32 = 10_240;
+
 // A class name leaves room in an instance name for the key's hash.
 const MAX_CLASS_NAME_LEN: usize = 50;
 
 // Hex digits of the key's hash in the instance name.
 const KEY_HASH_LEN: usize = 12;
+
+const MAX_EXPORT_LEN: usize = 128;
 
 const MIN_IDLE_MS: u64 = SECOND_MS;
 
@@ -46,18 +58,43 @@ fn default_ready_timeout_ms() -> u64 {
     60_000
 }
 
-// How the sandboxes of a class start and when they stop.
+// A class of durables, backed either by an image, whose sandboxes serve one
+// key each, or by a class that a script exports, whose objects run in the
+// project's script hosts. One flat file holds the fields of both backings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassSpec {
     pub name: Name,
 
     // A prepared image; a class never pulls.
-    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 
     // The guest port that clients reach through `capsid durable forward` and
     // `fetch`.
-    pub port: NonZeroU16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<NonZeroU16>,
+
+    // A script in the class's project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Name>,
+
+    // The class that the script's main module exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
+
+    // How many shards a script class's keys spread over; fixed once the
+    // class exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shards: Option<u16>,
+
+    // The most storage one durable may hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mib: Option<u32>,
+
+    // A sandbox takes one request at a time.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub serial: bool,
 
     // A sandbox with no request for this long stops.
     #[serde(default = "default_idle_ms")]
@@ -78,10 +115,10 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub runtime: Runtime,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub resources: Resources,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub egress: EgressPolicy,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -95,6 +132,14 @@ pub struct ClassSpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<Claim>,
+}
+
+// What runs a class's durables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backing<'a> {
+    Image { image: &'a str, port: NonZeroU16 },
+
+    Script { script: &'a Name, export: &'a str },
 }
 
 // What an idle sandbox does. A checkpointed one resumes with its memory on the
@@ -122,6 +167,71 @@ impl Validate for ClassSpec {
             self.ready_timeout_ms,
             MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
         )?;
+        if let Some(storage_mib) = self.storage_mib {
+            range::check("storage_mib", storage_mib, 1..=MAX_STORAGE_MIB)?;
+        }
+
+        match self.backing()? {
+            Backing::Image { .. } => self.validate_image(),
+            Backing::Script { export, .. } => self.validate_script(export),
+        }
+    }
+}
+
+impl ClassSpec {
+    // What runs the class's durables; a spec names an image or a script,
+    // never both.
+    pub fn backing(&self) -> Result<Backing<'_>> {
+        match (&self.image, &self.script) {
+            (Some(image), None) => {
+                let port = self
+                    .port
+                    .ok_or_else(|| Error::invalid("a durable class with an image names a port"))?;
+                Ok(Backing::Image { image, port })
+            }
+            (None, Some(script)) => {
+                let export = self.export.as_deref().ok_or_else(|| {
+                    Error::invalid("a durable class with a script names the class it exports")
+                })?;
+                Ok(Backing::Script { script, export })
+            }
+            (Some(_), Some(_)) => Err(Error::invalid(
+                "a durable class names an image or a script, not both",
+            )),
+            (None, None) => Err(Error::invalid("a durable class names an image or a script")),
+        }
+    }
+
+    pub fn is_script(&self) -> bool {
+        self.script.is_some()
+    }
+
+    // The shards a script class's keys spread over.
+    pub fn shard_count(&self) -> u16 {
+        self.shards.unwrap_or(DEFAULT_SHARDS)
+    }
+
+    // The most storage one durable may hold: a script durable always has
+    // storage, a sandbox only when its class asks for it.
+    pub fn storage_limit_mib(&self) -> Option<u32> {
+        if self.is_script() {
+            Some(self.storage_mib.unwrap_or(DEFAULT_STORAGE_MIB))
+        } else {
+            self.storage_mib
+        }
+    }
+
+    fn validate_image(&self) -> Result<()> {
+        for (field, set) in [
+            ("export", self.export.is_some()),
+            ("shards", self.shards.is_some()),
+        ] {
+            if set {
+                return Err(Error::invalid(format!(
+                    "{field} belongs to a durable class with a script"
+                )));
+            }
+        }
 
         if self.idle == Idle::Checkpoint && self.runtime != Runtime::Firecracker {
             return Err(Error::unsupported(format!(
@@ -134,13 +244,43 @@ impl Validate for ClassSpec {
             volume.validate()?;
         }
 
-        self.run(Name::create("probe")?, None).validate()
+        self.run(Name::create("probe")?, None)?.validate()
     }
-}
 
-impl ClassSpec {
-    // The run of one sandbox, which mounts `volume` when the class has one.
-    pub fn run(&self, name: Name, volume: Option<VolumeId>) -> RunSpec {
+    fn validate_script(&self, export: &str) -> Result<()> {
+        for (field, set) in [
+            ("port", self.port.is_some()),
+            ("argv", !self.argv.is_empty()),
+            ("environment", !self.environment.is_empty()),
+            ("readiness", self.readiness.is_some()),
+            ("resources", !is_default(&self.resources)),
+            ("runtime", !is_default(&self.runtime)),
+            ("egress", !is_default(&self.egress)),
+            ("placement", !is_default(&self.placement)),
+            ("volume", self.volume.is_some()),
+            ("idle = \"checkpoint\"", self.idle != Idle::Stop),
+            ("serial", self.serial),
+        ] {
+            if set {
+                return Err(Error::invalid(format!(
+                    "{field} belongs to a durable class with an image"
+                )));
+            }
+        }
+
+        range::check("shards", self.shard_count(), 1..=MAX_SHARDS)?;
+        validate_export(export)
+    }
+
+    // The run of one sandbox of an image class, which mounts `volume` when
+    // the class has one.
+    pub fn run(&self, name: Name, volume: Option<VolumeId>) -> Result<RunSpec> {
+        let Backing::Image { image, port } = self.backing()? else {
+            return Err(Error::invalid(format!(
+                "durable class {} is backed by a script and runs no sandboxes",
+                self.name
+            )));
+        };
         let mounts = match (&self.volume, volume) {
             (Some(spec), Some(volume)) => vec![VolumeMountRequest {
                 volume: volume.to_string(),
@@ -149,7 +289,7 @@ impl ClassSpec {
             }],
             _ => Vec::new(),
         };
-        RunSpec {
+        Ok(RunSpec {
             name,
             auto_remove: false,
             launch: Launch {
@@ -160,13 +300,37 @@ impl ClassSpec {
                 egress: self.egress,
                 runtime: self.runtime,
                 resources: self.resources.clone(),
-                exposed_ports: vec![self.port],
+                exposed_ports: vec![port],
                 mounts,
                 placement: self.placement.clone(),
-                ..Launch::new(self.image.clone())
+                ..Launch::new(image.to_owned())
             },
-        }
+        })
     }
+}
+
+// An exported class is named by a JavaScript identifier; the default export
+// holds the script's handlers.
+fn validate_export(export: &str) -> Result<()> {
+    let mut bytes = export.bytes();
+    let starts = bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || b"_$".contains(&byte));
+    if !starts
+        || export.len() > MAX_EXPORT_LEN
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_$".contains(&byte))
+    {
+        return Err(Error::invalid(format!(
+            "export {export:?} is not a JavaScript identifier"
+        )));
+    }
+
+    if export == "default" {
+        return Err(Error::invalid(
+            "a durable class names an export other than the default one",
+        ));
+    }
+    Ok(())
 }
 
 named_enum! {
@@ -195,9 +359,13 @@ pub struct DurableClass {
 
     pub spec: ClassSpec,
 
-    pub manifest: ContentDigest,
+    // The manifest an image class's image was selected with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<ContentDigest>,
 
-    pub sandbox: InstanceSpec,
+    // What an image class's sandboxes run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<InstanceSpec>,
 
     pub state: ClassState,
 
@@ -276,6 +444,35 @@ pub struct Durable {
     pub created_at: UnixMillis,
 }
 
+// One shard of a script class: the keys whose hash picks it, and the script
+// host attempt that serves them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shard {
+    pub class: DurableClassId,
+
+    pub index: u16,
+
+    // Rises each time the shard gets a new owner.
+    pub generation: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Endpoint>,
+
+    // The workers that keep the shard's storage, the owner's first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replicas: Vec<NodeId>,
+
+    pub moved_at: UnixMillis,
+}
+
+// The shard of a script class that holds `key`: the first two bytes of the
+// key's SHA-256, big-endian, modulo the class's shards.
+pub fn shard_of(key: &str, shards: u16) -> u16 {
+    let digest = Sha256::digest(key.as_bytes());
+    u16::from_be_bytes([digest[0], digest[1]]) % shards.max(1)
+}
+
 // The instance name of a class's sandbox for `key`, the same each time.
 pub fn instance_name(class: &Name, key: &str) -> Result<Name> {
     DURABLE_KEY.validate(key)?;
@@ -335,6 +532,89 @@ mod tests {
         assert!(instance_name(&class, "bad/key").is_err());
         assert!(instance_name(&class, "").is_err());
         Ok(())
+    }
+
+    fn class(definition: serde_json::Value) -> Result<ClassSpec> {
+        Ok(serde_json::from_value(definition)?)
+    }
+
+    #[test]
+    fn test_a_class_is_backed_by_an_image_or_a_script() -> Result {
+        let image = class(serde_json::json!({"name":"chat","image":"python","port":8080}))?;
+        image.validate()?;
+        assert!(matches!(
+            image.backing()?,
+            Backing::Image {
+                image: "python",
+                ..
+            }
+        ));
+        assert_eq!(image.storage_limit_mib(), None);
+
+        let script = class(serde_json::json!({"name":"rooms","script":"chat","export":"Room"}))?;
+        script.validate()?;
+        assert!(matches!(
+            script.backing()?,
+            Backing::Script { export: "Room", .. }
+        ));
+        assert_eq!(script.shard_count(), DEFAULT_SHARDS);
+        assert_eq!(script.storage_limit_mib(), Some(DEFAULT_STORAGE_MIB));
+        assert!(script.run(Name::create("probe")?, None).is_err());
+
+        let sized = class(serde_json::json!({
+            "name":"rooms","script":"chat","export":"Room","shards":1024,"storage_mib":10240
+        }))?;
+        sized.validate()?;
+        assert_eq!(sized.shard_count(), MAX_SHARDS);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_class_refuses_both_backings_none_and_the_other_backings_fields() -> Result {
+        for definition in [
+            serde_json::json!({"name":"x","image":"python","port":8080,"script":"chat","export":"Room"}),
+            serde_json::json!({"name":"x"}),
+            serde_json::json!({"name":"x","image":"python"}),
+            serde_json::json!({"name":"x","script":"chat"}),
+            serde_json::json!({"name":"x","image":"python","port":8080,"export":"Room"}),
+            serde_json::json!({"name":"x","image":"python","port":8080,"shards":4}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","port":8080}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","argv":["/bin/sh"]}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","serial":true}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","idle":"checkpoint"}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","runtime":"gvisor"}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","egress":"public"}),
+            serde_json::json!({
+                "name":"x","script":"chat","export":"Room","volume":{"size_mib":64,"path":"/data"}
+            }),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","shards":0}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","shards":1025}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","storage_mib":0}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room","storage_mib":10241}),
+            serde_json::json!({"name":"x","script":"chat","export":"default"}),
+            serde_json::json!({"name":"x","script":"chat","export":"9Lives"}),
+            serde_json::json!({"name":"x","script":"chat","export":"Room-1"}),
+        ] {
+            assert!(
+                class(definition.clone())?.validate().is_err(),
+                "accepted {definition}"
+            );
+        }
+
+        let mut serial = class(serde_json::json!({"name":"x","image":"python","port":8080}))?;
+        serial.serial = true;
+        serial.storage_mib = Some(64);
+        serial.validate()?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_key_hashes_to_the_same_shard_everywhere() {
+        assert_eq!(shard_of("room-42", 64), 25);
+        assert_eq!(shard_of("room-43", 64), 32);
+        assert_eq!(shard_of("a", 1024), 663);
+        assert_eq!(shard_of("chat", 7), 0);
+        assert_eq!(shard_of("room-42", 1), 0);
     }
 
     #[test]

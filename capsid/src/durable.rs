@@ -1,6 +1,7 @@
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddrV4},
+    num::NonZeroU16,
     path::PathBuf,
     process::ExitCode,
     time::Duration,
@@ -13,7 +14,7 @@ use capsid_host::Shutdown;
 use capsid_model::{
     Selector,
     api::route,
-    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, parse_target},
+    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Shard, parse_target},
 };
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -27,7 +28,7 @@ use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs},
     definition::read_definition,
     http,
-    output::Output,
+    output::{Output, Table},
 };
 
 const MAX_CONNECTIONS: usize = 16;
@@ -42,6 +43,11 @@ pub(crate) enum Command {
 
     #[command(about = "List the sandboxes of a class")]
     Ls {
+        class: Selector,
+    },
+
+    #[command(about = "List the shards of a script class, with the host that owns each")]
+    Shards {
         class: Selector,
     },
 
@@ -128,6 +134,29 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Ls { class } => {
             let result: Vec<Durable> = client.get(&route::durables(&class)).await?;
             output.describe(&result)?;
+        }
+        Command::Shards { class } => {
+            let shards: Vec<Shard> = client.get(&route::durable_class_shards(&class)).await?;
+            let mut table = Table::new("SHARD\tGENERATION\tOWNER\tNODE\tREPLICAS");
+            for shard in &shards {
+                let (owner, node) = shard.owner.map_or_else(
+                    || ("-".to_owned(), "-".to_owned()),
+                    |owner| (owner.instance.to_string(), owner.node.to_string()),
+                );
+                let replicas: Vec<String> =
+                    shard.replicas.iter().map(ToString::to_string).collect();
+                table.row(format_args!(
+                    "{}\t{}\t{owner}\t{node}\t{}",
+                    shard.index,
+                    shard.generation,
+                    if replicas.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        replicas.join(",")
+                    }
+                ));
+            }
+            output.table(&shards, table)?;
         }
         Command::Inspect { target } => {
             let (class, key) = parse_target(&target)?;
@@ -220,13 +249,24 @@ async fn activate(client: &Client, target: &str) -> Result<Inspection> {
         .map_err(Error::from)
 }
 
+// The port of an image class's sandboxes.
+fn class_port(class: &DurableClass) -> Result<NonZeroU16> {
+    class.spec.port.ok_or_else(|| {
+        Error::unsupported(format!(
+            "durable class {} is backed by a script and has no sandbox port",
+            class.spec.name
+        ))
+    })
+}
+
 // Activates the sandbox and connects to its class port.
 async fn connect(client: &Client, target: &str, class: &DurableClass) -> Result<Attachment> {
+    let port = class_port(class)?;
     let inspection = activate(client, target).await?;
     let instance = inspection
         .instance
         .ok_or_else(|| Error::conflict("the durable sandbox has no instance"))?;
-    Ok(client.attach_tcp(instance.id, class.spec.port).await?)
+    Ok(client.attach_tcp(instance.id, port).await?)
 }
 
 async fn find_class(client: &Client, target: &str) -> Result<DurableClass> {
@@ -236,12 +276,12 @@ async fn find_class(client: &Client, target: &str) -> Result<DurableClass> {
 
 async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
     let class = find_class(client, target).await?;
+    let port = class_port(&class)?;
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_port)).await?;
     let mut shutdown = Shutdown::listen()?;
     eprintln!(
-        "forwarding {} -> durable sandbox {target} port {}",
-        listener.local_addr()?,
-        class.spec.port
+        "forwarding {} -> durable sandbox {target} port {port}",
+        listener.local_addr()?
     );
     let renewal = Duration::from_millis(class.spec.idle_ms / 3).max(MIN_RENEWAL);
     let mut renew = interval(renewal);

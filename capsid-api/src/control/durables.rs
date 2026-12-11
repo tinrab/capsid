@@ -3,17 +3,22 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
-    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection},
+    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Shard},
 };
 use capsid_store::ClassSource;
 use capsid_worker as worker;
 
-// Resolves the image a class names into the instance spec its sandboxes run.
-fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<ClassSource> {
-    let run = spec.run(spec.name.clone(), None);
+// Resolves the image an image class names into the instance spec its
+// sandboxes run; a script class runs none.
+fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<Option<ClassSource>> {
+    if spec.is_script() {
+        return Ok(None);
+    }
+
+    let run = spec.run(spec.name.clone(), None)?;
     let (manifest, sandbox) = context.resolve_prepared(&run)?;
     worker::validate_image(context.root, &sandbox)?;
-    Ok(ClassSource { manifest, sandbox })
+    Ok(Some(ClassSource { manifest, sandbox }))
 }
 
 pub(crate) struct CreateClass {
@@ -107,6 +112,18 @@ impl Request for RemoveClass {
 
     fn run(self, context: Context<'_>) -> Result<DurableClass> {
         Ok(context.store.remove_durable_class(&self.target)?)
+    }
+}
+
+pub(crate) struct Shards {
+    pub target: String,
+}
+
+impl Request for Shards {
+    type Reply = Vec<Shard>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Shard>> {
+        Ok(context.store.list_durable_shards(&self.target)?)
     }
 }
 

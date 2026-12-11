@@ -10,7 +10,7 @@ You grant it to a token, on the cluster, a project, or a single object.
 
 | Role            | What it can do                                                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `caller`        | Call functions, and read and cancel its own calls                                                                                |
+| `caller`        | Call functions and durables, and read and cancel its own calls                                                                   |
 | `viewer`        | See everything in a project, but no logs or other output                                                                         |
 | `member`        | Everything with a project's instances, workloads, volumes, secrets, and so on, including `exec`                                  |
 | `admin`         | What `member` can do, and manage tokens, access, hooks, restrictions, and the projects, profiles, and roles below                |
@@ -25,13 +25,13 @@ You can't change or remove these.
 
 An action is a kind and a verb, such as `instance.exec`.
 
-| Verb     | Allows                                                                                                             |
-| -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `read`   | Listing and inspecting                                                                                             |
-| `write`  | Creating, changing, and removing                                                                                   |
-| `output` | Logs, results, and command output, which often contain secrets                                                     |
-| `exec`   | Running commands, copying files, and forwarding ports                                                              |
-| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function, or claiming from a pool |
+| Verb     | Allows                                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `read`   | Listing and inspecting                                                                                                          |
+| `write`  | Creating, changing, and removing                                                                                                |
+| `output` | Logs, results, and command output, which often contain secrets                                                                  |
+| `exec`   | Running commands, copying files, and forwarding ports                                                                           |
+| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function or a durable, or claiming from a pool |
 
 The kinds are:
 

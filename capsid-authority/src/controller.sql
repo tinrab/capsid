@@ -250,6 +250,13 @@ CREATE TABLE IF NOT EXISTS durables (
 CREATE INDEX IF NOT EXISTS durables_removed ON durables(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS durables_project ON durables(project);
 CREATE INDEX IF NOT EXISTS durables_state ON durables(state);
+CREATE TABLE IF NOT EXISTS durable_shards (
+    class TEXT NOT NULL REFERENCES durable_classes(id),
+    idx INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY (class, idx)
+);
 CREATE TABLE IF NOT EXISTS scripts (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

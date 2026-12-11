@@ -303,7 +303,7 @@ fn script(
     }
 
     Ok(match operation {
-        ScriptOperation::List => GuestReply::Scripts(store.script_host_view()?),
+        ScriptOperation::List => GuestReply::Scripts(store.script_host_view(instance.attempt)?),
         ScriptOperation::Load { version } => GuestReply::ScriptVersion(Box::new(
             store.load_script_version(keyring, version.clone())?,
         )),

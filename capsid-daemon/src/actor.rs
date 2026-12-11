@@ -271,6 +271,10 @@ impl Actor {
         report("issued credentials", issuers.poll(&mut context));
         if durables.due() {
             report("durable sandboxes", advance_durables(&mut context));
+            report(
+                "durable shards",
+                context.store.assign_durable_shards(context.wall),
+            );
         }
 
         if purged.due() {

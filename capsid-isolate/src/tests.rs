@@ -48,6 +48,7 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         main: "index.js".to_owned(),
         modules,
         env,
+        durables: BTreeMap::new(),
         limits,
     }))
 }

@@ -140,6 +140,9 @@ struct Definition {
     secrets: SecretBindings,
 
     #[serde(default)]
+    durables: BTreeMap<String, Name>,
+
+    #[serde(default)]
     limits: LimitRequest,
 
     #[serde(default)]
@@ -285,6 +288,7 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         routes: definition.routes,
         vars: definition.vars,
         secrets: definition.secrets,
+        durables: definition.durables,
         limits: definition.limits,
         crons: definition.crons,
     };
@@ -503,7 +507,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         fs::write(
             directory.path().join(DEFINITION),
-            "name = \"hello\"\nroutes = [{ path = \"/\" }]\n[vars]\nGREETING = \"hi\"\n",
+            "name = \"hello\"\nroutes = [{ path = \"/\" }]\n[vars]\nGREETING = \"hi\"\n[durables]\nROOMS = \"rooms\"\n",
         )?;
         fs::write(directory.path().join("index.js"), "export default {}")?;
         fs::create_dir(directory.path().join("lib"))?;
@@ -511,6 +515,10 @@ mod tests {
         fs::write(directory.path().join("README"), "ignored")?;
         let deploy = read(directory.path(), RequestId::new())?;
         assert_eq!(deploy.spec.main, "index.js");
+        assert_eq!(
+            deploy.spec.durables.get("ROOMS").map(Name::as_str),
+            Some("rooms")
+        );
         let names: Vec<_> = deploy
             .modules
             .iter()

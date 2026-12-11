@@ -215,7 +215,9 @@ impl Catalog {
                 () = self.changed.notified() => {}
             }
             match self.guest.get::<HostView>("/scripts").await {
-                Ok(HostView { scripts, refused }) => {
+                Ok(HostView {
+                    scripts, refused, ..
+                }) => {
                     self.retain(&scripts);
                     self.limit(&scripts);
                     *lock(&self.scripts) = Arc::new(scripts);

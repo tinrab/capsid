@@ -1,10 +1,12 @@
+mod shards;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, NodeId, ObservedState,
+    DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, Name, NodeId, ObservedState,
     OperationKind, ProjectId, RequestId, Runtime, Valid,
     checkpoint::{self, Checkpoint},
     durable::{
-        self, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
+        self, Backing, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
         MAX_DURABLES_PER_CLASS, State,
     },
     project::Limit,
@@ -16,6 +18,7 @@ use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+pub(crate) use shards::host_classes;
 
 use crate::{
     controller::{
@@ -47,6 +50,12 @@ const CLASSES: &str = concat!(
 
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
+
+// A live class of the project that a script backs.
+const BACKED_BY: &str = "
+    SELECT name FROM durable_classes
+    WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.spec.script') = ?2
+    ORDER BY name LIMIT 1";
 
 const INSERT_DURABLE: &str =
     "INSERT INTO durables (id, project, class, key, state, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
@@ -89,8 +98,8 @@ const NAME_HELD: &str = "
         WHERE class = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
     ) OR EXISTS(SELECT 1 FROM instances WHERE project = ?3 AND name = ?2)";
 
-// What a class runs: the instance spec the API resolved from its image, and
-// the manifest it was selected with.
+// What an image class runs: the instance spec the API resolved from its
+// image, and the manifest it was selected with.
 pub struct ClassSource {
     pub manifest: ContentDigest,
 
@@ -165,6 +174,51 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
         durable.id,
     )?;
     events::record(connection, before.as_ref(), durable, UnixMillis::now())
+}
+
+// The instance spec of an image class's sandboxes; a script class has none.
+fn sandbox(class: &DurableClass) -> Result<&InstanceSpec> {
+    class.sandbox.as_ref().ok_or_else(|| script_backed(class))
+}
+
+fn script_backed(class: &DurableClass) -> StoreError {
+    StoreError::unsupported(format!(
+        "durable class {} is backed by a script; its durables have no sandboxes",
+        class.spec.name
+    ))
+}
+
+// Refuses a class whose durables are not sandbox records.
+fn with_sandboxes(class: &DurableClass) -> Result<()> {
+    if class.spec.is_script() {
+        return Err(script_backed(class));
+    }
+    Ok(())
+}
+
+// Checks what the spec's backing needs: the resolved image of an image class,
+// or the script of a script class in the project.
+fn admit_backing(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    spec: &ClassSpec,
+    source: Option<&ClassSource>,
+) -> Result<()> {
+    match (spec.backing()?, source) {
+        (Backing::Image { .. }, Some(source)) => {
+            admit_source(connection, home, project, spec, source)
+        }
+        (Backing::Image { .. }, None) => Err(StoreError::internal(
+            "an image class reaches the store without its resolved image",
+        )),
+        // The script may come later, so that its first version can bind the
+        // class; requests fail until it has an active version.
+        (Backing::Script { .. }, None) => Ok(()),
+        (Backing::Script { .. }, Some(_)) => Err(StoreError::internal(
+            "a script class reaches the store with a resolved image",
+        )),
+    }
 }
 
 fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
@@ -246,11 +300,13 @@ impl ControllerStore {
         replayed(&self.connection, self.scope, request, &input)
     }
 
+    // Creates a class; an image class comes with the image the API resolved,
+    // and a script class gets its shards, without owners.
     pub fn create_durable_class(
         &mut self,
         request: RequestId,
         spec: Valid<ClassSpec>,
-        source: ClassSource,
+        source: Option<ClassSource>,
         now: UnixMillis,
     ) -> Result<DurableClass> {
         let project = self.project();
@@ -262,7 +318,7 @@ impl ControllerStore {
         }
 
         quota::admit_record(&tx, self.home, project, Limit::DurableClasses)?;
-        admit_source(&tx, self.home, project, &spec, &source)?;
+        admit_backing(&tx, self.home, project, &spec, source.as_ref())?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("durable class name is already owned"));
         }
@@ -274,8 +330,8 @@ impl ControllerStore {
             request_id: request,
             revision: 1,
             spec,
-            manifest: source.manifest,
-            sandbox: source.sandbox,
+            manifest: source.as_ref().map(|source| source.manifest.clone()),
+            sandbox: source.map(|source| source.sandbox),
             state: ClassState::Active,
             created_at: now,
         };
@@ -290,6 +346,10 @@ impl ControllerStore {
                 records::encode(&class)?
             ],
         )?;
+        if class.spec.is_script() {
+            shards::create(&tx, &class, now)?;
+        }
+
         let receipt = Receipt {
             class: class.id,
             input,
@@ -299,15 +359,15 @@ impl ControllerStore {
         Ok(class)
     }
 
-    // Updates the class, which keeps its name, volume, and node. A change to
-    // what the sandboxes run makes a new revision, which each sandbox moves to
-    // when it next starts.
+    // Updates the class, which keeps its name, backing, volume, node, and
+    // shards. A change to what the durables run makes a new revision, which
+    // each sandbox moves to when it next starts.
     pub fn update_durable_class(
         &mut self,
         target: &str,
         request: RequestId,
         spec: Valid<ClassSpec>,
-        source: ClassSource,
+        source: Option<ClassSource>,
     ) -> Result<DurableClass> {
         let spec = spec.into_inner();
         let input = records::encode(&(Some(target), &spec))?;
@@ -331,23 +391,36 @@ impl ControllerStore {
             ));
         }
 
-        admit_source(&tx, self.home, class.project, &spec, &source)?;
-        // When a sandbox stops and how long a request waits apply at once;
-        // a change to what its instance runs makes a new revision.
+        if spec.is_script() != class.spec.is_script() {
+            return Err(StoreError::invalid(
+                "a durable class keeps its backing; make a new class to change it",
+            ));
+        }
+
+        if spec.is_script() && spec.shard_count() != class.spec.shard_count() {
+            return Err(StoreError::invalid(
+                "a durable class keeps its shards; make a new class to change them",
+            ));
+        }
+
+        admit_backing(&tx, self.home, class.project, &spec, source.as_ref())?;
+        // When a durable stops, how long a request waits, and how much it
+        // may store apply at once; a change to what it runs makes a new
+        // revision.
         let mut runs = spec.clone();
         runs.idle_ms = class.spec.idle_ms;
         runs.idle = class.spec.idle;
         runs.ready_timeout_ms = class.spec.ready_timeout_ms;
-        if runs != class.spec
-            || source.manifest != class.manifest
-            || source.sandbox != class.sandbox
-        {
+        runs.storage_mib = class.spec.storage_mib;
+        let manifest = source.as_ref().map(|source| source.manifest.clone());
+        let sandbox = source.map(|source| source.sandbox);
+        if runs != class.spec || manifest != class.manifest || sandbox != class.sandbox {
             class.revision += 1;
         }
 
         class.spec = spec;
-        class.manifest = source.manifest;
-        class.sandbox = source.sandbox;
+        class.manifest = manifest;
+        class.sandbox = sandbox;
         save_class(&tx, &class)?;
         let receipt = Receipt {
             class: class.id,
@@ -376,17 +449,20 @@ impl ControllerStore {
 
         class.state = ClassState::Removed;
         save_class(&tx, &class)?;
+        shards::remove(&tx, class.id)?;
         tx.commit()?;
         Ok(class)
     }
 
     pub fn list_durables(&self, class: &str) -> Result<Vec<Durable>> {
         let class = self.find_durable_class(Target::parse(class))?;
+        with_sandboxes(&class)?;
         records::list(&self.connection, IN_CLASS, [class.id])
     }
 
     pub fn inspect_durable(&self, class: &str, key: &str) -> Result<Inspection> {
         let class = self.find_durable_class(Target::parse(class))?;
+        with_sandboxes(&class)?;
         self.inspection(find_by_key(&self.connection, &class, key)?)
     }
 
@@ -411,6 +487,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("the durable class is removed"));
         }
 
+        with_sandboxes(&record)?;
         let project = projects::find(&tx, record.project)?;
         quota::check_removal(&project)?;
         if project.suspension.is_some() {
@@ -532,6 +609,7 @@ impl ControllerStore {
     ) -> Result<Durable> {
         let tx = self.connection.write()?;
         let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
+        with_sandboxes(&record)?;
         let mut durable = find_by_key(&tx, &record, key)?;
         change(&mut durable);
         save(&tx, &durable)?;
@@ -706,7 +784,7 @@ impl ControllerStore {
                 let created = self.create_volume_with(
                     step(durable, "volume"),
                     Valid::create(
-                        spec.volume(durable.instance_name.clone(), class.sandbox.runtime),
+                        spec.volume(durable.instance_name.clone(), sandbox(class)?.runtime),
                     )?,
                     worker,
                     None,
@@ -722,12 +800,13 @@ impl ControllerStore {
 
         let run = class
             .spec
-            .run(durable.instance_name.clone(), durable.volume);
-        let mut spec = class.sandbox.clone();
+            .run(durable.instance_name.clone(), durable.volume)?;
+        let mut spec = sandbox(class)?.clone();
         spec.name = run.name.clone();
         spec.mounts = self.resolve_mounts(run.launch.runtime, &run.launch.mounts)?;
+        let manifest = class.manifest.clone().ok_or_else(|| script_backed(class))?;
         let source = RunSource::Resolved {
-            manifest: class.manifest.clone(),
+            manifest,
             spec: Box::new(spec),
         };
         self.begin_run(run_request(durable), run, source)?;
@@ -755,7 +834,7 @@ impl ControllerStore {
                 size_mib,
                 siblings: None,
             },
-            &class.sandbox,
+            sandbox(class)?,
             allowed,
         )
     }
@@ -1011,6 +1090,34 @@ fn admit_source(
     }
 
     policy::check(connection, home, project, &source.sandbox)
+}
+
+// The class of the project, named in a script's `[durables]`, that the
+// script backs.
+pub(crate) fn bound_class(
+    connection: &Connection,
+    project: ProjectId,
+    script: &Name,
+    class: &Name,
+) -> Result<DurableClass> {
+    let target = Target::Name(class.as_str().to_owned());
+    let found: DurableClass = named::get_named(connection, Scope::Project(project), &target)?
+        .ok_or_else(|| StoreError::missing(Resource::Durable, class))?;
+    if found.spec.script.is_none() {
+        return Err(StoreError::invalid(format!(
+            "durable class {class} runs sandboxes; script {script} can bind only classes backed by scripts"
+        )));
+    }
+    Ok(found)
+}
+
+// The name of a live class of the project that `script` backs, if any.
+pub(crate) fn backed_by(
+    connection: &Connection,
+    project: ProjectId,
+    script: &Name,
+) -> Result<Option<Name>> {
+    records::value(connection, BACKED_BY, params![project, script])
 }
 
 // Whether the instance serves a durable sandbox.

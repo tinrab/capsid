@@ -453,10 +453,10 @@ impl World {
         core.store.create_durable_class(
             RequestId::new(),
             Valid::create(class_spec.clone())?,
-            ClassSource {
+            Some(ClassSource {
                 manifest: format!("sha256:{}", "c".repeat(64)).parse()?,
                 sandbox: spec("chat"),
-            },
+            }),
             UnixMillis::now(),
         )?;
         core.store

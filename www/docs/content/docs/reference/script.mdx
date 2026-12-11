@@ -19,22 +19,35 @@ GREETING = "Hello"
 [secrets]
 API_KEY = "api-key"
 
+[durables]
+ROOMS = "rooms"
+
 [limits]
 cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field       | Meaning                                                                                             |
-| ----------- | --------------------------------------------------------------------------------------------------- |
-| `name`      | Required                                                                                            |
-| `main`      | The module that exports the handlers. Required                                                      |
-| `routes`    | Up to 16 tables with `host` and `path`. Without `host`, any host matches. `path` is `/` if left out |
-| `crons`     | Up to 4 cron expressions, in UTC                                                                    |
-| `[vars]`    | Plain values for `env`, up to 5 KiB each                                                            |
-| `[secrets]` | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                  |
-| `[limits]`  | See [Limits](#limits)                                                                               |
+| Field        | Meaning                                                                                             |
+| ------------ | --------------------------------------------------------------------------------------------------- |
+| `name`       | Required                                                                                            |
+| `main`       | The module that exports the handlers. Required                                                      |
+| `routes`     | Up to 16 tables with `host` and `path`. Without `host`, any host matches. `path` is `/` if left out |
+| `crons`      | Up to 4 cron expressions, in UTC                                                                    |
+| `[vars]`     | Plain values for `env`, up to 5 KiB each                                                            |
+| `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                  |
+| `[durables]` | [Durable classes](#durables) for `env`, by class name                                               |
+| `[limits]`   | See [Limits](#limits)                                                                               |
 
-Variables and secrets together can be at most 128, and their names can't start with `CAPSID_`.
+Variables, secrets, and durable bindings together can be at most 128, and their names can't start with `CAPSID_`.
+A name can be bound only once.
+
+## Durables
+
+`[durables]` binds names in `env` to [durable classes](/docs/reference/durable-class) of the script's project.
+Each class must exist and be backed by a script, this one or another in the project, when the version deploys; otherwise the deploy fails.
+A class can name a script that doesn't exist yet, so create the class first and then deploy the script that binds it.
+
+A host gets each bound class with the version: its ID and its number of shards.
 
 ## Routes
 

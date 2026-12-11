@@ -47,6 +47,15 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
+        &[route::DURABLE_CLASS_SHARDS],
+        dispatch(
+            durables::Shards {
+                target: "chat".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
         &[route::DURABLES],
         dispatch(
             durables::List {

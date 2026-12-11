@@ -67,7 +67,7 @@ const KINDS: [Kind; 19] = [
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM durables d WHERE d.class = c.id)
             LIMIT ?2",
-        children: &[],
+        children: &["DELETE FROM durable_shards WHERE class = ?1"],
         parent: "DELETE FROM durable_classes WHERE id = ?1",
     },
     Kind {

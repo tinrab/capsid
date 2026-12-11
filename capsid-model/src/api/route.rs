@@ -213,6 +213,7 @@ routes! {
         DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
         DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
         DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
+        DURABLE_CLASS_SHARDS, durable_class_shards = "/v1/durable-classes/{target}/shards" (target);
         DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);
         DURABLE, durable = "/v1/durable-classes/{target}/durables/{key}" (target, key);
         DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);

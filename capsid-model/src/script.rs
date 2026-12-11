@@ -5,7 +5,7 @@ use capsid_protocol::{ContentDigest, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name, ProjectId, RequestId, ScriptId, SecretBindings, Validate,
+    DurableClassId, Name, ProjectId, RequestId, ScriptId, SecretBindings, Validate,
     access::Principal,
     conversion::to_u32,
     error::{Error, Result},
@@ -43,7 +43,8 @@ const MAX_HOST_BYTES: usize = 253;
 
 const MAX_PATH_BYTES: usize = 1024;
 
-// Vars and secrets together, as open-compute bounds a Worker's `env`.
+// Vars, secrets, and durable bindings together, as open-compute bounds a
+// Worker's `env`.
 const MAX_BINDINGS: usize = 128;
 
 const MAX_VAR_BYTES: usize = 5 * 1024;
@@ -85,6 +86,11 @@ pub struct Spec {
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: SecretBindings,
+
+    // Names in `env` bound to durable classes of the project that this
+    // script backs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub durables: BTreeMap<String, Name>,
 
     // Values left out get the project's defaults when the version is created.
     #[serde(default, skip_serializing_if = "LimitRequest::is_empty")]
@@ -294,9 +300,9 @@ impl Validate for Spec {
             return Err(Error::invalid("a script lists a route twice"));
         }
 
-        if self.vars.len() + self.secrets.len() > MAX_BINDINGS {
+        if self.vars.len() + self.secrets.len() + self.durables.len() > MAX_BINDINGS {
             return Err(Error::invalid(format!(
-                "a script has at most {MAX_BINDINGS} vars and secrets"
+                "a script has at most {MAX_BINDINGS} vars, secrets, and durable bindings"
             )));
         }
 
@@ -311,6 +317,15 @@ impl Validate for Spec {
 
         for name in self.secrets.keys() {
             validate_binding_name(name)?;
+        }
+
+        for name in self.durables.keys() {
+            validate_binding_name(name)?;
+            if self.vars.contains_key(name) || self.secrets.contains_key(name) {
+                return Err(Error::invalid(format!(
+                    "script binding {name} is both a durable binding and a var or secret"
+                )));
+            }
         }
 
         validate_secret_bindings(&self.secrets, &self.vars)?;
@@ -641,12 +656,42 @@ pub struct HostScript {
     pub limits: Option<Limits>,
 }
 
-// What a script host polls: the project's scripts, and why a budget on a
-// script meter refuses invocations while one does.
+// A durable class whose objects the project's script hosts run, with the
+// shards that the polling host attempt owns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostClass {
+    pub id: DurableClassId,
+
+    pub name: Name,
+
+    pub script: Name,
+
+    pub export: String,
+
+    pub shards: u16,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned: Vec<OwnedShard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnedShard {
+    pub index: u16,
+
+    pub generation: u64,
+}
+
+// What a script host polls: the project's scripts and durable classes, and
+// why a budget on a script meter refuses invocations while one does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostView {
     pub scripts: Vec<HostScript>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durables: Vec<HostClass>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
@@ -701,7 +746,21 @@ pub struct LoadedVersion {
 
     pub env: BTreeMap<String, String>,
 
+    // The durable classes bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub durables: BTreeMap<String, DurableBinding>,
+
     pub limits: Limits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurableBinding {
+    pub class: Name,
+
+    pub id: DurableClassId,
+
+    pub shards: u16,
 }
 
 // What a script host learned from loading a version.
@@ -768,6 +827,24 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = spec()?;
         bad.limits.memory_mib = Some(1);
+        assert!(bad.validate().is_err());
+        let mut bound = spec()?;
+        bound
+            .durables
+            .insert("ROOMS".to_owned(), Name::create("rooms")?);
+        bound.validate()?;
+        let mut bad = bound.clone();
+        bad.durables
+            .insert("GREETING".to_owned(), Name::create("rooms")?);
+        assert!(bad.validate().is_err());
+        let mut bad = bound.clone();
+        bad.durables
+            .insert("CAPSID_ROOMS".to_owned(), Name::create("rooms")?);
+        assert!(bad.validate().is_err());
+        let mut bad = bound;
+        for index in 0..MAX_BINDINGS {
+            bad.vars.insert(format!("VAR_{index}"), String::new());
+        }
         assert!(bad.validate().is_err());
         Ok(())
     }

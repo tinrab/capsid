@@ -32,7 +32,7 @@ impl Fixture {
         fixture.store.create_durable_class(
             RequestId::new(),
             Valid::create(Self::spec(extra)?)?,
-            Self::source()?,
+            Some(Self::source()?),
             UnixMillis::from_ms(0),
         )?;
         Ok(fixture)
@@ -209,13 +209,13 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
     let created = fixture.store.create_durable_class(
         request,
         Valid::create(spec.clone())?,
-        Fixture::source()?,
+        Some(Fixture::source()?),
         UnixMillis::from_ms(0),
     )?;
     let replayed = fixture.store.create_durable_class(
         request,
         Valid::create(spec.clone())?,
-        Fixture::source()?,
+        Some(Fixture::source()?),
         UnixMillis::from_ms(0),
     )?;
     assert_eq!(created.id, replayed.id);
@@ -226,7 +226,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
             .create_durable_class(
                 request,
                 Valid::create(other.clone())?,
-                Fixture::source()?,
+                Some(Fixture::source()?),
                 UnixMillis::from_ms(0)
             )
             .is_err()
@@ -237,7 +237,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
             .create_durable_class(
                 RequestId::new(),
                 Valid::create(spec)?,
-                Fixture::source()?,
+                Some(Fixture::source()?),
                 UnixMillis::from_ms(0)
             )
             .is_err()
@@ -248,7 +248,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         "notes",
         RequestId::new(),
         Valid::create(other)?,
-        Fixture::source()?,
+        Some(Fixture::source()?),
     )?;
     assert_eq!(updated.revision, 1);
     assert_eq!(updated.spec.idle_ms, 9000);
@@ -259,7 +259,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         "notes",
         RequestId::new(),
         Valid::create(resized)?,
-        Fixture::source()?,
+        Some(Fixture::source()?),
     )?;
     assert_eq!(updated.revision, 2);
     let volume = Fixture::spec(serde_json::json!({
@@ -272,7 +272,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
                 "notes",
                 RequestId::new(),
                 Valid::create(volume)?,
-                Fixture::source()?
+                Some(Fixture::source()?)
             )
             .is_err()
     );
