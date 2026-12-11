@@ -177,6 +177,7 @@ fn commit(route: &DurableRoute, key: &str, sequence: u64) -> Commit {
             number: 1,
             data: vec![u8::try_from(sequence % 256).unwrap_or_default(); 4096],
         }],
+        alarm: None,
     }
 }
 

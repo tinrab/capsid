@@ -15,6 +15,14 @@ A second replica then takes half of the shards once they have settled, and
 the default handler on either replica reaches objects on both through `env`.
 An edge route with `--durable` reaches objects from outside, by path and by
 header, and `capsid durable fetch` reaches them through the API.
+An alarm set before the host's replica is replaced runs once, after it was
+due, on the host that took the shards, which learned it from the worker's
+index. `capsid durable rm` deletes one key's storage, whose count starts again.
+Two WebSocket clients join a room of the class `rooms` through an edge route;
+the room's object sleeps after its idle time while their sockets stay open,
+and the next message wakes a new instance that reads each socket's attachment.
+Removing that class closes a socket still open with 1012, since its host no
+longer owns the shard.
 Last, removing the class removes its storage from the worker, and the host
 goes with the class and the script.
 
@@ -39,6 +47,7 @@ from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_process import kill, process
 from acceptance_suite import suite
+from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
 from cluster_fixture import Cluster, free_endpoint
 
@@ -48,6 +57,16 @@ CLASS = f"""name = "counters"
 script = "counter"
 export = "Counter"
 shards = {SHARDS}
+"""
+
+# Long enough that the host's replica is replaced before the alarm is due.
+ALARM_DELAY_MS = 180_000
+
+ROOMS = f"""name = "rooms"
+script = "counter"
+export = "Room"
+shards = {SHARDS}
+idle_ms = 1000
 """
 
 SETTINGS = """name = "counter"
@@ -65,16 +84,61 @@ SOURCE = """export class Counter {
         );
     }
 
-    async fetch() {
+    async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith("/alarm")) {
+            const at = Date.now() + Number(url.searchParams.get("in"));
+            this.ctx.alarm.set(at);
+            return new Response(String(at));
+        }
         this.ctx.storage.sql(
             "INSERT INTO hits VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET count = count + 1",
         );
         return new Response(String(this.get()));
     }
 
+    async alarm(info) {
+        const runs = this.ctx.storage.get("rang") ?? [];
+        runs.push({ at: Date.now(), retry: info.retryCount });
+        this.ctx.storage.put("rang", runs);
+    }
+
     get() {
         const rows = this.ctx.storage.sql("SELECT count FROM hits WHERE id = 1");
         return rows.length === 0 ? 0 : rows[0].count;
+    }
+
+    rang() {
+        return this.ctx.storage.get("rang") ?? [];
+    }
+}
+
+let constructed = 0;
+
+export class Room {
+    constructor(ctx) {
+        this.ctx = ctx;
+        constructed++;
+    }
+
+    async fetch(request) {
+        const name = new URL(request.url).searchParams.get("name") ?? "anon";
+        const { socket, response } = this.ctx.sockets.accept(request, {
+            tags: ["member"],
+            attachment: { name },
+        });
+        socket.send(JSON.stringify({ welcome: name, constructed }));
+        return response;
+    }
+
+    socketMessage(socket, data) {
+        const text = JSON.stringify({ from: socket.attachment.name, data, constructed });
+        for (const other of this.ctx.sockets.list("member")) other.send(text);
+    }
+
+    socketClose(socket, code) {
+        const text = JSON.stringify({ left: socket.attachment.name, code });
+        for (const other of this.ctx.sockets.list("member")) other.send(text);
     }
 }
 
@@ -84,6 +148,9 @@ export default {
         const counter = env.COUNTERS.get(key);
         if (method === "get") {
             return new Response(String(await counter.get()));
+        }
+        if (method === "rang") {
+            return Response.json(await counter.rang());
         }
         return counter.fetch(request);
     },
@@ -356,19 +423,24 @@ def main():
                         logs.stdout + logs.stderr
                     )
             session.execute("durable", "class", "rm", "counters", expected=None)
+            session.execute("durable", "class", "rm", "rooms", expected=None)
             session.execute("script", "rm", "counter", expected=None)
             session.wait(
                 lambda: session.json("--all-projects", "ps", expected=None) == [],
                 timeout=180,
             )
 
-        def fetch(path):
-            """The count an object answers with, or None when the request failed."""
+        def fetch_text(path):
+            """What the script answers, or None when the request failed."""
             result = session.execute(
                 "script", "fetch", "counter", path, expected=None, timeout=60
             )
-            text = result.stdout.strip()
-            return int(text) if result.returncode == 0 and text.isdigit() else None
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        def fetch(path):
+            """The count an object answers with, or None when the request failed."""
+            text = fetch_text(path)
+            return int(text) if text is not None and text.isdigit() else None
 
         def shards():
             return session.json("durable", "shards", "counters")
@@ -447,6 +519,9 @@ def main():
             "a class backed by a script export is created with its shards",
             created["spec"]["script"] == "counter" and len(shards()) == SHARDS,
         )
+        rooms_definition = base / "rooms.toml"
+        rooms_definition.write_text(ROOMS)
+        session.json("durable", "class", "create", rooms_definition)
 
         directory = base / "counter"
         directory.mkdir()
@@ -492,6 +567,14 @@ def main():
         )
         sequence = record["sequence"]
 
+        # An alarm is set on the host whose replica is about to be replaced.
+        alarm_at = int(
+            session.wait(
+                lambda: fetch_text("/sleeper/alarm?in=" + str(ALARM_DELAY_MS)),
+                timeout=60,
+            )
+        )
+
         # A change of the host's settings replaces its replica.
         before = host_attempt()
         hosts("--memory-mib", 640)
@@ -500,6 +583,7 @@ def main():
             timeout=300,
         )
         moved = session.wait(lambda: owned_by(after), timeout=180)
+        moved_at = time.time() * 1000
         host_id = hosts()[0]["id"]
         report.check(
             "a new replica of the host owns the shards at a newer generation",
@@ -521,6 +605,14 @@ def main():
         report.check(
             "two keys count apart",
             fetch("/beta") == 1 and fetch("/beta") == 2 and fetch("/alpha/get") == 6,
+        )
+
+        removed_key = session.json("durable", "rm", "counters/beta")
+        report.check(
+            "capsid durable rm deletes one key's storage, and its count starts again",
+            removed_key == {"class": class_id, "key": "beta"}
+            and fetch("/beta") == 1
+            and fetch("/alpha/get") == 6,
         )
 
         # A second replica takes half of the shards once they have stayed 30
@@ -559,9 +651,13 @@ def main():
             raise AssertionError("no key on that host")
 
         near, far = key_of(host_id), key_of(second["id"])
-        counts = [session.wait(lambda: fetch(f"/{near}"), timeout=60)]
-        counts.append(session.wait(lambda: fetch(f"/{far}"), timeout=60))
-        counts += [fetch(f"/{near}"), fetch(f"/{far}"), fetch(f"/{far}/get")]
+        # The hosts learn the moves a moment after the leader's table shows
+        # them, and a request that writes on the old owner meanwhile fails
+        # without counting, so each one is tried until it answers.
+        counts = [
+            session.wait(lambda path=path: fetch(path), timeout=60)
+            for path in (f"/{near}", f"/{far}", f"/{near}", f"/{far}", f"/{far}/get")
+        ]
         report.check(
             "a script reaches objects on its own host and on the other through env",
             counts == [1, 1, 2, 2, 2],
@@ -602,6 +698,87 @@ def main():
             and durable_fetch("counters/alpha", "/again", "-X", "POST", "-d", "x") == 11
             and durable_fetch(f"counters/{far}") == 4,
         )
+
+        def rang():
+            text = fetch_text("/sleeper/rang")
+            runs = json.loads(text) if text else []
+            return runs or None
+
+        remaining = max(0.0, (alarm_at - time.time() * 1000) / 1000)
+        runs = session.wait(rang, timeout=remaining + 120)
+        report["alarm"] = {"due": alarm_at, "moved": round(moved_at), "runs": runs}
+        report.check(
+            "an alarm set before the host was replaced runs once, when due, on the new host",
+            moved_at < alarm_at
+            and len(runs) == 1
+            and runs[0]["at"] >= alarm_at
+            and runs[0]["retry"] == 0,
+        )
+
+        rooms = session.json("route", "put", "rooms", "--durable", "rooms")
+
+        def join(name):
+            return WebSocket(
+                edge,
+                f"/lobby?name={name}",
+                {"Host": rooms["host"], "Authorization": f"Bearer {api_key}"},
+            )
+
+        def joined(name):
+            try:
+                return join(name)
+            except (OSError, Closed, Refused) as error:
+                report[f"join_{name}"] = str(error)
+                return None
+
+        ana = session.wait(lambda: joined("ana"), timeout=60)
+        bob = join("bob")
+        welcome = [json.loads(ana.receive()), json.loads(bob.receive())]
+        ana.send("hi")
+        first = [json.loads(ana.receive()), json.loads(bob.receive())]
+        report.check(
+            "two clients join a room through an edge route and hear each other",
+            [message.get("welcome") for message in welcome] == ["ana", "bob"]
+            and all(
+                message["from"] == "ana" and message["data"] == "hi"
+                for message in first
+            ),
+        )
+
+        # The room's object sleeps after its idle time; the sockets stay open.
+        time.sleep(3)
+        bob.send("again")
+        second = [json.loads(ana.receive()), json.loads(bob.receive())]
+        report["room"] = {"welcome": welcome, "first": first, "second": second}
+        report.check(
+            "the room sleeps and wakes on the next message, with each socket's attachment",
+            all(
+                message["from"] == "bob"
+                and message["constructed"] > first[0]["constructed"]
+                for message in second
+            ),
+        )
+        bob.close()
+        left = json.loads(ana.receive())
+        report.check(
+            "a client that leaves is a close event",
+            left == {"left": "bob", "code": 1000},
+        )
+
+        session.json("durable", "class", "rm", "rooms")
+        try:
+            ana.receive()
+            code = None
+        except Closed as closed:
+            code = closed.code
+        except OSError:
+            code = "dropped"
+        report["room_close"] = code
+        report.check(
+            "a socket whose host no longer owns its durable closes with 1012",
+            code == 1012,
+        )
+        session.command("route", "rm", "rooms")
 
         removed = session.json("durable", "class", "rm", "counters")
         report.check("the class is removed", removed["state"] == "removed")

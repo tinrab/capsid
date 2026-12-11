@@ -1,4 +1,6 @@
 mod durables;
+mod gates;
+mod sockets;
 
 use std::{collections::BTreeMap, env, sync::Arc, time::Duration};
 
@@ -100,6 +102,7 @@ fn body(response: &HttpResponse) -> String {
 fn start(executors: usize, heap: Heap) -> Result<Pool> {
     crate::install_tls();
     let (calls, _) = mpsc::unbounded_channel();
+    let (alarms, _) = mpsc::unbounded_channel();
     Ok(Pool::start(
         executors,
         heap,
@@ -107,6 +110,8 @@ fn start(executors: usize, heap: Heap) -> Result<Pool> {
             root: env::temp_dir().join("capsid-isolate-tests-without-durables"),
             committer: Arc::new(Memory::default()),
             calls,
+            sockets: Arc::default(),
+            alarms,
         },
     )?)
 }

@@ -49,6 +49,147 @@ A class can name a script that doesn't exist yet, so create the class first and 
 
 The host gets each bound class with the version: its ID and its number of shards.
 
+## Durable objects
+
+A script class backs each of its keys with an instance of a JavaScript class that the script exports, named by the class's `export`.
+The instance is an **object**: one per key, on the host that owns the key's shard.
+
+```js title="index.js"
+export class Room {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+  }
+
+  async fetch(request) {
+    const name = new URL(request.url).searchParams.get('name');
+    const { socket, response } = this.ctx.sockets.accept(request, {
+      tags: ['member'],
+      attachment: { name },
+    });
+    this.ctx.alarm.set(Date.now() + 60_000);
+    return response;
+  }
+
+  socketMessage(socket, data) {
+    for (const other of this.ctx.sockets.list('member')) {
+      other.send(`${socket.attachment.name}: ${data}`);
+    }
+  }
+
+  async alarm(info) {
+    this.ctx.storage.put('last-alarm', info.scheduledTime);
+  }
+
+  count() {
+    return this.ctx.storage.get('count') ?? 0;
+  }
+}
+```
+
+The constructor gets `ctx` and the script's `env`.
+An object leaves memory after the class's `idle_ms` without an event, and the next event builds a new instance from storage.
+
+### Handlers
+
+| Method                                        | Called for                                                     |
+| --------------------------------------------- | -------------------------------------------------------------- |
+| `fetch(request)`                              | A request from a route, the CLI, or a handle's `fetch`         |
+| `alarm(info)`                                 | The object's alarm                                             |
+| `socketMessage(socket, data)`                 | A message on an accepted socket: a string, or an `ArrayBuffer` |
+| `socketClose(socket, code, reason, wasClean)` | The client closed the socket, or its connection ended          |
+| `socketError(socket, error)`                  | The socket failed, such as on a message over the limit         |
+| Any other method                              | A call by name from a handle, with JSON arguments and result   |
+
+Callers can't call the handlers by name.
+
+An object runs one event at a time, in **turns**: a turn is the handler and the promises it waits on.
+Everything a turn writes is one transaction, committed when the turn ends.
+The response, and any socket message the turn sent, leave the host only after that commit is acknowledged by the shard's replicas, as [durable storage](/docs/architecture/durable-storage) describes.
+If the commit fails, the object resets: its events in flight fail, its sockets close with 1011, and the next event builds it again from storage.
+
+### `ctx`
+
+| Member                                            | What it does                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `ctx.key`                                         | The object's key                                                                                       |
+| `ctx.storage.sql(query, ...params)`               | Runs one SQL statement on the object's SQLite database and returns the rows as objects                 |
+| `ctx.storage.get(key)`                            | The value stored under `key`, or `undefined`                                                           |
+| `ctx.storage.put(key, value)`                     | Stores a value that JSON can encode                                                                    |
+| `ctx.storage.delete(key)`                         | Removes `key`                                                                                          |
+| `ctx.storage.list({prefix, limit})`               | A `Map` of the keys that start with `prefix`, in order, at most `limit`                                |
+| `ctx.alarm.set(time)`                             | Sets the object's one alarm to a `Date` or milliseconds since the Unix epoch, replacing the one before |
+| `ctx.alarm.get()`                                 | The alarm's time in milliseconds, or `null`                                                            |
+| `ctx.alarm.delete()`                              | Clears the alarm                                                                                       |
+| `ctx.sockets.accept(request, {tags, attachment})` | Accepts a WebSocket upgrade, and returns `{socket, response}`; the handler returns `response`          |
+| `ctx.sockets.list(tag)`                           | The object's open sockets, those with `tag` if given                                                   |
+| `ctx.exclusive(callback)`                         | Holds the object's other events until `callback`'s promise settles, and returns it                     |
+
+`get`, `put`, `delete`, and `list` keep their values in a table of the same database, so `sql` and they share one transaction.
+SQL can't name tables that start with `_capsid_`, which hold those values, the alarm, and the commit's sequence.
+A string or blob in one value can be at most 2 MiB, a statement at most 100,000 bytes, and the database at most the class's `storage_mib`.
+
+`ctx.exclusive` nests, and the outermost one holds for at most 30 seconds.
+If its callback throws, or the time runs out, the object resets.
+
+### Alarms
+
+Each object has at most one alarm, which `ctx.alarm.set` stores with the rest of the turn's writes, so it is set only once that turn commits.
+Only a class with an `alarm` method can set one.
+At its time, or right away if the time has passed, the host runs `alarm(info)` as a turn of its own, waking the object if it has left memory.
+`info` has `scheduledTime`, `retryCount`, and `isRetry`.
+
+The alarm is cleared by the turn that ran it, when that turn succeeds and commits, unless the handler set a new one.
+Inside the handler, `ctx.alarm.get()` gives `null` until the handler sets another.
+An alarm runs at least once: if the handler throws or runs over 15 minutes, it runs again after 2 seconds, doubling up to 64 seconds, 6 retries in all.
+After the last retry the alarm is cleared.
+
+Alarms survive moves.
+The worker keeps an index of each shard's alarms, built from the commits, and a host that takes a shard reads it and runs what is due.
+A shard has an owner whenever the script host has a ready replica, so an alarm runs as long as the host does; with no replica, it runs once one is up again.
+
+### WebSockets
+
+`ctx.sockets.accept` accepts a WebSocket upgrade that reached `fetch`, from a [route](/docs/reference/route#durables) or another script's handle.
+The host holds the socket, not the object: an object with open sockets still leaves memory after its idle time, and the next message builds it again.
+Each socket keeps its tags and its **attachment**, a JSON value that the host keeps while the object sleeps.
+
+A socket has `id`, `tags`, `attachment`, `setAttachment(value)`, `send(data)`, and `close(code, reason)`.
+`send` takes a string, an `ArrayBuffer`, or a typed array, and does nothing once the socket is closed.
+`close` takes 1000, or a code from 3000 to 4999, and a reason of up to 123 bytes.
+
+| Limit                            | Value                                         |
+| -------------------------------- | --------------------------------------------- |
+| Open sockets of one object       | 32,768                                        |
+| Open sockets of one host replica | 65,536                                        |
+| One message                      | 1 MiB                                         |
+| One attachment, as JSON          | 16 KiB                                        |
+| Tags of one socket               | 10, of up to 256 bytes each                   |
+| Messages waiting to be sent      | 1,024; past that, the socket closes with 1008 |
+
+Messages reach the object one at a time, as turns, in the order the client sent them.
+A message the object sends waits for the commits of the turns before it.
+When the client leaves, `socketClose` gets its code, or 1005 if it sent none, or 1006 if the connection dropped.
+
+The host closes sockets itself in these cases:
+
+| Code | When                                                                                      |
+| ---- | ----------------------------------------------------------------------------------------- |
+| 1000 | `capsid durable rm` deleted the object                                                    |
+| 1011 | The object reset                                                                          |
+| 1012 | The shard moved to another host, or the host replica stopped; the client should reconnect |
+
+### Handles
+
+A binding in `env` gives a handle on any object of the class: `env.ROOMS.get(key)`.
+`handle.fetch(request)` sends a request to the object's `fetch`, and `await handle.count()` calls its `count` method with JSON arguments, returning its JSON result.
+A call from a turn waits until that turn's own writes so far are acknowledged.
+
+### Deleting a key
+
+`capsid durable rm CLASS/KEY` deletes the storage of one object.
+The host that owns its shard commits an empty database in its place, fenced by the shard's generation like any write, clears its alarm, and closes its sockets with 1000.
+The next event for the key starts from an empty database.
+
 ## The script host
 
 Capsid runs one service for each project that has a script or a durable class backed by one, and removes it with the last of them.

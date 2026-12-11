@@ -14,7 +14,7 @@ use capsid_model::{
     durable::{OWNER_LEASE_MS, ObjectCall, Settled, shard_of},
     private_network::{DurableRoute, Endpoint, Routes},
 };
-use capsid_protocol::durable::{Acknowledged, Commit};
+use capsid_protocol::durable::{Acknowledged, Commit, StoredAlarm};
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc, oneshot},
     task, time,
@@ -207,6 +207,25 @@ impl Shards {
         generation: u64,
         key: &str,
     ) -> Result<DurableRoute> {
+        let route = self.owned_shard(caller, class, shard, generation)?;
+        let expected = shard_of(key, route.shards);
+        if expected != shard {
+            return Err(Error::conflict(format!(
+                "durable key {key:?} of class {class} belongs to shard {expected}, not {shard}"
+            )));
+        }
+        Ok(route)
+    }
+
+    // The route of a shard that `caller` owns at `generation`, while the
+    // worker's lease holds.
+    fn owned_shard(
+        &self,
+        caller: Caller,
+        class: DurableClassId,
+        shard: u16,
+        generation: u64,
+    ) -> Result<DurableRoute> {
         self.lease()?;
         let route = lock(&self.0.table)
             .routes
@@ -235,13 +254,6 @@ impl Shards {
             return Err(Error::conflict(format!(
                 "shard {shard} of durable class {class} is at generation {}, not {generation}",
                 route.generation
-            )));
-        }
-
-        let expected = shard_of(key, route.shards);
-        if expected != shard {
-            return Err(Error::conflict(format!(
-                "durable key {key:?} of class {class} belongs to shard {expected}, not {shard}"
             )));
         }
         Ok(route)
@@ -412,6 +424,28 @@ impl Shards {
             shards.with_store(class, shard, |store| {
                 store.claim(generation, route.generation)?;
                 store.read(&key)
+            })
+        })
+        .await?
+    }
+
+    // The alarms of a shard's objects, for the shard's owner, once its
+    // worker claimed the shard's generation and so holds the newest version
+    // of every object.
+    pub async fn alarms(
+        &self,
+        caller: Caller,
+        class: DurableClassId,
+        shard: u16,
+        generation: u64,
+    ) -> Result<Vec<StoredAlarm>> {
+        let route = self.owned_shard(caller, class, shard, generation)?;
+        self.ready(&route).await?;
+        let shards = self.clone();
+        task::spawn_blocking(move || {
+            shards.with_store(class, shard, |store| {
+                store.claim(generation, route.generation)?;
+                store.alarms()
             })
         })
         .await?
@@ -608,7 +642,10 @@ impl Shards {
                     name: transfer.name.clone(),
                     copy: Arc::clone(&copy),
                 };
-                if let Ok(Reply::Installed) = self.send(*target, install, COPY_TIMEOUT).await {
+                if matches!(
+                    self.send(*target, install, COPY_TIMEOUT).await,
+                    Ok(Reply::Installed)
+                ) {
                     copied.insert(*target);
                 }
             }
@@ -734,17 +771,15 @@ impl Follow {
                         let _ = outcome.send(done);
                     }
                 }
-                Next::Copy(node) => match self.shards.export(&self.route, &self.key).await {
-                    Ok(Some(request)) => {
-                        self.outstanding += 1;
-                        self.shards
-                            .deliver(node, request, COPY_TIMEOUT, self.sent.clone());
-                    }
-                    Ok(None) | Err(_) => {
+                Next::Copy(node) => {
+                    let Ok(Some(request)) = self.shards.export(&self.route, &self.key).await else {
                         next = self.round.receive(node, None);
                         continue;
-                    }
-                },
+                    };
+                    self.outstanding += 1;
+                    self.shards
+                        .deliver(node, request, COPY_TIMEOUT, self.sent.clone());
+                }
                 Next::Wait => {}
             }
 

@@ -1,4 +1,6 @@
+mod alarms;
 mod catalog;
+mod connection;
 mod conversion;
 mod error;
 mod executor;
@@ -6,9 +8,13 @@ mod guest;
 mod invocation;
 mod meters;
 mod server;
+mod sockets;
 mod storage;
 
-use std::{net::Ipv4Addr, num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc, thread};
+use std::{
+    net::Ipv4Addr, num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc, thread,
+    time::Duration,
+};
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_model::script::CONTROL_PORT;
@@ -17,7 +23,9 @@ use rustls::crypto::ring;
 use tokio::{
     net::TcpListener,
     runtime::{self, Handle},
+    signal::unix::{SignalKind, signal},
     sync::mpsc,
+    time,
 };
 
 use crate::{
@@ -25,6 +33,7 @@ use crate::{
     error::Result,
     executor::{Durables, Heap, Pool, host_budget_mib},
     guest::Guest,
+    sockets::Sockets,
 };
 
 const DEFAULT_DATA_DIR: &str = "/var/lib/capsid-isolate";
@@ -32,6 +41,9 @@ const DEFAULT_DATA_DIR: &str = "/var/lib/capsid-isolate";
 // Tokio threads for the listeners and the guest API; scripts run on the
 // executor threads.
 const SERVER_THREADS: usize = 2;
+
+// How long a stopping host gives its sockets to send their close frames.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(
@@ -100,6 +112,8 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
     runtime.block_on(async move {
         let guest = Arc::new(Guest::create(Handle::current())?);
         let (calls, receiver) = mpsc::unbounded_channel();
+        let (alarms, notes) = mpsc::unbounded_channel();
+        let sockets = Arc::new(Sockets::default());
         let pool = Pool::start(
             executors,
             Heap::new(heap_mib),
@@ -107,9 +121,12 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
                 root: data_dir,
                 committer: Arc::clone(&guest) as _,
                 calls,
+                sockets: Arc::clone(&sockets),
+                alarms: alarms.clone(),
             },
         )?;
-        let catalog = Arc::new(Catalog::create(pool, guest));
+        let catalog = Arc::new(Catalog::create(pool, guest, sockets, alarms));
+        let mut terminated = signal(SignalKind::terminate())?;
         // The agent forwards connections from Capsid to the guest's loopback.
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, CONTROL_PORT.get())).await?;
         diagnostic::info!(
@@ -118,7 +135,17 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
         tokio::spawn(Arc::clone(&catalog).refresh());
         tokio::spawn(Arc::clone(&catalog).report());
         tokio::spawn(Arc::clone(&catalog).calls(receiver));
-        server::serve(control, catalog).await
+        tokio::spawn(Arc::clone(&catalog).alarms(notes));
+        tokio::select! {
+            served = server::serve(control, Arc::clone(&catalog)) => served,
+            _ = terminated.recv() => {
+                // Clients learn the host is going, so they connect again to
+                // the durable's next host.
+                catalog.stop();
+                time::sleep(CLOSE_GRACE).await;
+                Ok(())
+            }
+        }
     })
 }
 

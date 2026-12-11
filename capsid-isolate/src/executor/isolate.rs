@@ -13,6 +13,7 @@ use crate::{
         limits, modules, ops,
         state::{Settled, State},
     },
+    sockets::SOCKET_HEADER,
 };
 
 const RUNTIME: &str = include_str!("../../js/runtime.js");
@@ -25,6 +26,8 @@ struct DurableBindings<'a> {
     bindings: BTreeMap<&'a str, &'a str>,
 
     method_header: &'a str,
+
+    socket_header: &'a str,
 }
 
 // One version of a script in its own isolate, with the runtime layer and the
@@ -225,6 +228,7 @@ fn runtime<'s>(
             .map(|(name, binding)| (name.as_str(), binding.class.as_str()))
             .collect(),
         method_header: METHOD_HEADER,
+        socket_header: SOCKET_HEADER,
     })?;
     let (Some(source), Some(values), Some(durables)) = (
         v8::String::new(tc, RUNTIME),

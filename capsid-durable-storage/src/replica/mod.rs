@@ -501,8 +501,7 @@ enum RequestHeader {
         shard: u16,
         generation: u64,
         name: String,
-        version: Version,
-        page_size: u32,
+        copy: CopyHeader,
     },
     Fetch {
         class: DurableClassId,
@@ -510,6 +509,37 @@ enum RequestHeader {
         generation: u64,
         name: String,
     },
+}
+
+// What describes a whole copy of an object; its bytes follow the header.
+#[derive(Serialize, Deserialize)]
+struct CopyHeader {
+    version: Version,
+    page_size: u32,
+    key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alarm: Option<u64>,
+}
+
+impl CopyHeader {
+    fn of(copy: &ObjectFile) -> Self {
+        Self {
+            version: copy.version,
+            page_size: copy.page_size,
+            key: copy.key.clone(),
+            alarm: copy.alarm,
+        }
+    }
+
+    fn with(self, data: &[u8]) -> ObjectFile {
+        ObjectFile {
+            version: self.version,
+            page_size: self.page_size,
+            key: self.key,
+            alarm: self.alarm,
+            data: data.to_vec(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -520,7 +550,7 @@ enum ReplyHeader {
     Applied,
     Behind,
     Installed,
-    Fetched { copy: Option<(Version, u32)> },
+    Fetched { copy: Option<CopyHeader> },
     Refused { generation: u64 },
     Stale { generation: u64 },
 }
@@ -571,8 +601,7 @@ impl Request {
                     shard: *shard,
                     generation: *generation,
                     name: name.clone(),
-                    version: copy.version,
-                    page_size: copy.page_size,
+                    copy: CopyHeader::of(copy),
                 },
                 &copy.data,
             ),
@@ -614,18 +643,13 @@ impl Request {
                 shard,
                 generation,
                 name,
-                version,
-                page_size,
+                copy,
             } => Self::Install {
                 class,
                 shard,
                 generation,
                 name,
-                copy: Arc::new(ObjectFile {
-                    version,
-                    page_size,
-                    data: body.to_vec(),
-                }),
+                copy: Arc::new(copy.with(body)),
             },
             RequestHeader::Fetch {
                 class,
@@ -651,7 +675,7 @@ impl Reply {
             Self::Installed => join(&ReplyHeader::Installed, &[]),
             Self::Fetched { copy } => join(
                 &ReplyHeader::Fetched {
-                    copy: copy.as_ref().map(|copy| (copy.version, copy.page_size)),
+                    copy: copy.as_ref().map(CopyHeader::of),
                 },
                 copy.as_ref().map_or(&[][..], |copy| &copy.data),
             ),
@@ -680,11 +704,7 @@ impl Reply {
             ReplyHeader::Behind => Self::Behind,
             ReplyHeader::Installed => Self::Installed,
             ReplyHeader::Fetched { copy } => Self::Fetched {
-                copy: copy.map(|(version, page_size)| ObjectFile {
-                    version,
-                    page_size,
-                    data: body.to_vec(),
-                }),
+                copy: copy.map(|copy| copy.with(body)),
             },
             ReplyHeader::Refused { generation } => Self::Refused { generation },
             ReplyHeader::Stale { generation } => Self::Stale { generation },

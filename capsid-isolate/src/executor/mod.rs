@@ -6,7 +6,7 @@ mod heap;
 mod isolate;
 mod limits;
 mod modules;
-mod objects;
+pub(crate) mod objects;
 mod ops;
 mod state;
 
@@ -36,6 +36,7 @@ use tokio::{
 use v8::V8;
 
 use crate::{
+    alarms::{ALARM_WALL, Note},
     conversion::to_usize,
     error::{Error, Result},
     executor::{
@@ -43,10 +44,11 @@ use crate::{
         isolate::ScriptIsolate,
         limits::Watchdog,
         objects::{Objects, Queued},
-        state::{Completion, Links, Signal, State, Wake},
+        state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
-    invocation::{Address, Answer, Call, Event, HttpRequest, ObjectName, Outcome, Record},
+    invocation::{Address, Answer, Call, Event, ObjectEvent, ObjectName, Outcome, Record},
     meters::Meters,
+    sockets::Sockets,
     storage::Committer,
 };
 
@@ -69,14 +71,14 @@ pub(crate) enum Job {
         reply: oneshot::Sender<Answer>,
     },
 
-    // A request to the object at `address`, whose class `version`'s script
+    // An event of the object at `address`, whose class `version`'s script
     // exports.
     Durable {
         version: Arc<LoadedVersion>,
 
         address: Address,
 
-        request: HttpRequest,
+        event: ObjectEvent,
 
         reply: oneshot::Sender<Answer>,
     },
@@ -107,6 +109,10 @@ pub(crate) struct Durables {
     pub(crate) committer: Arc<dyn Committer>,
 
     pub(crate) calls: mpsc::UnboundedSender<Call>,
+
+    pub(crate) sockets: Arc<Sockets>,
+
+    pub(crate) alarms: mpsc::UnboundedSender<Note>,
 }
 
 // The executor threads. Every version of a script runs on the same one,
@@ -141,6 +147,8 @@ impl Pool {
                 root: durables.root.clone(),
                 committer: Arc::clone(&durables.committer),
                 calls: durables.calls.clone(),
+                sockets: Arc::clone(&durables.sockets),
+                alarms: durables.alarms.clone(),
             };
             thread::Builder::new()
                 .name(format!("isolate executor {slot}"))
@@ -178,6 +186,10 @@ struct Shared {
     committer: Arc<dyn Committer>,
 
     calls: mpsc::UnboundedSender<Call>,
+
+    sockets: Arc<Sockets>,
+
+    alarms: mpsc::UnboundedSender<Note>,
 }
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
@@ -205,6 +217,8 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         root,
         committer,
         calls,
+        sockets,
+        alarms,
     } = shared;
     let executor = Executor {
         slot,
@@ -214,7 +228,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         clients,
         completions,
         isolates: HashMap::new(),
-        objects: Arc::new(Mutex::new(Objects::new(root, committer))),
+        objects: Arc::new(Mutex::new(Objects::new(root, committer, sockets, alarms))),
         calls,
         retry: VecDeque::new(),
         forgotten: Vec::new(),
@@ -296,12 +310,12 @@ impl Executor {
             Job::Durable {
                 version,
                 address,
-                request,
+                event,
                 reply,
             } => self.enqueue(Queued {
                 version,
                 address,
-                request,
+                event,
                 reply,
             }),
             Job::Validate { version, reply } => {
@@ -444,7 +458,8 @@ impl Executor {
     }
 
     // Runs one event in `version`'s isolate as a new invocation, on
-    // `object` when it is a durable request.
+    // `object` when it is a durable's event, and as its alarm handler when
+    // it carries the alarm's mark.
     fn run(
         &mut self,
         version: &LoadedVersion,
@@ -452,7 +467,7 @@ impl Executor {
         meta: &str,
         body: Option<Vec<u8>>,
         reply: oneshot::Sender<Answer>,
-        object: Option<ObjectName>,
+        object: Option<(ObjectName, Option<AlarmMark>)>,
     ) {
         let watchdog = Arc::clone(&self.watchdog);
         let slot = self.slot;
@@ -467,7 +482,14 @@ impl Executor {
         let registered = isolate.with_state(|state| {
             let id = state.issue_id();
             let mut invocation = Invocation::new(kind, &version.limits, reply);
-            invocation.object = object;
+            if let Some((name, alarm)) = object {
+                invocation.object = Some(name);
+                if alarm.is_some() {
+                    invocation.alarm = alarm;
+                    invocation.deadline = invocation.started + ALARM_WALL;
+                }
+            }
+
             state.invocations.insert(id, invocation);
             id
         });
@@ -521,6 +543,13 @@ impl Executor {
         self.finish_turn(breach.is_none());
         if let Some(isolate) = self.isolates.get(version) {
             let broken = isolate.with_state(|state| apply(state, invocation, used, breach));
+            let ended = isolate
+                .with_state(|state| mem::take(&mut state.ended))
+                .unwrap_or_default();
+            for ended in ended {
+                self.end_alarm(ended);
+            }
+
             if let (Some(true), Some(breach)) = (broken, breach) {
                 self.break_version(version, breach);
                 self.remove(version);
@@ -534,8 +563,16 @@ impl Executor {
     // evicts objects whose time ran out.
     fn sweep(&mut self) {
         let now = Instant::now();
+        let mut ended = Vec::new();
         for isolate in self.isolates.values() {
-            isolate.with_state(|state| expire(state, now));
+            isolate.with_state(|state| {
+                expire(state, now);
+                ended.append(&mut state.ended);
+            });
+        }
+
+        for ended in ended {
+            self.end_alarm(ended);
         }
 
         self.sweep_objects(now);
@@ -564,12 +601,21 @@ fn apply(
             }
             Signal::Fail { id, error } => {
                 if let Some(current) = state.invocations.get_mut(&id) {
-                    deliver(&state.objects, current, Answer::Failed);
+                    // An alarm handler is answered when it ends.
+                    if current.alarm.is_none() {
+                        deliver(&state.objects, current, Answer::Failed);
+                    }
+
                     current.error = Some(error);
                 }
             }
             Signal::Done { id } => {
                 if let Some(mut current) = state.invocations.remove(&id) {
+                    let ok = current.error.is_none();
+                    if let Some(ended) = current.ended_alarm(ok) {
+                        state.ended.push(ended);
+                    }
+
                     current.answer(Answer::Completed);
                     if let Some(name) = current.object.take() {
                         lock(&state.objects).attention.insert(name);
@@ -625,6 +671,10 @@ fn expire(state: &mut State, now: Instant) {
         .collect();
     for id in expired {
         if let Some(mut current) = state.invocations.remove(&id) {
+            if let Some(ended) = current.ended_alarm(false) {
+                state.ended.push(ended);
+            }
+
             current.answer(Answer::TimedOut);
             current
                 .error

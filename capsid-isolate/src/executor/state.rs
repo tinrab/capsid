@@ -64,6 +64,9 @@ pub(crate) struct State {
     // What the JavaScript reported during the last turn.
     pub(crate) signals: Vec<Signal>,
 
+    // Alarm handlers that finished, for the executor to settle.
+    pub(crate) ended: Vec<EndedAlarm>,
+
     pub(crate) timers: usize,
 }
 
@@ -89,6 +92,7 @@ impl State {
             promises: HashMap::new(),
             invocations: HashMap::new(),
             signals: Vec::new(),
+            ended: Vec::new(),
             timers: 0,
         }
     }
@@ -119,6 +123,9 @@ pub(crate) struct Invocation {
     // The object a durable request runs on; its storage and gates are that
     // object's.
     pub(crate) object: Option<ObjectName>,
+
+    // The alarm it runs, when it is an alarm handler.
+    pub(crate) alarm: Option<AlarmMark>,
 
     pub(crate) started: Instant,
 
@@ -154,6 +161,7 @@ impl Invocation {
         Self {
             event,
             object: None,
+            alarm: None,
             started,
             deadline: started
                 + Duration::from_millis(limits.wall_ms.saturating_add(limits.wait_until_ms)),
@@ -191,6 +199,44 @@ impl Invocation {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(answer);
         }
+    }
+}
+
+// The stored time an alarm handler runs for, and whether it is the last try.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AlarmMark {
+    pub(crate) at: u64,
+
+    pub(crate) last: bool,
+}
+
+// An alarm handler that finished, and whether it succeeded.
+pub(crate) struct EndedAlarm {
+    pub(crate) name: ObjectName,
+
+    pub(crate) at: u64,
+
+    pub(crate) last: bool,
+
+    pub(crate) ok: bool,
+
+    pub(crate) reply: oneshot::Sender<Answer>,
+}
+
+impl Invocation {
+    // The end of an alarm handler, taking its reply, which the executor
+    // gives once the alarm is settled.
+    pub(crate) fn ended_alarm(&mut self, ok: bool) -> Option<EndedAlarm> {
+        let mark = self.alarm?;
+        let name = self.object.clone()?;
+        let reply = self.reply.take()?;
+        Some(EndedAlarm {
+            name,
+            at: mark.at,
+            last: mark.last,
+            ok,
+            reply,
+        })
     }
 }
 

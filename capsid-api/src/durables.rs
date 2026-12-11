@@ -4,7 +4,7 @@ use axum::{
     Json,
     body::{self, Body, Bytes},
     extract::{Path, Query, Request},
-    http::{HeaderName, StatusCode, header, request},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header, request},
     response::Response,
     routing::{any, get, post},
 };
@@ -17,7 +17,8 @@ use capsid_model::{
     access::ObjectKind,
     api::route,
     durable::{
-        ClassRequest, Durable, DurableClass, HEADER_PREFIX, Inspection, SHARD_WAIT_MS, Shard,
+        ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, Inspection, Removed,
+        SHARD_WAIT_MS, Shard, StoredKey,
     },
     script::CONTROL_PORT,
 };
@@ -193,7 +194,7 @@ async fn fetch(
         })
         .await?;
     let response = if found.spec.is_script() {
-        script_fetch(&state, &class, &key, parts, body).await?
+        script_fetch(&state, &class, &key, parts, body, false).await?
     } else {
         let port = found.spec.port.ok_or_else(|| {
             Error::corrupt(format!("image class {} has no port", found.spec.name))
@@ -218,13 +219,15 @@ async fn fetch(
 
 // Sends the request to the host that owns the shard of `key`, and again,
 // until `SHARD_WAIT` passes, while the shard has no owner or its host answers
-// that it doesn't hold it.
+// that it doesn't hold it. With `delete`, the host deletes the object's
+// storage instead of passing the request to its code.
 async fn script_fetch(
     state: &ApiState,
     class: &str,
     key: &str,
     mut parts: request::Parts,
     body: Bytes,
+    delete: bool,
 ) -> Result<HyperResponse<Incoming>> {
     let deadline = Instant::now() + SHARD_WAIT;
     loop {
@@ -245,6 +248,12 @@ async fn script_fetch(
                 match opened {
                     Ok(stream) => {
                         durables::address(&mut parts.headers, id, key, Sender::Cluster)?;
+                        if delete {
+                            parts
+                                .headers
+                                .insert(DELETE_HEADER, HeaderValue::from_static("1"));
+                        }
+
                         let request = Request::from_parts(parts.clone(), Body::from(body.clone()));
                         let response = durables::send(Box::new(stream), request).await?;
                         if response.status() != StatusCode::MISDIRECTED_REQUEST {
@@ -272,11 +281,43 @@ async fn restart(
     state.reply(control::Restart { class, key }).await
 }
 
+// Removes a sandbox durable, or deletes the storage of a script durable's
+// key through the host that owns its shard, which commits the deletion to
+// the shard's replicas like any write.
 async fn remove(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
-) -> Result<Json<Durable>> {
-    state.reply(control::Remove { class, key }).await
+) -> Result<Json<Removed>> {
+    let found = state
+        .call(control::GetClass {
+            target: class.clone(),
+        })
+        .await?;
+    if !found.spec.is_script() {
+        let durable = state.call(control::Remove { class, key }).await?;
+        return Ok(Json(Removed::Sandbox(Box::new(durable))));
+    }
+
+    let (parts, ()) = request::Builder::new()
+        .method(Method::DELETE)
+        .uri("/")
+        .body(())
+        .map_err(|error| Error::internal("a deletion request failed").with_source(error))?
+        .into_parts();
+    let response = script_fetch(&state, &class, &key, parts, Bytes::new(), true).await?;
+    let status = response.status();
+    let limit = usize::try_from(MAX_FETCH_BYTES)?;
+    let body = body::to_bytes(Body::new(response.into_body()), limit)
+        .await
+        .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;
+    if status != StatusCode::OK {
+        return Err(Error::response(status, &body));
+    }
+
+    Ok(Json(Removed::Stored(StoredKey {
+        class: found.id,
+        key,
+    })))
 }
 
 // A sandbox is reached through its class, which grants cover.

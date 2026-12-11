@@ -14,7 +14,9 @@ use capsid_host::Shutdown;
 use capsid_model::{
     Selector,
     api::route,
-    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Shard, parse_target},
+    durable::{
+        ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Removed, Shard, parse_target,
+    },
 };
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -70,7 +72,9 @@ pub(crate) enum Command {
         target: String,
     },
 
-    #[command(about = "Remove the sandbox with its instance and volume")]
+    #[command(
+        about = "Remove the sandbox with its instance and volume, or delete a script durable's storage"
+    )]
     Rm {
         target: String,
     },
@@ -186,7 +190,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { target } => {
             let (class, key) = parse_target(&target)?;
-            let result: Durable = client
+            let result: Removed = client
                 .post_empty(&route::durable_remove(class, key))
                 .await?;
             output.describe(&result)?;

@@ -1039,6 +1039,7 @@
   // Durables
 
   const METHOD_HEADER = durables.methodHeader;
+  const SOCKET_HEADER = durables.socketHeader;
 
   // Sends a request to the object `key` of class `cls`; the host holds it
   // until the caller's own writes are durable.
@@ -1135,10 +1136,99 @@
     },
   });
 
-  const objectContext = (record, key) =>
+  // The object's alarm: one time in milliseconds since the Unix epoch, kept
+  // in its storage with the turn's other writes.
+  const alarmTime = (time) => {
+    const at = time instanceof Date ? time.getTime() : time;
+    if (typeof at !== "number" || !Number.isFinite(at))
+      throw new TypeError("an alarm is a Date or milliseconds since the Unix epoch");
+    return at;
+  };
+
+  const CLOSED = Symbol("closed");
+
+  // A socket the object accepted, which the host keeps open while the object
+  // sleeps. Its instance holds one wrapper per socket. Once closed, it keeps
+  // the attachment it had.
+  class Socket {
+    #id;
+    #tags;
+    #closed = null;
+    constructor(id, tags) {
+      this.#id = id;
+      this.#tags = Object.freeze([...tags]);
+    }
+    [CLOSED](described) {
+      this.#closed = described;
+    }
+    get id() {
+      return this.#id;
+    }
+    get tags() {
+      return this.#tags;
+    }
+    get attachment() {
+      const text = this.#closed === null ? ops.socketAttachment(this.#id) : this.#closed.attachment;
+      return text === undefined ? undefined : JSON.parse(text);
+    }
+    setAttachment(value) {
+      const text = value === undefined ? undefined : JSON.stringify(value);
+      if (value !== undefined && text === undefined)
+        throw new TypeError("an attachment is a value that JSON can encode");
+      ops.socketAttach(this.#id, text);
+    }
+    send(data) {
+      if (typeof data === "string") return ops.socketSend(this.#id, data);
+      if (data instanceof ArrayBuffer) return ops.socketSend(this.#id, new Uint8Array(data));
+      if (ArrayBuffer.isView(data))
+        return ops.socketSend(this.#id, new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      throw new TypeError("a socket sends a string or bytes");
+    }
+    close(code = 1000, reason = "") {
+      ops.socketClose(this.#id, code, String(reason));
+    }
+  }
+
+  const socketOf = (record, described) => {
+    let socket = record.sockets.get(described.id);
+    if (socket === undefined) {
+      socket = new Socket(described.id, described.tags);
+      record.sockets.set(described.id, socket);
+    }
+    return socket;
+  };
+
+  const objectContext = (record, key, Exported) =>
     Object.freeze({
       key,
       storage,
+      alarm: Object.freeze({
+        get: () => ops.alarmGet(),
+        set(time) {
+          if (typeof Exported.prototype.alarm !== "function")
+            throw new TypeError("a class sets an alarm only when it has an alarm method");
+          ops.alarmSet(alarmTime(time));
+        },
+        delete: () => ops.alarmSet(null),
+      }),
+      sockets: Object.freeze({
+        // Accepts a WebSocket upgrade: the object answers with `response`
+        // and talks to the client through `socket`.
+        accept(request, options = {}) {
+          if (!(request instanceof Request) || request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+            throw new TypeError("sockets.accept takes a WebSocket upgrade request");
+          const tags = [...(options.tags ?? [])].map(String);
+          const attachment = options.attachment === undefined ? undefined : JSON.stringify(options.attachment);
+          const id = ops.socketAccept(JSON.stringify(tags), attachment);
+          const socket = socketOf(record, { id, tags });
+          const response = new Response(null, { status: 200, headers: { [SOCKET_HEADER]: id } });
+          return Object.freeze({ socket, response: response[RESPONSE]("default", "", false, 101) });
+        },
+        list: (tag) =>
+          JSON.parse(ops.socketList(tag === undefined ? undefined : String(tag))).map((described) =>
+            socketOf(record, described),
+          ),
+      }),
       waitUntil(promise) {
         const settled = Promise.resolve(promise).catch(report);
         pending.get(ops.current())?.push(settled);
@@ -1165,9 +1255,12 @@
       },
     });
 
+  // The handlers the host calls, which callers can't.
+  const HANDLERS = ["constructor", "fetch", "alarm", "socketMessage", "socketClose", "socketError"];
+
   // Own methods of the instance's classes, not Object's.
   const isMethod = (instance, name) => {
-    if (name === "constructor" || name === "fetch") return false;
+    if (HANDLERS.includes(name)) return false;
     for (let proto = instance; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
       if (Object.hasOwn(proto, name)) return typeof proto[name] === "function";
     }
@@ -1177,23 +1270,66 @@
   const json = (id, status, value) =>
     ops.respond(id, status, JSON.stringify([["content-type", "application/json"]]), encodeText(JSON.stringify(value ?? null)));
 
-  const durableFetch = async (id, event, body, namespace) => {
+  // The object's instance for the event, built when the object opened or
+  // moved since the last one.
+  const objectRecord = async (event, namespace) => {
     const name = instanceName(event.class, event.key);
     let record = instances.get(name);
     if (record === undefined || record.incarnation !== event.incarnation) {
       const Exported = namespace[event.export];
       if (typeof Exported !== "function")
         throw new TypeError(`the script exports no class ${event.export}`);
-      record = { incarnation: event.incarnation, instance: undefined, blocked: undefined };
+      record = { incarnation: event.incarnation, instance: undefined, blocked: undefined, sockets: new Map() };
       instances.set(name, record);
       try {
-        record.instance = new Exported(objectContext(record, event.key), env);
+        record.instance = new Exported(objectContext(record, event.key, Exported), env);
       } catch (error) {
         instances.delete(name);
         throw error;
       }
     }
     if (record.blocked !== undefined) await record.blocked;
+    return record;
+  };
+
+  const durableAlarm = async (event, namespace) => {
+    const record = await objectRecord(event, namespace);
+    if (typeof record.instance.alarm !== "function")
+      throw new TypeError(`class ${event.export} has no alarm method`);
+    await record.instance.alarm(
+      Object.freeze({
+        scheduledTime: event.scheduledTime,
+        retryCount: event.retryCount,
+        isRetry: event.retryCount > 0,
+      }),
+    );
+  };
+
+  const durableSocket = async (event, body, namespace) => {
+    const record = await objectRecord(event, namespace);
+    const socket = socketOf(record, event.socket);
+    const instance = record.instance;
+    if (event.event === "message") {
+      if (typeof instance.socketMessage !== "function")
+        throw new TypeError(`class ${event.export} has no socketMessage method`);
+      const data =
+        event.text ??
+        (body === null ? new ArrayBuffer(0) : body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+      await instance.socketMessage(socket, data);
+      return;
+    }
+    record.sockets.delete(event.socket.id);
+    socket[CLOSED](event.socket);
+    if (event.event === "close") {
+      if (typeof instance.socketClose === "function")
+        await instance.socketClose(socket, event.code, event.reason, event.wasClean);
+    } else if (typeof instance.socketError === "function") {
+      await instance.socketError(socket, new Error(event.error));
+    }
+  };
+
+  const durableFetch = async (id, event, body, namespace) => {
+    const record = await objectRecord(event, namespace);
     const request = new Request(event.url, {
       method: event.method,
       headers: event.headers,
@@ -1256,6 +1392,10 @@
           ops.respond(id, response.status, JSON.stringify([...response.headers]), response[BYTES]);
         } else if (kind === "durable-fetch") {
           await durableFetch(id, event, body, namespace);
+        } else if (kind === "durable-alarm") {
+          await durableAlarm(event, namespace);
+        } else if (kind === "durable-socket") {
+          await durableSocket(event, body, namespace);
         } else {
           if (typeof handler?.scheduled !== "function")
             throw new TypeError("the script exports no scheduled handler");

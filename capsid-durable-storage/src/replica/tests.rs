@@ -189,9 +189,17 @@ fn page(version: Version) -> Page {
     }
 }
 
+// The alarm a commit sets, so the alarm index can be checked against the
+// version each replica holds.
+fn alarm_of(version: Version) -> u64 {
+    version.generation * 1_000_000 + version.sequence
+}
+
 // The commits a file holds, as the generation that wrote each sequence.
 fn history(data: &[u8]) -> BTreeMap<u64, u64> {
-    data.chunks_exact(512)
+    data.as_chunks::<512>()
+        .0
+        .iter()
         .filter_map(|page| {
             let generation = u64::from_be_bytes(page[..8].try_into().ok()?);
             let sequence = u64::from_be_bytes(page[8..16].try_into().ok()?);
@@ -565,9 +573,24 @@ impl World {
     }
 
     fn check(&mut self, node: NodeId, before: u64) -> Result {
+        let alarms = self.node(node)?.store.alarms()?;
         for (key, versions) in self.acknowledged.clone() {
             let data = match self.node(node)?.store.export(&object_name(key))? {
-                Some(copy) => copy.data,
+                Some(copy) => {
+                    // The index names the alarm of the version held.
+                    let indexed = alarms
+                        .iter()
+                        .find(|alarm| alarm.key == key)
+                        .map(|alarm| alarm.at);
+                    if indexed != Some(alarm_of(copy.version)) {
+                        return Err(format!(
+                            "the alarm index has {indexed:?} for {key} at {:?}",
+                            copy.version
+                        )
+                        .into());
+                    }
+                    copy.data
+                }
                 None => Vec::new(),
             };
             let held = history(&data);
@@ -708,6 +731,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
+            alarm: Some(alarm_of(version)),
         });
         if node.store.apply(&commit, base, LIMIT)? != Applied::Applied {
             return Err("an owner's own copy was behind".into());
@@ -989,6 +1013,7 @@ fn test_messages_round_trip() -> Result {
             generation: 3,
             sequence: 1,
         })],
+        alarm: Some(1_700_000_000_000),
     });
     let copy = Arc::new(ObjectFile {
         version: Version {
@@ -996,6 +1021,8 @@ fn test_messages_round_trip() -> Result {
             sequence: 4,
         },
         page_size: PAGE_SIZE,
+        key: "k".to_owned(),
+        alarm: Some(1_700_000_000_000),
         data: vec![5; 1024],
     });
     for request in [

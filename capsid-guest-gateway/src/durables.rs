@@ -65,7 +65,8 @@ pub fn address(
     Ok(())
 }
 
-// Sends one request on `stream` and returns the response as it arrives.
+// Sends one request on `stream` and returns the response as it arrives; a
+// response that switches protocols carries the upgraded stream.
 pub async fn send<B>(stream: Attachment, request: Request<B>) -> Result<Response<Incoming>>
 where
     B: hyper::body::Body + Send + 'static,
@@ -76,7 +77,7 @@ where
         .await
         .map_err(|error| Error::busy("the durable's host did not answer").with_source(error))?;
     tokio::spawn(async move {
-        let _ = connection.await;
+        let _ = connection.with_upgrades().await;
     });
     sender
         .send_request(request)

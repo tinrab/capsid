@@ -3,10 +3,10 @@
 // The gates follow workerd's (`src/workerd/io/io-gate.c++`, Apache-2.0),
 // reduced to what one thread needs. The output gate is closed while a commit
 // of the object is unacknowledged; what the object sends meanwhile (a
-// response, a `fetch`, a call to another object) waits for every commit made
-// before it, and is dropped if one of those fails. The input gate is
-// `ctx.exclusive`: while it runs, new events for the object wait in its
-// queue.
+// response, a `fetch`, a call to another object, a socket message) waits for
+// every commit made before it, and is dropped if one of those fails. The
+// input gate is `ctx.exclusive`: while it runs, new events for the object
+// (requests, alarms, socket events) wait in its queue.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -18,10 +18,12 @@ use std::{
 use capsid_core::ErrorReport as _;
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::{ContentDigest, durable::Commit};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    invocation::{Address, Answer, HttpRequest, ObjectName},
+    alarms::Note,
+    invocation::{Address, Answer, ObjectEvent, ObjectName},
+    sockets::{Outgoing, Sockets},
     storage::{Committer, Database, StorageError},
 };
 
@@ -41,6 +43,11 @@ pub(crate) struct Objects {
     root: PathBuf,
 
     pub(crate) committer: Arc<dyn Committer>,
+
+    pub(crate) sockets: Arc<Sockets>,
+
+    // Where the alarms that storage holds go, for the host to schedule.
+    pub(crate) alarms: mpsc::UnboundedSender<Note>,
 
     pub(crate) table: HashMap<ObjectName, Object>,
 
@@ -65,15 +72,35 @@ pub(crate) enum Phase {
     Broken,
 }
 
-// A request waiting for its object.
+// An event waiting for its object.
 pub(crate) struct Queued {
     pub(crate) version: Arc<LoadedVersion>,
 
     pub(crate) address: Address,
 
-    pub(crate) request: HttpRequest,
+    pub(crate) event: ObjectEvent,
 
     pub(crate) reply: oneshot::Sender<Answer>,
+}
+
+// A socket message held by the output gate. `after` is set at the end of the
+// turn that sent it.
+pub(crate) struct Sent {
+    after: Option<u64>,
+
+    socket: u64,
+
+    outgoing: Outgoing,
+}
+
+// The alarm whose handler runs: the stored time it ran for, and whether the
+// handler set or cleared the alarm since, which keeps the stored alarm when
+// it succeeds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunningAlarm {
+    pub(crate) at: u64,
+
+    pub(crate) touched: bool,
 }
 
 // A response held by the output gate until commit `after` is acknowledged.
@@ -126,6 +153,16 @@ pub(crate) struct Object {
 
     pub(crate) gated: Vec<Gated>,
 
+    pub(crate) sent: VecDeque<Sent>,
+
+    // The alarm after the last acknowledged commit, as the host's schedule
+    // has it, and after the commit on its way.
+    pub(crate) alarm: Option<u64>,
+
+    pub(crate) sending_alarm: Option<u64>,
+
+    pub(crate) running_alarm: Option<RunningAlarm>,
+
     // Why the object must be reset after the current turn.
     pub(crate) failure: Option<String>,
 
@@ -133,10 +170,17 @@ pub(crate) struct Object {
 }
 
 impl Objects {
-    pub(crate) fn new(root: PathBuf, committer: Arc<dyn Committer>) -> Self {
+    pub(crate) fn new(
+        root: PathBuf,
+        committer: Arc<dyn Committer>,
+        sockets: Arc<Sockets>,
+        alarms: mpsc::UnboundedSender<Note>,
+    ) -> Self {
         Self {
             root,
             committer,
+            sockets,
+            alarms,
             table: HashMap::new(),
             touched: Vec::new(),
             attention: HashSet::new(),
@@ -204,6 +248,47 @@ impl Objects {
         Some(wait)
     }
 
+    // The object's alarm as its code sees it: while its handler runs, the
+    // alarm it runs for reads as cleared, as in workerd.
+    pub(crate) fn alarm(&mut self, name: &ObjectName) -> Result<Option<u64>, StorageError> {
+        let stored = self.with_database(name, |database| database.alarm())?;
+        let running = self.table.get(name).and_then(|object| object.running_alarm);
+        Ok(match running {
+            Some(run) if !run.touched && stored == Some(run.at) => None,
+            _ => stored,
+        })
+    }
+
+    // Sets or clears the object's alarm in the current turn's transaction.
+    pub(crate) fn set_alarm(
+        &mut self,
+        name: &ObjectName,
+        at: Option<u64>,
+    ) -> Result<(), StorageError> {
+        self.with_database(name, |database| database.set_alarm(at))?;
+        if let Some(run) = self
+            .table
+            .get_mut(name)
+            .and_then(|object| object.running_alarm.as_mut())
+        {
+            run.touched = true;
+        }
+        Ok(())
+    }
+
+    // Queues a message to one of the object's sockets behind its output
+    // gate.
+    pub(crate) fn send(&mut self, name: &ObjectName, socket: u64, outgoing: Outgoing) {
+        if let Some(object) = self.table.get_mut(name) {
+            object.sent.push_back(Sent {
+                after: None,
+                socket,
+                outgoing,
+            });
+            self.attention.insert(name.clone());
+        }
+    }
+
     // Starts or ends a `ctx.exclusive` section; one that failed resets the
     // object, as a failed `blockConcurrencyWhile` breaks workerd's input
     // gate.
@@ -254,6 +339,10 @@ impl Object {
             sending: None,
             held: VecDeque::new(),
             gated: Vec::new(),
+            sent: VecDeque::new(),
+            alarm: None,
+            sending_alarm: None,
+            running_alarm: None,
             failure: None,
             used: Instant::now(),
         }
@@ -273,6 +362,7 @@ impl Object {
             && self.sending.is_none()
             && self.held.is_empty()
             && self.gated.is_empty()
+            && self.sent.is_empty()
             && !self.gate_closed()
     }
 
@@ -285,9 +375,10 @@ impl Object {
         });
     }
 
-    // After a turn: outgoing requests of the turn wait for its commit, and
-    // whatever the acknowledged commits held back goes out, in order.
-    pub(crate) fn settle_gates(&mut self) {
+    // After a turn: outgoing requests and socket messages of the turn wait
+    // for its commit, and whatever the acknowledged commits held back goes
+    // out, in order. Returns the socket messages to send.
+    pub(crate) fn settle_gates(&mut self) -> Vec<(u64, Outgoing)> {
         let committed = self.committed;
         let acknowledged = self.acknowledged;
         let mut waiting = Vec::with_capacity(self.gated.len());
@@ -310,6 +401,22 @@ impl Object {
                 let _ = held.reply.send(held.answer);
             }
         }
+
+        let mut released = Vec::new();
+        for sent in &mut self.sent {
+            sent.after.get_or_insert(committed);
+        }
+
+        while self
+            .sent
+            .front()
+            .is_some_and(|sent| sent.after.is_some_and(|after| after <= acknowledged))
+        {
+            if let Some(sent) = self.sent.pop_front() {
+                released.push((sent.socket, sent.outgoing));
+            }
+        }
+        released
     }
 
     // Fails everything the gates hold, with `answer` for held responses.
@@ -317,8 +424,12 @@ impl Object {
         for held in self.held.drain(..) {
             let _ = held.reply.send(answer());
         }
+
         for gated in self.gated.drain(..) {
             let _ = gated.open.send(Err(Reset(reason.to_owned())));
         }
+
+        // Messages behind a commit that failed never leave.
+        self.sent.clear();
     }
 }

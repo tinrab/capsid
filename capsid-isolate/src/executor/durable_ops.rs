@@ -13,12 +13,16 @@ use crate::{
         state::Settled,
     },
     invocation::{Call, HttpRequest, ObjectName},
+    sockets::{CLOSE_NORMAL, MAX_MESSAGE_BYTES, MAX_TAG_BYTES, MAX_TAGS, Outgoing, parse_id},
     storage::{Database, Rows, StorageError},
 };
 
 // The largest integer a JavaScript number holds exactly; larger ones come
 // back as a BigInt.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+// A close frame's reason fits in its 125 bytes after the code.
+const MAX_CLOSE_REASON_BYTES: usize = 123;
 
 pub(crate) fn install(scope: &mut v8::PinScope<'_, '_>, ops: v8::Local<v8::Object>) -> Option<()> {
     set(scope, ops, "sql", sql)?;
@@ -27,6 +31,14 @@ pub(crate) fn install(scope: &mut v8::PinScope<'_, '_>, ops: v8::Local<v8::Objec
     set(scope, ops, "kvDelete", kv_delete)?;
     set(scope, ops, "kvList", kv_list)?;
     set(scope, ops, "exclusive", exclusive)?;
+    set(scope, ops, "alarmGet", alarm_get)?;
+    set(scope, ops, "alarmSet", alarm_set)?;
+    set(scope, ops, "socketAccept", socket_accept)?;
+    set(scope, ops, "socketSend", socket_send)?;
+    set(scope, ops, "socketClose", socket_close)?;
+    set(scope, ops, "socketList", socket_list)?;
+    set(scope, ops, "socketAttachment", socket_attachment)?;
+    set(scope, ops, "socketAttach", socket_attach)?;
     set(scope, ops, "current", current_invocation)?;
     set(scope, ops, "call", call)?;
     Some(())
@@ -251,6 +263,231 @@ fn exclusive(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v
         return;
     };
     lock(&objects).exclusive(&name, begin, failed);
+}
+
+// The object of the running invocation, or a thrown error that names
+// `what` when there is none.
+fn running(
+    scope: &mut v8::PinScope<'_, '_>,
+    what: &str,
+) -> Option<(Arc<Mutex<Objects>>, ObjectName)> {
+    let found = object(scope);
+    if found.is_none() {
+        throw_error(
+            scope,
+            &format!("{what} is used only while an event of its durable runs"),
+        );
+    }
+    found
+}
+
+fn alarm_get(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let Some((objects, name)) = running(scope, "ctx.alarm") else {
+        return;
+    };
+    let result = lock(&objects).alarm(&name);
+    match result {
+        Ok(Some(at)) => rv.set(v8::Number::new(scope, at as f64).into()),
+        Ok(None) => rv.set(v8::null(scope).into()),
+        Err(error) => throw_error(scope, &error.report().to_string()),
+    }
+}
+
+// `alarmSet(time)` sets the alarm to a time in milliseconds since the Unix
+// epoch, and `alarmSet(null)` clears it.
+fn alarm_set(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let value = args.get(0);
+    let at = if value.is_null_or_undefined() {
+        None
+    } else {
+        // Fractions of a millisecond are dropped, as `Date` does.
+        let time = value
+            .integer_value(scope)
+            .filter(|time| (0..=MAX_SAFE_INTEGER).contains(time))
+            .and_then(|time| u64::try_from(time).ok());
+        let Some(time) = time else {
+            return throw(scope, "an alarm time is milliseconds since the Unix epoch");
+        };
+        Some(time)
+    };
+    let Some((objects, name)) = running(scope, "ctx.alarm") else {
+        return;
+    };
+    let result = lock(&objects).set_alarm(&name, at);
+    if let Err(error) = result {
+        throw_error(scope, &error.report().to_string());
+    }
+}
+
+// `socketAccept(tags, attachment)` accepts a socket for the running
+// object, with its tags as a JSON array and its attachment as JSON text,
+// and returns its ID.
+fn socket_accept(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Ok(tags) = serde_json::from_str::<Vec<String>>(&text(scope, args.get(0))) else {
+        return throw(scope, "socket tags are an array of strings");
+    };
+    if tags.len() > MAX_TAGS || tags.iter().any(|tag| tag.len() > MAX_TAG_BYTES) {
+        return throw(
+            scope,
+            &format!("a socket has at most {MAX_TAGS} tags of at most {MAX_TAG_BYTES} bytes each"),
+        );
+    }
+
+    let attachment = optional_text(scope, args.get(1));
+    let Some((objects, name)) = running(scope, "ctx.sockets") else {
+        return;
+    };
+    let accepted = {
+        let objects = lock(&objects);
+        objects.table.get(&name).map(|object| {
+            let address = &object.address;
+            objects
+                .sockets
+                .accept(address.class, &name, address.shard, tags, attachment)
+        })
+    };
+    match accepted {
+        Some(Ok(id)) => {
+            if let Some(id) = v8::String::new(scope, &id.to_string()) {
+                rv.set(id.into());
+            }
+        }
+        Some(Err(error)) => throw_error(scope, &error.to_string()),
+        None => throw_error(scope, "the durable was closed"),
+    }
+}
+
+fn optional_text(scope: &v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> Option<String> {
+    (!value.is_null_or_undefined()).then(|| text(scope, value))
+}
+
+// The running object and one of its sockets, by the ID its code holds.
+fn own_socket(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: v8::Local<v8::Value>,
+) -> Option<(Arc<Mutex<Objects>>, ObjectName, u64)> {
+    let id = parse_id(&text(scope, id));
+    let (objects, name) = running(scope, "a socket")?;
+    let Some(id) = id else {
+        throw(scope, "invalid socket ID");
+        return None;
+    };
+    Some((objects, name, id))
+}
+
+// `socketSend(id, data)` sends a string or bytes once the object's writes
+// before it are durable; a closed socket takes nothing.
+fn socket_send(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let data = args.get(1);
+    let outgoing = if data.is_string() {
+        Outgoing::Text(text(scope, data))
+    } else {
+        match bytes(data) {
+            Ok(Some(data)) => Outgoing::Binary(data),
+            _ => return throw(scope, "a socket sends a string or bytes"),
+        }
+    };
+    let length = match &outgoing {
+        Outgoing::Text(text) => text.len(),
+        Outgoing::Binary(data) => data.len(),
+        Outgoing::Close { .. } => 0,
+    };
+    if length > MAX_MESSAGE_BYTES {
+        return throw(
+            scope,
+            &format!("a socket message is at most {MAX_MESSAGE_BYTES} bytes"),
+        );
+    }
+
+    let Some((objects, name, id)) = own_socket(scope, args.get(0)) else {
+        return;
+    };
+    let mut objects = lock(&objects);
+    if objects.sockets.owns(&name, id) {
+        objects.send(&name, id, outgoing);
+    }
+}
+
+// `socketClose(id, code, reason)` closes a socket after what the object
+// sent before.
+fn socket_close(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let code = args
+        .get(1)
+        .uint32_value(scope)
+        .and_then(|code| u16::try_from(code).ok())
+        .unwrap_or(CLOSE_NORMAL);
+    if code != CLOSE_NORMAL && !(3000..=4999).contains(&code) {
+        return throw(scope, "a close code is 1000 or from 3000 to 4999");
+    }
+
+    let reason = text(scope, args.get(2));
+    if reason.len() > MAX_CLOSE_REASON_BYTES {
+        return throw(
+            scope,
+            &format!("a close reason is at most {MAX_CLOSE_REASON_BYTES} bytes"),
+        );
+    }
+
+    let Some((objects, name, id)) = own_socket(scope, args.get(0)) else {
+        return;
+    };
+    let mut objects = lock(&objects);
+    if objects.sockets.owns(&name, id) {
+        objects.send(&name, id, Outgoing::Close { code, reason });
+    }
+}
+
+// `socketList(tag)` returns the running object's sockets as JSON, those
+// with `tag` when one is given.
+fn socket_list(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let tag = optional_text(scope, args.get(0));
+    let Some((objects, name)) = running(scope, "ctx.sockets") else {
+        return;
+    };
+    let listed = lock(&objects).sockets.list(&name, tag.as_deref());
+    let encoded = serde_json::to_string(&listed).unwrap_or_default();
+    if let Some(encoded) = v8::String::new(scope, &encoded) {
+        rv.set(encoded.into());
+    }
+}
+
+fn socket_attachment(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Some((objects, name, id)) = own_socket(scope, args.get(0)) else {
+        return;
+    };
+    let attachment = lock(&objects).sockets.attachment(&name, id);
+    if let Some(attachment) = attachment.and_then(|text| v8::String::new(scope, &text)) {
+        rv.set(attachment.into());
+    }
+}
+
+// `socketAttach(id, json)` keeps JSON with the socket across evictions, or
+// clears it.
+fn socket_attach(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let attachment = optional_text(scope, args.get(1));
+    let Some((objects, name, id)) = own_socket(scope, args.get(0)) else {
+        return;
+    };
+    let result = lock(&objects).sockets.set_attachment(&name, id, attachment);
+    if let Err(error) = result {
+        throw_error(scope, &error.to_string());
+    }
 }
 
 fn current_invocation(

@@ -3,7 +3,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 use capsid_core::ErrorReport;
 use capsid_model::{
     DurableClassId,
-    durable::{CLASS_HEADER, FAILURE_HEADER, KEY_HEADER},
+    durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, KEY_HEADER},
     script::SCRIPT_HEADER,
 };
 use http_body_util::{BodyExt, Full, Limited};
@@ -13,22 +13,29 @@ use hyper::{
     header::{self, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{
     catalog::{Catalog, Target},
+    connection,
     error::Result,
     executor::Job,
-    invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, Record, failure},
+    invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, ObjectEvent, Record, failure},
+    sockets::{SOCKET_HEADER, parse_id},
 };
 
 // The largest request body a script receives.
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 // Headers that route a request on this host and never reach a script.
-const ROUTING: [&str; 3] = [SCRIPT_HEADER, CLASS_HEADER, KEY_HEADER];
+const ROUTING: [&str; 4] = [SCRIPT_HEADER, CLASS_HEADER, KEY_HEADER, DELETE_HEADER];
+
+// The one WebSocket version (RFC 6455).
+const WEBSOCKET_VERSION: &str = "13";
 
 // Headers that describe one connection and never pass between a script and
 // its client.
@@ -58,6 +65,7 @@ pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) -> Resul
             });
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
                 .await;
         });
     }
@@ -73,7 +81,7 @@ fn plain(status: StatusCode, message: &str) -> Reply {
     reply
 }
 
-async fn handle(catalog: &Catalog, request: Request<Incoming>) -> Reply {
+async fn handle(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Reply {
     // A caller of an object tells Capsid's answers from the object's own.
     let durable = request.headers().contains_key(CLASS_HEADER);
     match respond(catalog, request).await {
@@ -90,16 +98,38 @@ async fn handle(catalog: &Catalog, request: Request<Incoming>) -> Reply {
     }
 }
 
-async fn respond(catalog: &Catalog, request: Request<Incoming>) -> Result<Reply, Failure> {
+async fn respond(catalog: &Arc<Catalog>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     if let Some((class, key)) = durable(&request)? {
-        let request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
-        let answer = catalog.durable(class, &key, request).await?;
-        return answered(&format!("durable {class}/{key}"), answer);
+        let name = format!("durable {class}/{key}");
+        if request.headers().contains_key(DELETE_HEADER) {
+            let answer = catalog.durable(class, &key, ObjectEvent::Delete).await?;
+            return answered(&name, answer);
+        }
+
+        let socket_key = websocket_key(&request)?;
+        let upgrade = socket_key.as_ref().map(|_| upgrade::on(&mut request));
+        let mut request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
+        // The object sees that the client asked for a socket.
+        if socket_key.is_some() {
+            request
+                .headers
+                .push((header::UPGRADE.as_str().to_owned(), "websocket".to_owned()));
+        }
+
+        let answer = catalog
+            .durable(class, &key, ObjectEvent::Fetch(request))
+            .await?;
+        return match answer {
+            Answer::Response(response) if response.status == 101 => {
+                switched(catalog, class, &key, &response, socket_key, upgrade)
+            }
+            answer => answered(&name, answer),
+        };
     }
 
     let Target { name, active } = target(catalog, &request)?;
@@ -160,6 +190,95 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String
             ),
         )),
     }
+}
+
+// The key of a client's WebSocket upgrade, when it asks for one.
+fn websocket_key(request: &Request<Incoming>) -> Result<Option<String>, Failure> {
+    let headers = request.headers();
+    let asked = headers
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    if !asked {
+        return Ok(None);
+    }
+
+    let version = headers
+        .get(header::SEC_WEBSOCKET_VERSION)
+        .and_then(|value| value.to_str().ok());
+    let key = headers
+        .get(header::SEC_WEBSOCKET_KEY)
+        .and_then(|value| value.to_str().ok());
+    match (version, key) {
+        (Some(WEBSOCKET_VERSION), Some(key)) => Ok(Some(key.to_owned())),
+        _ => Err(failure(
+            StatusCode::BAD_REQUEST,
+            format!("a WebSocket upgrade names version {WEBSOCKET_VERSION} and a key"),
+        )),
+    }
+}
+
+// Switches the connection to the socket the object accepted, and serves the
+// socket once the client's upgrade finishes.
+fn switched(
+    catalog: &Arc<Catalog>,
+    class: DurableClassId,
+    key: &str,
+    response: &HttpResponse,
+    socket_key: Option<String>,
+    upgrade: Option<OnUpgrade>,
+) -> Result<Reply, Failure> {
+    let id = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == SOCKET_HEADER)
+        .and_then(|(_, value)| parse_id(value));
+    let (Some(id), Some(socket_key), Some(upgrade)) = (id, socket_key, upgrade) else {
+        return Err(failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "durable {class}/{key} answered 101 without accepting the socket of a WebSocket upgrade"
+            ),
+        ));
+    };
+    let attached = catalog.sockets.attach(id, class, key).ok_or_else(|| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("durable {class}/{key} answered with a socket it did not accept"),
+        )
+    })?;
+    let mut reply = Response::new(Full::new(Bytes::new()));
+    *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    for (name, value) in &response.headers {
+        if HOP_BY_HOP.contains(&name.as_str()) || name == "content-length" || name == SOCKET_HEADER
+        {
+            continue;
+        }
+
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            reply.headers_mut().append(name, value);
+        }
+    }
+
+    // no-slop-allow: no-discarded-error -- the accept key is base64, always a valid header value
+    let accept = HeaderValue::from_str(&derive_accept_key(socket_key.as_bytes()))
+        .map_err(|_| failure(StatusCode::BAD_REQUEST, "invalid WebSocket key"))?;
+    let headers = reply.headers_mut();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+    tokio::spawn(connection::serve(
+        Arc::clone(catalog),
+        class,
+        key.to_owned(),
+        id,
+        upgrade,
+        attached,
+    ));
+    Ok(reply)
 }
 
 // The script that a request names.

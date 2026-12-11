@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
+    future,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capsid_core::{ErrorReport, diagnostic, sync::lock};
@@ -14,7 +15,10 @@ use capsid_model::{
     },
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{
+    ContentDigest,
+    durable::{AlarmQuery, StoredAlarm, alarms_path},
+};
 use hyper::StatusCode;
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -22,13 +26,15 @@ use tokio::{
 };
 
 use crate::{
+    alarms::{ALARM_WALL, AlarmSchedule, Due, Note, Ran},
     error::{Error, Result},
     executor::{Job, Pool, stopped},
     guest::Guest,
     invocation::{
-        Address, Answer, Call, Event, Failure, HttpRequest, HttpResponse, ObjectName, Record,
-        failure,
+        Address, AlarmRun, Answer, Call, Event, Failure, HttpRequest, HttpResponse, ObjectEvent,
+        ObjectName, Record, SocketEvent, failure,
     },
+    sockets::{CLOSE_RESTART, Described, Sockets},
 };
 
 // How often the host reads the project's scripts.
@@ -63,6 +69,23 @@ pub(crate) struct Catalog {
 
     // Wakes the refresh loop early, after this host reported a version.
     changed: Notify,
+
+    pub(crate) sockets: Arc<Sockets>,
+
+    // When the alarms of the objects of this host's shards run.
+    schedule: Mutex<AlarmSchedule>,
+
+    // Wakes the alarm loop after the schedule changed outside it.
+    scheduled: Notify,
+
+    // Where runs of alarms report what they came to.
+    notes: mpsc::UnboundedSender<Note>,
+
+    // The generation at which this host read each owned shard's alarms from
+    // the worker, and the shards it is reading.
+    listed: Mutex<HashMap<(DurableClassId, u16), u64>>,
+
+    listing: Mutex<HashSet<(DurableClassId, u16)>>,
 }
 
 // A script that a request reaches, by route or by name.
@@ -82,10 +105,21 @@ impl From<&HostScript> for Target {
 }
 
 impl Catalog {
-    pub(crate) fn create(pool: Pool, guest: Arc<Guest>) -> Self {
+    pub(crate) fn create(
+        pool: Pool,
+        guest: Arc<Guest>,
+        sockets: Arc<Sockets>,
+        notes: mpsc::UnboundedSender<Note>,
+    ) -> Self {
         Self {
             guest,
             pool,
+            sockets,
+            schedule: Mutex::new(AlarmSchedule::default()),
+            scheduled: Notify::new(),
+            notes,
+            listed: Mutex::new(HashMap::new()),
+            listing: Mutex::new(HashSet::new()),
             scripts: Mutex::new(Arc::new(Vec::new())),
             classes: Mutex::new(Arc::new(Vec::new())),
             refused: Mutex::new(None),
@@ -142,11 +176,13 @@ impl Catalog {
                 _ = interval.tick() => {}
                 () = self.changed.notified() => {}
             }
+            self.sockets.sweep(Instant::now());
             match self.guest.get::<HostView>("/scripts").await {
                 Ok(view) => {
                     self.update(view);
                     self.validate();
                     self.schedule();
+                    self.list_alarms();
                 }
                 Err(error) => diagnostic::warning!(
                     "capsid-isolate: reading the scripts failed: {}",
@@ -165,9 +201,190 @@ impl Catalog {
         } = view;
         self.retain(&scripts);
         self.limit(&scripts);
+        self.release(&durables);
         *lock(&self.scripts) = Arc::new(scripts);
         *lock(&self.classes) = Arc::new(durables);
         *lock(&self.refused) = refused;
+    }
+
+    // Lets go of what belongs to shards this host no longer owns: their
+    // sockets close, telling clients to connect again, and their alarms
+    // become the new owner's.
+    fn release(&self, classes: &[HostClass]) {
+        let owns = |class: DurableClassId, shard: u16| {
+            classes.iter().any(|served| {
+                served.id == class && served.owned.iter().any(|owned| owned.index == shard)
+            })
+        };
+        self.sockets.close_shards(
+            owns,
+            CLOSE_RESTART,
+            "the durable moved to another script host",
+        );
+        lock(&self.schedule).retain(|(class, key)| {
+            classes.iter().any(|served| {
+                served.id == *class && {
+                    let shard = shard_of(key, served.shards);
+                    served.owned.iter().any(|owned| owned.index == shard)
+                }
+            })
+        });
+        lock(&self.listed).retain(|(class, shard), generation| {
+            classes.iter().any(|served| {
+                served.id == *class
+                    && served
+                        .owned
+                        .iter()
+                        .any(|owned| owned.index == *shard && owned.generation == *generation)
+            })
+        });
+        self.scheduled.notify_one();
+    }
+
+    // Reads, from the worker's index, the alarms of each shard this host
+    // owns at a generation it hasn't read yet. A read that fails is tried
+    // again at the next refresh.
+    fn list_alarms(self: &Arc<Self>) {
+        let classes = Arc::clone(&lock(&self.classes));
+        for served in classes.iter() {
+            for owned in &served.owned {
+                let shard = (served.id, owned.index);
+                if lock(&self.listed).get(&shard) == Some(&owned.generation)
+                    || !lock(&self.listing).insert(shard)
+                {
+                    continue;
+                }
+
+                let catalog = Arc::clone(self);
+                let query = AlarmQuery {
+                    class: served.id,
+                    shard: owned.index,
+                    generation: owned.generation,
+                };
+                tokio::spawn(async move {
+                    let listed = catalog
+                        .guest
+                        .get::<Vec<StoredAlarm>>(&alarms_path(query))
+                        .await;
+                    lock(&catalog.listing).remove(&shard);
+                    match listed {
+                        Ok(alarms) => catalog.listed(query, alarms),
+                        Err(error) => diagnostic::warning!(
+                            "capsid-isolate: reading the alarms of shard {} of durable class {} failed: {}",
+                            query.shard,
+                            query.class,
+                            error.report()
+                        ),
+                    }
+                });
+            }
+        }
+    }
+
+    fn listed(&self, query: AlarmQuery, alarms: Vec<StoredAlarm>) {
+        let owned = lock(&self.classes).iter().any(|served| {
+            served.id == query.class
+                && served
+                    .owned
+                    .iter()
+                    .any(|owned| owned.index == query.shard && owned.generation == query.generation)
+        });
+        if !owned {
+            return;
+        }
+
+        {
+            let mut schedule = lock(&self.schedule);
+            for alarm in alarms {
+                schedule.listed((query.class, alarm.key), alarm.at);
+            }
+        }
+
+        lock(&self.listed).insert((query.class, query.shard), query.generation);
+        self.scheduled.notify_one();
+    }
+
+    // Runs the alarms of this host's objects when they are due, and takes
+    // what storage and the runs report.
+    pub(crate) async fn alarms(self: Arc<Self>, mut notes: mpsc::UnboundedReceiver<Note>) {
+        loop {
+            let next = lock(&self.schedule).next();
+            let wait = next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
+            tokio::select! {
+                note = notes.recv() => match note {
+                    Some(Note::Set { target, at, changed }) => {
+                        lock(&self.schedule).set(target, at, changed);
+                    }
+                    Some(Note::Ran { target, ran }) => {
+                        lock(&self.schedule).ran(&target, ran, now_ms());
+                    }
+                    None => return,
+                },
+                () = self.scheduled.notified() => {}
+                () = sleep_for(wait) => {}
+            }
+            let due = lock(&self.schedule).due(now_ms());
+            for due in due {
+                let catalog = Arc::clone(&self);
+                tokio::spawn(async move {
+                    let target = due.target.clone();
+                    let ran = catalog.fire(due).await;
+                    let _ = catalog.notes.send(Note::Ran { target, ran });
+                });
+            }
+        }
+    }
+
+    // Runs one due alarm on its object.
+    async fn fire(&self, due: Due) -> Ran {
+        let (class, key) = &due.target;
+        let Some(served) = self.class(|served| served.id == *class) else {
+            return Ran::Done;
+        };
+        let Ok(Some(owned)) = owned(&served, key) else {
+            return Ran::Done;
+        };
+        let event = ObjectEvent::Alarm(AlarmRun {
+            retry: due.retry,
+            last: due.last(),
+        });
+        match self
+            .object(&served, owned, key, event, Some(ALARM_WALL))
+            .await
+        {
+            Ok(Answer::Completed | Answer::Response(_)) => Ran::Done,
+            Ok(Answer::Failed | Answer::Exceeded(_) | Answer::TimedOut | Answer::Reset(_)) => {
+                Ran::Failed
+            }
+            Ok(Answer::Unavailable(_) | Answer::Unloadable(_)) | Err(_) => Ran::Undelivered,
+        }
+    }
+
+    // Sends an event of one of an object's sockets to the object, when this
+    // host still owns it; nothing waits for its answer but the socket's
+    // next message.
+    pub(crate) async fn socket_event(
+        &self,
+        class: DurableClassId,
+        key: &str,
+        id: u64,
+        closed: Option<Described>,
+        event: SocketEvent,
+    ) {
+        let Some(served) = self.class(|served| served.id == class) else {
+            return;
+        };
+        let Ok(Some(owned)) = owned(&served, key) else {
+            return;
+        };
+        let event = ObjectEvent::Socket { id, closed, event };
+        let _ = self.object(&served, owned, key, event, None).await;
+    }
+
+    // Closes every socket, as the host stops.
+    pub(crate) fn stop(&self) {
+        self.sockets
+            .close_all(CLOSE_RESTART, "the script host is stopping");
     }
 
     // Runs `job` and waits for its answer, up to the version's wall time.
@@ -199,12 +416,13 @@ impl Catalog {
     }
 
     // Sends a request on the control port to the object `key` of class
-    // `class`, when this host owns the key's shard.
+    // `class`, when this host owns the key's shard: one for the object's
+    // `fetch`, or, from the API, one that deletes its storage.
     pub(crate) async fn durable(
         &self,
         class: DurableClassId,
         key: &str,
-        request: HttpRequest,
+        event: ObjectEvent,
     ) -> Result<Answer, Failure> {
         let served = self.class(|served| served.id == class).ok_or_else(|| {
             failure(
@@ -222,16 +440,18 @@ impl Catalog {
                 ),
             )
         })?;
-        self.object(&served, owned, key, request).await
+        self.object(&served, owned, key, event, None).await
     }
 
-    // Runs a request on an object of a shard this host owns.
+    // Runs an event on an object of a shard this host owns, waiting for it
+    // as long as `wall`, or the script's wall time.
     async fn object(
         &self,
         served: &HostClass,
         owned: OwnedShard,
         key: &str,
-        request: HttpRequest,
+        event: ObjectEvent,
+        wall: Option<Duration>,
     ) -> Result<Answer, Failure> {
         let class = served.name.as_str();
         let script = served.script.as_str();
@@ -267,11 +487,11 @@ impl Catalog {
             storage_mib: served.storage_mib,
             idle: Duration::from_millis(served.idle_ms),
         };
-        let wall = Duration::from_millis(version.limits.wall_ms);
+        let wall = wall.unwrap_or_else(|| Duration::from_millis(version.limits.wall_ms));
         self.invoke(wall, |reply| Job::Durable {
             version,
             address,
-            request,
+            event,
             reply,
         })
         .await
@@ -297,7 +517,7 @@ impl Catalog {
         let name = format!("durable {class}/{key}");
         match owned(&served, key)? {
             Some(owned) => self
-                .object(&served, owned, key, request)
+                .object(&served, owned, key, ObjectEvent::Fetch(request), None)
                 .await?
                 .into_reply(&name),
             None => self.guest.durable(served.id, key, request).await,
@@ -506,4 +726,17 @@ fn owned(served: &HostClass, key: &str) -> Result<Option<OwnedShard>, Failure> {
         .iter()
         .find(|owned| owned.index == shard)
         .copied())
+}
+
+// The time on the host's clock, as alarms are stored.
+fn now_ms() -> u64 {
+    UnixMillis::now().as_ms()
+}
+
+// Sleeps for `wait`, or forever without one.
+async fn sleep_for(wait: Option<Duration>) {
+    match wait {
+        Some(wait) => time::sleep(wait).await,
+        None => future::pending().await,
+    }
 }

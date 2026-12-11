@@ -30,7 +30,8 @@ use crate::{
     error::Error,
     executor::{Durables, Heap, Pool},
     guest::Guest,
-    invocation::{Answer, HttpRequest, HttpResponse},
+    invocation::{AlarmRun, Answer, HttpRequest, HttpResponse, ObjectEvent},
+    sockets::Sockets,
     storage::{CommitError, Committer, Pending, Stored},
     tests::{ANSWER_TIMEOUT, HEAP_MIB, Unexpected, body, esm, response, version},
 };
@@ -45,10 +46,13 @@ const IDLE: Duration = Duration::from_millis(200);
 // Long enough for a sweep to find an object past `IDLE`.
 const EVICTED: Duration = Duration::from_millis(700);
 
-// A worker's copy of each object: its database file and last sequence.
+// A worker's copy of each object: its database file, last sequence, and the
+// alarm its last commit carried.
 #[derive(Default)]
 struct Copies {
     files: Mutex<HashMap<String, (Vec<u8>, u64)>>,
+
+    alarms: Mutex<HashMap<String, Option<u64>>>,
 
     commits: AtomicUsize,
 
@@ -80,7 +84,7 @@ impl Default for Memory {
 }
 
 impl Memory {
-    fn hold(&self, held: bool) {
+    pub(crate) fn hold(&self, held: bool) {
         if let Some(flowing) = &self.copies.flowing {
             flowing.send_replace(!held);
         }
@@ -88,6 +92,11 @@ impl Memory {
 
     fn refuse(&self, refused: bool) {
         self.copies.refuse.store(refused, Ordering::SeqCst);
+    }
+
+    // The alarm of the key's last acknowledged commit.
+    pub(crate) fn alarm(&self, key: &str) -> Option<u64> {
+        lock(&self.copies.alarms).get(key).copied().flatten()
     }
 
     fn commits(&self) -> usize {
@@ -144,6 +153,7 @@ impl Committer for Memory {
 
             apply(file, &commit).map_err(CommitError::Failed)?;
             *sequence = commit.sequence;
+            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm);
             copies.commits.fetch_add(1, Ordering::SeqCst);
             Ok(commit.sequence)
         })
@@ -171,21 +181,28 @@ impl Committer for Memory {
 
 // A script host with one executor that serves class `rooms`, backed by the
 // `Room` class of `source`, and owns every shard but one.
-struct Host {
-    catalog: Arc<Catalog>,
+pub(crate) struct Host {
+    pub(crate) catalog: Arc<Catalog>,
 
-    memory: Memory,
+    pub(crate) memory: Memory,
 
     data: tempfile::TempDir,
 
-    id: DurableClassId,
+    pub(crate) id: DurableClassId,
 }
 
-fn host(source: &str) -> Result<Host> {
+pub(crate) fn host(source: &str) -> Result<Host> {
+    host_on(source, Memory::default(), DurableClassId::new())
+}
+
+// A host that keeps its objects in `memory`, as a worker's replicas, for
+// class `id`; a second host on the same memory takes over from the first.
+pub(crate) fn host_on(source: &str, memory: Memory, id: DurableClassId) -> Result<Host> {
     crate::install_tls();
     let data = tempfile::tempdir()?;
-    let memory = Memory::default();
     let (calls, receiver) = mpsc::unbounded_channel();
+    let (alarms, notes) = mpsc::unbounded_channel();
+    let sockets = Arc::new(Sockets::default());
     let pool = Pool::start(
         1,
         Heap::new(HEAP_MIB),
@@ -193,19 +210,24 @@ fn host(source: &str) -> Result<Host> {
             root: data.path().to_owned(),
             committer: Arc::new(memory.clone()),
             calls,
+            sockets: Arc::clone(&sockets),
+            alarms: alarms.clone(),
         },
     )?;
     let catalog = Arc::new(Catalog::create(
         pool,
         Arc::new(Guest::create(Handle::current())?),
+        sockets,
+        alarms,
     ));
     tokio::spawn(Arc::clone(&catalog).calls(receiver));
+    tokio::spawn(Arc::clone(&catalog).alarms(notes));
 
     let host = Host {
         catalog,
         memory,
         data,
-        id: DurableClassId::new(),
+        id,
     };
     host.deploy(source)?;
     Ok(host)
@@ -213,14 +235,14 @@ fn host(source: &str) -> Result<Host> {
 
 // A key that starts with `prefix` and whose shard this host owns, or
 // doesn't.
-fn key(prefix: &str, owned: bool) -> Result<String> {
+pub(crate) fn key(prefix: &str, owned: bool) -> Result<String> {
     (0..1000)
         .map(|index| format!("{prefix}-{index}"))
         .find(|key| (shard_of(key, SHARDS) == FOREIGN_SHARD) != owned)
         .ok_or_else(|| Unexpected("no key on that shard").into())
 }
 
-fn get(path: &str) -> HttpRequest {
+pub(crate) fn get(path: &str) -> HttpRequest {
     HttpRequest {
         method: "GET".to_owned(),
         url: format!("http://rooms.example{path}"),
@@ -230,7 +252,7 @@ fn get(path: &str) -> HttpRequest {
 }
 
 // A call of the object's method `method` with JSON `args`.
-fn method(method: &str, args: &serde_json::Value) -> HttpRequest {
+pub(crate) fn method(method: &str, args: &serde_json::Value) -> HttpRequest {
     HttpRequest {
         method: "POST".to_owned(),
         url: "http://rooms.example/".to_owned(),
@@ -284,18 +306,47 @@ impl Host {
         Ok(())
     }
 
-    async fn send(&self, key: &str, request: HttpRequest) -> Result<Answer> {
+    pub(crate) async fn event(&self, key: &str, event: ObjectEvent) -> Result<Answer> {
         let answer =
-            time::timeout(ANSWER_TIMEOUT, self.catalog.durable(self.id, key, request)).await?;
+            time::timeout(ANSWER_TIMEOUT, self.catalog.durable(self.id, key, event)).await?;
         answer.map_err(|(status, message)| format!("{status}: {message}").into())
     }
 
-    async fn fetch(&self, key: &str, path: &str) -> Result<HttpResponse> {
+    pub(crate) async fn send(&self, key: &str, request: HttpRequest) -> Result<Answer> {
+        self.event(key, ObjectEvent::Fetch(request)).await
+    }
+
+    pub(crate) async fn fetch(&self, key: &str, path: &str) -> Result<HttpResponse> {
         response(self.send(key, get(path)).await?)
     }
 
-    async fn text(&self, key: &str, path: &str) -> Result<String> {
+    pub(crate) async fn text(&self, key: &str, path: &str) -> Result<String> {
         Ok(body(&self.fetch(key, path).await?))
+    }
+
+    // Lets go of every shard, as when they move to another host.
+    pub(crate) fn disown(&self) -> Result {
+        let script: HostScript = serde_json::from_value(serde_json::json!({"name": "test"}))?;
+        self.catalog.update(HostView {
+            scripts: vec![script],
+            durables: Vec::new(),
+            refused: None,
+        });
+        Ok(())
+    }
+
+    // The JSON a method of the object answers.
+    pub(crate) async fn call(
+        &self,
+        key: &str,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let answered = response(self.send(key, method(name, &args)).await?)?;
+        if answered.status != 200 {
+            return Err(format!("{name} answered {}: {}", answered.status, body(&answered)).into());
+        }
+        Ok(serde_json::from_slice(&answered.body)?)
     }
 }
 
@@ -516,14 +567,18 @@ async fn test_objects_call_each_others_methods_through_env() -> Result {
 async fn test_a_key_on_a_shard_this_host_does_not_own_is_misdirected() -> Result {
     let host = host(COUNTER)?;
     let foreign = key("far", false)?;
-    let Err((status, message)) = host.catalog.durable(host.id, &foreign, get("/")).await else {
+    let Err((status, message)) = host
+        .catalog
+        .durable(host.id, &foreign, ObjectEvent::Fetch(get("/")))
+        .await
+    else {
         return Err(Unexpected("a foreign key was served").into());
     };
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
     assert!(message.contains("another host"), "{message}");
     let Err((status, _)) = host
         .catalog
-        .durable(DurableClassId::new(), "x", get("/"))
+        .durable(DurableClassId::new(), "x", ObjectEvent::Fetch(get("/")))
         .await
     else {
         return Err(Unexpected("an unknown class was served").into());
@@ -548,5 +603,264 @@ async fn test_a_new_version_takes_an_object_over_with_its_storage() -> Result {
     assert_eq!(host.text(&room, "/").await?, "1 1 1");
     host.deploy(&COUNTER.replace("${count} ${visits}", "new ${count} ${visits}"))?;
     assert_eq!(host.text(&room, "/").await?, "new 2 2 1");
+    Ok(())
+}
+
+const ALARMS: &str = r#"
+    let constructed = 0;
+    export class Room {
+        constructor(ctx) {
+            this.ctx = ctx;
+            constructed++;
+        }
+
+        async fetch(request) {
+            const after = Number(new URL(request.url).searchParams.get("in") ?? "100");
+            this.ctx.alarm.set(Date.now() + after);
+            return new Response(String(this.ctx.alarm.get() !== null));
+        }
+
+        async alarm(info) {
+            const runs = this.ctx.storage.get("runs") ?? [];
+            runs.push({
+                retry: info.retryCount,
+                isRetry: info.isRetry,
+                seen: this.ctx.alarm.get(),
+                constructed,
+            });
+            this.ctx.storage.put("runs", runs);
+            if (info.retryCount < (this.ctx.storage.get("fail") ?? 0)) throw new Error("not yet");
+            const again = this.ctx.storage.get("again") ?? 0;
+            if (again > 0) {
+                this.ctx.storage.put("again", again - 1);
+                this.ctx.alarm.set(Date.now() + 50);
+            }
+        }
+
+        setup(fail, again) {
+            this.ctx.storage.put("fail", fail);
+            this.ctx.storage.put("again", again);
+        }
+
+        runs() {
+            return this.ctx.storage.get("runs") ?? [];
+        }
+
+        at() {
+            return this.ctx.alarm.get();
+        }
+
+        clear() {
+            this.ctx.alarm.delete();
+        }
+    }
+"#;
+
+// Asks for the object's alarm runs until there are `count`.
+async fn runs(
+    host: &Host,
+    key: &str,
+    count: usize,
+    within: Duration,
+) -> Result<Vec<serde_json::Value>> {
+    let deadline = time::Instant::now() + within;
+    loop {
+        let runs = host.call(key, "runs", serde_json::json!([])).await?;
+        let runs = runs.as_array().cloned().unwrap_or_default();
+        if runs.len() >= count {
+            return Ok(runs);
+        }
+        if time::Instant::now() >= deadline {
+            return Err(format!("{} alarm runs, not {count}: {runs:?}", runs.len()).into());
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn test_an_alarm_runs_once_and_is_cleared_by_its_successful_turn() -> Result {
+    let host = host(ALARMS)?;
+    let room = key("room", true)?;
+    assert_eq!(host.text(&room, "/?in=100").await?, "true");
+    assert!(
+        host.memory.alarm(&room).is_some(),
+        "the alarm is stored with the commit"
+    );
+
+    let ran = runs(&host, &room, 1, Duration::from_secs(5)).await?;
+    assert_eq!(ran[0]["retry"], 0);
+    assert_eq!(ran[0]["isRetry"], false);
+    // Inside its handler, the alarm that runs reads as cleared.
+    assert_eq!(ran[0]["seen"], serde_json::Value::Null);
+
+    time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.call(&room, "at", serde_json::json!([])).await?,
+        serde_json::Value::Null
+    );
+    assert_eq!(host.memory.alarm(&room), None);
+    assert_eq!(runs(&host, &room, 1, Duration::ZERO).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_failed_alarm_retries_with_backoff_and_stays_stored_until_it_succeeds() -> Result {
+    let host = host(ALARMS)?;
+    let room = key("room", true)?;
+    host.call(&room, "setup", serde_json::json!([2, 0])).await?;
+    host.text(&room, "/?in=0").await?;
+
+    runs(&host, &room, 1, Duration::from_secs(5)).await?;
+    let stored = host.call(&room, "at", serde_json::json!([])).await?;
+    assert!(stored.is_number(), "a failed alarm stays set: {stored}");
+    assert!(host.memory.alarm(&room).is_some());
+
+    // 2 and then 4 seconds later.
+    let ran = runs(&host, &room, 3, Duration::from_secs(15)).await?;
+    let retries: Vec<_> = ran.iter().map(|run| run["retry"].clone()).collect();
+    assert_eq!(retries, vec![0, 1, 2]);
+    assert_eq!(ran[2]["isRetry"], true);
+    time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(host.memory.alarm(&room), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_alarm_set_by_its_handler_runs_again() -> Result {
+    let host = host(ALARMS)?;
+    let room = key("room", true)?;
+    host.call(&room, "setup", serde_json::json!([0, 2])).await?;
+    host.text(&room, "/?in=0").await?;
+    let ran = runs(&host, &room, 3, Duration::from_secs(5)).await?;
+    assert_eq!(ran.len(), 3);
+    time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(ran.len(), runs_now(&host, &room).await?);
+    assert_eq!(
+        host.call(&room, "at", serde_json::json!([])).await?,
+        serde_json::Value::Null
+    );
+    Ok(())
+}
+
+async fn runs_now(host: &Host, key: &str) -> Result<usize> {
+    Ok(runs(host, key, 0, Duration::ZERO).await?.len())
+}
+
+#[tokio::test]
+async fn test_an_evicted_object_wakes_for_its_alarm() -> Result {
+    let host = host(ALARMS)?;
+    let room = key("room", true)?;
+    host.text(&room, "/?in=900").await?;
+    time::sleep(EVICTED).await;
+    let ran = runs(&host, &room, 1, Duration::from_secs(5)).await?;
+    // A new instance ran the handler.
+    assert_eq!(ran[0]["constructed"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_the_host_that_opens_an_object_schedules_its_stored_alarm() -> Result {
+    let first = host(ALARMS)?;
+    let room = key("room", true)?;
+    first.text(&room, "/?in=800").await?;
+    // The shard moves: the first host lets go of it, and a second host on
+    // the same worker storage opens the object.
+    first.disown()?;
+    let second = host_on(ALARMS, first.memory.clone(), first.id)?;
+    assert_eq!(
+        second.call(&room, "runs", serde_json::json!([])).await?,
+        serde_json::json!([])
+    );
+    let ran = runs(&second, &room, 1, Duration::from_secs(5)).await?;
+    assert_eq!(ran.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_the_last_try_of_a_failing_alarm_clears_it() -> Result {
+    let host = host(ALARMS)?;
+    let room = key("room", true)?;
+    host.call(&room, "setup", serde_json::json!([99, 0]))
+        .await?;
+    host.text(&room, "/?in=0").await?;
+    runs(&host, &room, 1, Duration::from_secs(5)).await?;
+    let answer = host
+        .event(
+            &room,
+            ObjectEvent::Alarm(AlarmRun {
+                retry: 6,
+                last: true,
+            }),
+        )
+        .await?;
+    assert!(matches!(answer, Answer::Failed), "the handler still fails");
+    assert_eq!(
+        host.call(&room, "at", serde_json::json!([])).await?,
+        serde_json::Value::Null
+    );
+    assert_eq!(host.memory.alarm(&room), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_deleting_a_key_starts_its_storage_and_alarm_again() -> Result {
+    let host = host(ALARMS)?;
+    let room = key("room", true)?;
+    host.call(&room, "setup", serde_json::json!([0, 0])).await?;
+    host.text(&room, "/?in=60000").await?;
+    assert!(host.memory.alarm(&room).is_some());
+
+    let deleted = response(host.event(&room, ObjectEvent::Delete).await?)?;
+    assert_eq!(deleted.status, 200);
+    assert_eq!(host.memory.alarm(&room), None);
+    assert_eq!(
+        host.call(&room, "at", serde_json::json!([])).await?,
+        serde_json::Value::Null
+    );
+    let state = host.call(&room, "runs", serde_json::json!([])).await?;
+    assert_eq!(state, serde_json::json!([]));
+
+    // The worker's copy is the empty database the deletion committed, whole.
+    time::sleep(EVICTED).await;
+    fs::remove_dir_all(host.data.path().join("durables"))?;
+    assert_eq!(
+        host.call(&room, "at", serde_json::json!([])).await?,
+        serde_json::Value::Null
+    );
+    host.call(&room, "setup", serde_json::json!([1, 1])).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_failed_exclusive_section_resets_its_object() -> Result {
+    let host = host(
+        r#"
+        let constructed = 0;
+        export class Room {
+            constructor(ctx) { this.ctx = ctx; constructed++; }
+            async fetch(request) {
+                const path = new URL(request.url).pathname;
+                if (path === "/nested") {
+                    return new Response(await this.ctx.exclusive(async () =>
+                        await this.ctx.exclusive(async () => "inner")));
+                }
+                if (path === "/fail") {
+                    await this.ctx.exclusive(async () => { throw new Error("broken"); });
+                }
+                return new Response(String(constructed));
+            }
+        }
+        "#,
+    )?;
+    let room = key("room", true)?;
+    assert_eq!(host.text(&room, "/nested").await?, "inner");
+    assert_eq!(host.text(&room, "/").await?, "1");
+    let failed = host.send(&room, get("/fail")).await?;
+    assert!(
+        !matches!(failed, Answer::Response(_)),
+        "the failed section answered"
+    );
+    // The next request meets a new instance.
+    assert_eq!(host.text(&room, "/").await?, "2");
     Ok(())
 }

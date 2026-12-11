@@ -16,6 +16,7 @@ capsid-core.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 clap.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
@@ -30,7 +31,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite.workspace = true
 url.workspace = true
 v8.workspace = true
 webpki-root-certs.workspace = true

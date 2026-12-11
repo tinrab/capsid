@@ -75,6 +75,25 @@ The claim also fences the old owner.
 A majority of the replicas no longer take its generation, so none of its later commits can be acknowledged, even if its worker never hears that the shard moved.
 When the old owner tries, the commit fails and its object resets.
 
+## Alarms
+
+An object's [alarm](/docs/reference/script#alarms) is a column of its database, so it changes only with a commit.
+Each commit also names the alarm the object has after it, and every replica keeps an index of the shard's alarms, one entry per object, in `alarms.json` beside the objects.
+A replica updates the index from each commit it writes, from each whole file it receives, and when it removes an object.
+It writes the index before the commit's record, so after a crash the index can name an alarm that a commit never finished, but it never misses one that finished.
+
+The host that owns a shard reads the index from its worker once for each generation it owns, with `GET /v1/storage/alarms?class=&shard=&generation=` on the guest API.
+The worker answers after it has claimed the shard at that generation, so the index holds every acknowledged commit; a read that fails is tried again a second later.
+It keeps the earliest time of each object in memory and runs the alarm then.
+An entry in the index only says when to look: before running the handler, the host opens the object and reads the alarm from its database, and skips the run if the object no longer has one.
+
+The turn that ran the alarm clears it in the same commit as its writes, unless the handler set a new one.
+If the turn fails, the alarm stays stored, and the host tries again with backoff.
+So an alarm whose host is lost runs on the next owner, possibly a second time if the old owner ran it but couldn't commit.
+
+Nothing on the leader watches alarms.
+A shard always has an owner while the project's script host has a ready replica, and that owner reads the index, so alarms need no wake-up from the controller.
+
 ## The worker's lease
 
 A worker counts its lease from when it sent the last heartbeat its controller answered, which is before the controller saw it.
@@ -144,6 +163,7 @@ Three or more workers keep three copies and lose nothing acknowledged when any o
 - An old owner cut off from the cluster can answer reads from what it last held until its lease runs out, up to 10 seconds.
 - A failed commit resets the object, and its requests in flight fail.
   The commit may or may not be there afterwards.
+- An alarm can run twice for the same reason: the old owner ran it, and its commit that cleared it failed.
 - A replica gets a whole object at a time when it is behind or new, so an object of several hundred megabytes takes a while to copy, and the claim of a shard full of them takes longer.
 
 ## Where the code is

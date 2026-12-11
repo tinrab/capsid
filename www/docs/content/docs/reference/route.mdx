@@ -143,7 +143,11 @@ That worker checks that the host still owns the shard at the generation the edge
 While a shard moves to another host, or has no host, a request waits for the edge's next table, for at most 10 seconds or `--wait-timeout`, whichever is shorter, then gets a 503 with `Retry-After`.
 A request that reached a host as the shard left it also gets that 503; the edge doesn't send it again, because its body is gone.
 `--waiting` limits the requests that wait at each edge, and `--concurrency` doesn't apply: an object takes its requests one at a time, and 128 more wait at the host before it answers 503 itself.
-WebSockets to objects aren't carried yet.
+
+A WebSocket upgrade reaches the object's `fetch` like any request, and the object accepts it with [`ctx.sockets.accept`](/docs/reference/script#websockets).
+The edge then carries the socket to the owner's host until either side closes it.
+The socket stays open while the object sleeps; the host keeps it, and the next message wakes the object.
+When the shard moves to another host, or the host replica stops, the host closes the socket with 1012, and the client connects again to reach the new owner.
 
 ## Errors
 

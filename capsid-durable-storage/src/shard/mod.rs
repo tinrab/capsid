@@ -10,7 +10,10 @@ use capsid_core::{IgnoreNotFound as _, files};
 use capsid_error::{Error, Result};
 use capsid_host::{DurableShardDir, StateRoot};
 use capsid_model::DurableClassId;
-use capsid_protocol::{ContentDigest, durable::Commit};
+use capsid_protocol::{
+    ContentDigest,
+    durable::{Commit, StoredAlarm},
+};
 use serde::{Deserialize, Serialize};
 
 // What a shard remembers across restarts: the newest generation it accepted,
@@ -36,8 +39,9 @@ pub struct Version {
     pub sequence: u64,
 }
 
-// The last commit applied to an object's file.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+// The last commit applied to an object's file, with the key it belongs to
+// and its alarm after that commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     generation: u64,
@@ -45,10 +49,15 @@ struct Record {
     sequence: u64,
 
     page_size: u32,
+
+    key: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alarm: Option<u64>,
 }
 
 impl Record {
-    fn version(self) -> Version {
+    fn version(&self) -> Version {
         Version {
             generation: self.generation,
             sequence: self.sequence,
@@ -73,8 +82,15 @@ pub struct ObjectFile {
 
     pub page_size: u32,
 
+    pub key: String,
+
+    pub alarm: Option<u64>,
+
     pub data: Vec<u8>,
 }
+
+// The alarms of a shard's objects, by object name.
+type AlarmIndex = BTreeMap<String, StoredAlarm>;
 
 // How a commit's generation compares with the shard's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +133,11 @@ pub enum Applied {
 // A whole copy from another replica first removes the record, so an object
 // without one is empty whatever its file holds, then replaces the file and
 // records the copy's version.
+//
+// `alarms.json` indexes the objects whose alarm is set. It changes before
+// the record of the commit or copy that changed the alarm, so after a crash
+// it may name an alarm the object no longer has, which its owner skips when
+// it fires, but never misses one the object has.
 #[derive(Debug)]
 pub struct ShardStore {
     directory: DurableShardDir,
@@ -187,7 +208,12 @@ impl ShardStore {
 
     // The version of the object `name` holds, if it holds one.
     pub fn version(&self, name: &str) -> Result<Option<Version>> {
-        Ok(self.recover(name)?.map(Record::version))
+        Ok(self.recover(name)?.as_ref().map(Record::version))
+    }
+
+    // The objects whose alarm is set, with their keys.
+    pub fn alarms(&self) -> Result<Vec<StoredAlarm>> {
+        Ok(self.alarm_index()?.into_values().collect())
     }
 
     // Applies a commit at the shard's accepted generation to the object,
@@ -228,18 +254,18 @@ impl ShardStore {
             sequence: commit.sequence,
         };
         // A commit that arrived again, or after a newer one of its owner.
-        if let Some(record) = held
+        if let Some(record) = &held
             && record.generation == version.generation
             && record.sequence >= version.sequence
         {
             return Ok(Applied::Applied);
         }
 
-        if held.map(Record::version) != base {
+        if held.as_ref().map(Record::version) != base {
             return Ok(Applied::Behind);
         }
 
-        if let Some(record) = held
+        if let Some(record) = &held
             && record.page_size != commit.page_size
         {
             return Err(Error::invalid(format!(
@@ -260,7 +286,7 @@ impl ShardStore {
         let encoded = commit.encode()?;
         let pending = self.directory.object_pending(&name);
         files::atomic_write(&pending, |file| file.write_all(&encoded))?;
-        self.write(&name, commit, held.is_none())?;
+        self.write(&name, commit, held.as_ref())?;
         fs::remove_file(&pending)?;
         Ok(Applied::Applied)
     }
@@ -310,6 +336,8 @@ impl ShardStore {
         Ok(Some(ObjectFile {
             version: record.version(),
             page_size: record.page_size,
+            key: record.key,
+            alarm: record.alarm,
             data,
         }))
     }
@@ -330,7 +358,7 @@ impl ShardStore {
         if copy.version.sequence == 0
             || !copy.page_size.is_power_of_two()
             || length == 0
-            || length % page_size != 0
+            || !length.is_multiple_of(page_size)
         {
             return Err(Error::invalid(format!(
                 "a copy of durable object {name} is not a whole database"
@@ -343,14 +371,25 @@ impl ShardStore {
             )));
         }
 
-        if self
-            .recover(name)?
+        if object_name(&copy.key) != name {
+            return Err(Error::invalid(format!(
+                "a copy of durable object {name} names another key"
+            )));
+        }
+
+        let held = self.recover(name)?;
+        if held
+            .as_ref()
             .is_some_and(|record| record.version() >= copy.version)
         {
             return Ok(());
         }
 
         self.prepare()?;
+        if held.as_ref().and_then(|record| record.alarm) != copy.alarm {
+            self.index_alarm(name, &copy.key, copy.alarm)?;
+        }
+
         fs::remove_file(self.directory.object_record(name)).ignore_not_found()?;
         capsid_host::sync_directory(self.directory.objects())?;
         files::atomic_write(&self.directory.object(name), |file| {
@@ -360,6 +399,8 @@ impl ShardStore {
             generation: copy.version.generation,
             sequence: copy.version.sequence,
             page_size: copy.page_size,
+            key: copy.key.clone(),
+            alarm: copy.alarm,
         };
         capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
         Ok(())
@@ -402,6 +443,12 @@ impl ShardStore {
 
         if self.directory.objects().exists() {
             capsid_host::sync_directory(self.directory.objects())?;
+        }
+
+        // After the record: a crash in between leaves an alarm that fires
+        // for an empty object, never an object whose alarm is lost.
+        if self.alarm_index()?.contains_key(&name) {
+            self.index_alarm(&name, key, None)?;
         }
         Ok(())
     }
@@ -447,9 +494,9 @@ impl ShardStore {
             Error::corrupt(format!("{} does not hold a commit", pending.display()))
                 .with_source(error)
         })?;
-        let follows = commit.sequence == record.map_or(0, |record| record.sequence) + 1;
+        let follows = commit.sequence == record.as_ref().map_or(0, |record| record.sequence) + 1;
         let record = if follows {
-            Some(self.write(name, &commit, record.is_none())?)
+            Some(self.write(name, &commit, record.as_ref())?)
         } else {
             record
         };
@@ -458,9 +505,11 @@ impl ShardStore {
     }
 
     // Writes each page at its place, cuts the file to the database's length,
-    // syncs it, and then records the commit. The first commit starts from an
-    // empty file, so nothing of an object removed before is left in it.
-    fn write(&self, name: &str, commit: &Commit, first: bool) -> Result<Record> {
+    // syncs it, indexes the alarm when the commit changed it, and then
+    // records the commit. The first commit starts from an empty file, so
+    // nothing of an object removed before is left in it.
+    fn write(&self, name: &str, commit: &Commit, held: Option<&Record>) -> Result<Record> {
+        let first = held.is_none();
         let path = self.directory.object(name);
         let created = !path.exists();
         let file = OpenOptions::new()
@@ -483,13 +532,42 @@ impl ShardStore {
             capsid_host::sync_directory(self.directory.objects())?;
         }
 
+        if held.and_then(|record| record.alarm) != commit.alarm {
+            self.index_alarm(name, &commit.key, commit.alarm)?;
+        }
+
         let record = Record {
             generation: commit.generation,
             sequence: commit.sequence,
             page_size: commit.page_size,
+            key: commit.key.clone(),
+            alarm: commit.alarm,
         };
         capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
         Ok(record)
+    }
+
+    fn alarm_index(&self) -> Result<AlarmIndex> {
+        Ok(capsid_host::read_json_optional(&self.directory.alarms())?.unwrap_or_default())
+    }
+
+    // Records the alarm of the object `name`, or that it has none.
+    fn index_alarm(&self, name: &str, key: &str, alarm: Option<u64>) -> Result<()> {
+        let mut index = self.alarm_index()?;
+        let changed = match alarm {
+            Some(at) => {
+                let entry = StoredAlarm {
+                    key: key.to_owned(),
+                    at,
+                };
+                index.insert(name.to_owned(), entry.clone()) != Some(entry)
+            }
+            None => index.remove(name).is_some(),
+        };
+        if changed {
+            capsid_host::atomic_json(&self.directory.alarms(), &index)?;
+        }
+        Ok(())
     }
 }
 

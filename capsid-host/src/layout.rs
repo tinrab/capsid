@@ -263,6 +263,10 @@ directory! {
     DurableShardDir {
         // The generation the shard last accepted.
         state = "state.json";
+        // The key and alarm time of each object whose alarm is set, kept
+        // from commits so the shard's owner learns them without opening
+        // every database.
+        alarms = "alarms.json";
         // Each object's database file and the record of its last commit.
         objects = "objects";
     }

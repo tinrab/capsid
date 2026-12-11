@@ -11,7 +11,8 @@ use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
 use capsid_model::DurableClassId;
 use capsid_protocol::durable::{
-    Acknowledged, Commit, MAX_ENCODED_COMMIT_BYTES, ObjectQuery, SEQUENCE_HEADER,
+    Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, ObjectQuery, SEQUENCE_HEADER,
+    StoredAlarm,
 };
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
@@ -81,4 +82,19 @@ pub(crate) async fn object(
             stored.file,
         ))))
         .map_err(|error| Error::internal("durable object response failed").with_source(error))
+}
+
+// The alarms of a shard's objects, from the worker's index, once the owner's
+// worker has claimed the shard's generation.
+pub(crate) async fn alarms(
+    State(context): State<Arc<Context>>,
+    query: Parameters<AlarmQuery>,
+) -> Result<Json<Vec<StoredAlarm>>> {
+    let query = parameters(query)?;
+    let alarms = context
+        .gateway
+        .shards
+        .alarms(caller(&context), query.class, query.shard, query.generation)
+        .await?;
+    Ok(Json(alarms))
 }

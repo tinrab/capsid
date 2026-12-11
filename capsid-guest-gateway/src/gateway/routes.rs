@@ -34,8 +34,8 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_COMMITS_PATH,
-        STORAGE_OBJECTS_PATH,
+        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARMS_PATH,
+        STORAGE_COMMITS_PATH, STORAGE_OBJECTS_PATH,
     },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -150,12 +150,19 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/script-meters", post(script_meters))
         .route(STORAGE_COMMITS_PATH, post(storage::commit))
+        .route(STORAGE_ALARMS_PATH, get(storage::alarms))
         .route(
             &format!("{STORAGE_OBJECTS_PATH}/{{class}}/{{key}}"),
             get(storage::object),
         )
         .route(
             &format!("{DURABLES_PATH}/{{class}}/{{key}}"),
+            any(durables::call),
+        )
+        // A wildcard matches no empty path, and a call of a named method is
+        // to `/`.
+        .route(
+            &format!("{DURABLES_PATH}/{{class}}/{{key}}/"),
             any(durables::call),
         )
         .route(

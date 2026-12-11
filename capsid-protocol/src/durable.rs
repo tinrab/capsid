@@ -1,7 +1,11 @@
 use capsid_core::{len_u64, units::MIB};
 use serde::{Deserialize, Serialize};
 
-use crate::{DurableClassId, Error, Result, conversion::to_usize, guest::STORAGE_OBJECTS_PATH};
+use crate::{
+    DurableClassId, Error, Result,
+    conversion::to_usize,
+    guest::{STORAGE_ALARMS_PATH, STORAGE_OBJECTS_PATH},
+};
 
 // The most page bytes one commit carries; a larger transaction resets its
 // object instead.
@@ -43,6 +47,11 @@ pub struct Commit {
 
     // In ascending page order, each `page_size` bytes long.
     pub pages: Vec<Page>,
+
+    // When the object's alarm is due after the commit, in milliseconds since
+    // the Unix epoch, so that replicas index alarms without opening the
+    // database.
+    pub alarm: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +82,9 @@ struct Header {
     size_pages: u32,
 
     pages: Vec<u32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alarm: Option<u64>,
 }
 
 impl Commit {
@@ -92,6 +104,7 @@ impl Commit {
             page_size: self.page_size,
             size_pages: self.size_pages,
             pages: self.pages.iter().map(|page| page.number).collect(),
+            alarm: self.alarm,
         };
         let mut encoded = serde_json::to_vec(&header)?;
         encoded.push(b'\n');
@@ -145,6 +158,7 @@ impl Commit {
             page_size: header.page_size,
             size_pages: header.size_pages,
             pages,
+            alarm: header.alarm,
         };
         commit.validate()?;
         Ok(commit)
@@ -219,6 +233,36 @@ pub struct ObjectQuery {
     pub generation: u64,
 }
 
+// The owner's claim that comes with a read of a shard's alarms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlarmQuery {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    pub generation: u64,
+}
+
+// An object of a shard whose alarm is set, as the shard's replicas index it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredAlarm {
+    pub key: String,
+
+    // Milliseconds since the Unix epoch.
+    pub at: u64,
+}
+
+// The guest API path that lists a shard's alarms, under the guest API's
+// prefix.
+pub fn alarms_path(query: AlarmQuery) -> String {
+    format!(
+        "{STORAGE_ALARMS_PATH}?class={}&shard={}&generation={}",
+        query.class, query.shard, query.generation
+    )
+}
+
 // The guest API path that reads an object's database file, under the guest
 // API's prefix. A key may hold any character, so it is percent-encoded.
 pub fn object_path(class: DurableClassId, key: &str, query: ObjectQuery) -> String {
@@ -266,6 +310,7 @@ mod tests {
                     data: vec![3; 4096],
                 },
             ],
+            alarm: Some(1_700_000_000_000),
         }
     }
 

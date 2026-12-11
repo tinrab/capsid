@@ -81,6 +81,11 @@ pub const KEY_HEADER: &str = "x-capsid-durable-key";
 // of this name with those arguments.
 pub const METHOD_HEADER: &str = "x-capsid-durable-method";
 
+// A request with this header deletes the object's storage instead of
+// reaching its code; only the API sets it, after the worker removed every
+// durable header a caller sent.
+pub const DELETE_HEADER: &str = "x-capsid-durable-delete";
+
 // What every header above starts with. Workers remove the ones a client sent
 // and set their own, so a request reaches only the object they checked.
 pub const HEADER_PREFIX: &str = "x-capsid-durable-";
@@ -584,6 +589,25 @@ pub struct ClassRequest {
     pub request_id: RequestId,
 
     pub spec: ClassSpec,
+}
+
+// What `capsid durable rm` removed: a sandbox durable's record, which
+// stops its sandbox, or the storage of a script durable's key, which starts
+// again empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Removed {
+    Sandbox(Box<Durable>),
+
+    Stored(StoredKey),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredKey {
+    pub class: DurableClassId,
+
+    pub key: String,
 }
 
 // A sandbox with its instance, when it has one.

@@ -126,11 +126,12 @@ They end when the parent ends.
 `/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
 So are these, which [durable objects](/docs/reference/durable-class) use:
 
-| Request                                       | Does                                                                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `POST /v1/storage/commits`                    | Keeps one commit of an object's database on the worker, and answers once it's kept                           |
-| `GET /v1/storage/objects/CLASS/KEY`           | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]` | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs           |
+| Request                                            | Does                                                                                                          |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/storage/commits`                         | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
+| `GET /v1/storage/objects/CLASS/KEY`                | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
+| `GET /v1/storage/alarms?class=&shard=&generation=` | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
+| Any method on `/v1/durables/CLASS/KEY[/PATH]`      | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
 
 A host commits and reads only the shards it owns at their current generation; the worker answers 409 otherwise.
 A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.

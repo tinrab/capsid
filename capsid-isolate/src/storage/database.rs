@@ -45,15 +45,18 @@ const HIDDEN_PREFIX: &str = "_capsid_";
 
 // `get`, `put`, `delete`, and `list` store JSON text in `_capsid_kv`;
 // `_capsid_meta` holds the sequence and generation of the last commit, so a
-// database file says which commit it is.
+// database file says which commit it is, and the object's alarm, in
+// milliseconds since the Unix epoch, so an alarm is as durable as the write
+// that set it.
 const SCHEMA: &str = "
     CREATE TABLE _capsid_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE _capsid_meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         sequence INTEGER NOT NULL,
-        generation INTEGER NOT NULL
+        generation INTEGER NOT NULL,
+        alarm INTEGER
     );
-    INSERT INTO _capsid_meta VALUES (1, 0, 0);
+    INSERT INTO _capsid_meta VALUES (1, 0, 0, NULL);
 ";
 
 // Pragmas that only read the schema; user SQL may run these and no others.
@@ -320,6 +323,29 @@ impl Database {
             pairs.push((key, row.get(1)?));
         }
         Ok(pairs)
+    }
+
+    // The object's alarm, as the open transaction sees it.
+    pub(crate) fn alarm(&self) -> Result<Option<u64>, StorageError> {
+        let _trusted = self.trust();
+        Ok(self
+            .connection
+            .query_row("SELECT alarm FROM _capsid_meta WHERE id = 1", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    // Sets or clears the object's alarm in the open transaction.
+    pub(crate) fn set_alarm(&mut self, alarm: Option<u64>) -> Result<(), StorageError> {
+        {
+            let _trusted = self.trust();
+            self.connection
+                .prepare_cached("UPDATE _capsid_meta SET alarm = ?1 WHERE id = 1")?
+                .execute([alarm])?;
+        }
+
+        self.wrote();
+        Ok(())
     }
 
     // Ends the turn's transaction: commits it as commit `meta` when it wrote

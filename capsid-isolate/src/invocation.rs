@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use crate::{
     executor::{Breach, Invocation, LoadError, LogLine},
     meters::Meters,
+    sockets::Described,
 };
 
 pub(crate) struct HttpRequest {
@@ -37,6 +38,83 @@ pub(crate) enum Event {
     Fetch(HttpRequest),
 
     Scheduled { cron: String, slot: UnixMillis },
+}
+
+// What an object is asked to do: answer a request, run its alarm, take an
+// event of one of its sockets, or delete its storage.
+pub(crate) enum ObjectEvent {
+    Fetch(HttpRequest),
+
+    Alarm(AlarmRun),
+
+    // An event of socket `id`; a closed socket's last event names it as it
+    // was, since the host no longer holds it.
+    Socket {
+        id: u64,
+
+        closed: Option<Described>,
+
+        event: SocketEvent,
+    },
+
+    Delete,
+}
+
+impl ObjectEvent {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Fetch(_) => DURABLE_FETCH,
+            Self::Alarm(_) => DURABLE_ALARM,
+            Self::Socket { .. } => DURABLE_SOCKET,
+            Self::Delete => "durable-delete",
+        }
+    }
+}
+
+// A run of an object's alarm: how many runs failed before, and whether it
+// is the last try.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AlarmRun {
+    pub(crate) retry: u32,
+
+    pub(crate) last: bool,
+}
+
+pub(crate) enum SocketEvent {
+    Message(Message),
+
+    Close {
+        code: u16,
+
+        reason: String,
+
+        clean: bool,
+    },
+
+    Error(String),
+}
+
+pub(crate) enum Message {
+    Text(String),
+
+    Binary(Vec<u8>),
+}
+
+// An event as it reaches the runtime layer, with what the executor read for
+// it.
+pub(crate) enum Dispatch {
+    Fetch(HttpRequest),
+
+    Alarm {
+        scheduled: u64,
+        retry: u32,
+    },
+
+    Socket {
+        socket: Described,
+
+        event: SocketEvent,
+    },
 }
 
 // The object a durable request goes to, with what its class and shard say
@@ -131,24 +209,129 @@ struct EvictMeta<'a> {
     incarnation: u64,
 }
 
-// The kind, fields, and body of a request to an object, as the runtime
-// layer takes them.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AlarmMeta<'a> {
+    class: &'a str,
+
+    key: &'a str,
+
+    export: &'a str,
+
+    incarnation: u64,
+
+    scheduled_time: u64,
+
+    retry_count: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SocketMeta<'a> {
+    class: &'a str,
+
+    key: &'a str,
+
+    export: &'a str,
+
+    incarnation: u64,
+
+    socket: &'a Described,
+
+    // `message`, `close`, or `error`.
+    event: &'static str,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<u16>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    was_clean: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+// The kind, fields, and body of an event of an object, as the runtime layer
+// takes them.
 pub(crate) fn durable_event(
     address: &Address,
-    request: HttpRequest,
+    dispatch: Dispatch,
     incarnation: u64,
 ) -> (&'static str, String, Option<Vec<u8>>) {
-    let meta = serde_json::to_string(&DurableMeta {
-        method: &request.method,
-        url: &request.url,
-        headers: &request.headers,
-        class: &address.name.class,
-        key: &address.name.key,
-        export: &address.export,
-        incarnation,
-    })
-    .unwrap_or_default();
-    (DURABLE_FETCH, meta, Some(request.body))
+    let (class, key, export) = (&address.name.class, &address.name.key, &address.export);
+    match dispatch {
+        Dispatch::Fetch(request) => {
+            let meta = serde_json::to_string(&DurableMeta {
+                method: &request.method,
+                url: &request.url,
+                headers: &request.headers,
+                class,
+                key,
+                export,
+                incarnation,
+            })
+            .unwrap_or_default();
+            (DURABLE_FETCH, meta, Some(request.body))
+        }
+        Dispatch::Alarm { scheduled, retry } => {
+            let meta = serde_json::to_string(&AlarmMeta {
+                class,
+                key,
+                export,
+                incarnation,
+                scheduled_time: scheduled,
+                retry_count: retry,
+            })
+            .unwrap_or_default();
+            (DURABLE_ALARM, meta, None)
+        }
+        Dispatch::Socket { socket, event } => {
+            let mut meta = SocketMeta {
+                class,
+                key,
+                export,
+                incarnation,
+                socket: &socket,
+                event: "message",
+                text: None,
+                code: None,
+                reason: None,
+                was_clean: None,
+                error: None,
+            };
+            let body = match &event {
+                SocketEvent::Message(Message::Text(text)) => {
+                    meta.text = Some(text);
+                    None
+                }
+                SocketEvent::Message(Message::Binary(data)) => Some(data.clone()),
+                SocketEvent::Close {
+                    code,
+                    reason,
+                    clean,
+                } => {
+                    meta.event = "close";
+                    meta.code = Some(*code);
+                    meta.reason = Some(reason);
+                    meta.was_clean = Some(*clean);
+                    None
+                }
+                SocketEvent::Error(error) => {
+                    meta.event = "error";
+                    meta.error = Some(error);
+                    None
+                }
+            };
+            let meta = serde_json::to_string(&meta).unwrap_or_default();
+            (DURABLE_SOCKET, meta, body)
+        }
+    }
 }
 
 // The event that drops an object's instance of `incarnation` from the
@@ -164,6 +347,10 @@ pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> (&'static str,
 }
 
 pub(crate) const DURABLE_FETCH: &str = "durable-fetch";
+
+pub(crate) const DURABLE_ALARM: &str = "durable-alarm";
+
+pub(crate) const DURABLE_SOCKET: &str = "durable-socket";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

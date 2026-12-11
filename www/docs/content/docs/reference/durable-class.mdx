@@ -70,7 +70,7 @@ Capsid stores `serial` and `storage_mib` for an image class, but its sandboxes d
 | `export` | required | The name of the class that the script's main module exports, other than `default` |
 | `shards` | 64       | How many shards the keys spread over, 1 to 1,024                                  |
 
-A script class has no sandboxes, so `capsid durable ls`, `inspect`, `activate`, `restart`, `rm`, and `forward` refuse its keys.
+A script class has no sandboxes, so `capsid durable ls`, `inspect`, `activate`, `restart`, and `forward` refuse its keys, and `capsid durable rm` [deletes a key's storage](/docs/reference/script#deleting-a-key) instead.
 To use the class from its script, bind it in the script's [`[durables]`](/docs/reference/script#durables).
 
 A cluster can have 64 classes of either backing, and an image class 4,096 sandboxes.
@@ -156,6 +156,7 @@ Make a new class for that.
 ## Removing
 
 `capsid durable rm` removes a sandbox with its volume, and the next request for that key starts from nothing.
+For a key of a script class, it deletes the object's storage and alarm and closes its sockets, through the host that owns the key's shard.
 You can remove an image class when it has no sandboxes left, and a script class at any time; its shards go with it.
 A script can't be removed while a class names it.
 

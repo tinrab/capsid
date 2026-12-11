@@ -15,7 +15,7 @@ use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::{self, Opening, Owners, Sender};
 use capsid_host::{
     StateRoot,
-    net::{Framed, hop, read_frame, write_frame},
+    net::{self, Framed, hop, read_frame, write_frame},
 };
 use capsid_membership::{load_membership, p2p};
 use capsid_model::{
@@ -29,11 +29,12 @@ use capsid_protocol::forwarding;
 use capsid_proxy::backend::Backend;
 use http_body_util::{BodyExt as _, Full, combinators::BoxBody};
 use hyper::{
-    Request, Response, StatusCode,
+    HeaderMap, Request, Response, StatusCode,
     body::{Bytes, Incoming},
-    header::{CONTENT_TYPE, HeaderValue},
+    header::{CONNECTION, CONTENT_TYPE, HeaderValue, UPGRADE},
     server::conn::http1,
     service::service_fn,
+    upgrade,
 };
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
@@ -264,7 +265,10 @@ fn refused(status: StatusCode, message: &str) -> Reply {
 }
 
 // Serves one HTTP/1 request from `stream` by passing it to the object's host
-// on `guest`, with the headers that name the object set here.
+// on `guest`, with the headers that name the object set here. A WebSocket
+// upgrade that the object accepts carries the socket both ways until either
+// side closes it; such a socket is no request in flight, so a drain doesn't
+// wait for it, and the host closes it when it stops.
 pub(crate) async fn proxy<S>(
     stream: S,
     guest: Guest,
@@ -294,6 +298,7 @@ where
     http1::Builder::new()
         .keep_alive(false)
         .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
         .await
         .map_err(|error| Error::busy("a request to a durable failed").with_source(error))
 }
@@ -302,12 +307,45 @@ async fn forward(
     guest: Guest,
     call: &ObjectCall,
     sender: Sender,
-    request: Request<Incoming>,
+    mut request: Request<Incoming>,
 ) -> Result<Reply> {
+    let protocol = hop::take_upgrade(request.headers_mut());
+    let client = protocol.is_some().then(|| upgrade::on(&mut request));
     let (mut parts, body) = request.into_parts();
     durables::address(&mut parts.headers, call.class, &call.key, sender)?;
-    let response = durables::send(Box::new(guest), Request::from_parts(parts, body)).await?;
+    if let Some(protocol) = &protocol {
+        announce(&mut parts.headers, protocol);
+    }
+
+    let mut response = durables::send(Box::new(guest), Request::from_parts(parts, body)).await?;
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS
+        && let (Some(protocol), Some(client)) = (protocol, client)
+    {
+        let host = upgrade::on(&mut response);
+        let chosen = hop::take_upgrade(response.headers_mut()).unwrap_or(protocol);
+        hop::strip(response.headers_mut())?;
+        announce(response.headers_mut(), &chosen);
+        tokio::spawn(async move {
+            if let Ok((client, host)) = tokio::try_join!(client, host) {
+                // Either side may close it at any time.
+                let _ = net::relay(&mut TokioIo::new(client), &mut TokioIo::new(host)).await;
+            }
+        });
+        let (parts, _) = response.into_parts();
+        let body = Full::new(Bytes::new())
+            .map_err(|never| match never {})
+            .boxed();
+        return Ok(Response::from_parts(parts, body));
+    }
+
     let (mut parts, body) = response.into_parts();
+    hop::take_upgrade(&mut parts.headers);
     hop::strip(&mut parts.headers)?;
     Ok(Response::from_parts(parts, body.boxed()))
+}
+
+// The fields belong to one hop, so each hop writes its own.
+fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
+    headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(UPGRADE, protocol.clone());
 }

@@ -111,6 +111,7 @@ fn commit(class: DurableClassId, sequence: u64, frames: &Frames) -> Commit {
         page_size: PAGE_SIZE,
         size_pages: frames.size_pages,
         pages: frames.pages.clone(),
+        alarm: None,
     }
 }
 
@@ -342,6 +343,8 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
     let mut copy = ObjectFile {
         version: version(2, 1),
         page_size: PAGE_SIZE,
+        key: KEY.to_owned(),
+        alarm: None,
         data: vec![7; 4096],
     };
     assert!(fixture.store.install(&name, &copy, LIMIT).is_err());
@@ -404,5 +407,86 @@ fn test_removed_objects_shards_and_classes_leave_nothing() -> Result {
     remove_others(&fixture.root, |_, _| true)?;
     assert!(!fixture.root.durable_class(class).exists());
     remove_class(&fixture.root, class)?;
+    Ok(())
+}
+
+#[test]
+fn test_the_alarm_index_follows_commits_copies_and_removals() -> Result {
+    let mut fixture = fixture()?;
+    let class = fixture.class;
+    let alarms = |store: &ShardStore| -> Result<Vec<(String, u64)>> {
+        Ok(store
+            .alarms()?
+            .into_iter()
+            .map(|alarm| (alarm.key, alarm.at))
+            .collect())
+    };
+    assert_eq!(alarms(&fixture.store)?, Vec::new());
+
+    let mut first = filled(class, 1, 1, 1);
+    first.alarm = Some(5_000);
+    local(&mut fixture.store, &first, LIMIT)?;
+    assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 5_000)]);
+
+    // A commit that leaves the alarm as it was doesn't touch the index; one
+    // that moves it does.
+    let mut second = filled(class, 2, 1, 2);
+    second.alarm = Some(5_000);
+    local(&mut fixture.store, &second, LIMIT)?;
+    let mut third = filled(class, 3, 1, 3);
+    third.alarm = Some(9_000);
+    local(&mut fixture.store, &third, LIMIT)?;
+    assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 9_000)]);
+
+    // A second object has its own entry, and a commit that clears an alarm
+    // removes it.
+    let mut other = filled(class, 1, 1, 4);
+    other.key = "other".to_owned();
+    other.alarm = Some(7_000);
+    local(&mut fixture.store, &other, LIMIT)?;
+    assert_eq!(alarms(&fixture.store)?.len(), 2);
+    let mut cleared = filled(class, 4, 1, 5);
+    cleared.alarm = None;
+    local(&mut fixture.store, &cleared, LIMIT)?;
+    assert_eq!(alarms(&fixture.store)?, vec![("other".to_owned(), 7_000)]);
+
+    // A whole copy brings its alarm, and its record keeps the key.
+    let exported = fixture
+        .store
+        .export(&object_name("other"))?
+        .ok_or("nothing to export")?;
+    assert_eq!(exported.key, "other");
+    assert_eq!(exported.alarm, Some(7_000));
+    let mut copy = exported.clone();
+    copy.version = version(2, 1);
+    copy.alarm = Some(8_000);
+    fixture.store.claim(2, 2)?;
+    fixture.store.install(&object_name("other"), &copy, LIMIT)?;
+    assert_eq!(alarms(&fixture.store)?, vec![("other".to_owned(), 8_000)]);
+
+    // A copy whose key is not the object's is refused.
+    copy.version = version(2, 2);
+    copy.key = "third".to_owned();
+    assert!(
+        fixture
+            .store
+            .install(&object_name("other"), &copy, LIMIT)
+            .is_err()
+    );
+
+    // A removed object leaves the index.
+    fixture.store.remove_object("other")?;
+    assert_eq!(alarms(&fixture.store)?, Vec::new());
+
+    // A commit whose record a crash left unwritten is applied again on the
+    // next read, alarm and all.
+    let mut fourth = filled(class, 5, 1, 6);
+    fourth.generation = 2;
+    fourth.alarm = Some(11_000);
+    let name = object_name(KEY);
+    let directory = fixture.root.durable_shard(class, 3);
+    fs::write(directory.object_pending(&name), fourth.encode()?)?;
+    assert_eq!(fixture.store.version(&name)?, Some(version(2, 5)));
+    assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 11_000)]);
     Ok(())
 }

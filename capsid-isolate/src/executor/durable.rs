@@ -7,19 +7,28 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, IgnoreNotFound as _, diagnostic, sync::lock};
+use capsid_model::time::UnixMillis;
 use capsid_protocol::{
     ContentDigest,
     durable::{Commit, ObjectQuery},
 };
-use tokio::{task, time};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task, time,
+};
 
 use crate::{
+    alarms::{Note, Target},
     executor::{
         Breach, Executor, Forgotten, Job,
-        objects::{MAX_QUEUED, Object, Phase, Queued},
-        state::Wake,
+        objects::{MAX_QUEUED, Object, Phase, Queued, RunningAlarm},
+        state::{AlarmMark, EndedAlarm, Wake},
     },
-    invocation::{Answer, ObjectName, Outcome, Record, durable_event, evict_event},
+    invocation::{
+        Answer, Dispatch, HttpResponse, ObjectEvent, ObjectName, Outcome, Record, durable_event,
+        evict_event,
+    },
+    sockets::{CLOSE_ERROR, CLOSE_NORMAL},
     storage::{CommitError, Database, Meta, StorageError, Stored, files},
 };
 
@@ -78,6 +87,24 @@ fn discard(path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
+// Tells the host's schedule the alarm an object's storage holds.
+fn note(alarms: &mpsc::UnboundedSender<Note>, object: &Object, at: Option<u64>, changed: bool) {
+    let _ = alarms.send(Note::Set {
+        target: target(object),
+        at,
+        changed,
+    });
+}
+
+fn target(object: &Object) -> Target {
+    (object.address.class, object.address.name.key.clone())
+}
+
+// The time on the host's clock, as alarms are stored.
+fn now_ms() -> u64 {
+    UnixMillis::now().as_ms()
+}
+
 fn write(path: &Path, data: &[u8]) -> Result<(), StorageError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -93,7 +120,7 @@ impl Executor {
         if let Err(error) = self.prepare(&queued.version) {
             Record::failed(
                 &queued.version,
-                "durable-fetch",
+                queued.event.kind(),
                 &error.report().to_string(),
             )
             .emit(&self.meters);
@@ -121,7 +148,14 @@ impl Executor {
             let Some(object) = objects.table.get_mut(&name) else {
                 return;
             };
-            if object.queue.len() >= MAX_QUEUED {
+            // Each socket and alarm has at most one event waiting, so only
+            // requests count against the limit.
+            let requests = object
+                .queue
+                .iter()
+                .filter(|queued| matches!(queued.event, ObjectEvent::Fetch(_)))
+                .count();
+            if matches!(queued.event, ObjectEvent::Fetch(_)) && requests >= MAX_QUEUED {
                 let _ = queued.reply.send(Answer::Unavailable(format!(
                     "{MAX_QUEUED} requests already wait for {}",
                     name.describe()
@@ -164,14 +198,19 @@ impl Executor {
         let objects = &mut *guard;
         let path = objects.path(name);
         let committer = Arc::clone(&objects.committer);
+        let alarms = objects.alarms.clone();
         let Some(object) = objects.table.get_mut(name) else {
             return;
         };
         let address = object.address.clone();
-        if let Some((database, meta)) = local(&path, address.storage_mib, address.generation) {
+        if let Some((database, meta)) = local(&path, address.storage_mib, address.generation)
+            && let Ok(alarm) = database.alarm()
+        {
             object.phase = Phase::Open(Box::new(database));
             object.committed = meta.sequence;
             object.acknowledged = meta.sequence;
+            object.alarm = alarm;
+            note(&alarms, object, alarm, false);
             return;
         }
 
@@ -209,6 +248,7 @@ impl Executor {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
             let path = objects.path(name);
+            let alarms = objects.alarms.clone();
             let Some(object) = objects.table.get_mut(name) else {
                 return;
             };
@@ -231,11 +271,19 @@ impl Executor {
                     }),
                 Err(error) => Err(format!("its storage could not be read: {}", error.report())),
             };
+            let opened = opened.and_then(|(database, sequence, created)| {
+                let alarm = database.alarm().map_err(|error| {
+                    format!("its storage could not be read: {}", error.report())
+                })?;
+                Ok((database, sequence, created, alarm))
+            });
             match opened {
-                Ok((database, sequence, created)) => {
+                Ok((database, sequence, created, alarm)) => {
                     object.phase = Phase::Open(Box::new(database));
                     object.committed = sequence;
                     object.acknowledged = sequence;
+                    object.alarm = alarm;
+                    note(&alarms, object, alarm, false);
                     if created {
                         objects.touched.push(name.clone());
                     }
@@ -275,8 +323,11 @@ impl Executor {
                     sequence: object.committed + 1,
                     generation: object.address.generation,
                 };
-                database.finish(meta).map(|frames| {
-                    frames.map(|frames| Commit {
+                database.finish(meta).and_then(|frames| {
+                    let Some(frames) = frames else {
+                        return Ok(None);
+                    };
+                    Ok(Some(Commit {
                         class: object.address.class,
                         shard: object.address.shard,
                         generation: meta.generation,
@@ -285,7 +336,8 @@ impl Executor {
                         page_size: database.page_size(),
                         size_pages: frames.size_pages,
                         pages: frames.pages,
-                    })
+                        alarm: database.alarm()?,
+                    }))
                 })
             } else {
                 database.rollback().map(|()| None)
@@ -331,12 +383,15 @@ impl Executor {
     fn attend_one(&mut self, name: &ObjectName) {
         let failure = {
             let mut objects = lock(&self.objects);
+            let sockets = Arc::clone(&objects.sockets);
             let Some(object) = objects.table.get_mut(name) else {
                 return;
             };
             let failure = object.failure.take();
             if failure.is_none() {
-                object.settle_gates();
+                for (socket, outgoing) in object.settle_gates() {
+                    sockets.send(socket, outgoing);
+                }
             }
             failure
         };
@@ -375,6 +430,7 @@ impl Executor {
         };
         let sequence = commit.sequence;
         object.sending = Some(sequence);
+        object.sending_alarm = commit.alarm;
         let wakes = self.completions.clone();
         let name = name.clone();
         task::spawn_local(async move {
@@ -398,6 +454,7 @@ impl Executor {
         let forgotten = {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
+            let alarms = objects.alarms.clone();
             let Some(object) = objects.table.get_mut(name) else {
                 return;
             };
@@ -412,6 +469,10 @@ impl Executor {
                 match result {
                     Ok(acknowledged) if acknowledged == sequence => {
                         object.acknowledged = sequence;
+                        if object.sending_alarm != object.alarm {
+                            object.alarm = object.sending_alarm;
+                            note(&alarms, object, object.alarm, false);
+                        }
                     }
                     Ok(acknowledged) => {
                         let error = CommitError::Mismatch {
@@ -436,9 +497,10 @@ impl Executor {
         self.attend();
     }
 
-    // Runs the object's waiting requests, unless its input gate is closed.
-    // A request for a newer version waits until the object is quiet, then
-    // the object moves to that version with a new instance.
+    // Runs the object's waiting events, unless its input gate is closed. An
+    // event for a newer version, or a deletion, waits until the object is
+    // quiet and nothing runs on it, then the object moves on with a new
+    // instance.
     fn pump(&mut self, name: &ObjectName) {
         loop {
             let (version, busy) = {
@@ -453,7 +515,8 @@ impl Executor {
                 let Some(front) = object.queue.front() else {
                     return;
                 };
-                let moving = front.version.id != object.version;
+                let moving = front.version.id != object.version
+                    || matches!(front.event, ObjectEvent::Delete);
                 (object.version.clone(), moving.then(|| !object.quiet()))
             };
             if busy == Some(true) || (busy == Some(false) && self.running_on(&version, name)) {
@@ -493,7 +556,7 @@ impl Executor {
             let Queued {
                 version,
                 address,
-                request,
+                event,
                 reply,
             } = queued;
             // Its client stopped waiting; it must not run unseen.
@@ -501,9 +564,205 @@ impl Executor {
                 continue;
             }
 
-            let (kind, meta, body) = durable_event(&address, request, incarnation);
-            self.run(&version, kind, &meta, body, reply, Some(address.name));
+            let mut alarm = None;
+            let dispatch = match event {
+                ObjectEvent::Fetch(request) => Dispatch::Fetch(request),
+                ObjectEvent::Alarm(run) => {
+                    let Some(at) = self.due_alarm(name) else {
+                        let _ = reply.send(Answer::Completed);
+                        continue;
+                    };
+                    alarm = Some(AlarmMark { at, last: run.last });
+                    Dispatch::Alarm {
+                        scheduled: at,
+                        retry: run.retry,
+                    }
+                }
+                ObjectEvent::Socket { id, closed, event } => {
+                    let Some(socket) = closed.or_else(|| lock(&self.objects).sockets.describe(id))
+                    else {
+                        // It closed after this message came.
+                        let _ = reply.send(Answer::Completed);
+                        continue;
+                    };
+                    Dispatch::Socket { socket, event }
+                }
+                ObjectEvent::Delete => {
+                    self.delete(name, reply);
+                    continue;
+                }
+            };
+            let (kind, meta, body) = durable_event(&address, dispatch, incarnation);
+            self.run(
+                &version,
+                kind,
+                &meta,
+                body,
+                reply,
+                Some((address.name, alarm)),
+            );
         }
+    }
+
+    // The stored time of the object's alarm when it is due now, which then
+    // runs. One not due yet goes back to the schedule at its stored time,
+    // and one since cleared runs nothing.
+    fn due_alarm(&self, name: &ObjectName) -> Option<u64> {
+        let mut guard = lock(&self.objects);
+        let objects = &mut *guard;
+        let alarms = objects.alarms.clone();
+        let object = objects.table.get_mut(name)?;
+        if object.running_alarm.is_some() {
+            return None;
+        }
+
+        let Phase::Open(database) = &object.phase else {
+            return None;
+        };
+        let stored = database.alarm().ok()??;
+        if stored > now_ms() {
+            note(&alarms, object, Some(stored), true);
+            return None;
+        }
+
+        object.running_alarm = Some(RunningAlarm {
+            at: stored,
+            touched: false,
+        });
+        Some(stored)
+    }
+
+    // Ends a run of the object's alarm. A run that succeeded clears the
+    // alarm it ran for, unless the handler set or cleared it, and is answered
+    // once that commit is durable, so the schedule never sees it gone before
+    // it is; so does the last try of one that failed. Otherwise it is
+    // answered as it ended, and runs again.
+    pub(crate) fn end_alarm(&mut self, ended: EndedAlarm) {
+        let EndedAlarm {
+            name,
+            at,
+            last,
+            ok,
+            reply,
+        } = ended;
+        let clearing = {
+            let mut guard = lock(&self.objects);
+            let objects = &mut *guard;
+            let alarms = objects.alarms.clone();
+            let Some(object) = objects.table.get_mut(&name) else {
+                let _ = reply.send(Answer::Reset("the durable was closed".to_owned()));
+                return;
+            };
+            let touched = object.running_alarm.take().is_some_and(|run| run.touched);
+            if touched {
+                if let Phase::Open(database) = &object.phase
+                    && let Ok(stored) = database.alarm()
+                {
+                    note(&alarms, object, stored, true);
+                }
+            } else if ok || last {
+                let cleared = objects.with_database(&name, |database| {
+                    if database.alarm()? == Some(at) {
+                        database.set_alarm(None)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = cleared {
+                    diagnostic::warning!(
+                        "capsid-isolate: clearing the alarm of {} failed: {}",
+                        name.describe(),
+                        error.report()
+                    );
+                }
+            }
+            ok || last
+        };
+        self.finish_turn(true);
+        {
+            let mut objects = lock(&self.objects);
+            match objects.table.get_mut(&name) {
+                Some(object) if clearing => {
+                    let answer = if ok {
+                        Answer::Completed
+                    } else {
+                        Answer::Failed
+                    };
+                    object.hold(reply, answer);
+                }
+                _ => {
+                    let _ = reply.send(if ok {
+                        Answer::Completed
+                    } else {
+                        Answer::Failed
+                    });
+                }
+            }
+
+            objects.attention.insert(name);
+        }
+
+        self.attend();
+    }
+
+    // Deletes the object's storage: its database starts again empty, in a
+    // commit that carries every page of the new database, so each replica
+    // replaces the old one as with any commit, fenced by the shard's
+    // generation. Its sockets close, its alarm goes with the database, and
+    // the deletion is answered once that commit is durable.
+    fn delete(&mut self, name: &ObjectName, reply: oneshot::Sender<Answer>) {
+        {
+            let mut guard = lock(&self.objects);
+            let objects = &mut *guard;
+            let path = objects.path(name);
+            let sockets = Arc::clone(&objects.sockets);
+            let Some(object) = objects.table.get_mut(name) else {
+                let _ = reply.send(Answer::Unavailable(format!(
+                    "{} closed before it was deleted",
+                    name.describe()
+                )));
+                return;
+            };
+            object.running_alarm = None;
+            // The old database closes before its files go.
+            object.phase = Phase::Opening;
+            let created =
+                discard(&path).and_then(|()| Database::create(&path, object.address.storage_mib));
+            match created {
+                Ok(database) => {
+                    object.phase = Phase::Open(Box::new(database));
+                    objects.touched.push(name.clone());
+                }
+                Err(error) => {
+                    object.failure = Some(format!(
+                        "its storage could not be deleted: {}",
+                        error.report()
+                    ));
+                }
+            }
+
+            sockets.close_object(name, CLOSE_NORMAL, "the durable was deleted");
+            objects.attention.insert(name.clone());
+        }
+
+        self.finish_turn(true);
+        {
+            let mut objects = lock(&self.objects);
+            if let Some(object) = objects.table.get_mut(name) {
+                object.hold(
+                    reply,
+                    Answer::Response(HttpResponse {
+                        status: 200,
+                        headers: vec![(
+                            "content-type".to_owned(),
+                            "text/plain; charset=utf-8".to_owned(),
+                        )],
+                        body: format!("deleted {}\n", name.describe()).into_bytes(),
+                    }),
+                );
+            }
+        }
+
+        self.attend();
     }
 
     // Whether an invocation of `version` still runs on the object.
@@ -529,11 +788,21 @@ impl Executor {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
             let path = objects.path(name);
+            let alarms = objects.alarms.clone();
+            let sockets = Arc::clone(&objects.sockets);
             let Some(object) = objects.table.get_mut(name) else {
                 return;
             };
             object.fail_gates(&reason, || cause.answer());
             let opened = !matches!(object.phase, Phase::Opening);
+            object.running_alarm = None;
+            // The worker holds the alarm of the last acknowledged commit,
+            // which the next instance starts from.
+            if opened {
+                note(&alarms, object, object.alarm, true);
+            }
+
+            sockets.close_object(name, CLOSE_ERROR, "the durable was reset");
             let discarded = matches!(cause, Cause::Reset(_)) || object.gate_closed();
             // Dropping the database closes it, which rolls back an open
             // transaction, before its files go.
@@ -629,7 +898,7 @@ impl Executor {
             self.retry.push_back(Job::Durable {
                 version: queued.version,
                 address: queued.address,
-                request: queued.request,
+                event: queued.event,
                 reply: queued.reply,
             });
         }
