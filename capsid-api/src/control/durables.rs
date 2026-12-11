@@ -1,19 +1,25 @@
+use capsid_attachment::Target;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, Valid,
-    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection},
+    DurableClassId, RequestId, Valid,
+    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Shard},
 };
 use capsid_store::ClassSource;
 use capsid_worker as worker;
 
-// Resolves the image a class names into the instance spec its sandboxes run.
-fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<ClassSource> {
-    let run = spec.run(spec.name.clone(), None);
+// Resolves the image an image class names into the instance spec its
+// sandboxes run; a script class runs none.
+fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<Option<ClassSource>> {
+    if spec.is_script() {
+        return Ok(None);
+    }
+
+    let run = spec.run(spec.name.clone(), None)?;
     let (manifest, sandbox) = context.resolve_prepared(&run)?;
     worker::validate_image(context.root, &sandbox)?;
-    Ok(ClassSource { manifest, sandbox })
+    Ok(Some(ClassSource { manifest, sandbox }))
 }
 
 pub(crate) struct CreateClass {
@@ -110,6 +116,18 @@ impl Request for RemoveClass {
     }
 }
 
+pub(crate) struct Shards {
+    pub target: String,
+}
+
+impl Request for Shards {
+    type Reply = Vec<Shard>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Shard>> {
+        Ok(context.store.list_durable_shards(&self.target)?)
+    }
+}
+
 pub(crate) struct List {
     pub class: String,
 }
@@ -142,6 +160,9 @@ pub(crate) struct Activate {
     pub key: String,
 }
 
+// Starts the sandbox, or keeps it up; one that is up for a while yet is
+// left as it is, without a write, since its worker reports the requests
+// that reach it.
 impl Request for Activate {
     type Reply = Inspection;
 
@@ -150,7 +171,7 @@ impl Request for Activate {
         let candidates = placement_candidates(context.root, context.store)?;
         Ok(context
             .store
-            .activate_durable(&self.class, &self.key, context.wall, &candidates)?)
+            .reach_durable(&self.class, &self.key, context.wall, &candidates)?)
     }
 }
 
@@ -179,5 +200,28 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Durable> {
         Ok(context.store.remove_durable(&self.class, &self.key)?)
+    }
+}
+
+// The host attempt that owns the shard of a script durable's key now, as an
+// attachment reaches it; none while the shard has no owner.
+pub(crate) struct ScriptOwner {
+    pub class: String,
+
+    pub key: String,
+}
+
+impl Request for ScriptOwner {
+    type Reply = (DurableClassId, Option<Target>);
+
+    fn run(self, context: Context<'_>) -> Result<(DurableClassId, Option<Target>)> {
+        let (class, shard) = context.store.durable_owner(&self.class, &self.key)?;
+        let target = shard.owner.map(|owner| Target {
+            project: class.project,
+            node: owner.node,
+            instance: owner.instance,
+            attempt: owner.attempt,
+        });
+        Ok((class.id, target))
     }
 }

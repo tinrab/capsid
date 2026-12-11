@@ -71,6 +71,25 @@ pub fn select(
     })
 }
 
+// Where the image of a project's script host comes from: the preparation of
+// the image in the daemon's assets, which starts on first use.
+pub fn script_host(
+    images: &mut Controller,
+    project: ProjectId,
+    runtime: Runtime,
+    request: RequestId,
+) -> Result<Selection> {
+    let preparation = images.script_host_image(project, runtime, request)?;
+    let id = preparation.id;
+    Ok(match prepared(preparation)? {
+        Progress::Ready(image) => Selection::Ready {
+            preparation: id,
+            image,
+        },
+        Progress::Waiting(_) => Selection::Pending(RunSource::Preparation { preparation: id }),
+    })
+}
+
 // Returns the preparation a source resolves to, starting its pull if needed.
 pub fn preparation(
     images: &Controller,

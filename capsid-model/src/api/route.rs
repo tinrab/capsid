@@ -62,6 +62,7 @@ routes! {
         FUNCTIONS = "/v1/functions";
         DURABLE_CLASSES = "/v1/durable-classes";
         SCRIPTS = "/v1/scripts";
+        SCRIPT_HOST = "/v1/script-host";
         WORKLOADS = "/v1/workloads";
 
         // What a deploy would do. Kept apart from `/v1/workloads/{name}` so a
@@ -201,6 +202,7 @@ routes! {
         FUNCTION_PARTS, function_parts = "/v1/functions/{target}/parts" (target);
         FUNCTION_RESULT, function_result = "/v1/functions/{target}/result" (target);
         FUNCTION_CANCEL, function_cancel = "/v1/functions/{target}/cancel" (target);
+        FUNCTION_MESSAGES, function_messages = "/v1/functions/{target}/messages" (target);
         CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);
         POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
@@ -213,11 +215,13 @@ routes! {
         DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
         DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
         DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
+        DURABLE_CLASS_SHARDS, durable_class_shards = "/v1/durable-classes/{target}/shards" (target);
         DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);
         DURABLE, durable = "/v1/durable-classes/{target}/durables/{key}" (target, key);
         DURABLE_ACTIVATE, durable_activate = "/v1/durable-classes/{target}/durables/{key}/activate" (target, key);
         DURABLE_RESTART, durable_restart = "/v1/durable-classes/{target}/durables/{key}/restart" (target, key);
         DURABLE_REMOVE, durable_remove = "/v1/durable-classes/{target}/durables/{key}/remove" (target, key);
+        DURABLE_FETCH, durable_fetch = "/v1/durable-classes/{target}/durables/{key}/fetch" (target, key);
 
         SCRIPT, script = "/v1/scripts/{target}" (target);
         SCRIPT_ROLLBACK, script_rollback = "/v1/scripts/{target}/rollback" (target);

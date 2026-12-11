@@ -161,7 +161,7 @@ const CONTENTS: [(&str, &str); 21] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 12] = [
+const LEFTOVERS: [&str; 14] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM counters WHERE project = ?1",
     "DELETE FROM log_sinks WHERE project = ?1",
@@ -170,6 +170,10 @@ const LEFTOVERS: [&str; 12] = [
     "DELETE FROM registry_logins WHERE project = ?1",
     "DELETE FROM admission_hooks WHERE project = ?1",
     "DELETE FROM credentials WHERE project = ?1",
+    "DELETE FROM function_call_steps
+        WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
+    "DELETE FROM function_call_messages
+        WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
     "DELETE FROM function_calls WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
     "DELETE FROM prepared_images WHERE project = ?1",
@@ -511,6 +515,7 @@ impl ControllerStore {
             labels: request.labels.clone(),
             suspension: None,
             removal: None,
+            script_host: Default::default(),
             created_at: now,
         };
         insert(&tx, &project)?;
@@ -734,7 +739,7 @@ impl ControllerStore {
     }
 }
 
-fn save(connection: &Connection, project: &Project) -> Result<()> {
+pub(crate) fn save(connection: &Connection, project: &Project) -> Result<()> {
     records::update(
         connection,
         UPDATE_PROJECT,

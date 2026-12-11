@@ -1,0 +1,84 @@
+---
+title: Durables
+description: One live copy of your code per key, with its own SQLite database, that takes one request at a time and starts when someone calls it.
+---
+
+A **durable** is the one place in the cluster that runs a key, such as a chat room, a document, or a customer.
+You only say which key you want, and Capsid finds or starts its copy:
+
+```sh
+capsid durable fetch rooms/lobby /history
+```
+
+Each durable has its own SQLite database, which outlives the code that uses it.
+Requests to one key reach the same copy, one at a time, so two of them never change its data at once.
+Keys that nobody calls take no memory, so a class can have millions of them.
+
+## Classes
+
+`rooms` in the example is a **class**, and `lobby` a key in it.
+A class runs each key in one of two ways, which it calls its backing:
+
+| Backing  | Each key is                                  | Wakes in        | Use it for                                                    |
+| -------- | -------------------------------------------- | --------------- | ------------------------------------------------------------- |
+| A script | An object of a JavaScript class, in V8       | Milliseconds    | Small state and many keys: rooms, counters, rate limits       |
+| An image | A sandbox of its own, with any program in it | A boot, seconds | Programs that need files, processes, or a language besides JS |
+
+A script class names a [script](/docs/concepts/scripts) and the class it exports:
+
+```js title="index.js"
+export class Room {
+  constructor(ctx) {
+    this.ctx = ctx;
+    ctx.storage.sql('CREATE TABLE IF NOT EXISTS messages (text TEXT)');
+  }
+
+  async fetch(request) {
+    this.ctx.storage.sql('INSERT INTO messages VALUES (?)', await request.text());
+    return Response.json(this.ctx.storage.sql('SELECT text FROM messages'));
+  }
+}
+```
+
+```toml title="rooms.toml"
+name = "rooms"
+script = "chat"
+export = "Room"
+```
+
+An object can also accept WebSockets, which stay open while it's out of memory, and set an alarm that wakes it at a time.
+An image class names an image and a port instead, and in Python, `@app.durable` makes one from a class.
+
+## When to use one
+
+- A **function** is for work that needs no memory of earlier calls: each call can run anywhere.
+- A **service** is for a server whose replicas share nothing, or keep their state in a database of their own.
+- A **durable** is for state that belongs to one key, where requests for that key must see each other's writes in order.
+
+A chat room is the usual example: every message to a room goes to the room's one object, which stores it and passes it on to the room's sockets.
+A rate limit per API key, a game in progress, and a document that several people edit fit the same way.
+
+## When nobody calls
+
+A script object leaves memory after 10 seconds without a request, and a sandbox stops after 5 minutes.
+The database stays, and the next request starts the key again from it.
+
+## Where the data is
+
+In a cluster, three workers keep each key's database, and a write is on two of them before the caller gets an answer.
+If the worker that runs a key is lost, the key starts on another one with every answered write, without an operator.
+On a single host, the database has one copy.
+
+There are limits that every system of this kind shares.
+Work outside the database, such as a call to another server, can happen twice after a crash.
+And there are no transactions across keys.
+[Durable storage](/docs/architecture/durable-storage) explains both.
+
+An image class can keep a [volume](/docs/concepts/storage) for each key instead of a database.
+Then the key stays on the worker that holds the volume, and comes back elsewhere only from a backup.
+
+## Next
+
+- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts) builds rooms with WebSockets, history, and an alarm.
+- [Keep state per key](/docs/guides/keep-state-per-key) runs a sandbox for each key, from an image or from Python.
+- The [reference](/docs/reference/durable-class) has every field of a class, and the [script reference](/docs/reference/script#durable-objects) the API of an object.

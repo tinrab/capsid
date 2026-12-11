@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ProjectId, Runtime, Validate,
     cluster::Labels,
+    durable,
     edge::Hosts,
     error::{Error, Result},
     function,
@@ -62,6 +63,9 @@ named_enum! {
         FunctionTimeoutMs = "function_timeout_ms",
         FunctionSetupTimeoutMs = "function_setup_timeout_ms",
         FunctionIdleMs = "function_idle_ms",
+        // The steps, sleeps, and messages of one call.
+        FunctionSteps = "function_steps",
+        FunctionSleepMs = "function_sleep_ms",
         JobTimeoutMs = "job_timeout_ms",
         JobAttempts = "job_attempts",
         ScriptCpuMs = "script_cpu_ms",
@@ -69,6 +73,16 @@ named_enum! {
         ScriptWallMs = "script_wall_ms",
         ScriptSubrequests = "script_subrequests",
         ScriptWaitUntilMs = "script_wait_until_ms",
+        // Fixed when a class is created.
+        DurableShards = "durable_shards",
+        // What one durable's database may hold.
+        DurableStorageMib = "durable_storage_mib",
+        // Requests that wait for one durable before the next get a 503.
+        DurableWaiting = "durable_waiting",
+        // How long one run of a durable's alarm may take.
+        DurableAlarmMs = "durable_alarm_ms",
+        // WebSockets that one script durable holds.
+        DurableSockets = "durable_sockets",
     }
 }
 
@@ -90,12 +104,19 @@ impl Ceiling {
             Self::FunctionTimeoutMs => function::MAX_TIMEOUT_MS,
             Self::FunctionSetupTimeoutMs => function::MAX_SETUP_TIMEOUT_MS,
             Self::FunctionIdleMs => function::MAX_IDLE_MS,
+            Self::FunctionSteps => function::MAX_STEPS,
+            Self::FunctionSleepMs => function::MAX_SLEEP_MS,
             Self::JobTimeoutMs => job::MAX_TIMEOUT_MS,
             Self::JobAttempts => u64::from(job::MAX_ATTEMPTS),
             Self::ScriptCpuMs => script::MAX_CPU_MS,
             Self::ScriptMemoryMib => u64::from(script::MAX_MEMORY_MIB),
             Self::ScriptWallMs | Self::ScriptWaitUntilMs => script::MAX_WALL_MS,
             Self::ScriptSubrequests => u64::from(script::MAX_SUBREQUESTS),
+            Self::DurableShards => u64::from(durable::MAX_SHARDS),
+            Self::DurableStorageMib => u64::from(durable::MAX_STORAGE_MIB),
+            Self::DurableWaiting => len_u64(durable::MAX_WAITING),
+            Self::DurableAlarmMs => durable::MAX_ALARM_MS,
+            Self::DurableSockets => len_u64(durable::MAX_OBJECT_SOCKETS),
         }
     }
 
@@ -110,20 +131,27 @@ impl Ceiling {
             Self::FunctionTimeoutMs => function::MIN_TIMEOUT_MS,
             Self::FunctionSetupTimeoutMs => function::MIN_SETUP_TIMEOUT_MS,
             Self::FunctionIdleMs => function::MIN_IDLE_MS,
+            Self::DurableAlarmMs => durable::MIN_ALARM_MS,
             Self::InstanceGpus
             | Self::FunctionWarm
             | Self::InstancePriority
             | Self::ScriptSubrequests
-            | Self::ScriptWaitUntilMs => 0,
+            | Self::ScriptWaitUntilMs
+            | Self::FunctionSleepMs
+            | Self::DurableSockets => 0,
             Self::InstanceVcpus
             | Self::ImageMib
             | Self::DatasetMib
             | Self::WorkloadReplicas
             | Self::FunctionSandboxes
             | Self::FunctionValueMib
+            | Self::FunctionSteps
             | Self::JobAttempts
             | Self::ScriptCpuMs
-            | Self::ScriptWallMs => 1,
+            | Self::ScriptWallMs
+            | Self::DurableShards
+            | Self::DurableStorageMib
+            | Self::DurableWaiting => 1,
         }
     }
 
@@ -150,6 +178,8 @@ impl Ceiling {
             Self::ScriptWallMs => Some(limits.wall_ms),
             Self::ScriptSubrequests => Some(u64::from(limits.subrequests)),
             Self::ScriptWaitUntilMs => Some(limits.wait_until_ms),
+            Self::DurableShards => Some(u64::from(durable::DEFAULT_SHARDS)),
+            Self::DurableStorageMib => Some(u64::from(durable::DEFAULT_STORAGE_MIB)),
             _ => None,
         }
     }
@@ -165,6 +195,8 @@ impl Ceiling {
                 | Self::ScriptWallMs
                 | Self::ScriptSubrequests
                 | Self::ScriptWaitUntilMs
+                | Self::DurableShards
+                | Self::DurableStorageMib
         )
     }
 }
@@ -909,6 +941,53 @@ impl Terms {
     // Small values have no parts and are always allowed.
     pub fn check_function_value(&self, parts: usize) -> Result<()> {
         self.check(Ceiling::FunctionValueMib, len_u64(parts))
+    }
+
+    // `steps` counts the one about to be recorded.
+    pub fn check_function_steps(&self, steps: u64) -> Result<()> {
+        self.check(Ceiling::FunctionSteps, steps)
+    }
+
+    pub fn check_function_sleep(&self, ms: u64) -> Result<()> {
+        self.check(Ceiling::FunctionSleepMs, ms)
+    }
+
+    // Fills in the shards and the storage that a class with storage leaves
+    // out, from the defaults, and refuses either above its ceiling. The
+    // shards are fixed from then on, so a class keeps what it was created
+    // with.
+    pub fn admit_durable_class(&self, spec: &mut durable::ClassSpec) -> Result<()> {
+        if spec.is_script() && spec.storage_mib.is_none() {
+            spec.storage_mib = self
+                .resolve(Ceiling::DurableStorageMib, None)?
+                .and_then(|mib| u32::try_from(mib).ok());
+        }
+
+        if let Some(storage_mib) = spec.storage_mib {
+            self.check(Ceiling::DurableStorageMib, u64::from(storage_mib))?;
+        }
+
+        if spec.has_shards() && spec.shards.is_none() {
+            spec.shards = self
+                .resolve(Ceiling::DurableShards, None)?
+                .and_then(|shards| u16::try_from(shards).ok());
+        }
+
+        if spec.has_shards() {
+            self.check(Ceiling::DurableShards, u64::from(spec.shard_count()))?;
+        }
+        Ok(())
+    }
+
+    // What one durable of the project may do at a time, under the current
+    // ceilings, so a lower ceiling reaches classes that exist.
+    pub fn durable_limits(&self) -> durable::Limits {
+        let ceiling = |ceiling: Ceiling| self.ceiling(ceiling);
+        durable::Limits {
+            waiting: ceiling(Ceiling::DurableWaiting),
+            alarm_ms: ceiling(Ceiling::DurableAlarmMs),
+            sockets: ceiling(Ceiling::DurableSockets),
+        }
     }
 
     pub fn check_function_scale(&self, warm: u16, max_sandboxes: u16) -> Result<()> {

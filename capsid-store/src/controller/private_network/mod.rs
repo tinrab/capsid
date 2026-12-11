@@ -18,7 +18,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, projects::quota},
+    controller::{ControllerStore, durables, projects::quota},
     conversion::to_u16,
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -511,8 +511,9 @@ impl ControllerStore {
 
     // A worker's routes: for each caller on it, the backends behind each
     // address of each service it allows (an ordinal name's address reaches
-    // only the replica with that ordinal), and for each backend on it, the
-    // callers of each service it provides.
+    // only the replica with that ordinal), for each backend on it, the
+    // callers of each service it provides, and the durable shards it owns or
+    // keeps.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
         let parties = self.parties()?;
         let networks: BTreeMap<NetworkId, Network> = self
@@ -603,6 +604,9 @@ impl ControllerStore {
                 });
             }
         }
+
+        (routes.durables, routes.removed_durables, routes.seats) =
+            durables::durable_routes(&self.connection, node)?;
         Ok(routes)
     }
 

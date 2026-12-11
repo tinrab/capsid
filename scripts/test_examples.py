@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Run the model examples as their users would, under gVisor.
+"""Run the examples as their users would.
 
 `chat` needs a GPU, and the server's image from `just fixtures --large`. `batch` needs none.
 `platform` pretends to have two kinds of GPU, which needs a fault-injection build.
+`durable` runs the chat rooms of `examples/rooms`: two WebSockets in one room
+through an edge route, a room that sleeps and wakes, its history and the alarm
+that clears it, the rate limit of one API key, and the Python durable that
+counts a room's messages.
 """
 
+import collections
 import http.client
+import json
 import os
 import re
 import subprocess
@@ -15,8 +21,9 @@ import time
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import REPO, Blocked, suite
+from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
-from cluster_fixture import free_endpoint
+from cluster_fixture import free_endpoint, stop_attempts
 from host_prerequisites import runsc
 from pretended_gpus import A100, H100, listing, pretend
 
@@ -260,7 +267,197 @@ def platform(report, state, args):
     report.check("the_bills_add_up")
 
 
-CHECKS = {"chat": chat, "batch": batch, "platform": platform}
+def durable(report, state, args):
+    edge = unused_port()
+    report.defer(lambda: stop_attempts(state))
+    session = create_session(report, state, args, "--edge", f"127.0.0.1:{edge}")
+    session.start()
+
+    @report.defer
+    def remove():
+        """Keep the logs of a failed run, and remove what the suite deployed."""
+        if session.daemon is None or session.daemon.poll() is not None:
+            return
+        if not report.passed:
+            for instance in session.json("ps", expected=None) or []:
+                logs = session.execute("logs", instance["id"], expected=None)
+                path = report.directory / f"{instance['id']}.log"
+                path.write_text(logs.stdout + logs.stderr)
+            logs = session.execute("script", "logs", "chat", expected=None)
+            (report.directory / "chat.log").write_text(logs.stdout + logs.stderr)
+        session.execute("durable", "class", "rm", "chat-digest", expected=None)
+        session.execute("function", "rm", "chat-summarize", expected=None)
+        for name in ("rooms", "limits"):
+            session.execute("durable", "class", "rm", name, expected=None)
+        session.execute("script", "rm", "chat", expected=None)
+
+    # The room keeps messages for two minutes, long enough for the checks
+    # before the alarm clears them, and a key sends 10 a minute.
+    example = EXAMPLES / "rooms"
+    settings = (example / "chat/script.toml").read_text()
+    assert 'KEEP_SECONDS = "120"' in settings, settings
+    assert 'MESSAGES_PER_MINUTE = "10"' in settings, settings
+    session.command("pull", DEFAULT_IMAGE, timeout=900)
+
+    session.command("durable", "class", "create", example / "rooms.toml")
+    session.command("durable", "class", "create", example / "limits.toml")
+    deployed = session.json(
+        "script", "deploy", example / "chat", "--timeout", "300s", timeout=360
+    )
+    report.check(
+        "the script and its two classes deploy, and Capsid runs their host",
+        deployed["state"] == "ready",
+    )
+    route = session.json("route", "put", "chat", "--durable", "rooms")
+    keys = {
+        name: session.json("key", "create", name, "--route", "chat")["secret"]
+        for name in ("ana", "bob")
+    }
+
+    def digest():
+        """Run the Python example, and return the counts it prints."""
+        output = python(report, session, "rooms/digest.py", "lobby", timeout=900)
+        return json.loads(output.strip().splitlines()[-1])
+
+    report.check("the Python durable counts nothing in an empty room", digest() == {})
+
+    def request(method, path, name, body=None):
+        """The status and JSON body of a request through the edge."""
+        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=60)
+        headers = {"Host": route["host"], "Authorization": f"Bearer {keys[name]}"}
+        try:
+            client.request(method, path, body=body, headers=headers)
+            response = client.getresponse()
+            return response.status, json.loads(response.read() or b"null")
+        finally:
+            client.close()
+
+    def history():
+        status, messages = request("GET", "/lobby/history", "ana")
+        assert status == 200, (status, messages)
+        return messages
+
+    def join(name):
+        try:
+            return WebSocket(
+                edge,
+                f"/lobby?name={name}",
+                {"Host": route["host"], "Authorization": f"Bearer {keys[name]}"},
+            )
+        except (OSError, Closed, Refused) as error:
+            report[f"join_{name}"] = str(error)
+            return None
+
+    def heard(socket):
+        return json.loads(socket.receive())
+
+    ana = session.wait(lambda: join("ana"), timeout=60)
+    assert heard(ana) == {"joined": "ana"}
+    bob = join("bob")
+    joined = [heard(ana), heard(bob)]
+    ana.send("hi")
+    first = [heard(ana), heard(bob)]
+    bob.send("hello")
+    second = [heard(ana), heard(bob)]
+    report["room"] = {"joined": joined, "first": first, "second": second}
+    report.check(
+        "two clients in one room hear each other through the edge route",
+        joined == [{"joined": "bob"}] * 2
+        and all(m["name"] == "ana" and m["text"] == "hi" for m in first)
+        and all(m["name"] == "bob" and m["text"] == "hello" for m in second),
+    )
+
+    def inspect():
+        return session.json("durable", "inspect", "rooms/lobby")
+
+    def sleeping():
+        state = inspect()
+        return None if state["awake"] else state
+
+    asleep = session.wait(sleeping, timeout=60)
+    bob.send("still here")
+    woken = [heard(ana), heard(bob)]
+    report["sleep"] = {"asleep": asleep, "woken": woken}
+    report.check(
+        "the room sleeps with both sockets open, and wakes on the next message",
+        asleep["sockets"] == 2
+        and asleep.get("alarm") is not None
+        and all(m["name"] == "bob" and m["text"] == "still here" for m in woken)
+        and inspect()["awake"],
+    )
+
+    kept = history()
+    report.check(
+        "the room's history comes from its SQLite database",
+        [(m["name"], m["text"]) for m in kept]
+        == [("ana", "hi"), ("bob", "hello"), ("bob", "still here")],
+    )
+
+    # Ana's bucket refilled to 10 since her one message, and refills by one
+    # every 6 seconds, which these requests take far less than.
+    statuses = [
+        request("POST", "/lobby/messages?name=ana", "ana", f"spam {index}")[0]
+        for index in range(12)
+    ]
+    for socket in (ana, bob):
+        for _ in range(statuses.count(200)):
+            heard(socket)
+    refused, answer = request("POST", "/lobby/messages?name=ana", "ana", "more")
+    other, _ = request("POST", "/lobby/messages?name=bob", "bob", "my turn")
+    report["limit"] = {"statuses": statuses, "refused": answer}
+    report.check(
+        "one API key hits its rate limit, and another still sends",
+        10 <= statuses.count(200) <= 11
+        and statuses[-1] == refused == 429
+        and answer["error"] == "too many messages"
+        and other == 200,
+    )
+    ana.send("over the limit")
+    report.check(
+        "a refused socket message comes back only to its sender",
+        heard(ana)["name"] == "bob" and heard(ana)["error"] == "too many messages",
+    )
+    heard(bob)
+
+    expected = dict(collections.Counter(m["name"] for m in history()))
+    counted = digest()
+    report["digest"] = counted
+    report.check(
+        "a Python function reads the room and counts it in a Python durable",
+        counted == expected,
+    )
+
+    cleared = session.wait(lambda: history() == [], timeout=180)
+    report.check("the room's alarm deletes the messages it no longer keeps", cleared)
+    report.check(
+        "the Python durable keeps its counts after the room deleted the messages",
+        digest() == expected,
+    )
+
+    ana.close()
+    bob.close()
+    session.command("route", "rm", "chat")
+    session.command("key", "rm", "ana")
+    session.command("key", "rm", "bob")
+    session.command("durable", "rm", "chat-digest/lobby")
+    session.wait(
+        lambda: (
+            session.execute(
+                "durable", "class", "rm", "chat-digest", expected=None
+            ).returncode
+            == 0
+        ),
+        timeout=120,
+    )
+    session.command("function", "rm", "chat-summarize")
+    session.command("durable", "class", "rm", "rooms")
+    session.command("durable", "class", "rm", "limits")
+    session.command("script", "rm", "chat", timeout=60)
+    session.wait(lambda: session.json("ps") == [], timeout=180)
+    report.check("nothing is left running")
+
+
+CHECKS = {"chat": chat, "batch": batch, "platform": platform, "durable": durable}
 
 
 if __name__ == "__main__":

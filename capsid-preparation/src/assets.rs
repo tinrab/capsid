@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 const MAX_ASSET_BYTES: u64 = 512 * MIB;
 
+const SCRIPT_HOST_ARCHIVE: &str = "capsid-isolate.oci.tar";
+
 pub fn guest_agent(path: &Path) -> Result<PathBuf> {
     Ok(Assets::load(path)?.agent.path)
 }
@@ -27,6 +29,10 @@ pub(crate) struct Assets {
     pub runtime: Artifact,
 
     pub agent: Artifact,
+
+    // An OCI archive whose one layer holds `capsid-isolate`, the image that
+    // script hosts run.
+    pub script_host: Artifact,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +88,7 @@ impl Assets {
             builder: asset("builder.ext4")?,
             runtime: asset("runtime.ext4")?,
             agent: asset("capsid-agent")?,
+            script_host: asset(SCRIPT_HOST_ARCHIVE)?,
         })
     }
 

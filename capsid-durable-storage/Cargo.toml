@@ -1,0 +1,31 @@
+[package]
+name = "capsid-durable-storage"
+description = "Keeps the storage of Capsid script durables on workers: each object's database file, written from the pages of its commits and replicated to a majority of a shard's workers."
+version = "0.1.0-alpha.2"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-durable-storage"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "durable", "storage", "sqlite"]
+categories = ["database"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

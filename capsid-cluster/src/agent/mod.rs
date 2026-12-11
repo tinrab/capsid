@@ -1,7 +1,14 @@
-use std::{fs, num::NonZeroU64, process, sync::Arc, time::Duration};
+use std::{
+    fs,
+    num::NonZeroU64,
+    process,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{Streams, gateway as guest};
@@ -10,7 +17,7 @@ use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
 };
 use capsid_membership::{
-    self as membership, MemberLink, Renewer,
+    self as membership, MemberLink, Renewer, load_membership,
     p2p::{Network, PeerTraffic},
     renew_locked,
 };
@@ -37,11 +44,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     attachments::worker::Attachments,
     delivery::Delivery,
+    durables::ShardOwners,
     edge::{Replicas, Shares},
     enrolled::Enrolled,
     ingress_server, log_export,
     private_calls::CallCounter,
-    private_services, workspaces,
+    private_services,
+    replicas::{self, ReplicaPeers},
+    workspaces,
 };
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -470,10 +480,17 @@ impl Agent {
         let mut previous = label(&self.record.state);
         loop {
             let report = self.report(services)?;
+            // The controller heard from the worker no earlier than this, so
+            // the worker's lease on its durable shards counts from here.
+            let sent = Instant::now();
             let result = tokio::select! {
                 () = stop.cancelled() => break,
                 result = self.client.tick(report) => result,
             };
+            if result.is_ok() {
+                services.shards.contacted(sent);
+            }
+
             services.update(result.as_ref().ok());
             self.observe(result)?;
             if label(&self.record.state) != previous {
@@ -565,6 +582,8 @@ struct Services {
     egress: capsid_egress_authority::Authority,
     workspace_gateway: workspace::Service,
     guest_gateway: guest::Service,
+    shards: Shards,
+    claims: ServiceTask<Error>,
     delivery: Delivery,
     attachments: Attachments,
     private: Option<private_services::Gateway>,
@@ -586,8 +605,30 @@ impl Services {
         let workspace_gateway =
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
         let streams = Streams::default();
-        let guest_gateway =
-            guest::Service::start(root.clone(), mode, link.clone(), streams.clone());
+        let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
+        // A worker that has routes is enrolled; one beside a controller
+        // enrolls after its services start.
+        if let Some(table) = private_services::RouteTable::load(&root)? {
+            let node = load_membership(&root, Role::Worker)?
+                .certificate
+                .member
+                .node;
+            shards.route(node, &table.routes)?;
+        }
+
+        let calls = CallCounter::default();
+        let guest_gateway = guest::Service::start(
+            root.clone(),
+            mode,
+            link.clone(),
+            streams.clone(),
+            shards.clone(),
+            Arc::new(ShardOwners::new(
+                root.clone(),
+                shards.clone(),
+                calls.clone(),
+            )),
+        );
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
@@ -598,7 +639,6 @@ impl Services {
         })?;
 
         let worker = Enrolled::start(worker)?;
-        let calls = CallCounter::default();
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
             &root,
@@ -606,10 +646,16 @@ impl Services {
             worker.signals(),
             &calls,
             &shares,
+            &shards,
             matches!(reach, Reach::Controller),
         )?;
-        let attachments =
-            Attachments::start(root.clone(), link.clone(), worker.management(), streams);
+        let attachments = Attachments::start(
+            root.clone(),
+            link.clone(),
+            worker.management(),
+            streams,
+            shards.clone(),
+        );
         let private = if reach.ingress() {
             Some(private_services::Gateway::start(
                 root.clone(),
@@ -621,6 +667,7 @@ impl Services {
         let local = ingress_server::Serving {
             calls: calls.clone(),
             shares: shares.clone(),
+            shards: shards.clone(),
         };
         let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());
@@ -656,6 +703,8 @@ impl Services {
             egress,
             workspace_gateway,
             guest_gateway,
+            claims: replicas::claims(shards.clone()),
+            shards,
             delivery,
             attachments,
             private,
@@ -682,6 +731,7 @@ impl Services {
         }
 
         self.logs.check()?;
+        self.claims.check()?;
         self.egress.check()
     }
 
@@ -706,6 +756,7 @@ impl Services {
             None => Ok(()),
         };
         let logs = self.logs.shutdown().await;
+        let claims = self.claims.shutdown().await;
         let delivery = self.delivery.shutdown().await;
         self.workspace_gateway.shutdown().await;
         self.guest_gateway.shutdown().await;
@@ -729,6 +780,7 @@ impl Services {
             .and(private)
             .and(peer)
             .and(logs)
+            .and(claims)
     }
 }
 

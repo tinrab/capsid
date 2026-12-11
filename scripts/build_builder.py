@@ -2,9 +2,14 @@
 """Build the trusted OCI builder guest independently of application conversion."""
 
 import argparse
+import gzip
+import hashlib
+import io
 import json
 import os
 import shutil
+import subprocess
+import tarfile
 from pathlib import Path
 
 import scratch
@@ -23,6 +28,86 @@ from guest_images import (
 REPO = Path(__file__).resolve().parent.parent
 TARGET = "x86_64-unknown-linux-musl"
 
+# The image that script hosts run: `capsid-isolate` and the directories that a
+# runtime mounts over, and no shell. The daemon imports it into no project.
+ISOLATE_ARCHIVE = "capsid-isolate.oci.tar"
+ISOLATE_PROGRAM = "capsid-isolate"
+ISOLATE_DIRECTORIES = ("dev", "proc", "sys", "run", "etc", "var", "var/lib")
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def isolate_archive(program, destination):
+    """Pack `program` as a one-layer OCI archive with stable bytes."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as layer:
+        for name in ISOLATE_DIRECTORIES:
+            entry = tarfile.TarInfo(name)
+            entry.type, entry.mode, entry.mtime = tarfile.DIRTYPE, 0o755, 0
+            layer.addfile(entry)
+        entry = tarfile.TarInfo("tmp")
+        entry.type, entry.mode, entry.mtime = tarfile.DIRTYPE, 0o1777, 0
+        layer.addfile(entry)
+        data = program.read_bytes()
+        entry = tarfile.TarInfo(ISOLATE_PROGRAM)
+        entry.size, entry.mode, entry.mtime = len(data), 0o755, 0
+        layer.addfile(entry, io.BytesIO(data))
+    raw = stream.getvalue()
+    blobs = {}
+
+    def blob(data, media):
+        checksum = hashlib.sha256(data).hexdigest()
+        blobs[checksum] = data
+        return {"mediaType": media, "digest": f"sha256:{checksum}", "size": len(data)}
+
+    layer = blob(
+        gzip.compress(raw, mtime=0), "application/vnd.oci.image.layer.v1.tar+gzip"
+    )
+    config = blob(
+        encode(
+            {
+                "architecture": "amd64",
+                "os": "linux",
+                "config": {
+                    "Cmd": [f"/{ISOLATE_PROGRAM}", "serve"],
+                    "Env": ["PATH=/"],
+                    "WorkingDir": "/",
+                    "User": "0",
+                    "StopSignal": "SIGTERM",
+                },
+                "rootfs": {
+                    "type": "layers",
+                    "diff_ids": [f"sha256:{hashlib.sha256(raw).hexdigest()}"],
+                },
+            }
+        ),
+        "application/vnd.oci.image.config.v1+json",
+    )
+    manifest = blob(
+        encode(
+            {
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": config,
+                "layers": [layer],
+            }
+        ),
+        "application/vnd.oci.image.manifest.v1+json",
+    )
+    manifest["platform"] = {"os": "linux", "architecture": "amd64"}
+    files = {
+        "oci-layout": encode({"imageLayoutVersion": "1.0.0"}),
+        "index.json": encode({"schemaVersion": 2, "manifests": [manifest]}),
+    }
+    files.update({f"blobs/sha256/{name}": data for name, data in blobs.items()})
+    with tarfile.open(destination, "w", format=tarfile.USTAR_FORMAT) as archive:
+        for name in sorted(files):
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode, entry.mtime = len(files[name]), 0o444, 0
+            archive.addfile(entry, io.BytesIO(files[name]))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -37,6 +122,8 @@ def main():
     if not all(os.environ.get(key) for key in keys):
         parser.error("enter nix develop to select the pinned guest tools")
     binaries = build_guest_packages(REPO, ["capsid-builder", "capsid-agent"], TARGET)
+    # Built alone, so that its features don't change the other programs'.
+    isolate = build_guest_packages(REPO, ["capsid-isolate"], TARGET) / ISOLATE_PROGRAM
     sources = {
         "kernel": Path(os.environ["CAPSID_GUEST_KERNEL"]),
         "busybox": Path(os.environ["CAPSID_GUEST_BUSYBOX"]),
@@ -50,6 +137,7 @@ def main():
     sources.update(
         agent=binaries / "capsid-agent",
         runtime_init=REPO / "guest/init",
+        isolate=isolate,
     )
     sources.update(
         disk_config=TRUSTED_DISK_CONFIG,
@@ -108,11 +196,21 @@ def main():
             (runtime / name).chmod(0o755)
         (runtime / "bin/sh").symlink_to("busybox")
         make_disk(staging / "runtime.ext4", runtime, size_mib=64)
+        program = staging / ISOLATE_PROGRAM
+        shutil.copyfile(sources["isolate"], program)
+        subprocess.run(["strip", str(program)], check=True)
+        isolate_archive(program, staging / ISOLATE_ARCHIVE)
         shutil.copyfile(sources["kernel"], staging / "vmlinux")
         shutil.copyfile(sources["agent"], staging / "capsid-agent")
         (staging / "capsid-agent").chmod(0o755)
         artifacts = {}
-        for name in ("vmlinux", "builder.ext4", "runtime.ext4", "capsid-agent"):
+        for name in (
+            "vmlinux",
+            "builder.ext4",
+            "runtime.ext4",
+            "capsid-agent",
+            ISOLATE_ARCHIVE,
+        ):
             path = staging / name
             checksum = digest(path)
             immutable = f"{checksum}-{name}"

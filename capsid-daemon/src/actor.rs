@@ -25,7 +25,7 @@ use capsid_workload::{
 };
 use capsid_workspace_host as workspace;
 
-use crate::{issuers::Issuers, keyring::Sealing};
+use crate::{contacts::Contacts, issuers::Issuers, keyring::Sealing};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -61,6 +61,7 @@ pub(crate) struct Actor {
     pub(crate) reaped: Every,
     pub(crate) purged: Every,
     pub(crate) durables: Every,
+    pub(crate) contacts: Contacts,
     pub(crate) issuers: Issuers,
 }
 
@@ -158,6 +159,7 @@ impl Actor {
             .poll(&mut self.core.store, &self.core.keyring, leader);
         if !leader {
             self.leading = false;
+            self.contacts.clear();
             self.core.pool_claims.clear();
             report("service publications", self.publishers.withdraw());
             // Builds and pulls it started as a leader may still run beside
@@ -199,6 +201,7 @@ impl Actor {
             reaped,
             purged,
             durables,
+            contacts,
             issuers,
             ..
         } = self;
@@ -242,6 +245,10 @@ impl Actor {
             .admission
             .reserve_acquisitions(context.pulls.reservations());
 
+        if sweep {
+            report("script hosts", script_hosts(&mut context));
+        }
+
         reconcile_controllers(&mut context, workspaces, &due, room, turn);
         if sweep {
             report("moves off workers", relocation::sweep(&mut context));
@@ -270,7 +277,11 @@ impl Actor {
         report("usage metering", meter(&mut context));
         report("issued credentials", issuers.poll(&mut context));
         if durables.due() {
-            report("durable sandboxes", advance_durables(&mut context));
+            report(
+                "durable sandboxes",
+                advance_durables(&mut context, contacts),
+            );
+            report("durable shards", assign_shards(&mut context, contacts));
         }
 
         if purged.due() {
@@ -288,9 +299,42 @@ impl Actor {
     }
 }
 
-fn advance_durables(context: &mut Context<'_>) -> Result<()> {
+// Deploys, updates, and removes the workloads that run projects' scripts.
+fn script_hosts(context: &mut Context<'_>) -> Result<()> {
+    for (project, change) in context.store.reconcile_script_hosts(context.wall)? {
+        match change {
+            Ok(change) => diagnostic::info!("script host of project {project}: {change:?}"),
+            Err(error) => {
+                diagnostic::error!("script host of project {project}: {}", error.report());
+            }
+        }
+    }
+    Ok(())
+}
+
+// Gives script durables' shards owners and replicas, with how long each
+// worker has been away.
+fn assign_shards(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
+    let Some((_, nodes)) = worker_inventory(context.root, context.store)? else {
+        return Ok(());
+    };
+    let contacts = contacts.observe(&nodes, context.now);
+    Ok(context
+        .store
+        .assign_durable_shards(context.wall, &contacts)?)
+}
+
+// Starts, stops, and replaces durable sandboxes, and starts elsewhere those
+// whose worker is gone.
+fn advance_durables(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
     let candidates = placement_candidates(context.root, context.store)?;
-    Ok(context.store.advance_durables(context.wall, &candidates)?)
+    let observed = match worker_inventory(context.root, context.store)? {
+        Some((_, nodes)) => contacts.observe(&nodes, context.now),
+        None => Vec::new(),
+    };
+    Ok(context
+        .store
+        .advance_durables(context.wall, &candidates, &observed)?)
 }
 
 fn reconcile_controllers(

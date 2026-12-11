@@ -4,6 +4,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
+use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
@@ -38,6 +39,15 @@ const CALLS_HEARTBEAT: Duration = Duration::from_secs(2);
 // Requests through routes are counted this late.
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(10);
 
+// Requests to durable sandboxes are counted this late; a sandbox's idle time
+// is far longer.
+const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
+// The sizes of durable shards, the requests their sandboxes took, and their
+// commits are counted this late; the leader adds stored sizes to the meter
+// once a minute.
+const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
+
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -49,12 +59,17 @@ pub(crate) struct Reports {
     status: Status,
     calls: CallCounter,
     shares: Shares,
+    shards: Shards,
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
     usage: UsageSampler,
     // The private calls that it last heard of, and when.
     sent: Option<(Calls, Instant)>,
     metered: Instant,
+    // When it last told the leader of the requests to durable sandboxes.
+    counted: Instant,
+    // When it last told the leader what its durable shards hold.
+    measured: Instant,
 }
 
 impl Reports {
@@ -64,6 +79,7 @@ impl Reports {
         signals: Signals,
         calls: CallCounter,
         shares: Shares,
+        shards: Shards,
         status: Status,
     ) -> Self {
         Self {
@@ -73,10 +89,13 @@ impl Reports {
             status,
             calls,
             shares,
+            shards,
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
             metered: Instant::now(),
+            counted: Instant::now(),
+            measured: Instant::now(),
         }
     }
 
@@ -116,11 +135,27 @@ impl Reports {
         } else {
             None
         };
+        let settled = self.shards.settled();
+        let shards = if self.measured.elapsed() >= SHARDS_INTERVAL {
+            self.shards.report().await?
+        } else {
+            None
+        };
+        let (durables, alarms) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
+            self.counted = Instant::now();
+            self.shards.keys().report()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         if observations.is_empty()
             && !volumes
             && calls.is_none()
             && usage.is_none()
             && traffic.is_none()
+            && settled.is_empty()
+            && durables.is_empty()
+            && alarms.is_empty()
+            && shards.is_none()
         {
             return Ok(false);
         }
@@ -133,8 +168,20 @@ impl Reports {
             calls,
             usage,
             traffic,
+            settled,
+            durables,
+            alarms,
+            shards,
         };
-        let reported = self.link.call(&request).await?;
+        let reported = match self.link.call(&request).await {
+            Ok(reported) => reported,
+            Err(error) => {
+                self.shards
+                    .keys()
+                    .restore(&request.durables, &request.alarms);
+                return Err(error);
+            }
+        };
         if reported.session != session {
             return Err(Error::invalid(
                 "report reply belongs to another worker session",
@@ -144,6 +191,11 @@ impl Reports {
         if let Some(traffic) = &request.traffic {
             self.shares.traffic.counted(traffic.sequence);
             self.metered = Instant::now();
+        }
+
+        if let Some(shards) = &request.shards {
+            self.shards.reported(shards.sequence);
+            self.measured = Instant::now();
         }
 
         if volumes {

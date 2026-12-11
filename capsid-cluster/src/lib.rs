@@ -6,6 +6,7 @@ pub mod controllers;
 mod conversion;
 mod delivery;
 mod dispatch;
+mod durables;
 mod edge;
 pub mod egress_authority;
 pub mod enrolled;
@@ -14,6 +15,7 @@ mod log_export;
 mod polling;
 mod private_calls;
 pub mod private_services;
+mod replicas;
 mod transport;
 pub mod workspaces;
 

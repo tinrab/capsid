@@ -1,29 +1,40 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    future,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use capsid_core::{Category, ErrorReport, diagnostic, sync::lock};
+use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
 use capsid_model::{
+    DURABLE_KEY, DurableClassId,
+    durable::{ObjectState, StoredState, shard_of},
     job::schedule::Schedule,
-    script::{Claimed, CronClaim, HostScript, HostView, LoadedVersion, Validation},
+    script::{
+        Claimed, CronClaim, HostClass, HostScript, HostView, LoadedVersion, OwnedShard, Validation,
+    },
     time::UnixMillis,
 };
 use capsid_protocol::{
     ContentDigest,
-    guest::{LOOPBACK, PATH_PREFIX},
+    durable::{AlarmQuery, ObjectQuery, StoredAlarm, alarms_path, object_state_path},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use hyper::StatusCode;
 use tokio::{
-    sync::{Notify, oneshot},
+    sync::{Notify, mpsc, oneshot},
     time,
 };
 
 use crate::{
+    alarms::{AlarmSchedule, Due, Note, Ran},
     error::{Error, Result},
     executor::{Job, Pool, stopped},
-    invocation::Event,
+    guest::Guest,
+    invocation::{
+        Address, AlarmRun, Answer, Call, Event, Failure, HttpRequest, HttpResponse, ObjectEvent,
+        ObjectName, Record, SocketEvent, failure,
+    },
+    sockets::{CLOSE_RESTART, Described, Sockets},
 };
 
 // How often the host reads the project's scripts.
@@ -32,87 +43,25 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 // How often the host reports what its invocations used.
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
-const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-// The guest API on the agent's loopback listener.
-struct Guest {
-    client: reqwest::Client,
-
-    base: String,
-}
-
-impl Guest {
-    fn create() -> Result<Self> {
-        Ok(Self {
-            // Plain HTTP on loopback; no roots, so a bare image without a CA
-            // bundle still builds the client.
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .tls_certs_only([])
-                .timeout(GUEST_TIMEOUT)
-                .build()?,
-            base: format!("http://{LOOPBACK}{PATH_PREFIX}"),
-        })
-    }
-
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let response = self
-            .client
-            .get(format!("{}{path}", self.base))
-            .send()
-            .await?;
-        Self::decode(response).await
-    }
-
-    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.base))
-            .json(body)
-            .send()
-            .await?;
-        Self::decode(response).await
-    }
-
-    async fn send<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.base))
-            .json(body)
-            .send()
-            .await?;
-        Self::accepted(response).await?;
-        Ok(())
-    }
-
-    async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T> {
-        Ok(Self::accepted(response).await?.json().await?)
-    }
-
-    async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
-        let status = response.status();
-        if !status.is_success() {
-            let message = response.text().await.unwrap_or_default();
-            return Err(Error::failure(
-                Category::from_status(status.as_u16()),
-                format!("guest API answered {status}: {message}"),
-            ));
-        }
-        Ok(response)
-    }
-}
-
 // The project's scripts as this host last read them, and the versions it
 // loaded.
 pub(crate) struct Catalog {
-    guest: Guest,
+    guest: Arc<Guest>,
 
     pub(crate) pool: Pool,
 
     scripts: Mutex<Arc<Vec<HostScript>>>,
 
+    // The durable classes the project's scripts back, with the shards this
+    // host owns.
+    classes: Mutex<Arc<Vec<HostClass>>>,
+
     // Why a used-up budget refuses invocations, while one does.
     refused: Mutex<Option<String>>,
+
+    // The same for events of objects, which budgets on durable meters also
+    // refuse.
+    refused_durables: Mutex<Option<String>>,
 
     versions: Mutex<HashMap<ContentDigest, Arc<LoadedVersion>>>,
 
@@ -124,6 +73,23 @@ pub(crate) struct Catalog {
 
     // Wakes the refresh loop early, after this host reported a version.
     changed: Notify,
+
+    pub(crate) sockets: Arc<Sockets>,
+
+    // When the alarms of the objects of this host's shards run.
+    schedule: Mutex<AlarmSchedule>,
+
+    // Wakes the alarm loop after the schedule changed outside it.
+    scheduled: Notify,
+
+    // Where runs of alarms report what they came to.
+    notes: mpsc::UnboundedSender<Note>,
+
+    // The generation at which this host read each owned shard's alarms from
+    // the worker, and the shards it is reading.
+    listed: Mutex<HashMap<(DurableClassId, u16), u64>>,
+
+    listing: Mutex<HashSet<(DurableClassId, u16)>>,
 }
 
 // A script that a request reaches, by route or by name.
@@ -143,17 +109,30 @@ impl From<&HostScript> for Target {
 }
 
 impl Catalog {
-    pub(crate) fn create(pool: Pool) -> Result<Self> {
-        Ok(Self {
-            guest: Guest::create()?,
+    pub(crate) fn create(
+        pool: Pool,
+        guest: Arc<Guest>,
+        sockets: Arc<Sockets>,
+        notes: mpsc::UnboundedSender<Note>,
+    ) -> Self {
+        Self {
+            guest,
             pool,
+            sockets,
+            schedule: Mutex::new(AlarmSchedule::default()),
+            scheduled: Notify::new(),
+            notes,
+            listed: Mutex::new(HashMap::new()),
+            listing: Mutex::new(HashSet::new()),
             scripts: Mutex::new(Arc::new(Vec::new())),
+            classes: Mutex::new(Arc::new(Vec::new())),
             refused: Mutex::new(None),
+            refused_durables: Mutex::new(None),
             versions: Mutex::new(HashMap::new()),
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
             changed: Notify::new(),
-        })
+        }
     }
 
     fn scripts(&self) -> Arc<Vec<HostScript>> {
@@ -162,24 +141,6 @@ impl Catalog {
 
     pub(crate) fn refused(&self) -> Option<String> {
         lock(&self.refused).clone()
-    }
-
-    // The script whose route matches the request: a route with a host before
-    // one without, then the longest path.
-    pub(crate) fn route(&self, host: Option<&str>, path: &str) -> Option<Target> {
-        let scripts = self.scripts();
-        scripts
-            .iter()
-            .filter(|script| script.active.is_some())
-            .flat_map(|script| {
-                script
-                    .routes
-                    .iter()
-                    .filter(|route| route.matches(host, path))
-                    .map(move |route| ((route.host.is_some(), route.path.len()), script))
-            })
-            .max_by(|(a, left), (b, right)| a.cmp(b).then_with(|| right.name.cmp(&left.name)))
-            .map(|(_, script)| Target::from(script))
     }
 
     pub(crate) fn named(&self, name: &str) -> Option<Target> {
@@ -205,6 +166,12 @@ impl Catalog {
         Ok(loaded)
     }
 
+    // A version the tests give the catalog instead of the guest API.
+    #[cfg(test)]
+    pub(crate) fn preload(&self, version: Arc<LoadedVersion>) {
+        lock(&self.versions).insert(version.id.clone(), version);
+    }
+
     // Reads the project's scripts every second, loads new versions to
     // validate them, and runs the crons whose slot came.
     pub(crate) async fn refresh(self: Arc<Self>) {
@@ -214,14 +181,13 @@ impl Catalog {
                 _ = interval.tick() => {}
                 () = self.changed.notified() => {}
             }
+            self.sockets.sweep(Instant::now());
             match self.guest.get::<HostView>("/scripts").await {
-                Ok(HostView { scripts, refused }) => {
-                    self.retain(&scripts);
-                    self.limit(&scripts);
-                    *lock(&self.scripts) = Arc::new(scripts);
-                    *lock(&self.refused) = refused;
+                Ok(view) => {
+                    self.update(view);
                     self.validate();
                     self.schedule();
+                    self.list_alarms();
                 }
                 Err(error) => diagnostic::warning!(
                     "capsid-isolate: reading the scripts failed: {}",
@@ -231,13 +197,463 @@ impl Catalog {
         }
     }
 
+    // Takes what the controller says this host serves.
+    pub(crate) fn update(&self, view: HostView) {
+        let HostView {
+            scripts,
+            durables,
+            refused,
+            refused_durables,
+        } = view;
+        self.retain(&scripts);
+        self.limit(&scripts);
+        self.release(&durables);
+        *lock(&self.scripts) = Arc::new(scripts);
+        *lock(&self.classes) = Arc::new(durables);
+        *lock(&self.refused) = refused;
+        *lock(&self.refused_durables) = refused_durables;
+    }
+
+    // Lets go of what belongs to shards this host no longer owns: their
+    // sockets close, telling clients to connect again, and their alarms
+    // become the new owner's.
+    fn release(&self, classes: &[HostClass]) {
+        let owns = |class: DurableClassId, shard: u16| {
+            classes.iter().any(|served| {
+                served.id == class && served.owned.iter().any(|owned| owned.index == shard)
+            })
+        };
+        self.sockets.close_shards(
+            owns,
+            CLOSE_RESTART,
+            "the durable moved to another script host",
+        );
+        lock(&self.schedule).retain(|(class, key)| {
+            classes.iter().any(|served| {
+                served.id == *class && {
+                    let shard = shard_of(key, served.shards);
+                    served.owned.iter().any(|owned| owned.index == shard)
+                }
+            })
+        });
+        lock(&self.listed).retain(|(class, shard), generation| {
+            classes.iter().any(|served| {
+                served.id == *class
+                    && served
+                        .owned
+                        .iter()
+                        .any(|owned| owned.index == *shard && owned.generation == *generation)
+            })
+        });
+        self.scheduled.notify_one();
+    }
+
+    // Reads, from the worker's index, the alarms of each shard this host
+    // owns at a generation it hasn't read yet. A read that fails is tried
+    // again at the next refresh.
+    fn list_alarms(self: &Arc<Self>) {
+        let classes = Arc::clone(&lock(&self.classes));
+        for served in classes.iter() {
+            for owned in &served.owned {
+                let shard = (served.id, owned.index);
+                if lock(&self.listed).get(&shard) == Some(&owned.generation)
+                    || !lock(&self.listing).insert(shard)
+                {
+                    continue;
+                }
+
+                let catalog = Arc::clone(self);
+                let query = AlarmQuery {
+                    class: served.id,
+                    shard: owned.index,
+                    generation: owned.generation,
+                };
+                tokio::spawn(async move {
+                    let listed = catalog
+                        .guest
+                        .get::<Vec<StoredAlarm>>(&alarms_path(query))
+                        .await;
+                    lock(&catalog.listing).remove(&shard);
+                    match listed {
+                        Ok(alarms) => catalog.listed(query, alarms),
+                        Err(error) => diagnostic::warning!(
+                            "capsid-isolate: reading the alarms of shard {} of durable class {} failed: {}",
+                            query.shard,
+                            query.class,
+                            error.report()
+                        ),
+                    }
+                });
+            }
+        }
+    }
+
+    fn listed(&self, query: AlarmQuery, alarms: Vec<StoredAlarm>) {
+        let owned = lock(&self.classes).iter().any(|served| {
+            served.id == query.class
+                && served
+                    .owned
+                    .iter()
+                    .any(|owned| owned.index == query.shard && owned.generation == query.generation)
+        });
+        if !owned {
+            return;
+        }
+
+        {
+            let mut schedule = lock(&self.schedule);
+            for alarm in alarms {
+                schedule.listed((query.class, alarm.key), alarm.at);
+            }
+        }
+
+        lock(&self.listed).insert((query.class, query.shard), query.generation);
+        self.scheduled.notify_one();
+    }
+
+    // Runs the alarms of this host's objects when they are due, and takes
+    // what storage and the runs report.
+    pub(crate) async fn alarms(self: Arc<Self>, mut notes: mpsc::UnboundedReceiver<Note>) {
+        loop {
+            let next = lock(&self.schedule).next();
+            let wait = next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
+            tokio::select! {
+                note = notes.recv() => match note {
+                    Some(Note::Set { target, at, changed }) => {
+                        lock(&self.schedule).set(target, at, changed);
+                    }
+                    Some(Note::Ran { target, ran }) => {
+                        lock(&self.schedule).ran(&target, ran, now_ms());
+                    }
+                    None => return,
+                },
+                () = self.scheduled.notified() => {}
+                () = sleep_for(wait) => {}
+            }
+            let due = lock(&self.schedule).due(now_ms());
+            for due in due {
+                let catalog = Arc::clone(&self);
+                tokio::spawn(async move {
+                    let target = due.target.clone();
+                    let ran = catalog.fire(due).await;
+                    let _ = catalog.notes.send(Note::Ran { target, ran });
+                });
+            }
+        }
+    }
+
+    // Runs one due alarm on its object.
+    async fn fire(&self, due: Due) -> Ran {
+        let (class, key) = &due.target;
+        let Some(served) = self.class(|served| served.id == *class) else {
+            return Ran::Done;
+        };
+        let Ok(Some(owned)) = owned(&served, key) else {
+            return Ran::Done;
+        };
+        let event = ObjectEvent::Alarm(AlarmRun {
+            retry: due.retry,
+            last: due.last(),
+        });
+        let answer = self
+            .object(
+                &served,
+                owned,
+                key,
+                event,
+                Some(Duration::from_millis(served.limits.alarm_ms)),
+            )
+            .await;
+        let ran = match answer {
+            Ok(Answer::Completed | Answer::Response(_)) => Ran::Done,
+            Ok(
+                Answer::Failed
+                | Answer::Exceeded(_)
+                | Answer::TimedOut
+                | Answer::Reset(_)
+                | Answer::Full(_),
+            ) => Ran::Failed,
+            Ok(Answer::Unavailable(_) | Answer::Unloadable(_)) | Err(_) => Ran::Undelivered,
+        };
+        let meters = &self.pool.meters;
+        match ran {
+            Ran::Done => meters.alarm(served.id, owned.index, true),
+            Ran::Failed => meters.alarm(served.id, owned.index, false),
+            Ran::Undelivered => {}
+        }
+        ran
+    }
+
+    // Sends an event of one of an object's sockets to the object, when this
+    // host still owns it; nothing waits for its answer but the socket's
+    // next message.
+    pub(crate) async fn socket_event(
+        &self,
+        class: DurableClassId,
+        key: &str,
+        id: u64,
+        closed: Option<Described>,
+        event: SocketEvent,
+    ) {
+        let Some(served) = self.class(|served| served.id == class) else {
+            return;
+        };
+        let Ok(Some(owned)) = owned(&served, key) else {
+            return;
+        };
+        let event = ObjectEvent::Socket { id, closed, event };
+        let _ = self.object(&served, owned, key, event, None).await;
+    }
+
+    // Closes every socket, as the host stops.
+    pub(crate) fn stop(&self) {
+        self.sockets
+            .close_all(CLOSE_RESTART, "the script host is stopping");
+    }
+
+    // Runs `job` and waits for its answer, up to the version's wall time.
+    pub(crate) async fn invoke(
+        &self,
+        wall: Duration,
+        job: impl FnOnce(oneshot::Sender<Answer>) -> Job,
+    ) -> Result<Answer, Failure> {
+        let (reply, answer) = oneshot::channel();
+        self.pool.submit(job(reply)).map_err(|error| {
+            failure(StatusCode::SERVICE_UNAVAILABLE, error.report().to_string())
+        })?;
+        match time::timeout(wall, answer).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(_)) => Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the script host dropped the request",
+            )),
+            Err(_) => Ok(Answer::TimedOut),
+        }
+    }
+
+    // The project's script class that `pick` chooses.
+    fn class(&self, pick: impl Fn(&HostClass) -> bool) -> Option<HostClass> {
+        lock(&self.classes)
+            .iter()
+            .find(|served| pick(served))
+            .cloned()
+    }
+
+    // Sends a request on the control port to the object `key` of class
+    // `class`, when this host owns the key's shard: one for the object's
+    // `fetch`, or, from the API, one that deletes its storage.
+    pub(crate) async fn durable(
+        &self,
+        class: DurableClassId,
+        key: &str,
+        event: ObjectEvent,
+    ) -> Result<Answer, Failure> {
+        let served = self.class(|served| served.id == class).ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!("this script host does not serve durable class {class}"),
+            )
+        })?;
+        let owned = owned(&served, key)?.ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!(
+                    "durable {}/{key} is on another host: this one does not own shard {}",
+                    served.name,
+                    shard_of(key, served.shards)
+                ),
+            )
+        })?;
+        self.object(&served, owned, key, event, None).await
+    }
+
+    // What this host and its worker know of the object `key` of `class`,
+    // without waking it, when this host owns the key's shard.
+    pub(crate) async fn inspect(
+        &self,
+        class: DurableClassId,
+        key: &str,
+    ) -> Result<ObjectState, Failure> {
+        let served = self.class(|served| served.id == class).ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!("this script host does not serve durable class {class}"),
+            )
+        })?;
+        let owned = owned(&served, key)?.ok_or_else(|| {
+            failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                format!("durable {}/{key} is on another host", served.name),
+            )
+        })?;
+        let query = ObjectQuery {
+            shard: owned.index,
+            generation: owned.generation,
+        };
+        let stored: Option<StoredState> = self
+            .guest
+            .get(&object_state_path(class, key, query))
+            .await
+            .map_err(|error| failure(StatusCode::BAD_GATEWAY, error.report().to_string()))?;
+        let name = ObjectName {
+            class: served.name.to_string(),
+            key: key.to_owned(),
+        };
+        let awake = match self
+            .named(served.script.as_str())
+            .and_then(|target| target.active)
+        {
+            Some(active) => {
+                let version = self.version(active).await.map_err(|error| {
+                    failure(StatusCode::BAD_GATEWAY, error.report().to_string())
+                })?;
+                let (reply, answer) = oneshot::channel();
+                self.pool
+                    .submit(Job::Inspect {
+                        version,
+                        name: name.clone(),
+                        reply,
+                    })
+                    .map_err(|error| {
+                        failure(StatusCode::SERVICE_UNAVAILABLE, error.report().to_string())
+                    })?;
+                answer.await.unwrap_or_default()
+            }
+            None => false,
+        };
+        let sockets = self.sockets.list(&name, None);
+        let mut tags: BTreeMap<String, u64> = BTreeMap::new();
+        for socket in &sockets {
+            for tag in &socket.tags {
+                *tags.entry(tag.clone()).or_default() += 1;
+            }
+        }
+        Ok(ObjectState {
+            class,
+            key: key.to_owned(),
+            shard: owned.index,
+            generation: owned.generation,
+            awake,
+            alarm: stored
+                .and_then(|stored| stored.alarm)
+                .map(UnixMillis::from_ms),
+            stored,
+            sockets: len_u64(sockets.len()),
+            tags,
+        })
+    }
+
+    // Runs an event on an object of a shard this host owns, waiting for it
+    // as long as `wall`, or the script's wall time.
+    async fn object(
+        &self,
+        served: &HostClass,
+        owned: OwnedShard,
+        key: &str,
+        event: ObjectEvent,
+        wall: Option<Duration>,
+    ) -> Result<Answer, Failure> {
+        let class = served.name.as_str();
+        let script = served.script.as_str();
+        let active = self
+            .named(script)
+            .and_then(|target| target.active)
+            .ok_or_else(|| {
+                failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("script {script} of durable class {class} has no version loaded yet"),
+                )
+            })?;
+        let refused = lock(&self.refused_durables).clone();
+        if let Some(reason) = refused {
+            let durable = format!("{class}/{key}");
+            Record::refused(script, &active, &reason, Some(durable)).print();
+            return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
+        }
+
+        if !matches!(event, ObjectEvent::Delete) {
+            self.pool.meters.request(served.id, owned.index);
+        }
+
+        let version = self.version(active).await.map_err(|error| {
+            failure(
+                StatusCode::BAD_GATEWAY,
+                format!("script {script} could not be loaded: {}", error.report()),
+            )
+        })?;
+        let address = Address {
+            class: served.id,
+            name: ObjectName {
+                class: class.to_owned(),
+                key: key.to_owned(),
+            },
+            export: served.export.clone(),
+            shard: owned.index,
+            generation: owned.generation,
+            storage_mib: served.storage_mib,
+            idle: Duration::from_millis(served.idle_ms),
+            limits: served.limits,
+        };
+        let wall = wall.unwrap_or_else(|| Duration::from_millis(version.limits.wall_ms));
+        self.invoke(wall, |reply| Job::Durable {
+            version,
+            address,
+            event,
+            reply,
+        })
+        .await
+    }
+
+    // Sends a call that a script made through a binding to the object: here
+    // when this host owns the key's shard, otherwise through the worker to the
+    // shard's owner.
+    async fn call(
+        &self,
+        class: &str,
+        key: &str,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, Failure> {
+        let served = self
+            .class(|served| served.name.as_str() == class)
+            .ok_or_else(|| {
+                failure(
+                    StatusCode::NOT_FOUND,
+                    format!("the project has no script durable class {class}"),
+                )
+            })?;
+        let name = format!("durable {class}/{key}");
+        match owned(&served, key)? {
+            Some(owned) => self
+                .object(&served, owned, key, ObjectEvent::Fetch(request), None)
+                .await?
+                .into_reply(&name),
+            None => self.guest.durable(served.id, key, request).await,
+        }
+    }
+
+    // Runs the calls that objects make to other objects through `env`.
+    pub(crate) async fn calls(self: Arc<Self>, mut calls: mpsc::UnboundedReceiver<Call>) {
+        while let Some(call) = calls.recv().await {
+            let catalog = Arc::clone(&self);
+            tokio::spawn(async move {
+                let Call {
+                    class,
+                    key,
+                    request,
+                    reply,
+                } = call;
+                let _ = reply.send(catalog.call(&class, &key, request).await);
+            });
+        }
+    }
+
     // Sends what the host's invocations used every minute, and the same
     // report again until the controller takes it.
     pub(crate) async fn report(self: Arc<Self>) {
         let mut interval = time::interval(REPORT_INTERVAL);
         loop {
             interval.tick().await;
-            let Some(report) = self.pool.meters.report() else {
+            let Some(report) = self.pool.meters.report(self.sockets.per_shard()) else {
                 continue;
             };
             match self.guest.send("/script-meters", &report).await {
@@ -307,13 +723,10 @@ impl Catalog {
     async fn load(&self, id: ContentDigest) -> Result<()> {
         let version = self.version(id.clone()).await?;
         let (reply, answer) = oneshot::channel();
-        self.pool.submit(
-            &id,
-            Job::Validate {
-                version: Arc::clone(&version),
-                reply,
-            },
-        )?;
+        self.pool.submit(Job::Validate {
+            version: Arc::clone(&version),
+            reply,
+        })?;
         let error = match answer.await {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error.report().to_string()),
@@ -397,17 +810,40 @@ impl Catalog {
             return Ok(());
         }
 
-        let version = self.version(active.clone()).await?;
+        let version = self.version(active).await?;
         let (reply, answer) = oneshot::channel();
-        self.pool.submit(
-            &active,
-            Job::Invoke {
-                version,
-                event: Event::Scheduled { cron, slot },
-                reply,
-            },
-        )?;
+        self.pool.submit(Job::Invoke {
+            version,
+            event: Event::Scheduled { cron, slot },
+            reply,
+        })?;
         let _ = answer.await;
         Ok(())
+    }
+}
+
+// The shard of `key` if this host owns it.
+fn owned(served: &HostClass, key: &str) -> Result<Option<OwnedShard>, Failure> {
+    DURABLE_KEY
+        .validate(key)
+        .map_err(|error| failure(StatusCode::BAD_REQUEST, error.report().to_string()))?;
+    let shard = shard_of(key, served.shards);
+    Ok(served
+        .owned
+        .iter()
+        .find(|owned| owned.index == shard)
+        .copied())
+}
+
+// The time on the host's clock, as alarms are stored.
+fn now_ms() -> u64 {
+    UnixMillis::now().as_ms()
+}
+
+// Sleeps for `wait`, or forever without one.
+async fn sleep_for(wait: Option<Duration>) {
+    match wait {
+        Some(wait) => time::sleep(wait).await,
+        None => future::pending().await,
     }
 }

@@ -358,7 +358,10 @@ fn traffic_moved(
         .find_workload_revision(rollout.selection.revision)?;
     let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
         if !deadline.reached_by(context.wall));
-    if draining && !private_calls::finished(context.store, old) {
+    if draining
+        && (!private_calls::finished(context.store, old)
+            || context.store.instance_owns_durable_shards(old.id)?)
+    {
         return Ok(false);
     }
 

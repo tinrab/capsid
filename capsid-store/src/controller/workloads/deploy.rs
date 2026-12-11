@@ -19,6 +19,7 @@ use crate::{
         ControllerStore, autoscale, autoscale_queue, bundles, datasets, egress, job_groups, jobs,
         ledgers, private_network,
         projects::{self, policy, quota},
+        scripts::{refuse_managed, refuse_name},
         volumes::{resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
@@ -243,6 +244,7 @@ fn declare(
         update: spec.template.effective_update(),
         disruption: spec.disruption,
         system: spec.template.kind == Kind::System,
+        script_host: None,
         id: WorkloadId::new(),
         name: spec.template.name.clone(),
         revision: RevisionId::new(),
@@ -270,6 +272,9 @@ fn declare(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
     Project,
+
+    // The workload that runs the project's scripts, which Capsid keeps.
+    ScriptHost,
 
     // The group has its own limit on members.
     JobGroup,
@@ -462,6 +467,7 @@ impl ControllerStore {
         let by = self.requester();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
+            refuse_name(&spec.template.name)?;
             let before = existing(&tx, project, &spec.template.name)?;
             if let Some(expect) = expect {
                 check_expectation(expect, before.as_ref())?;
@@ -499,6 +505,7 @@ impl ControllerStore {
         }
 
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
+        refuse_managed(&workload)?;
         projects::terms(&tx, workload.project)?
             .check(Ceiling::WorkloadReplicas, u64::from(replicas))?;
         let added = replicas.saturating_sub(workload.desired_replicas);
@@ -542,6 +549,7 @@ impl ControllerStore {
         }
 
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
+        refuse_managed(&workload)?;
         roll_back(&tx, &mut workload, selected)?;
         autoscale::pause(&tx, workload.id, "manual rollback")?;
         start_rollout(&tx, &mut workload, wall)?;

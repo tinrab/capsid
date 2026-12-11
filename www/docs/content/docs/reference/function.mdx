@@ -23,30 +23,31 @@ memory_mib = 512
 writable_mib = 512
 ```
 
-| Field                | Default             | Range or values          | Meaning                                                                |
-| -------------------- | ------------------- | ------------------------ | ---------------------------------------------------------------------- |
-| `name`               | required            |                          | The function's name in its project                                     |
-| `image`              | required            |                          | An image that's already here. Deploying doesn't pull                   |
-| `argv`               | the image's         |                          | The program that [asks for calls](#the-program-inside)                 |
-| `timeout_ms`         | 300,000             | 100 to a day             | How long one attempt may take                                          |
-| `setup_timeout_ms`   | 300,000             | 1 second to an hour      | How long the program may take to ask for its first call                |
-| `idle_ms`            | 60,000              | 1 second to a day        | How long a sandbox beyond the `warm` ones waits for a call             |
-| `max_age_ms`         | no limit            | 1 minute to 30 days      | When a sandbox with `reuse` is replaced                                |
-| `retries`            | 0                   | 0 to 10                  | How often a failed call runs again                                     |
-| `reuse`              | `false`             |                          | Lets a sandbox take another call after its first                       |
-| `calls_per_sandbox`  | 1                   | 1 to 64                  | Calls that a sandbox has at the same time. Needs `reuse`               |
-| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox` | Calls in each sandbox before another one starts                        |
-| `max_parameter_sets` | 8                   | 1 to 256                 | Sets of [parameters](#parameters) that have sandboxes at the same time |
-| `warm`               | 0                   | 0 to the next            | Sandboxes that wait for calls, on top of the busy ones                 |
-| `max_sandboxes`      | 32                  | 1 to 256                 | The most at one time                                                   |
-| `shared`             | `false`             |                          | Lets the [projects below](#shared-functions) call it                   |
-| `snapshot`           | `false`             |                          | Starts sandboxes from a [copy](#snapshots) of one that is set up       |
-| `[schedule]`         | none                |                          | [Calls it at set times](#schedule)                                     |
-| `environment`        | empty               |                          | A table of variables                                                   |
-| `egress`             | `none`              |                          | As in a [manifest](/docs/reference/manifest#network)                   |
-| `functions`          | none                |                          | Functions that its sandboxes may call                                  |
-| `[resources]`        | as in a manifest    |                          | As in a [manifest](/docs/reference/manifest#resources)                 |
-| `[placement]`        | any worker          |                          | As in a [manifest](/docs/reference/manifest#placement)                 |
+| Field                | Default             | Range or values          | Meaning                                                                                     |
+| -------------------- | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------- |
+| `name`               | required            |                          | The function's name in its project                                                          |
+| `image`              | required            |                          | An image that's already here. Deploying doesn't pull                                        |
+| `argv`               | the image's         |                          | The program that [asks for calls](#the-program-inside)                                      |
+| `timeout_ms`         | 300,000             | 100 to a day             | How long one attempt may take                                                               |
+| `setup_timeout_ms`   | 300,000             | 1 second to an hour      | How long the program may take to ask for its first call                                     |
+| `idle_ms`            | 60,000              | 1 second to a day        | How long a sandbox beyond the `warm` ones waits for a call                                  |
+| `max_age_ms`         | no limit            | 1 minute to 30 days      | When a sandbox with `reuse` is replaced                                                     |
+| `retries`            | 0                   | 0 to 10                  | How often a failed call runs again                                                          |
+| `reuse`              | `false`             |                          | Lets a sandbox take another call after its first                                            |
+| `calls_per_sandbox`  | 1                   | 1 to 64                  | Calls that a sandbox has at the same time. Needs `reuse`                                    |
+| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox` | Calls in each sandbox before another one starts                                             |
+| `max_parameter_sets` | 8                   | 1 to 256                 | Sets of [parameters](#parameters) that have sandboxes at the same time                      |
+| `warm`               | 0                   | 0 to the next            | Sandboxes that wait for calls, on top of the busy ones                                      |
+| `max_sandboxes`      | 32                  | 1 to 256                 | The most at one time                                                                        |
+| `shared`             | `false`             |                          | Lets the [projects below](#shared-functions) call it                                        |
+| `snapshot`           | `false`             |                          | Starts sandboxes from a [copy](#snapshots) of one that is set up                            |
+| `[schedule]`         | none                |                          | [Calls it at set times](#schedule)                                                          |
+| `environment`        | empty               |                          | A table of variables                                                                        |
+| `egress`             | `none`              |                          | As in a [manifest](/docs/reference/manifest#network)                                        |
+| `functions`          | none                |                          | Functions that its sandboxes may call                                                       |
+| `durables`           | none                |                          | [Durable classes](/docs/reference/durable-class#requests) whose keys its sandboxes may call |
+| `[resources]`        | as in a manifest    |                          | As in a [manifest](/docs/reference/manifest#resources)                                      |
+| `[placement]`        | any worker          |                          | As in a [manifest](/docs/reference/manifest#placement)                                      |
 
 Secrets, bundles, datasets, and identity work as in a [manifest](/docs/reference/manifest).
 Volumes, workspaces, published ports, checks, restarts, and a lifetime don't exist for a function.
@@ -159,6 +160,34 @@ If it doesn't within 2 seconds, the sandbox is stopped, and its other calls move
 
 So a call can run more than once, even with `retries = 0`.
 If that's a problem, let the function check whether the work is already done.
+
+A call that sleeps or waits for a message uses up no retry; see [Steps](#steps).
+
+## Steps
+
+A call can record steps, sleep, and wait for messages, so that its work survives a lost sandbox and it holds no sandbox while it waits.
+The Python SDK has [`capsid.step`, `capsid.sleep`, and `capsid.receive`](/docs/reference/python-sdk#steps-sleeps-and-messages); a program in another language uses the [guest API](/docs/reference/guest-api#function-calls).
+
+- A step's result is recorded under the call and the step's name, and every later attempt at the call reads it instead of running the step again.
+- A sleep records when it ends, and the attempt then ends with the verdict `suspended`: the call goes back to the queue until that time, and its sandbox is free for other calls or stops.
+- A wait for a message does the same until the message comes or its timeout passes.
+  `capsid function send CALL NAME [JSON]` delivers a message, `null` without a value, and so do `Call.send` in Python and `POST /v1/functions/ID/messages`.
+- Steps, sleeps, and messages stay with the call until its result expires, or its caller has read the result, as `remote()` does.
+- `capsid function inspect` shows what a queued call waits for in `waiting`.
+
+| What                                 | Limit                                                |
+| ------------------------------------ | ---------------------------------------------------- |
+| Steps, sleeps, and waits of one call | 1,000 together, the profile ceiling `function_steps` |
+| Messages that one call holds         | 1,000 not yet received, the same ceiling             |
+| A step's result, and a message       | 1 MiB                                                |
+| A sleep, and a wait for a message    | 30 days, the profile ceiling `function_sleep_ms`     |
+| A step's, sleep's, or message's name | 1 to 256 bytes, without control characters           |
+
+A call sent as a stream can't sleep or wait, since its reader would see the stream start again.
+A call holds one message of each name: a different second one is refused, and the same one again changes nothing.
+So is a message whose wait already timed out.
+Steps, sleeps, and messages each have their own names, so a step and a message can share one.
+A message to a call that has ended is refused.
 
 ## Revisions
 

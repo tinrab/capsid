@@ -13,7 +13,13 @@ use capsid_runtime::firecracker;
 pub fn guest_assets(directory: &Path) -> Result<PathBuf> {
     files::private_directory(directory)?;
     let mut artifacts = serde_json::Map::new();
-    for name in ["vmlinux", "builder.ext4", "runtime.ext4", "capsid-agent"] {
+    for name in [
+        "vmlinux",
+        "builder.ext4",
+        "runtime.ext4",
+        "capsid-agent",
+        "capsid-isolate.oci.tar",
+    ] {
         let bytes = name.as_bytes();
         fs::write(directory.join(name), bytes)?;
         artifacts.insert(

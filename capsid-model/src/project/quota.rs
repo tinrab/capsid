@@ -83,6 +83,11 @@ pub struct Quota {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub durable_classes: Option<u32>,
 
+    // What the durables of its classes store together, as their shards'
+    // workers report it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub durable_mib: Option<u64>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scripts: Option<u32>,
 
@@ -189,6 +194,7 @@ impl Measure {
                     || needed.disk_mib > 0
                     || needed.snapshot_mib > 0
                     || needed.dataset_mib > 0
+                    || needed.durable_mib > 0
             }
             Self::Item(Item { gpu: Some(_), .. }) => false,
             Self::Item(Item { meter, gpu: None }) => match meter {
@@ -203,7 +209,9 @@ impl Measure {
                 | Meter::ScriptCpuMs
                 | Meter::FunctionCalls
                 | Meter::RouteRequests
-                | Meter::RouteMib => false,
+                | Meter::RouteMib
+                | Meter::DurableRequests => false,
+                Meter::DurableMibSeconds => needed.durable_mib > 0,
             },
         }
     }
@@ -212,6 +220,15 @@ impl Measure {
         match self {
             Self::Cost => true,
             Self::Item(item) => item.meter.is_script(),
+        }
+    }
+
+    // Requests to durables; those of script durables are also script
+    // invocations.
+    pub fn drawn_by_durables(&self, scripts: bool) -> bool {
+        match self {
+            Self::Cost => true,
+            Self::Item(item) => item.meter.is_durable() || scripts && item.meter.is_script(),
         }
     }
 
@@ -351,6 +368,7 @@ named_enum! {
         Pools = "pools",
         Functions = "functions",
         DurableClasses = "durable_classes",
+        DurableMib = "durable_mib",
         Scripts = "scripts",
         Workloads = "workloads",
         JobGroups = "job_groups",
@@ -399,7 +417,8 @@ impl Limit {
             | Self::DiskMib
             | Self::SnapshotMib
             | Self::DatasetMib
-            | Self::LogMib => "MiB",
+            | Self::LogMib
+            | Self::DurableMib => "MiB",
             Self::Gpus => "GPUs",
             Self::Instances => "instances",
             Self::Sessions => "sessions",
@@ -440,6 +459,7 @@ impl Limit {
             Self::Pools => "pools",
             Self::Functions => "functions",
             Self::DurableClasses => "durable-classes",
+            Self::DurableMib => "durable-size",
             Self::Scripts => "scripts",
             Self::Workloads => "workloads",
             Self::JobGroups => "job-groups",
@@ -474,6 +494,7 @@ impl Limit {
             | Self::DiskMib
             | Self::SnapshotMib
             | Self::DatasetMib
+            | Self::DurableMib
             | Self::Sessions => None,
         }
     }
@@ -508,6 +529,7 @@ impl Quota {
             Limit::Pools => self.pools.map(u64::from),
             Limit::Functions => self.functions.map(u64::from),
             Limit::DurableClasses => self.durable_classes.map(u64::from),
+            Limit::DurableMib => self.durable_mib,
             Limit::Scripts => self.scripts.map(u64::from),
             Limit::Workloads => self.workloads.map(u64::from),
             Limit::JobGroups => self.job_groups.map(u64::from),
@@ -560,6 +582,7 @@ impl Quota {
             Limit::Pools => self.pools = narrow(value)?,
             Limit::Functions => self.functions = narrow(value)?,
             Limit::DurableClasses => self.durable_classes = narrow(value)?,
+            Limit::DurableMib => self.durable_mib = value,
             Limit::Scripts => self.scripts = narrow(value)?,
             Limit::Workloads => self.workloads = narrow(value)?,
             Limit::JobGroups => self.job_groups = narrow(value)?,
@@ -608,6 +631,8 @@ pub struct Usage {
 
     pub durable_classes: u64,
 
+    pub durable_mib: u64,
+
     pub scripts: u64,
 
     pub workloads: u64,
@@ -641,6 +666,7 @@ impl Usage {
             Limit::Pools => &mut self.pools,
             Limit::Functions => &mut self.functions,
             Limit::DurableClasses => &mut self.durable_classes,
+            Limit::DurableMib => &mut self.durable_mib,
             Limit::Scripts => &mut self.scripts,
             Limit::Workloads => &mut self.workloads,
             Limit::JobGroups => &mut self.job_groups,
@@ -673,6 +699,7 @@ impl Usage {
             Limit::Pools => self.pools,
             Limit::Functions => self.functions,
             Limit::DurableClasses => self.durable_classes,
+            Limit::DurableMib => self.durable_mib,
             Limit::Scripts => self.scripts,
             Limit::Workloads => self.workloads,
             Limit::JobGroups => self.job_groups,

@@ -34,12 +34,16 @@ impl Clients {
     }
 }
 
-// The image's CA bundle, which may be absent: reqwest's platform verifier
-// refuses to build a client without one, while an empty set only fails HTTPS
-// requests.
+// The image's CA bundle, or the Mozilla roots built into the program when the
+// image has none, as the image Capsid provides for script hosts doesn't.
 fn roots() -> Vec<reqwest::Certificate> {
-    rustls_native_certs::load_native_certs()
-        .certs
+    let native = rustls_native_certs::load_native_certs().certs;
+    let certificates = if native.is_empty() {
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+    } else {
+        native.as_slice()
+    };
+    certificates
         .iter()
         .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
         .collect()

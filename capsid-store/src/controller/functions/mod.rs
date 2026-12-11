@@ -1,6 +1,7 @@
 mod calls;
 mod catalogue;
 mod runners;
+mod steps;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{

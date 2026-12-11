@@ -7,6 +7,7 @@ use capsid_model::{
     access::Principal,
     edge::{Destination, Table},
     private_network::{CALLER_HEADER, normalize_path},
+    script::SCRIPT_HEADER,
     time::UnixMillis,
 };
 use http_body_util::{BodyExt as _, Empty};
@@ -27,6 +28,7 @@ use crate::{
     body::{Download, ResponseBody, Upload},
     callers::Callers,
     clock::Clock,
+    durable,
     function::{self, Called},
     memory::Memory,
     meter::{Meter, Timed},
@@ -38,6 +40,10 @@ pub(crate) const MAX_HEADER_BYTES: usize = 32 * 1024;
 
 // Headers that only Capsid writes.
 const RESERVED_PREFIX: &str = "capsid-";
+
+// Headers that pick a script or a durable on a script host, which only Capsid
+// writes too.
+const HOST_PREFIX: &str = "x-capsid-";
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
@@ -150,21 +156,30 @@ async fn handle(
         return Err(Refusal::Invalid);
     }
 
+    let (stream, lease) = if let Destination::Durable { key, .. } = &route.to {
+        let key = durable::key(key, &route.path, &path, request.headers())?;
+        let upstream = context.upstream.as_ref();
+        let deadline = clock.deadline();
+        let stream = durable::enter(upstream, &context.admission, route, &key, deadline).await?;
+        (stream, None)
+    } else {
+        let sticky = route
+            .sticky_header
+            .as_ref()
+            .and_then(|name| request.headers().get(name))
+            .map(|value| value.as_bytes().to_vec());
+        let Admitted { stream, lease } = context
+            .admission
+            .enter(
+                context.upstream.as_ref(),
+                route,
+                sticky.as_deref(),
+                clock.deadline(),
+            )
+            .await?;
+        (stream, Some(lease))
+    };
     let upgraded = protocol.is_some().then(|| upgrade::on(&mut request));
-    let sticky = route
-        .sticky_header
-        .as_ref()
-        .and_then(|name| request.headers().get(name))
-        .map(|value| value.as_bytes().to_vec());
-    let Admitted { stream, lease } = context
-        .admission
-        .enter(
-            context.upstream.as_ref(),
-            route,
-            sticky.as_deref(),
-            clock.deadline(),
-        )
-        .await?;
     clock.touch();
 
     let (mut parts, incoming) = request.into_parts();
@@ -175,6 +190,15 @@ async fn handle(
     parts.version = Version::HTTP_11;
     let caller = caller.as_ref().map(|caller| caller.header.as_str());
     prepare(&mut parts.headers, &host, client, caller)?;
+    if let Destination::Service {
+        script: Some(script),
+        ..
+    } = &route.to
+    {
+        let script = HeaderValue::from_str(script.as_str()).map_err(|_| Refusal::Invalid)?;
+        parts.headers.insert(SCRIPT_HEADER, script);
+    }
+
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }
@@ -210,6 +234,15 @@ async fn handle(
         .await
         .map_err(|error| failed(&error, &clock))?;
     clock.touch();
+    // The owner's host doesn't hold the shard: it lost it since the worker
+    // checked, or hasn't learned it has it. The body is gone, so the client
+    // tries again.
+    if matches!(route.to, Destination::Durable { .. })
+        && response.status() == StatusCode::MISDIRECTED_REQUEST
+    {
+        return Err(Refusal::Moving);
+    }
+
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         let (Some(mut protocol), Some(client)) = (protocol, upgraded) else {
             return Err(Refusal::Failed);
@@ -294,7 +327,8 @@ fn prepare(
         .keys()
         .filter(|name| {
             // Some servers read `capsid_caller` as `capsid-caller`.
-            name.as_str().replace('_', "-").starts_with(RESERVED_PREFIX)
+            let name = name.as_str().replace('_', "-");
+            name.starts_with(RESERVED_PREFIX) || name.starts_with(HOST_PREFIX)
         })
         .cloned()
         .collect();

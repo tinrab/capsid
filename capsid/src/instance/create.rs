@@ -143,12 +143,6 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        help = "Run the project's scripts: the instance loads them through the guest API, and `capsid script fetch` reaches it"
-    )]
-    script_host: bool,
-
-    #[arg(
-        long,
         value_delimiter = ',',
         help = "The kinds of the project's events the guest may read, separated by commas"
     )]
@@ -160,6 +154,13 @@ pub(crate) struct RunArgs {
         help = "A function of the project that the guest may call"
     )]
     functions: Vec<Name>,
+
+    #[arg(
+        long = "durable",
+        value_name = "CLASS",
+        help = "A durable class of the project whose durables the guest may call"
+    )]
+    durables: Vec<Name>,
 
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
@@ -356,9 +357,9 @@ struct Settings {
     datasets: Vec<dataset::Mount>,
     published_ports: Vec<PublishedPort>,
     exposed_ports: Vec<NonZeroU16>,
-    script_host: bool,
     events: BTreeSet<event::Kind>,
     functions: BTreeSet<Name>,
+    durables: BTreeSet<Name>,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
@@ -530,9 +531,9 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         datasets: args.datasets,
         published_ports: args.published_ports,
         exposed_ports: args.exposed_ports,
-        script_host: args.script_host,
         events: args.events.into_iter().collect(),
         functions: args.functions.into_iter().collect(),
+        durables: args.durables.into_iter().collect(),
         private_network,
         egress,
         ledgers: args.ledgers,
@@ -596,9 +597,9 @@ fn run_spec(
             datasets: settings.datasets,
             published_ports: settings.published_ports,
             exposed_ports: settings.exposed_ports,
-            script_host: settings.script_host,
             events: settings.events,
             functions: settings.functions,
+            durables: settings.durables,
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
@@ -674,9 +675,9 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         egress: settings.egress,
         published_ports: settings.published_ports,
         exposed_ports: settings.exposed_ports,
-        script_host: settings.script_host,
         events: settings.events,
         functions: settings.functions,
+        durables: settings.durables,
         name: settings.name,
         image,
         argv: if settings.argv.is_empty() {

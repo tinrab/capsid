@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
-    is_default, named_enum, one, range,
+    is_default, named_enum, one, range, string_newtype,
     units::{DAY_MS, MINUTE_MS, SECOND_MS},
 };
 use capsid_protocol::ContentDigest;
@@ -101,6 +101,19 @@ pub const MAX_LOSSES: u16 = 10;
 pub const MAX_START_FAILURES: u32 = 5;
 
 const MIN_LEASE_MS: u64 = 10 * SECOND_MS;
+
+// The steps, sleeps, and waits for a message that one call records, and the
+// messages it holds. Every re-run of the call reads its steps again, so the
+// number bounds that work as well as the record.
+pub const MAX_STEPS: u64 = 1000;
+
+// The result of a step, and a message, in one value without parts.
+pub const MAX_STEP_BYTES: usize = MAX_PAYLOAD_BYTES;
+
+// The longest sleep, and the longest wait for a message.
+pub const MAX_SLEEP_MS: u64 = 30 * DAY_MS;
+
+const MAX_STEP_NAME_BYTES: usize = 256;
 
 const MAX_LEASE_MS: u64 = DAY_MS;
 
@@ -290,7 +303,6 @@ impl Validate for Spec {
             || launch.readiness.is_some()
             || launch.restart != Policy::default()
             || launch.lifetime_ms.is_some()
-            || launch.script_host
         {
             return Err(Error::invalid(
                 "a function takes no volumes, workspaces, published ports, readiness check, restart policy, or lifetime",
@@ -795,6 +807,10 @@ pub struct Call {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
 
+    // What a queued call sleeps or waits for, or a running one asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+
     // Gone once the call finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Stored>,
@@ -1054,6 +1070,9 @@ named_enum! {
         TimedOut = "timed_out",
         // The sandbox stops before the call is done, and another one runs it.
         HandedBack = "handed_back",
+        // The call sleeps or waits for a message, which it asked for before,
+        // and runs again from the start once that is over.
+        Suspended = "suspended",
     }
 }
 
@@ -1119,4 +1138,150 @@ pub struct RunnerInspection {
     // What it waits for before it can take a call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+}
+
+// Why a call is out of its sandbox until a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Waiting {
+    Sleep { name: StepName, until: UnixMillis },
+
+    // It runs again at `until` without the message.
+    Message { name: StepName, until: UnixMillis },
+}
+
+impl Waiting {
+    pub fn until(&self) -> UnixMillis {
+        match self {
+            Self::Sleep { until, .. } | Self::Message { until, .. } => *until,
+        }
+    }
+}
+
+string_newtype! {
+    // Names a step, a sleep, or a message within one call. Renaming a step
+    // runs it again.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct StepName(String);
+    error = Error;
+}
+
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(StepName);
+
+impl StepName {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.is_empty()
+            || value.len() > MAX_STEP_NAME_BYTES
+            || value.chars().any(char::is_control)
+        {
+            return Err(Error::invalid(format!(
+                "a step name has 1 to {MAX_STEP_NAME_BYTES} bytes without control characters"
+            )));
+        }
+        Ok(Self(value))
+    }
+}
+
+named_enum! {
+    // What a row of a call's steps is: names of different kinds don't meet.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StepKind {
+        Step = "step",
+        Sleep = "sleep",
+        Message = "message",
+    }
+}
+
+#[cfg(feature = "sql")]
+capsid_core::sql_text!(StepKind);
+
+// What a call recorded under a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Recorded<P = Stored> {
+    // A step's result, or the message that a wait received.
+    Value { value: P },
+
+    Sleep { until: UnixMillis },
+
+    // A wait for a message that is still open, and when it gives up.
+    Receiving { until: UnixMillis },
+
+    TimedOut,
+}
+
+// A step's result, or a message: one value of at most `MAX_STEP_BYTES`.
+pub fn check_step_value(value: &Payload) -> Result<()> {
+    if !value.parts.is_empty() || value.data.len() > MAX_STEP_BYTES {
+        return Err(Error::invalid(
+            "a step's result and a message hold at most 1 MiB, without parts",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SleepRequest {
+    pub ms: u64,
+}
+
+impl Validate for SleepRequest {
+    fn validate(&self) -> Result<()> {
+        range::check("sleep ms", self.ms, 0..=MAX_SLEEP_MS)?;
+        Ok(())
+    }
+}
+
+// Whether a sleep is over; a call whose sleep isn't reports `suspended`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slept {
+    pub until: UnixMillis,
+
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiveRequest {
+    pub timeout_ms: u64,
+}
+
+impl Validate for ReceiveRequest {
+    fn validate(&self) -> Result<()> {
+        range::check("receive timeout_ms", self.timeout_ms, 0..=MAX_SLEEP_MS)?;
+        Ok(())
+    }
+}
+
+// What a wait for a message found. A call that is still `waiting` reports
+// `suspended`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Receipt<P = Payload> {
+    Message { value: P },
+
+    TimedOut,
+
+    Waiting { until: UnixMillis },
+}
+
+// A message for a call, which a wait of the same name receives.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendRequest<P = Payload> {
+    pub call: CallId,
+
+    pub name: StepName,
+
+    pub value: P,
+}
+
+impl Validate for SendRequest {
+    fn validate(&self) -> Result<()> {
+        check_step_value(&self.value)
+    }
 }

@@ -1,0 +1,13 @@
+name = "chat"
+main = "index.js"
+
+[vars]
+# How long a room keeps a message. Short, so that you can watch the alarm
+# clear them; a real chat would keep them for days.
+KEEP_SECONDS = "120"
+# How many messages one API key can send in a minute, across all rooms.
+MESSAGES_PER_MINUTE = "10"
+
+[durables]
+ROOMS = "rooms"
+LIMITS = "limits"

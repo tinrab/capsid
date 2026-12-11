@@ -18,8 +18,8 @@ use capsid_model::{
     function::{
         Answer, AnswersRequest, Call, CallState, CancelRequest, DeployRequest, Format, Function,
         Inspection, MAX_WAIT_MS, NewCall, Outcome, Parameters, Part, PartRequest, Payload, Place,
-        RollbackRequest, ScaleRequest, Spec, StreamPage, StreamRequest, SubmitRequest, Submitted,
-        Summary,
+        RollbackRequest, ScaleRequest, SendRequest, Spec, StepName, StreamPage, StreamRequest,
+        SubmitRequest, Submitted, Summary,
     },
 };
 use capsid_protocol::GuestResult;
@@ -147,6 +147,18 @@ pub(crate) enum Command {
         call: CallId,
     },
 
+    #[command(about = "Send a call a message, which its wait of the same name receives")]
+    Send {
+        call: CallId,
+
+        name: StepName,
+
+        #[arg(
+            help = "The message in JSON, such as '\"yes\"' or '{\"approved\": true}'; null without it"
+        )]
+        value: Option<String>,
+    },
+
     #[command(
         about = "Open a shell in a new sandbox with a function's image, code, datasets, secrets, and GPU"
     )]
@@ -261,6 +273,28 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let () = client
                 .post(&route::function_cancel(record.function), &request)
+                .await?;
+        }
+        Command::Send { call, name, value } => {
+            let value = match value {
+                Some(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
+                    Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'"))
+                        .with_source(error)
+                })?,
+                None => Value::Null,
+            };
+            let record: Call = client.get(&route::call(call)).await?;
+            let request = SendRequest {
+                call,
+                name,
+                value: Payload {
+                    format: Format::Json,
+                    data: serde_json::to_vec(&value)?,
+                    parts: Vec::new(),
+                },
+            };
+            let () = client
+                .post(&route::function_messages(record.function), &request)
                 .await?;
         }
         Command::Shell { target, argv } => return shell(client, &target, argv, output).await,

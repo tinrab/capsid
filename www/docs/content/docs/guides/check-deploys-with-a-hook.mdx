@@ -43,10 +43,7 @@ The request has these fields:
 
 ## Turn it on
 
-The project `platform` needs a script host.
-[Run JavaScript handlers](/docs/guides/run-javascript-handlers#start-a-script-host) shows how to start one.
-
-Then deploy the script and make it a hook:
+Deploy the script, which starts the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), and make it a hook:
 
 ```sh
 capsid --project platform script deploy policy
@@ -99,9 +96,8 @@ So the hook at the top has the last word.
 A hook has 2 seconds.
 If it fails or takes longer, the request is refused.
 
-That's the safe choice, but think about your script host: the hook also applies to the project it's in.
-If the host is gone, the hook can't answer, and refuses the new host as well.
-Remove the hook, start the host, and set the hook again.
+That's the safe choice, but it also refuses everything while the project's script host has no replica that serves, such as while its first one starts.
+Hooks don't see the script host itself, so Capsid can always start it again.
 
 For a hook that only watches, let requests through instead:
 

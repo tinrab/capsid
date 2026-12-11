@@ -1,27 +1,44 @@
+mod shards;
+
+use std::mem;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, NodeId, ObservedState,
-    OperationKind, ProjectId, RequestId, Runtime, Valid,
+    DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, Name, NodeId, ObservedState,
+    OperationKind, ProjectId, RequestId, RunSpec, Runtime, Valid,
     checkpoint::{self, Checkpoint},
     durable::{
-        self, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
-        MAX_DURABLES_PER_CLASS, State,
+        self, Activity, Backing, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
+        KeyAlarm, KeySize, MAX_DURABLES_PER_CLASS, Shard, State,
     },
+    event::Detail,
+    private_network::Seat,
+    profile::Ceiling,
     project::Limit,
     run::{RunSource, State as RunState},
     time::UnixMillis,
     volume,
 };
 use capsid_placement::Candidate;
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{
+    ContentDigest,
+    guest::{DURABLE_CLASS_VARIABLE, DURABLE_KEY_VARIABLE},
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+pub use shards::WorkerContact;
+use shards::gone;
+pub(crate) use shards::{
+    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
+    report_objects, shard_routes, storage_class_exists, stored_mib,
+};
 
 use crate::{
     controller::{
-        ControllerStore, events,
+        ControllerStore, bundles, events, measures,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
+        runs::NewInstance,
     },
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -48,6 +65,12 @@ const CLASSES: &str = concat!(
 const NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
 
+// A live class of the project that a script backs.
+const BACKED_BY: &str = "
+    SELECT name FROM durable_classes
+    WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.spec.script') = ?2
+    ORDER BY name LIMIT 1";
+
 const INSERT_DURABLE: &str =
     "INSERT INTO durables (id, project, class, key, state, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
@@ -63,12 +86,30 @@ const IN_CLASS: &str =
 const LIVE_IN_CLASS: &str = "SELECT COUNT(*) FROM durables WHERE class = ?1 AND state <> 'removed'";
 
 // The sandboxes with something to do: every one that is neither removed nor
-// stopped, and a stopped one that a request woke.
+// stopped, a stopped one that a request or its alarm woke, and one that left
+// instances on a gone worker.
 const PENDING: &str = "
     SELECT id FROM durables
-    WHERE state <> 'removed'
-        AND (state <> 'stopped' OR json_extract(record, '$.active_until') > ?1)
+    WHERE (state <> 'removed'
+            AND (state <> 'stopped'
+                OR json_extract(record, '$.active_until') > ?1
+                OR json_extract(record, '$.alarm') <= ?1))
+        OR json_array_length(record, '$.abandoned') > 0
     ORDER BY rowid";
+
+// A sandbox that stays up at least this much longer is reached without a
+// write; its worker's reports of the requests keep it up from there.
+const REACH_MARGIN_MS: u64 = 5_000;
+
+// The sandboxes whose current instance runs on a worker.
+const ON_NODE: &str = "
+    SELECT d.record FROM durables d
+    JOIN instances i ON i.id = json_extract(d.record, '$.instance')
+    WHERE d.state NOT IN ('removed', 'removing')
+        AND i.state <> 'removed' AND json_extract(i.record, '$.worker') = ?1
+    ORDER BY d.rowid";
+
+const ANY_DURABLE: &str = "SELECT EXISTS(SELECT 1 FROM durables WHERE state <> 'removed')";
 
 const INSTANCE: &str = "SELECT record FROM instances WHERE project = ?1 AND name = ?2";
 
@@ -89,8 +130,8 @@ const NAME_HELD: &str = "
         WHERE class = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
     ) OR EXISTS(SELECT 1 FROM instances WHERE project = ?3 AND name = ?2)";
 
-// What a class runs: the instance spec the API resolved from its image, and
-// the manifest it was selected with.
+// What an image class runs: the instance spec the API resolved from its
+// image, and the manifest it was selected with.
 pub struct ClassSource {
     pub manifest: ContentDigest,
 
@@ -165,6 +206,52 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
         durable.id,
     )?;
     events::record(connection, before.as_ref(), durable, UnixMillis::now())
+}
+
+// The instance spec of an image class's sandboxes; a script class has none.
+fn sandbox(class: &DurableClass) -> Result<&InstanceSpec> {
+    class.sandbox.as_ref().ok_or_else(|| script_backed(class))
+}
+
+fn script_backed(class: &DurableClass) -> StoreError {
+    StoreError::unsupported(format!(
+        "durable class {} is backed by a script; its durables have no sandboxes",
+        class.spec.name
+    ))
+}
+
+// Refuses a class whose durables are not sandbox records.
+fn with_sandboxes(class: &DurableClass) -> Result<()> {
+    if class.spec.is_script() {
+        return Err(script_backed(class));
+    }
+    Ok(())
+}
+
+// Checks what the spec's backing needs: the resolved image of an image class,
+// or the script of a script class in the project.
+fn admit_backing(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    spec: &ClassSpec,
+    source: Option<&ClassSource>,
+) -> Result<()> {
+    bundles::check(connection, project, &spec.bundles)?;
+    match (spec.backing()?, source) {
+        (Backing::Image { .. }, Some(source)) => {
+            admit_source(connection, home, project, spec, source)
+        }
+        (Backing::Image { .. }, None) => Err(StoreError::internal(
+            "an image class reaches the store without its resolved image",
+        )),
+        // The script may come later, so that its first version can bind the
+        // class; requests fail until it has an active version.
+        (Backing::Script { .. }, None) => Ok(()),
+        (Backing::Script { .. }, Some(_)) => Err(StoreError::internal(
+            "a script class reaches the store with a resolved image",
+        )),
+    }
 }
 
 fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
@@ -246,15 +333,17 @@ impl ControllerStore {
         replayed(&self.connection, self.scope, request, &input)
     }
 
+    // Creates a class; an image class comes with the image the API resolved,
+    // and a script class gets its shards, without owners.
     pub fn create_durable_class(
         &mut self,
         request: RequestId,
         spec: Valid<ClassSpec>,
-        source: ClassSource,
+        source: Option<ClassSource>,
         now: UnixMillis,
     ) -> Result<DurableClass> {
         let project = self.project();
-        let spec = spec.into_inner();
+        let mut spec = spec.into_inner();
         let input = records::encode(&(None::<&str>, &spec))?;
         let tx = self.connection.write()?;
         if let Some(class) = replayed(&tx, self.scope, request, &input)? {
@@ -262,7 +351,8 @@ impl ControllerStore {
         }
 
         quota::admit_record(&tx, self.home, project, Limit::DurableClasses)?;
-        admit_source(&tx, self.home, project, &spec, &source)?;
+        projects::terms_for(&tx, project, self.home)?.admit_durable_class(&mut spec)?;
+        admit_backing(&tx, self.home, project, &spec, source.as_ref())?;
         if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
             return Err(StoreError::conflict("durable class name is already owned"));
         }
@@ -273,9 +363,10 @@ impl ControllerStore {
             project,
             request_id: request,
             revision: 1,
+            generations: 0,
             spec,
-            manifest: source.manifest,
-            sandbox: source.sandbox,
+            manifest: source.as_ref().map(|source| source.manifest.clone()),
+            sandbox: source.map(|source| source.sandbox),
             state: ClassState::Active,
             created_at: now,
         };
@@ -290,6 +381,10 @@ impl ControllerStore {
                 records::encode(&class)?
             ],
         )?;
+        if class.spec.has_shards() {
+            shards::create(&tx, &class, now)?;
+        }
+
         let receipt = Receipt {
             class: class.id,
             input,
@@ -299,17 +394,17 @@ impl ControllerStore {
         Ok(class)
     }
 
-    // Updates the class, which keeps its name, volume, and node. A change to
-    // what the sandboxes run makes a new revision, which each sandbox moves to
-    // when it next starts.
+    // Updates the class, which keeps its name, backing, volume, node, and
+    // shards. A change to what the durables run makes a new revision, which
+    // each sandbox moves to when it next starts.
     pub fn update_durable_class(
         &mut self,
         target: &str,
         request: RequestId,
         spec: Valid<ClassSpec>,
-        source: ClassSource,
+        source: Option<ClassSource>,
     ) -> Result<DurableClass> {
-        let spec = spec.into_inner();
+        let mut spec = spec.into_inner();
         let input = records::encode(&(Some(target), &spec))?;
         let tx = self.connection.write()?;
         if let Some(class) = replayed(&tx, self.scope, request, &input)? {
@@ -331,23 +426,57 @@ impl ControllerStore {
             ));
         }
 
-        admit_source(&tx, self.home, class.project, &spec, &source)?;
-        // When a sandbox stops and how long a request waits apply at once;
-        // a change to what its instance runs makes a new revision.
+        if spec.is_script() != class.spec.is_script() {
+            return Err(StoreError::invalid(
+                "a durable class keeps its backing; make a new class to change it",
+            ));
+        }
+
+        // What the class was created with stays when the change leaves it
+        // out.
+        if spec.shards.is_none() {
+            spec.shards = class.spec.shards;
+        }
+
+        if spec.is_script() && spec.storage_mib.is_none() {
+            spec.storage_mib = class.spec.storage_mib;
+        }
+
+        if let Some(storage_mib) = spec.storage_mib {
+            projects::terms_for(&tx, class.project, self.home)?
+                .check(Ceiling::DurableStorageMib, u64::from(storage_mib))?;
+        }
+
+        if spec.has_shards() != class.spec.has_shards() {
+            return Err(StoreError::invalid(
+                "a durable class keeps whether it has storage; make a new class to change it",
+            ));
+        }
+
+        if spec.has_shards() && spec.shard_count() != class.spec.shard_count() {
+            return Err(StoreError::invalid(
+                "a durable class keeps its shards; make a new class to change them",
+            ));
+        }
+
+        admit_backing(&tx, self.home, class.project, &spec, source.as_ref())?;
+        // When a durable stops, how long a request waits, and how much it
+        // may store apply at once; a change to what it runs makes a new
+        // revision.
         let mut runs = spec.clone();
         runs.idle_ms = class.spec.idle_ms;
         runs.idle = class.spec.idle;
         runs.ready_timeout_ms = class.spec.ready_timeout_ms;
-        if runs != class.spec
-            || source.manifest != class.manifest
-            || source.sandbox != class.sandbox
-        {
+        runs.storage_mib = class.spec.storage_mib;
+        let manifest = source.as_ref().map(|source| source.manifest.clone());
+        let sandbox = source.map(|source| source.sandbox);
+        if runs != class.spec || manifest != class.manifest || sandbox != class.sandbox {
             class.revision += 1;
         }
 
         class.spec = spec;
-        class.manifest = source.manifest;
-        class.sandbox = source.sandbox;
+        class.manifest = manifest;
+        class.sandbox = sandbox;
         save_class(&tx, &class)?;
         let receipt = Receipt {
             class: class.id,
@@ -376,17 +505,24 @@ impl ControllerStore {
 
         class.state = ClassState::Removed;
         save_class(&tx, &class)?;
+        if class.spec.has_shards() {
+            shards::remove(&tx, class.id)?;
+        }
+
+        measures::forget(&tx, &class.id.to_string())?;
         tx.commit()?;
         Ok(class)
     }
 
     pub fn list_durables(&self, class: &str) -> Result<Vec<Durable>> {
         let class = self.find_durable_class(Target::parse(class))?;
+        with_sandboxes(&class)?;
         records::list(&self.connection, IN_CLASS, [class.id])
     }
 
     pub fn inspect_durable(&self, class: &str, key: &str) -> Result<Inspection> {
         let class = self.find_durable_class(Target::parse(class))?;
+        with_sandboxes(&class)?;
         self.inspection(find_by_key(&self.connection, &class, key)?)
     }
 
@@ -411,6 +547,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("the durable class is removed"));
         }
 
+        with_sandboxes(&record)?;
         let project = projects::find(&tx, record.project)?;
         quota::check_removal(&project)?;
         if project.suspension.is_some() {
@@ -454,15 +591,21 @@ impl ControllerStore {
                 instance_name,
                 request_id: RequestId::internal(),
                 revision: record.revision,
-                generation: 0,
+                // Past every generation of a removed key of the same name,
+                // whose storage the replicas still fence by it.
+                generation: record.generations,
+                since: record.generations + 1,
                 cycle: 0,
                 volume: None,
                 instance: None,
+                abandoned: Vec::new(),
                 checkpoint: None,
                 checkpoint_error: None,
                 state: State::Creating,
                 replace: false,
                 active_until: now,
+                stored_bytes: None,
+                alarm: None,
                 blocked: None,
                 created_at: now,
             };
@@ -485,10 +628,17 @@ impl ControllerStore {
             return Err(StoreError::conflict("the durable sandbox is being removed"));
         }
 
-        durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms));
+        durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms()));
         save(&tx, &durable)?;
         tx.commit()?;
-        self.advance_durable(durable.id, now, candidates)?;
+        // A gone worker is left to the periodic pass, which knows the
+        // contacts.
+        let steps = Steps {
+            now,
+            candidates,
+            contacts: &[],
+        };
+        self.advance_durable(durable.id, &steps)?;
         self.inspection(find(&self.connection, durable.id)?)
     }
 
@@ -532,6 +682,7 @@ impl ControllerStore {
     ) -> Result<Durable> {
         let tx = self.connection.write()?;
         let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
+        with_sandboxes(&record)?;
         let mut durable = find_by_key(&tx, &record, key)?;
         change(&mut durable);
         save(&tx, &durable)?;
@@ -540,43 +691,62 @@ impl ControllerStore {
     }
 
     // Takes the next step for every sandbox that has one: starting, stopping
-    // an idle one, replacing an outdated one, and removing. Each runs in its
-    // project, as a request of that project would. A new sandbox's volume is
-    // placed on one of `candidates`.
-    pub fn advance_durables(&mut self, now: UnixMillis, candidates: &[Candidate]) -> Result<()> {
+    // an idle one, replacing an outdated one, starting one whose worker is
+    // gone elsewhere, and removing. Each runs in its project, as a request of
+    // that project would. A new sandbox's volume is placed on one of
+    // `candidates`, and `contacts` say how long each worker has been silent.
+    pub fn advance_durables(
+        &mut self,
+        now: UnixMillis,
+        candidates: &[Candidate],
+        contacts: &[WorkerContact],
+    ) -> Result<()> {
         let scope = self.scope;
         let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
+        let steps = Steps {
+            now,
+            candidates,
+            contacts,
+        };
         for id in pending {
             let durable = find(&self.connection, id)?;
             self.set_scope(Scope::Project(durable.project));
-            let advanced = self.advance_durable(id, now, candidates);
+            let advanced = self.advance_durable(id, &steps);
             self.set_scope(scope);
             advanced?;
         }
         Ok(())
     }
 
-    fn advance_durable(
-        &mut self,
-        id: DurableId,
-        now: UnixMillis,
-        candidates: &[Candidate],
-    ) -> Result<()> {
+    fn advance_durable(&mut self, id: DurableId, steps: &Steps<'_>) -> Result<()> {
         let before = find(&self.connection, id)?;
         let class: DurableClass = named::find_id(&self.connection, &before.class)?;
         let mut durable = before.clone();
-        let blocked = match self.advance(&mut durable, &class, now, candidates) {
+        let blocked = match self.advance(&mut durable, &class, steps) {
             Ok(waiting) => waiting,
             Err(error) => Some(error.to_string()),
         };
         durable.blocked = blocked;
         if durable != before {
             let tx = self.connection.write()?;
-            // A request may have moved the idle time while this step ran.
+            // A report may have moved the idle time or the alarm while this
+            // step ran.
             let current = find(&tx, id)?;
             durable.active_until = current.active_until.max(durable.active_until);
+            if current.alarm != before.alarm {
+                durable.alarm = current.alarm;
+            }
+
+            durable.stored_bytes = current.stored_bytes;
+
             if current.state == State::Removing && durable.state != State::Removed {
                 durable.state = State::Removing;
+            }
+
+            let mut class: DurableClass = named::find_id(&tx, &durable.class)?;
+            if durable.generation > class.generations {
+                class.generations = durable.generation;
+                save_class(&tx, &class)?;
             }
 
             save(&tx, &durable)?;
@@ -590,9 +760,11 @@ impl ControllerStore {
         &mut self,
         durable: &mut Durable,
         class: &DurableClass,
-        now: UnixMillis,
-        candidates: &[Candidate],
+        steps: &Steps<'_>,
     ) -> Result<Option<String>> {
+        let Steps {
+            now, candidates, ..
+        } = *steps;
         // A move or a drain replaces the instance under the same name; the
         // sandbox follows once it is done.
         if let Some(moving) = durable.instance
@@ -601,6 +773,7 @@ impl ControllerStore {
             return Ok(Some("its instance is moving to another worker".to_owned()));
         }
 
+        self.sweep_abandoned(durable)?;
         let instance = current_instance(&self.connection, durable)?;
         match (&instance, durable.instance) {
             (Some(current), previous) if previous != Some(current.id) => {
@@ -617,10 +790,23 @@ impl ControllerStore {
         }
 
         self.settle_checkpoint(durable, instance.as_ref())?;
+        // A stopped sandbox starts for its alarm, and forgets it: its
+        // storage holds the truth, which its worker reports again.
+        if durable.state == State::Stopped && durable.alarm.is_some_and(|at| at <= now) {
+            durable.alarm = None;
+            durable.active_until = durable.active_until.max(now.after(class.spec.idle_ms()));
+        }
+
         let idle = now >= durable.active_until;
+        if let Some(current) = &instance
+            && let Some(waiting) = self.fail_over(durable, class, current, idle, steps)?
+        {
+            return Ok(Some(waiting));
+        }
+
         // The idle time counts from when the sandbox is ready, so a slow boot
         // does not stop it under the request that waits for it.
-        let ready_until = now.after(class.spec.idle_ms);
+        let ready_until = now.after(class.spec.idle_ms());
         match durable.state {
             State::Creating => self.create(durable, class, instance.as_ref(), candidates),
             // No request still waits for a sandbox that is not ready this
@@ -706,7 +892,7 @@ impl ControllerStore {
                 let created = self.create_volume_with(
                     step(durable, "volume"),
                     Valid::create(
-                        spec.volume(durable.instance_name.clone(), class.sandbox.runtime),
+                        spec.volume(durable.instance_name.clone(), sandbox(class)?.runtime),
                     )?,
                     worker,
                     None,
@@ -720,14 +906,10 @@ impl ControllerStore {
             }
         }
 
-        let run = class
-            .spec
-            .run(durable.instance_name.clone(), durable.volume);
-        let mut spec = class.sandbox.clone();
-        spec.name = run.name.clone();
-        spec.mounts = self.resolve_mounts(run.launch.runtime, &run.launch.mounts)?;
+        let (run, spec) = self.sandbox_spec(durable, class)?;
+        let manifest = class.manifest.clone().ok_or_else(|| script_backed(class))?;
         let source = RunSource::Resolved {
-            manifest: class.manifest.clone(),
+            manifest,
             spec: Box::new(spec),
         };
         self.begin_run(run_request(durable), run, source)?;
@@ -755,7 +937,7 @@ impl ControllerStore {
                 size_mib,
                 siblings: None,
             },
-            &class.sandbox,
+            sandbox(class)?,
             allowed,
         )
     }
@@ -997,6 +1179,306 @@ impl ControllerStore {
     }
 }
 
+// What one pass over the sandboxes knows of the workers.
+struct Steps<'a> {
+    now: UnixMillis,
+
+    candidates: &'a [Candidate],
+
+    contacts: &'a [WorkerContact],
+}
+
+impl ControllerStore {
+    // The run and the instance spec of the sandbox's next instance: the
+    // class's sandbox under the key's name, with its volume, and the class
+    // and key in its environment.
+    fn sandbox_spec(
+        &self,
+        durable: &Durable,
+        class: &DurableClass,
+    ) -> Result<(RunSpec, InstanceSpec)> {
+        let run = class
+            .spec
+            .run(durable.instance_name.clone(), durable.volume)?;
+        let mut spec = sandbox(class)?.clone();
+        spec.name = run.name.clone();
+        spec.mounts = self.resolve_mounts(run.launch.runtime, &run.launch.mounts)?;
+        spec.environment.insert(
+            DURABLE_CLASS_VARIABLE.to_owned(),
+            class.spec.name.to_string(),
+        );
+        spec.environment
+            .insert(DURABLE_KEY_VARIABLE.to_owned(), durable.key.clone());
+        Ok((run, spec))
+    }
+
+    // Starts on another worker the sandbox of a class with storage and no
+    // volume whose worker has been silent past its lease and a margin: its
+    // storage is on the replicas, and the new instance's generation fences
+    // the old one's commits. One that nothing waits for only stops, and
+    // starts elsewhere at its next request. Answers what it waits for.
+    fn fail_over(
+        &mut self,
+        durable: &mut Durable,
+        class: &DurableClass,
+        instance: &Instance,
+        idle: bool,
+        steps: &Steps<'_>,
+    ) -> Result<Option<String>> {
+        if !class.spec.has_shards()
+            || class.spec.volume.is_some()
+            || matches!(
+                durable.state,
+                State::Creating | State::Removing | State::Removed
+            )
+            || instance.replaced_by.is_some()
+            || !gone(&self.connection, steps.contacts, instance.worker)?
+        {
+            return Ok(None);
+        }
+
+        if idle && durable.state != State::Starting {
+            durable.state = State::Stopped;
+            return Ok(Some(format!(
+                "its worker {} is gone; it starts on another worker at its next request",
+                instance.worker
+            )));
+        }
+
+        // The old instance stops whenever its worker comes back, and is
+        // removed then.
+        if instance.desired == DesiredState::Running {
+            self.service_request(
+                instance.id,
+                generation_step(durable, "abandon"),
+                OperationKind::Stop,
+            )?;
+        }
+
+        if !durable.abandoned.contains(&instance.id) {
+            durable.abandoned.push(instance.id);
+        }
+
+        // The candidates are the workers in contact, which the gone one
+        // isn't.
+        let (_, spec) = self.sandbox_spec(durable, class)?;
+        let new = NewInstance::new(generation_step(durable, "failover"), spec)
+            .replaces(instance.id)
+            .scheduled(steps.candidates);
+        self.create_instance(new)?;
+        let tx = self.connection.write()?;
+        events::noted(
+            &tx,
+            &*durable,
+            Detail::FailedOver {
+                worker: instance.worker,
+                instance: instance.id,
+            },
+            steps.now,
+        )?;
+        tx.commit()?;
+        durable.revision = class.revision;
+        durable.replace = false;
+        durable.state = State::Starting;
+        Ok(Some(format!(
+            "starting on another worker after its worker {} was lost",
+            instance.worker
+        )))
+    }
+
+    // Removes the instances the sandbox left on a gone worker once they
+    // stopped, and forgets those that are gone.
+    fn sweep_abandoned(&mut self, durable: &mut Durable) -> Result<()> {
+        let mut kept = Vec::new();
+        for id in mem::take(&mut durable.abandoned) {
+            let Some(instance) = named::get_id::<Instance>(&self.connection, &id)? else {
+                continue;
+            };
+            if instance.observed == ObservedState::Removed {
+                continue;
+            }
+
+            let stopped = matches!(
+                instance.observed,
+                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+            );
+            if stopped && instance.desired != DesiredState::Absent {
+                self.service_request(
+                    id,
+                    step(durable, &format!("abandoned/{id}")),
+                    OperationKind::Remove,
+                )?;
+            }
+
+            kept.push(id);
+        }
+
+        durable.abandoned = kept;
+        Ok(())
+    }
+
+    // The sandbox of `key` when it is up for a while yet, without a write;
+    // otherwise activated as `activate_durable` does. Requests then reach it
+    // through its worker, which reports them to keep it up.
+    pub fn reach_durable(
+        &mut self,
+        class: &str,
+        key: &str,
+        now: UnixMillis,
+        candidates: &[Candidate],
+    ) -> Result<Inspection> {
+        let record = self.find_durable_class(Target::parse(class))?;
+        with_sandboxes(&record)?;
+        // A used-up budget on a durable meter refuses requests to sandboxes.
+        let terms = projects::terms(&self.connection, record.project)?;
+        quota::check_budgets(&self.connection, &terms, |measure| {
+            measure.drawn_by_durables(false)
+        })?;
+        if let Some(durable) =
+            records::get::<Durable>(&self.connection, BY_KEY, params![record.id, key])?
+            && durable.active_until > now.after(REACH_MARGIN_MS)
+        {
+            let inspection = self.inspection(durable)?;
+            let current = inspection.instance.as_ref().map(|instance| instance.id);
+            if inspection.ready() && current == inspection.durable.instance {
+                return Ok(inspection);
+            }
+        }
+        self.activate_durable(class, key, now, candidates)
+    }
+
+    // Takes a worker's report of the requests that reached its sandboxes and
+    // the alarms their storage holds, in one write: each sandbox that had a
+    // request or an open connection stays up for its class's idle time from
+    // now. A report about a sandbox that isn't the key's current one, or not
+    // on that worker, changes nothing.
+    pub fn report_durable_activity(
+        &mut self,
+        node: NodeId,
+        activity: &[Activity],
+        alarms: &[KeyAlarm],
+        now: UnixMillis,
+    ) -> Result<()> {
+        if activity.is_empty() && alarms.is_empty() {
+            return Ok(());
+        }
+
+        let tx = self.connection.write()?;
+        let current = |class: DurableClassId, key: &str, generation: u64| -> Result<_> {
+            let Some(durable) = records::get::<Durable>(&tx, BY_KEY, params![class, key])? else {
+                return Ok(None);
+            };
+            let Some(instance) = current_instance(&tx, &durable)? else {
+                return Ok(None);
+            };
+            let here = durable.instance == Some(instance.id) && instance.worker == node;
+            Ok((here && durable.generation == generation).then_some(durable))
+        };
+        let mut changed: Vec<Durable> = Vec::new();
+        for seen in activity {
+            let Some(mut durable) = current(seen.class, &seen.key, seen.generation)? else {
+                continue;
+            };
+            let class: DurableClass = named::find_id(&tx, &durable.class)?;
+            durable.active_until = durable.active_until.max(now.after(class.spec.idle_ms()));
+            changed.push(durable);
+        }
+
+        for alarm in alarms {
+            let found = changed
+                .iter()
+                .position(|durable| durable.class == alarm.class && durable.key == alarm.key);
+            let mut durable = match found {
+                Some(index) => changed.swap_remove(index),
+                None => match current(alarm.class, &alarm.key, alarm.generation)? {
+                    Some(durable) => durable,
+                    None => continue,
+                },
+            };
+            durable.alarm = alarm.at.map(UnixMillis::from_ms);
+            changed.push(durable);
+        }
+
+        for durable in &changed {
+            save(&tx, durable)?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Whether a worker's routes may come to name durable shards or
+    // sandboxes, so that a change to them answers its poll.
+    pub fn has_durable_routes(&self) -> Result<bool> {
+        Ok(storage_class_exists(&self.connection)?
+            || records::exists(&self.connection, ANY_DURABLE, [])?)
+    }
+}
+
+// The live classes with storage of the projects in `scope`, each with its
+// shards, for the metrics.
+pub(crate) fn measured(
+    connection: &Connection,
+    scope: Scope,
+) -> Result<Vec<(DurableClass, Vec<Shard>)>> {
+    let mut measured = Vec::new();
+    for class in records::list::<DurableClass>(connection, CLASSES, [scope.glob()])? {
+        if class.spec.has_shards() {
+            let shards = shards::of_class(connection, class.id)?;
+            measured.push((class, shards));
+        }
+    }
+    Ok(measured)
+}
+
+// Notes what the databases of durable sandboxes hold, as their workers
+// reported; a report about an older generation of a key changes nothing.
+pub(crate) fn note_sizes(connection: &Connection, sizes: &[KeySize]) -> Result<()> {
+    for size in sizes {
+        let Some(mut durable) =
+            records::get::<Durable>(connection, BY_KEY, params![size.class, size.key])?
+        else {
+            continue;
+        };
+        if durable.generation == size.generation && durable.stored_bytes != Some(size.bytes) {
+            durable.stored_bytes = Some(size.bytes);
+            save(connection, &durable)?;
+        }
+    }
+    Ok(())
+}
+
+// The durable sandboxes whose current instance runs on `node`, each at its
+// key's generation.
+pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> {
+    let mut seats = Vec::new();
+    for durable in records::list::<Durable>(connection, ON_NODE, [node])? {
+        let Some(instance) = durable.instance else {
+            continue;
+        };
+        let class: DurableClass = named::find_id(connection, &durable.class)?;
+        let Some(port) = class.spec.port else {
+            continue;
+        };
+        seats.push(Seat {
+            class: class.id,
+            project: durable.project,
+            key: durable.key.clone(),
+            instance,
+            generation: durable.generation,
+            since: durable.since,
+            port,
+            serial: class.spec.serial,
+            shard: class
+                .spec
+                .has_shards()
+                .then(|| durable::shard_of(&durable.key, class.spec.shard_count())),
+            limits: projects::terms(connection, durable.project)?.durable_limits(),
+        });
+    }
+    Ok(seats)
+}
+
 fn admit_source(
     connection: &Connection,
     home: Option<ProjectId>,
@@ -1011,6 +1493,34 @@ fn admit_source(
     }
 
     policy::check(connection, home, project, &source.sandbox)
+}
+
+// The class of the project, named in a script's `[durables]`, that the
+// script backs.
+pub(crate) fn bound_class(
+    connection: &Connection,
+    project: ProjectId,
+    script: &Name,
+    class: &Name,
+) -> Result<DurableClass> {
+    let target = Target::Name(class.as_str().to_owned());
+    let found: DurableClass = named::get_named(connection, Scope::Project(project), &target)?
+        .ok_or_else(|| StoreError::missing(Resource::Durable, class))?;
+    if found.spec.script.is_none() {
+        return Err(StoreError::invalid(format!(
+            "durable class {class} runs sandboxes; script {script} can bind only classes backed by scripts"
+        )));
+    }
+    Ok(found)
+}
+
+// The name of a live class of the project that `script` backs, if any.
+pub(crate) fn backed_by(
+    connection: &Connection,
+    project: ProjectId,
+    script: &Name,
+) -> Result<Option<Name>> {
+    records::value(connection, BACKED_BY, params![project, script])
 }
 
 // Whether the instance serves a durable sandbox.

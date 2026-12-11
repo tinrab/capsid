@@ -6,7 +6,7 @@ description: Give every chat room, user, or document its own Capsid sandbox with
 In this guide, you build a counter with a separate count for each chat room.
 Each room gets its own VM and its own disk, and the VM is on only while someone uses it.
 
-This is called a [durable sandbox](/docs/concepts/durable-sandboxes).
+This is called a [durable sandbox](/docs/concepts/durables).
 
 ## Write the class
 
@@ -149,15 +149,100 @@ backups = { schedule = "0 * * * *", keep = 24 }
 
 You can't change the volume of an existing class, so decide this at the beginning.
 
+## Keep the data on three workers
+
+A volume is on one host, and a backup is only as new as its schedule.
+For data that must survive the loss of a host without an operator, give the class `storage_mib` instead of a volume.
+Each room then gets a SQLite database that its sandbox reaches on the [guest API](/docs/reference/guest-api#storage-of-a-durable-sandbox), and each write is on a majority of three workers before the sandbox gets its answer.
+
+`examples/durable/notes.toml` in the repository is such a class.
+Its program keeps notes in a table:
+
+```python
+def sql(*statements):
+    batch = [{"sql": text, "params": params} for text, params in statements]
+    request = urllib.request.Request(
+        "http://127.0.0.1:7377/v1/storage/sql",
+        data=json.dumps({"statements": batch}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.loads(response.read())["results"]
+
+
+sql(
+    ("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)", []),
+    ("INSERT INTO notes (text) VALUES (?1)", ["milk"]),
+)
+```
+
+The class has no `[volume]`, and this line above the tables:
+
+```toml title="notes.toml"
+storage_mib = 16
+```
+
+```sh
+capsid durable class create notes.toml
+capsid durable fetch notes/kitchen '/notes?text=milk' -X POST   # 1
+capsid durable fetch notes/kitchen /notes                        # milk
+```
+
+If the worker of `kitchen` is lost, the leader starts it on another worker 20 seconds later, and the notes are there.
+The sandbox can also set an alarm with `PUT /v1/alarm`; when it's due, Capsid starts the sandbox if it stopped and sends it `POST /__capsid/alarm`.
+With `serial = true`, the sandbox gets one request at a time.
+
+## Write the class in Python
+
+The [Python SDK](/docs/reference/python-sdk#appdurable) makes such a class from a Python class, with your code, your image, `storage_mib`, and `serial = true`:
+
+```python title="rooms.py"
+import capsid
+
+app = capsid.App("chat")
+
+
+@app.durable(storage_mib=16, idle=30)
+class Room:
+    def __init__(self):
+        self.storage.sql("CREATE TABLE IF NOT EXISTS messages (who TEXT, text TEXT)")
+
+    def post(self, who, text):
+        self.storage.sql("INSERT INTO messages VALUES (?, ?)", who, text)
+        return self.storage.sql("SELECT count(*) AS n FROM messages")[0]["n"]
+
+    def history(self):
+        return self.storage.sql("SELECT who, text FROM messages")
+
+
+if __name__ == "__main__":
+    app.deploy()
+    print(Room.get("room-42").post.remote("ana", "hi"))  # 1
+    print(Room.get("room-42").history.remote())  # [{'who': 'ana', 'text': 'hi'}]
+```
+
+```sh
+python3 rooms.py
+```
+
+The class is called `chat-room` in the cluster, so `capsid durable inspect chat-room/room-42` shows the room's sandbox.
+Each room gets a sandbox that takes one call at a time, and its messages are on three workers.
+The app's functions can call `Room.get(key)` too, and any program on your machine can use `capsid.Durable("chat-room", key)`.
+A sandbox reaches only the classes its launch lists in `durables`, which for an app are its own classes and those in `App(durables=...)`.
+
 ## Clean up
 
 ```sh
 capsid durable rm counter/room-42
 capsid durable rm counter/room-7
 capsid durable class rm counter
+capsid durable rm notes/kitchen
+capsid durable class rm notes
+capsid durable rm chat-room/room-42
+capsid durable class rm chat-room
 ```
 
-This deletes the rooms' files too.
+This deletes the rooms' files and databases too.
 If the last command says that the class still holds sandboxes, wait a few seconds and try again.
 
 The [class reference](/docs/reference/durable-class) has all fields.

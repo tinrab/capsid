@@ -100,7 +100,8 @@ named_enum! {
         Output = "output",
         // Interactive access into a guest: exec, files, and forwarded TCP.
         Exec = "exec",
-        // The commands a workload's manifest declares, and nothing else.
+        // The commands a workload's manifest declares, calls of a function,
+        // claims from a pool, and requests to durables, and nothing else.
         Act = "act",
     }
 }
@@ -259,7 +260,7 @@ const PROJECT_KINDS: [ObjectKind; 20] = [
     ObjectKind::Egress,
 ];
 
-// Calls functions and reads the results of its own calls.
+// Calls functions and durables, and reads the results of its own calls.
 pub const CALLER: &str = "caller";
 
 pub const VIEWER: &str = "viewer";
@@ -344,7 +345,10 @@ impl Role {
             ActionPattern::of(ObjectKind::Hook),
         ];
         let everything = vec![ActionPattern::ANY];
-        let caller = vec![ActionPattern::exact(ObjectKind::Function, Verb::Act)];
+        let caller = vec![
+            ActionPattern::exact(ObjectKind::Function, Verb::Act),
+            ActionPattern::exact(ObjectKind::Durable, Verb::Act),
+        ];
         [
             (CALLER, caller),
             (VIEWER, viewer),

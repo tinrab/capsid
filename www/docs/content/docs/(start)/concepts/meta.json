@@ -12,7 +12,7 @@
     "datasets",
     "networking",
     "routes",
-    "durable-sandboxes",
+    "durables",
     "scripts",
     "clusters",
     "projects",

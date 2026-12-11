@@ -114,7 +114,6 @@ fn validate(config: &SupervisorConfig, attempt: AttemptId) -> Result<()> {
     if matches!(config.purpose, Purpose::Files { .. })
         && (!config.spec.published_ports.is_empty()
             || !config.spec.exposed_ports.is_empty()
-            || config.spec.script_host
             || config.spec.egress != EgressPolicy::None
             || config.spec.private_network.is_some()
             || config.private_context.is_some())

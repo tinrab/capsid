@@ -1,6 +1,7 @@
 pub mod children;
 pub mod egress;
 pub mod management;
+pub mod scripts;
 pub mod workspace;
 
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
@@ -77,9 +78,9 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
-        script_host: false,
         events: Default::default(),
         functions: Default::default(),
+        durables: Default::default(),
         name: valid_name(name),
         image: image_id('0'),
         argv: vec!["/app/hello".to_owned()],

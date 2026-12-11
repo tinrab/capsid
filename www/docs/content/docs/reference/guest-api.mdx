@@ -87,20 +87,88 @@ A sandbox can call the [functions](/docs/reference/function) in its `functions` 
 | `POST /v1/functions/NAME/calls`   | Sends up to 256 `calls`, each with an `id` that you make up and an `input`. Sending one again is harmless |
 | `POST /v1/functions/NAME/answers` | Returns those of the `calls` that have ended. Takes `wait_ms`. Results of `received` calls are deleted    |
 | `POST /v1/functions/NAME/cancel`  | Cancels `calls`                                                                                           |
+| `POST /v1/functions/ID/messages`  | Sends `name` and a `value` to the call `call`, for its wait of that name                                  |
 
 An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
 With `json`, the data is an object with `args` and `kwargs`.
 
 The sandboxes of a function use these two:
 
-| Request                       | Does                                                                                                                                                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                |
-| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, or `handed_back` for another sandbox to run. The last two have no `payload` |
-| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                              |
-| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                 |
-| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                  |
-| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                             |
+| Request                       | Does                                                                                                                                                                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                                                       |
+| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, `handed_back` for another sandbox to run, or `suspended` after a sleep or a wait. The last three have no `payload` |
+| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                                                                     |
+| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                                                        |
+| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                                                         |
+| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                                                                    |
+
+A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under names, which go in the path with percent-encoding:
+
+| Request                           | Does                                                                                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/calls/ID/steps/NAME`     | Returns the step's recorded result, a value with `format` and `data`, or `null`                                                                       |
+| `PUT /v1/calls/ID/steps/NAME`     | Records a result of at most 1 MiB, without `parts`. The first one counts                                                                              |
+| `POST /v1/calls/ID/sleeps/NAME`   | Starts a sleep of `ms` the first time, and returns its end, `until`, and whether it's `done`                                                          |
+| `POST /v1/calls/ID/messages/NAME` | Waits for the message for up to `timeout_ms` from the first time; returns `{"kind": "message", "value": ...}`, `timed_out`, or `waiting` with `until` |
+
+When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
+
+Names have 1 to 256 bytes without control characters, `ms` and `timeout_ms` are at most 30 days, and a call has at most 1,000 steps, sleeps, and waits; the [function reference](/docs/reference/function#steps) has the profile ceilings that lower them.
+These answer 409: a sleep or a wait in a call sent as a stream, a record from an attempt that isn't the call's current one, a message to a call that has ended, and a different message under a name already used.
+
+## Durables
+
+A sandbox can call the keys of the [durable classes](/docs/reference/durable-class#requests) in its `durables` setting, by class name.
+
+| Request                                       | Does                                                                                     |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Any method on `/v1/durables/CLASS/KEY[/PATH]` | Sends the request to the key's sandbox or object, starting a sandbox that isn't up first |
+
+The request goes with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and the answer is the durable's.
+A sandbox that is starting is waited for up to 2 minutes, and a request to a key whose sandbox moves is sent again at its new place.
+For a script class, the request is tried again for up to 10 seconds while the key's shard has no owner or moves.
+With `x-capsid-durable-method: NAME` and a JSON array as the body, a request calls the object's method `NAME`, as a handle in a script does; other `x-capsid-durable-` headers are removed.
+A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
+A response that Capsid gave instead of the durable has an `x-capsid-durable-failure` header.
+
+## Storage of a durable sandbox
+
+A sandbox of an image class with [`storage_mib`](/docs/reference/durable-class#storage) has a SQLite database for its key, which its guest agent serves.
+Reads run in the sandbox.
+A write is answered once a majority of the key's replicas hold it, and if they don't take it, the answer is 503 and the next request loads the database again from the replicas.
+
+| Request                             | Does                                                                                                     |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `POST /v1/storage/sql`              | Runs `statements`, each `{"sql": ..., "params": [...]}`, in one transaction, and returns their `results` |
+| `GET /v1/storage/kv/KEY`            | Returns the JSON value stored under `KEY`, or 404                                                        |
+| `PUT /v1/storage/kv/KEY`            | Stores the JSON body under `KEY`                                                                         |
+| `DELETE /v1/storage/kv/KEY`         | Deletes `KEY`, and returns whether it was there as `deleted`                                             |
+| `GET /v1/storage/kv?prefix=&limit=` | Returns the `entries` whose keys start with `prefix`, in order, each with `key` and `value`              |
+| `GET /v1/alarm`                     | Returns the alarm's `time`, in milliseconds since the Unix epoch, or `null`                              |
+| `PUT /v1/alarm`                     | Sets the alarm to `time`                                                                                 |
+| `DELETE /v1/alarm`                  | Clears the alarm                                                                                         |
+
+```sh
+curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
+  {"sql": "CREATE TABLE IF NOT EXISTS notes (text TEXT)"},
+  {"sql": "INSERT INTO notes VALUES (?1)", "params": ["milk"]},
+  {"sql": "SELECT text FROM notes"}
+]}'
+```
+
+Each result has `columns` and `rows`.
+A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
+If a statement fails, the transaction rolls back and the answer is 400.
+SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
+A request carries a `content-length` and at most 8 MiB, and a batch 1 to 1,024 statements; one transaction can write at most 32 MiB of pages.
+A key of `/v1/storage/kv` has 1 to 2,048 bytes.
+`PUT` on a key and on `/v1/alarm`, and `DELETE /v1/alarm`, answer 204.
+A write past `storage_mib`, or one that grows the database while the project holds its whole `durable_mib` quota, answers 507.
+
+When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class port, in turn with the key's requests, and clears the alarm when the answer is a 2xx within 15 minutes, or the profile's `durable_alarm_ms` ceiling.
+Otherwise it tries again after 2, 4, 8, 16, and 32 seconds, 6 attempts in all, and then clears it.
+A sandbox that stopped is started for its alarm.
 
 ## Child sandboxes
 
@@ -123,4 +191,20 @@ They end when the parent ends.
 
 ## For script hosts
 
-`/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a sandbox with `script_host` set.
+`/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
+So are these, which [durable objects](/docs/reference/durable-class) use:
+
+| Request                                                      | Does                                                                                                          |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/storage/commits`                                   | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
+| `GET /v1/storage/objects/CLASS/KEY`                          | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
+| `GET /v1/storage/alarms?class=&shard=&generation=`           | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
+| `GET /v1/storage/object-states/CLASS/KEY?shard=&generation=` | Returns what the worker's copy of an object holds, for `capsid durable inspect`                               |
+| Any method on `/v1/durables/CLASS/KEY[/PATH]`                | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
+
+A host commits and reads only the shards it owns at their current generation; the worker answers 409 otherwise.
+A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.
+The worker sends it to the host that owns the key's shard, on this worker or another, and tries again for up to 10 seconds while the shard has no owner or moves.
+A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
+
+The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too, and `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.

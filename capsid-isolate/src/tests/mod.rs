@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+mod durables;
+mod gates;
+mod sockets;
+
+use std::{collections::BTreeMap, env, sync::Arc, time::Duration};
 
 use capsid_core::testing::Result;
 use capsid_model::{
@@ -9,13 +13,14 @@ use capsid_protocol::ContentDigest;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
-    sync::oneshot,
+    sync::{mpsc, oneshot},
     time,
 };
 
 use crate::{
-    executor::{Breach, Heap, Job, LoadError, Pool},
+    executor::{Breach, Durables, Heap, Job, LoadError, Pool},
     invocation::{Answer, Event, HttpRequest, HttpResponse},
+    tests::durables::Memory,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,6 +53,7 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         main: "index.js".to_owned(),
         modules,
         env,
+        durables: BTreeMap::new(),
         limits,
     }))
 }
@@ -63,14 +69,11 @@ fn get(path: &str) -> Event {
 
 async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Result<Answer> {
     let (reply, answer) = oneshot::channel();
-    pool.submit(
-        &version.id,
-        Job::Invoke {
-            version: Arc::clone(version),
-            event,
-            reply,
-        },
-    )?;
+    pool.submit(Job::Invoke {
+        version: Arc::clone(version),
+        event,
+        reply,
+    })?;
     Ok(time::timeout(ANSWER_TIMEOUT, answer).await??)
 }
 
@@ -87,6 +90,9 @@ fn response(answer: Answer) -> Result<HttpResponse> {
         Answer::Exceeded(breach) => Err(Unexpected(breach.describe()).into()),
         Answer::Completed => Err(Unexpected("no response").into()),
         Answer::TimedOut => Err(Unexpected("timed out").into()),
+        Answer::Reset(reason) | Answer::Full(reason) | Answer::Unavailable(reason) => {
+            Err(reason.into())
+        }
     }
 }
 
@@ -94,9 +100,26 @@ fn body(response: &HttpResponse) -> String {
     String::from_utf8_lossy(&response.body).into_owned()
 }
 
-fn pool() -> Result<Pool> {
+// A pool whose scripts use no durables.
+fn start(executors: usize, heap: Heap) -> Result<Pool> {
     crate::install_tls();
-    Ok(Pool::start(2, Heap::new(HEAP_MIB))?)
+    let (calls, _) = mpsc::unbounded_channel();
+    let (alarms, _) = mpsc::unbounded_channel();
+    Ok(Pool::start(
+        executors,
+        heap,
+        Durables {
+            root: env::temp_dir().join("capsid-isolate-tests-without-durables"),
+            committer: Arc::new(Memory::default()),
+            calls,
+            sockets: Arc::default(),
+            alarms,
+        },
+    )?)
+}
+
+fn pool() -> Result<Pool> {
+    start(2, Heap::new(HEAP_MIB))
 }
 
 #[tokio::test]
@@ -410,8 +433,7 @@ async fn test_fetch_stops_at_the_subrequest_limit() -> Result {
 
 #[tokio::test]
 async fn test_one_executor_runs_and_drops_isolates_in_any_order() -> Result {
-    crate::install_tls();
-    let pool = Pool::start(1, Heap::new(HEAP_MIB))?;
+    let pool = start(1, Heap::new(HEAP_MIB))?;
     let limits = Limits {
         cpu_ms: 50,
         ..Limits::default()
@@ -472,8 +494,7 @@ async fn test_an_invocation_under_lowered_limits_stops_at_them() -> Result {
 
 #[tokio::test]
 async fn test_the_shared_heap_evicts_idle_isolates_and_refuses_a_version_too_large() -> Result {
-    crate::install_tls();
-    let pool = Pool::start(1, Heap::new(100))?;
+    let pool = start(1, Heap::new(100))?;
     let limits = Limits {
         memory_mib: 64,
         ..Limits::default()

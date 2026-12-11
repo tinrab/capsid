@@ -119,6 +119,10 @@ impl ControllerStore {
             );
         }
 
+        for class in self.list_durable_classes()? {
+            referenced.extend(class.spec.bundles.into_iter().map(|mount| mount.bundle));
+        }
+
         for workload in self.list_workloads()? {
             for revision in self.list_workload_revisions(workload.id)? {
                 referenced.extend(

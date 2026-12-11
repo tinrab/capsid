@@ -2,12 +2,15 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     ApiKeyId, Name, RequestId, Valid, Validate as _,
-    edge::{self, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec},
+    access::{Action, Object, ObjectKind, Verb},
+    edge::{self, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec, Target},
 };
 
-use crate::tokens::{new_secret, secret_digest};
+use crate::tokens::{Caller, new_secret, secret_digest};
 
 pub(crate) struct Put {
+    pub caller: Caller,
+
     pub name: Name,
 
     pub spec: RouteSpec,
@@ -16,7 +19,32 @@ pub(crate) struct Put {
 impl Request for Put {
     type Reply = Route;
 
+    // A route to a durable class lets its callers reach the class's objects,
+    // so its author reads the class: `durable.read` on it, or on the project
+    // before it exists.
     fn run(self, context: Context<'_>) -> Result<Route> {
+        if let Target::Durable { durable, .. } = &self.spec.target {
+            let read = Action::new(ObjectKind::Durable, Verb::Read);
+            let (store, now) = (&*context.store, context.wall);
+            match store.find_durable_class(durable.as_str()) {
+                Ok(class) => {
+                    let object = Object {
+                        kind: ObjectKind::Durable,
+                        id: class.id.to_string(),
+                    };
+                    self.caller
+                        .require(store, read, &object, Some(class.project), now)?;
+                }
+                Err(error) if error.is_not_found() => {
+                    if !self.caller.holds_here(store, read, now)? {
+                        let here = Object::scope(self.caller.acting());
+                        return Err(self.caller.denied(read, &here));
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
         let spec = Valid::create(self.spec)?;
         Ok(context.store.put_route(&self.name, spec, context.wall)?)
     }

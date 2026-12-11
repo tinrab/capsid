@@ -1,6 +1,5 @@
 name = "hello"
 main = "index.js"
-routes = [{ path = "/" }]
 crons = ["*/5 * * * *"]
 
 [vars]

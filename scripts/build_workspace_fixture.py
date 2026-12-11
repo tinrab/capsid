@@ -218,7 +218,7 @@ def main():
     if args.builder_assets:
         bundle = json.loads(args.builder_assets.read_text())
         copied = {}
-        for name in ("builder.ext4", "capsid-agent"):
+        for name in ("builder.ext4", "capsid-agent", "capsid-isolate.oci.tar"):
             artifact = bundle["artifacts"][name]
             source = (args.builder_assets.parent / artifact["path"]).resolve(
                 strict=True

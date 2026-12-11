@@ -88,6 +88,21 @@ class Client:
 
         `raw` sends bytes as the body instead of `body` encoded as JSON.
         """
+        status, _, data = self.request(method, path, query, body, headers, raw)
+        if not 200 <= status < 300:
+            raise _error(status, data)
+        return json.loads(data or b"null")
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, Any] | None = None,
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        raw: bytes | None = None,
+    ) -> tuple[int, http.client.HTTPMessage, bytes]:
+        """Send one request and return its status, headers, and body, whatever the status."""
         target = VERSION + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
@@ -97,7 +112,7 @@ class Client:
             payload = json.dumps(body).encode()
             headers["content-type"] = "application/json"
         elif raw is not None:
-            headers["content-type"] = "application/octet-stream"
+            headers.setdefault("content-type", "application/octet-stream")
         connection = self._connection()
         try:
             connection.request(method, target, body=payload, headers=headers)
@@ -105,19 +120,21 @@ class Client:
             data = response.read()
         finally:
             connection.close()
-        if response.status != 200:
-            try:
-                reply = json.loads(data)
-            except ValueError:
-                reply = None
-            if not isinstance(reply, dict):
-                reply = {"error": data.decode(errors="replace")}
-            raise CapsidError(
-                response.status,
-                reply.get("category", "internal"),
-                reply.get("error") or "Capsid request failed",
-            )
-        return json.loads(data or b"null")
+        return response.status, response.headers, data
+
+
+def _error(status, data):
+    try:
+        reply = json.loads(data)
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        reply = {"error": data.decode(errors="replace")}
+    return CapsidError(
+        status,
+        reply.get("category", "internal"),
+        reply.get("error") or "Capsid request failed",
+    )
 
 
 _default = None

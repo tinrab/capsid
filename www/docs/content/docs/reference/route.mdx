@@ -17,15 +17,18 @@ capsid route rm chat
 | --------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
 | `--service`, `--port` |                      | Where requests go. The service has the port in `exposed_ports`                              |
 | `--function`          |                      | Calls a function instead                                                                    |
+| `--script`            |                      | Sends requests to a [script](#scripts) instead                                              |
+| `--durable`           |                      | Sends each request to an object of a [script durable class](#durables) instead              |
+| `--key-header`        | the path             | With `--durable`, takes the object's key from this header, such as `x-room`                 |
 | `--host`              | the project's domain | A full name in lowercase                                                                    |
 | `--path`              | `/`                  | Takes this path and those below it. The longest one that fits wins                          |
 | `--public`            | off                  | Lets anyone call. The [profile](/docs/reference/profiles#policy) must allow it              |
 | `--sticky-header`     | none                 | Requests with the same value of this header go to the same replica while it has room        |
 | `--concurrency`       | 64                   | Requests that one replica gets at once, 1 to 1,024                                          |
 | `--waiting`           | 128                  | Requests that wait at each edge, up to 1,024. For a function, those that have no answer yet |
-| `--wait-timeout`      | `5m`                 | How long a request waits for a replica                                                      |
-| `--idle-timeout`      | `5m`                 | How long both sides may be silent                                                           |
-| `--request-timeout`   | none                 | How long the whole request may take                                                         |
+| `--wait-timeout`      | `5m`                 | How long a request waits for a replica, 1 second to an hour                                 |
+| `--idle-timeout`      | `5m`                 | How long both sides may be silent, 1 second to an hour                                      |
+| `--request-timeout`   | none                 | How long the whole request may take, 1 second to a day                                      |
 | `--body`              | 32                   | The largest request body in MiB, up to 1,024                                                |
 
 Without `--host`, the route's name goes in front of the project's domain, or of `localhost` if the project can use any name.
@@ -71,7 +74,7 @@ Requests arrive as HTTP/1.1, whatever the client speaks.
 | `x-forwarded-proto` | `https` or `http`                                                   |
 | `capsid-caller`     | `key=NAME` or `instance=NAME`. Missing if a public route got no key |
 
-The edge removes everything else that starts with `capsid-`, and the key or token that let the request in.
+The edge removes everything else that starts with `capsid-` or `x-capsid-`, and the key or token that let the request in.
 On a public route, an `Authorization` header that isn't Capsid's reaches your program.
 
 When a client leaves, the edge closes the connection to the replica, so a model can stop writing.
@@ -104,22 +107,67 @@ If the client leaves while it waits, the call is cancelled.
 If the function raises an exception, the client gets a 500 without the details.
 You find them with `capsid function inspect`.
 
+## Scripts
+
+```sh
+capsid route put hello --script hello
+curl -H "Authorization: Bearer $KEY" https://hello.acme.example/?name=Ana
+```
+
+A route with `--script` sends each request to the `fetch` handler of a [script](/docs/reference/script) of the project.
+The script sees the whole path.
+The edge chooses one of the replicas of the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), as it does for a service, and names the script in a header that it doesn't let clients set.
+`--concurrency` counts the requests of all scripts that a replica runs, and the host adds replicas for them up to its `--max-replicas`.
+
+The script can come after the route; until the project has it and a host replica is ready, requests get a 503.
+While all replicas are busy, a request waits for at most `--wait-timeout`.
+
+## Durables
+
+```sh
+capsid route put rooms --durable rooms --path /rooms
+curl -H "Authorization: Bearer $KEY" https://rooms.acme.example/rooms/room-42/messages
+```
+
+A route with `--durable` leads to a [durable class](/docs/reference/durable-class) backed by a script, and sends each request to the object of its key.
+The key is the first path segment below the route's path, `room-42` above, or the value of `--key-header`.
+A key has 1 to 128 letters, digits, dots, hyphens, or underscores; a request without one, or with the key header twice, gets a 400.
+`--key-header` takes lowercase letters, digits, and hyphens, up to 64 bytes, and can't start with `x-capsid-durable-`.
+The object sees the whole path, `/rooms/room-42/messages` above, and reaches its `fetch` handler.
+The edge removes headers that start with `x-capsid-`, so a client can't call the object's methods.
+
+A route can't lead to a class backed by an image; putting one is refused.
+Putting the route needs `durable.read` on the class, or on the project while the class doesn't exist, besides what other routes need.
+The class can come after the route; until it exists, requests get a 503.
+
+The edge finds the key's shard and sends the request to the worker of the script host that owns it, without the controller.
+That worker checks that the host still owns the shard at the generation the edge named.
+While a shard moves to another host, or has no host, a request waits for the edge's next table, for at most 10 seconds or `--wait-timeout`, whichever is shorter, then gets a 503 with `Retry-After`.
+A request that reached a host as the shard left it also gets that 503; the edge doesn't send it again, because its body is gone.
+`--waiting` limits the requests that wait at each edge, and `--concurrency` doesn't apply: an object takes its requests one at a time, and 128 more, or fewer under the profile's `durable_waiting` ceiling, wait at the host before it answers 503 itself.
+`--sticky-header` has no effect on such a route.
+
+A WebSocket upgrade reaches the object's `fetch` like any request, and the object accepts it with [`ctx.sockets.accept`](/docs/reference/script#websockets).
+The edge then carries the socket to the owner's host until either side closes it.
+The socket stays open while the object sleeps; the host keeps it, and the next message wakes the object.
+When the shard moves to another host, or the host replica stops, the host closes the socket with 1012, and the client connects again to reach the new owner.
+
 ## Errors
 
 When the edge answers itself, the body is `{"error": {"message": "…"}}`.
 
-| Status | Means                                                                                 |
-| ------ | ------------------------------------------------------------------------------------- |
-| 400    | The request is malformed, or a function's arguments aren't a JSON object              |
-| 401    | The key is missing, wrong, or expired, or it's for other routes                       |
-| 404    | No route has this host and path, or a call or its result is gone                      |
-| 410    | The call was cancelled                                                                |
-| 413    | The body is larger than the route or the project allows                               |
-| 429    | The key has made too many requests, or the project's budget for requests is used up   |
-| 500    | The function raised an exception                                                      |
-| 502    | The replica closed the connection, or the call failed                                 |
-| 503    | Too many requests wait, or nothing runs and nothing can be started. Has `Retry-After` |
-| 504    | A replica or an answer took too long                                                  |
+| Status | Means                                                                                                              |
+| ------ | ------------------------------------------------------------------------------------------------------------------ |
+| 400    | The request is malformed, a function's arguments aren't a JSON object, or a request to a durable has no valid key  |
+| 401    | The key is missing, wrong, or expired, or it's for other routes                                                    |
+| 404    | No route has this host and path, or a call or its result is gone                                                   |
+| 410    | The call was cancelled                                                                                             |
+| 413    | The body is larger than the route or the project allows                                                            |
+| 429    | The key has made too many requests, or the project's budget for requests is used up                                |
+| 500    | The function raised an exception                                                                                   |
+| 502    | The replica closed the connection, or the call failed                                                              |
+| 503    | Too many requests wait, nothing runs and nothing can be started, or a durable's shard is moving. Has `Retry-After` |
+| 504    | A replica or an answer took too long                                                                               |
 
 The edge sends a request to one replica only.
 If that one fails, the client decides whether to try again.

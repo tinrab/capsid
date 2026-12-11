@@ -87,6 +87,7 @@ fn test_routes_need_the_action_their_method_implies() {
         route::FUNCTION_PARTS,
         route::FUNCTION_RESULT,
         route::FUNCTION_CANCEL,
+        route::FUNCTION_MESSAGES,
     ] {
         assert_eq!(
             rule(&Method::POST, pattern),

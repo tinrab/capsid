@@ -2,15 +2,28 @@ use std::time::Duration;
 
 use axum::{
     Json,
-    extract::Path,
-    routing::{get, post},
+    body::{self, Body, Bytes},
+    extract::{Path, Query, Request},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header, request},
+    response::Response,
+    routing::{any, get, post},
 };
+use capsid_attachment::{self as attachment, Operation};
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::durables::{self, Sender};
+use capsid_host::net::hop;
 use capsid_model::{
     access::ObjectKind,
     api::route,
-    durable::{ClassRequest, Durable, DurableClass, Inspection},
+    durable::{
+        ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, INSPECT_HEADER,
+        Inspected, Inspection, Removed, SHARD_WAIT_MS, Shard, StoredKey,
+    },
+    script::CONTROL_PORT,
 };
+use hyper::{Response as HyperResponse, body::Incoming};
+use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 
 use crate::{
@@ -19,8 +32,17 @@ use crate::{
     control::durables as control,
 };
 
-// How often an activation checks whether its sandbox became ready.
+// How often an activation checks whether its sandbox became ready, and a
+// request to a script durable whether its shard has an owner.
 const READY_POLL: Duration = Duration::from_millis(100);
+
+const SHARD_WAIT: Duration = Duration::from_millis(SHARD_WAIT_MS);
+
+// As much as a script host takes in a request.
+const MAX_FETCH_BYTES: u64 = 32 * MIB;
+
+// What the headers that clients send the API start with.
+const API_HEADER_PREFIX: &str = "x-capsid-";
 
 async fn create_class(
     state: ApiState,
@@ -49,15 +71,35 @@ async fn remove_class(state: ApiState, Path(target): Path<String>) -> Result<Jso
     state.reply(control::RemoveClass { target }).await
 }
 
+async fn shards(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Shard>>> {
+    state.reply(control::Shards { target }).await
+}
+
 async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Durable>>> {
     state.reply(control::List { class }).await
 }
 
+// A sandbox durable with its instance, or what the host that owns a script
+// durable's shard knows of its object, without waking it.
 async fn inspect(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
-) -> Result<Json<Inspection>> {
-    state.reply(control::Get { class, key }).await
+) -> Result<Json<Inspected>> {
+    let found = state
+        .call(control::GetClass {
+            target: class.clone(),
+        })
+        .await?;
+    if !found.spec.is_script() {
+        let inspection = state.call(control::Get { class, key }).await?;
+        return Ok(Json(Inspected::Sandbox(Box::new(inspection))));
+    }
+
+    let body = script_call(&state, &class, &key, Method::GET, INSPECT_HEADER).await?;
+    let object = serde_json::from_slice(&body).map_err(|error| {
+        Error::invalid("the durable's host sent an invalid inspection").with_source(error)
+    })?;
+    Ok(Json(Inspected::Object(object)))
 }
 
 // Keeps the sandbox up for the class's idle time and answers once it is ready,
@@ -108,6 +150,145 @@ fn not_ready(inspection: &Inspection) -> Error {
     ))
 }
 
+#[derive(Deserialize)]
+struct FetchQuery {
+    // The path and query of the request to the durable.
+    #[serde(default = "root_path")]
+    path: String,
+}
+
+fn root_path() -> String {
+    "/".to_owned()
+}
+
+// Sends one HTTP request to a durable and answers with its response: to the
+// class port of an image class's sandbox, which starts for it, or to the
+// script host that owns the shard of a script class's key. The request's
+// method and body are the durable's; the class and key headers are set here.
+async fn fetch(
+    state: ApiState,
+    Path((class, key)): Path<(String, String)>,
+    Query(query): Query<FetchQuery>,
+    request: Request,
+) -> Result<Response> {
+    if !query.path.starts_with('/') {
+        return Err(Error::invalid("a durable's request path starts with /"));
+    }
+
+    let (mut parts, body) = request.into_parts();
+    let limit = usize::try_from(MAX_FETCH_BYTES)?;
+    let body = body::to_bytes(body, limit).await.map_err(|error| {
+        Error::invalid(format!(
+            "a request to a durable holds at most {MAX_FETCH_BYTES} bytes"
+        ))
+        .with_source(error)
+    })?;
+    parts.uri = query
+        .path
+        .parse()
+        .map_err(|error| Error::invalid("invalid durable request path").with_source(error))?;
+    // The credentials and the API's own headers stay here; a durable's own
+    // headers are set or removed on the way.
+    let own: Vec<HeaderName> = parts
+        .headers
+        .keys()
+        .filter(|name| {
+            *name == header::AUTHORIZATION
+                || *name == header::HOST
+                || name.as_str().starts_with(API_HEADER_PREFIX)
+                    && !name.as_str().starts_with(HEADER_PREFIX)
+        })
+        .cloned()
+        .collect();
+    for name in own {
+        parts.headers.remove(name);
+    }
+
+    let found = state
+        .call(control::GetClass {
+            target: class.clone(),
+        })
+        .await?;
+    let response = if found.spec.is_script() {
+        script_fetch(&state, &class, &key, parts, body, None).await?
+    } else {
+        let port = found.spec.port.ok_or_else(|| {
+            Error::corrupt(format!("image class {} has no port", found.spec.name))
+        })?;
+        let Json(inspection) = activate(state.clone(), Path((class, key))).await?;
+        let instance = inspection
+            .instance
+            .ok_or_else(|| Error::conflict("the durable sandbox has no instance"))?;
+        let stream = state
+            .cluster
+            .attachments
+            .open(attachment::Target::of(&instance), Operation::Tcp { port })
+            .await?;
+        hop::strip(&mut parts.headers)?;
+        let request = Request::from_parts(parts, Body::from(body));
+        durables::send(Box::new(stream), request).await?
+    };
+    let (mut parts, incoming) = response.into_parts();
+    hop::strip(&mut parts.headers)?;
+    Ok(Response::from_parts(parts, Body::new(incoming)))
+}
+
+// Sends the request to the host that owns the shard of `key`, and again,
+// until `SHARD_WAIT` passes, while the shard has no owner or its host answers
+// that it doesn't hold it. With `marker`, the delete or inspect header, the
+// host answers for the object itself instead of passing the request to its
+// code.
+async fn script_fetch(
+    state: &ApiState,
+    class: &str,
+    key: &str,
+    mut parts: request::Parts,
+    body: Bytes,
+    marker: Option<&'static str>,
+) -> Result<HyperResponse<Incoming>> {
+    let deadline = Instant::now() + SHARD_WAIT;
+    loop {
+        let (id, owner) = state
+            .call(control::ScriptOwner {
+                class: class.to_owned(),
+                key: key.to_owned(),
+            })
+            .await?;
+        let failure = match owner {
+            None => Error::busy(format!("the shard of durable {class}/{key} has no owner")),
+            Some(target) => {
+                let opened = state
+                    .cluster
+                    .attachments
+                    .open(target, Operation::Tcp { port: CONTROL_PORT })
+                    .await;
+                match opened {
+                    Ok(stream) => {
+                        durables::address(&mut parts.headers, id, key, Sender::Cluster)?;
+                        if let Some(marker) = marker {
+                            parts.headers.insert(marker, HeaderValue::from_static("1"));
+                        }
+
+                        let request = Request::from_parts(parts.clone(), Body::from(body.clone()));
+                        let response = durables::send(Box::new(stream), request).await?;
+                        if response.status() != StatusCode::MISDIRECTED_REQUEST {
+                            return Ok(response);
+                        }
+
+                        Error::busy(format!("the host of durable {class}/{key} does not own it"))
+                    }
+                    Err(error) => error,
+                }
+            }
+        };
+        if Instant::now() + READY_POLL > deadline {
+            return Err(failure);
+        }
+
+        sleep(READY_POLL).await;
+    }
+}
+
 async fn restart(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
@@ -115,11 +296,57 @@ async fn restart(
     state.reply(control::Restart { class, key }).await
 }
 
+// Removes a sandbox durable, or deletes the storage of a script durable's
+// key through the host that owns its shard, which commits the deletion to
+// the shard's replicas like any write.
 async fn remove(
     state: ApiState,
     Path((class, key)): Path<(String, String)>,
-) -> Result<Json<Durable>> {
-    state.reply(control::Remove { class, key }).await
+) -> Result<Json<Removed>> {
+    let found = state
+        .call(control::GetClass {
+            target: class.clone(),
+        })
+        .await?;
+    if !found.spec.is_script() {
+        let durable = state.call(control::Remove { class, key }).await?;
+        return Ok(Json(Removed::Sandbox(Box::new(durable))));
+    }
+
+    script_call(&state, &class, &key, Method::DELETE, DELETE_HEADER).await?;
+    Ok(Json(Removed::Stored(StoredKey {
+        class: found.id,
+        key,
+    })))
+}
+
+// Asks the host that owns the shard of `key` to answer for its object, with
+// the delete or inspect header, and reads the answer.
+async fn script_call(
+    state: &ApiState,
+    class: &str,
+    key: &str,
+    method: Method,
+    marker: &'static str,
+) -> Result<Bytes> {
+    let (parts, ()) = request::Builder::new()
+        .method(method)
+        .uri("/")
+        .body(())
+        .map_err(|error| {
+            Error::internal("a request to a durable's host failed").with_source(error)
+        })?
+        .into_parts();
+    let response = script_fetch(state, class, key, parts, Bytes::new(), Some(marker)).await?;
+    let status = response.status();
+    let limit = usize::try_from(MAX_FETCH_BYTES)?;
+    let body = body::to_bytes(Body::new(response.into_body()), limit)
+        .await
+        .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;
+    if status != StatusCode::OK {
+        return Err(Error::response(status, &body));
+    }
+    Ok(body)
 }
 
 // A sandbox is reached through its class, which grants cover.
@@ -145,6 +372,11 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Durable),
             post(remove_class),
         )
+        .route(
+            route::DURABLE_CLASS_SHARDS,
+            record(ObjectKind::Durable),
+            get(shards),
+        )
         .route(route::DURABLES, record(ObjectKind::Durable), get(list))
         .route(route::DURABLE, record(ObjectKind::Durable), get(inspect))
         .route(
@@ -161,5 +393,10 @@ pub(crate) fn routes() -> Routes {
             route::DURABLE_REMOVE,
             record(ObjectKind::Durable),
             post(remove),
+        )
+        .route(
+            route::DURABLE_FETCH,
+            record(ObjectKind::Durable).act(),
+            any(fetch),
         )
 }

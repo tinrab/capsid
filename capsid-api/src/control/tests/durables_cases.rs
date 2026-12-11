@@ -47,6 +47,15 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
+        &[route::DURABLE_CLASS_SHARDS],
+        dispatch(
+            durables::Shards {
+                target: "chat".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
         &[route::DURABLES],
         dispatch(
             durables::List {
@@ -71,6 +80,20 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(&[route::DURABLE_REMOVE], {
         let (class, key) = sandbox();
         dispatch(durables::Remove { class, key }, &mut world.core)
+    });
+    // A fetch finds the class first, then a script class's shard owner.
+    cases.hidden(
+        &[route::DURABLE_FETCH],
+        dispatch(
+            durables::GetClass {
+                target: "chat".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(&[], {
+        let (class, key) = sandbox();
+        dispatch(durables::ScriptOwner { class, key }, &mut world.core)
     });
     Ok(())
 }

@@ -22,9 +22,14 @@ use capsid_protocol::{
 };
 use nix::mount::{MsFlags, mount};
 
-use crate::platform;
+use crate::{
+    platform,
+    storage::{self, Gateway, Head, Storage},
+};
 
-pub(crate) fn start(transport: &Transport) -> Result<()> {
+// Serves the guest API: the storage of a durable sandbox here, and the rest
+// through the host.
+pub(crate) fn start(transport: &Transport) -> Result<Arc<Storage>> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
@@ -43,27 +48,33 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
         )?;
     }
 
+    let storage = Storage::new(
+        Box::new(Gateway::new(transport.clone())),
+        platform::data_root(),
+    );
     let unix = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
     let active = Arc::new(AtomicUsize::new(0));
     let shared = Arc::clone(&active);
     let host = transport.clone();
-    thread::spawn(move || serve(unix.incoming(), &shared, &host, ports::GUEST_API));
+    let served = Arc::clone(&storage);
+    thread::spawn(move || serve(unix.incoming(), &shared, &host, &served));
     // On the host the loopback address is the host's own, which every other
     // instance and process shares, so the API stays on the socket.
     if platform::current() != Platform::Host {
         let tcp = TcpListener::bind(LOOPBACK)?;
         let host = transport.clone();
-        thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::GUEST_API));
+        let served = Arc::clone(&storage);
+        thread::spawn(move || serve(tcp.incoming(), &active, &host, &served));
     }
-    Ok(())
+    Ok(storage)
 }
 
 fn serve<S: Local>(
     incoming: impl Iterator<Item = io::Result<S>>,
     active: &Arc<AtomicUsize>,
     transport: &Transport,
-    port: u32,
+    storage: &Arc<Storage>,
 ) {
     for local in incoming {
         let Ok(local) = local else { continue };
@@ -74,14 +85,28 @@ fn serve<S: Local>(
 
         let active = Arc::clone(active);
         let transport = transport.clone();
+        let storage = Arc::clone(storage);
         thread::spawn(move || {
-            if let Err(error) = splice(local, &transport, port) {
+            if let Err(error) = answer(local, &transport, &storage) {
                 diagnostic::warning!("local socket: {}", error.report());
             }
 
             active.fetch_sub(1, Ordering::AcqRel);
         });
     }
+}
+
+// Answers a request to the storage here, and passes any other to the host
+// byte for byte, the head already read included.
+fn answer<S: Local>(mut local: S, transport: &Transport, storage: &Arc<Storage>) -> Result<()> {
+    let head = storage::read_head(&mut local)?;
+    if storage::serves(&head) {
+        storage::serve(storage, head, &mut local);
+        let _ = Local::shutdown(&local, Shutdown::Both);
+        return Ok(());
+    }
+
+    splice(local, &head, transport, ports::GUEST_API)
 }
 
 trait Local: Read + Write + Send + Sized + 'static {
@@ -110,8 +135,9 @@ impl Local for TcpStream {
     }
 }
 
-fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> Result<()> {
-    let host = transport.connect(port)?;
+fn splice<S: Local>(local: S, head: &Head, transport: &Transport, port: u32) -> Result<()> {
+    let mut host = transport.connect(port)?;
+    host.write_all(&head.bytes)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
     let upload = thread::spawn(move || {

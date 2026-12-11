@@ -8,6 +8,7 @@ use std::{
 
 use capsid_client::Attachment;
 use capsid_core::sync::lock;
+use capsid_error::Error;
 use capsid_host::net::ErrorLog;
 use capsid_model::{
     AttemptId, RouteId,
@@ -27,7 +28,7 @@ use crate::{
 
 // A slot at a replica may become free through another edge, which this one
 // can't see.
-const RETRY_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 // The requests that this edge carries.
 #[derive(Clone, Default)]
@@ -118,6 +119,7 @@ impl Admission {
                 backends,
                 canary,
                 wakes,
+                ..
             }) = current
             else {
                 return Err(Refusal::Unavailable);
@@ -158,11 +160,15 @@ impl Admission {
             // Nothing was sent yet, so another replica can take the request.
             match upstream.connect(backend, port).await {
                 Ok(Connected::Open(stream)) => return Some(Admitted { stream, lease }),
-                Ok(Connected::Full) => {}
-                Err(error) => self.0.errors.report(&error),
+                Ok(Connected::Full | Connected::Moved) => {}
+                Err(error) => self.report(&error),
             }
         }
         None
+    }
+
+    pub(crate) fn report(&self, error: &Error) {
+        self.0.errors.report(error);
     }
 
     fn take(&self, attempt: AttemptId, most: u32) -> Option<Lease> {
@@ -229,7 +235,7 @@ impl Admission {
     }
 }
 
-fn destination(table: &Table, route: RouteId) -> Option<Destination> {
+pub(crate) fn destination(table: &Table, route: RouteId) -> Option<Destination> {
     table
         .routes
         .iter()

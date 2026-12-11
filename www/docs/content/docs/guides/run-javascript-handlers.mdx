@@ -1,47 +1,34 @@
 ---
 title: Run JavaScript handlers
-description: Start a script host, deploy a JavaScript handler for HTTP requests and cron schedules, and update it without a restart.
+description: Deploy a JavaScript handler for HTTP requests and cron schedules, reach it through a route, size the host that runs it, and update it without a restart.
 ---
 
 A [script](/docs/concepts/scripts) is a small JavaScript program that answers HTTP requests.
-In this guide, you start a host for scripts and deploy one from the Capsid repository.
+In this guide, you deploy one from the Capsid repository and call it through the edge.
 
-## Start a script host
+## The script host
 
-Scripts run in a program called `capsid-isolate`, which runs in an instance of your project.
-Build it from a checkout of Capsid, and upload it:
+Scripts run in a program called `capsid-isolate`, in a service that Capsid runs for each project that has scripts.
+That service is the project's **script host**.
+Its first replica starts with your first script, or your first [durable class](/docs/reference/durable-class) backed by a script, and the host goes away with the last of them.
 
-```sh
-cargo build --release --locked -p capsid-isolate --target x86_64-unknown-linux-musl
-mkdir isolate
-cp target/x86_64-unknown-linux-musl/release/capsid-isolate isolate/
-strip isolate/capsid-isolate
-capsid bundle push isolate
-```
-
-The last command prints an ID that starts with `sha256:`.
-Use it here:
+The host's image comes with Capsid, so there's nothing to build or pull.
+You can't change or remove the host as a workload, but you choose its size:
 
 ```sh
-capsid pull docker.io/library/python:3.13-slim
-capsid run -d --name scripts --script-host --memory-mib 512 \
-  --bundle sha256:...:/opt/isolate --publish 8080:8080 \
-  docker.io/library/python:3.13-slim -- /opt/isolate/capsid-isolate serve --port 8080
+capsid script host
+capsid script host --replicas 2 --memory-mib 1024
 ```
 
-`--script-host` lets this instance read the project's scripts and their secrets.
-
-The image doesn't matter much, since `capsid-isolate` needs nothing from it but CA certificates for HTTPS.
-
-You only need one host.
-A second one, on another port, shares the work and keeps your scripts up while the first restarts.
+The first command shows the settings and the replicas that run.
+A change of `--replicas` adds or removes replicas.
+A change of size, network, or `--runtime`, which is `firecracker` or `gvisor`, replaces them one at a time, as a rolling update does.
 
 ## Look at the script
 
 ```toml title="examples/scripts/hello/script.toml"
 name = "hello"
 main = "index.js"
-routes = [{ path = "/" }]
 crons = ["*/5 * * * *"]
 
 [vars]
@@ -86,14 +73,22 @@ A script can import its own files, but nothing from npm, unless you bundle it fi
 
 ```sh
 capsid script deploy examples/scripts/hello
-curl 'http://127.0.0.1:8080/?name=Ana&lang=es'
-```
-
-You can also call a script by name, without a route or a published port:
-
-```sh
 capsid script fetch hello '/?name=Ana'
 ```
+
+The first deploy waits for the host's first replica.
+That can take a minute the first time on a host machine, while Capsid prepares the image for its runtime.
+`capsid script fetch` calls a script by name, through the Capsid API.
+
+To call it from outside, give it a [route](/docs/reference/route#scripts) and a key:
+
+```sh
+capsid route put hello --script hello
+capsid key create hello-app --route hello
+curl -H "Authorization: Bearer $KEY" 'https://hello.acme.example/?name=Ana&lang=es'
+```
+
+`route put` prints the route's host, and `key create` prints the key.
 
 ## Read the logs
 
@@ -148,14 +143,23 @@ API_TOKEN = "api-token"
 ```
 
 Your handler finds it in `env.API_TOKEN`.
-A running version keeps the value it was loaded with.
-If you change the secret, restart the host.
+A running version keeps the value it was loaded with, until the host's replicas are replaced.
 
 ## Let scripts call other services
 
-The host above has no network, so `fetch` in a script fails, and `/upstream` answers with a 500.
-Start the host with `--egress public`, or with a [policy](/docs/guides/restrict-outbound-traffic).
-It applies to all scripts on that host.
+The host has no network by default, so `fetch` in a script fails, and `/upstream` answers with a 500.
+Give it one with `capsid script host --egress public`, or a [policy](/docs/guides/restrict-outbound-traffic) with `--egress-policy NAME`.
+It applies to all scripts of the project.
+
+## Scale the host
+
+```sh
+capsid script host --replicas 2 --max-replicas 6
+```
+
+With `--max-replicas` above `--replicas`, the host adds replicas when edge requests or CPU are high, and removes them when they fall again.
+Each replica takes 64 requests from edges at once, and the host scales at 70% CPU.
+Requests through `capsid script fetch`, and cron runs, count only through the CPU they use.
 
 ## Limit what scripts use
 

@@ -31,6 +31,7 @@ use crate::{
     job::{Settings, schedule},
     placement::Blocked,
     publication::Tcp,
+    script::HostSettings,
     time::UnixMillis,
     volume::{Claim, Owner},
 };
@@ -541,6 +542,11 @@ pub struct Workload {
     // One replica on each worker it covers, rather than a count.
     #[serde(default, skip_serializing_if = "is_default")]
     pub system: bool,
+
+    // The leader runs it for the project's scripts, with these settings;
+    // nobody else changes or removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_host: Option<HostSettings>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobRunId>,

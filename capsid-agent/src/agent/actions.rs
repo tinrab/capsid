@@ -7,6 +7,7 @@ use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
+    guest::DURABLE_KEY_VARIABLE,
     identity::Delivery,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     path, reason, secrets,
@@ -225,6 +226,12 @@ impl Agent {
 
         if let Some(message) = self.pending_deliveries() {
             return Ok(GuestResult::CredentialsPending { message });
+        }
+
+        // A durable sandbox's storage opens as it starts, so that its alarm
+        // is delivered even before a request.
+        if launch.env.contains_key(DURABLE_KEY_VARIABLE) {
+            self.storage.preload();
         }
 
         self.boot = BootMode::Application {

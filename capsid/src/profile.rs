@@ -87,6 +87,14 @@ struct QuotaArgs {
     #[arg(long)]
     durable_classes: Option<u64>,
 
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        value_name = "SIZE",
+        help = "What the durables of its classes store together, such as 100GiB"
+    )]
+    durable_size: Option<u64>,
+
     #[arg(long)]
     scripts: Option<u64>,
 
@@ -125,6 +133,7 @@ impl QuotaArgs {
             (Limit::Pools, self.pools),
             (Limit::Functions, self.functions),
             (Limit::DurableClasses, self.durable_classes),
+            (Limit::DurableMib, self.durable_size),
             (Limit::Scripts, self.scripts),
             (Limit::Workloads, self.workloads),
             (Limit::JobGroups, self.job_groups),

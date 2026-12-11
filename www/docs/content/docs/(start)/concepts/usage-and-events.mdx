@@ -34,6 +34,9 @@ That's the time you see, to the millisecond.
 Disks, volumes, backups, and checkpoints count for as long as they exist.
 Capsid looks at them once a minute, so the disk of a sandbox that lived for a few seconds may not show up.
 
+Durables count what they store, as `durable_mib_seconds`, and what reaches them, as `durable_requests`: requests, alarm runs, and WebSocket messages.
+The worker that keeps a shard of a class reports its size about every 30 seconds, and `capsid usage --by owner` names the class.
+
 A worker that loses its connection keeps its own record.
 When it comes back, the missing time is added.
 If you forget the worker instead, it isn't.
@@ -103,6 +106,7 @@ capsid events --follow --kind workload --name web
 ```
 
 You see instances starting and stopping, updates moving along, and why something is waiting.
+With `--kind durable_shard`, you see the shards of [durable classes](/docs/reference/durable-class#shards) change owner, and why; `--kind durable` also shows sandbox durables that start on another worker and script objects that are reset.
 Capsid keeps events for a day, and at most the last 100,000.
 
 A program in a sandbox can follow the events of its own project, if you allow it with `--events`.
@@ -112,7 +116,7 @@ To see who asked for it, use `capsid activity`.
 
 ## Metrics
 
-Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, functions, routes, workers, and GPUs.
+Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, functions, routes, durables, workers, and GPUs.
 A project can read its own at `/v1/project-metrics`.
 They're labeled by project, not by instance, so there won't be too many of them.
 

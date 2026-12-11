@@ -5,9 +5,10 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, CallId, FunctionId, InstanceId, LedgerId, RequestId, event,
+    AttemptId, CallId, FunctionId, InstanceId, LedgerId, Name, RequestId, event,
     function::{
-        AnswersRequest, CancelRequest, Part, PartRequest, Report, StreamRequest, SubmitRequest,
+        AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
+        SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
     ledger::LedgerOperation,
     logs::LogStream,
@@ -64,6 +65,15 @@ pub enum GuestOperation {
 
     // The events of the instance's project, of the kinds its spec reads.
     Events(event::Query),
+
+    // Where a request to the durable `key` of the class `class`, which the
+    // instance's spec lists, goes: a script class's shard, or the sandbox
+    // of an image class's key, which starts if it isn't up.
+    Durable {
+        class: Name,
+
+        key: String,
+    },
 
     // A private service the instance's attachment allows, and how many of
     // its backends are ready; waits while the version is still `after`.
@@ -162,6 +172,45 @@ pub enum FunctionOperation {
         function: FunctionId,
 
         request: CancelRequest,
+    },
+
+    // A call that the sandbox runs reads and records its steps, and starts
+    // its sleeps and waits for messages.
+    Step {
+        call: CallId,
+
+        name: StepName,
+    },
+
+    RecordStep {
+        call: CallId,
+
+        name: StepName,
+
+        value: Payload,
+    },
+
+    Sleep {
+        call: CallId,
+
+        name: StepName,
+
+        request: SleepRequest,
+    },
+
+    Receive {
+        call: CallId,
+
+        name: StepName,
+
+        request: ReceiveRequest,
+    },
+
+    // A message for a call of a function that the guest may call.
+    Send {
+        function: FunctionId,
+
+        request: SendRequest,
     },
 }
 

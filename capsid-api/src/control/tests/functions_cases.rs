@@ -84,6 +84,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 route::FUNCTION_PARTS,
                 route::FUNCTION_RESULT,
                 route::FUNCTION_CANCEL,
+                route::FUNCTION_MESSAGES,
             ],
             dispatch(
                 functions::Find {

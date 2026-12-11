@@ -1,6 +1,6 @@
 ---
 title: Metrics
-description: Every Prometheus metric of a Capsid daemon, for projects, functions, routes, workers, and GPUs, with its labels.
+description: Every Prometheus metric of a Capsid daemon, for projects, functions, routes, durables, workers, and GPUs, with its labels.
 ---
 
 There are two addresses, both in the text format of Prometheus:
@@ -50,6 +50,25 @@ Each has the labels `project` and `route`.
 | ------------------------------ | ------------ | ------------------------------------------------------ |
 | `capsid_route_requests_total`  | `status`     | Requests, also those that the edge refused             |
 | `capsid_route_request_seconds` |              | How long requests took until the whole answer was sent |
+
+## Durables
+
+Each has the labels `project` and `class`, and all but `capsid_durable_commit_seconds` have `shard`, the shard's index.
+
+| Metric                               | Meaning                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------- |
+| `capsid_durable_requests_total`      | Requests, alarm runs, and WebSocket messages that reached its durables          |
+| `capsid_durable_commits_total`       | Commits that a majority of its replicas acknowledged                            |
+| `capsid_durable_commit_seconds`      | How long a commit took until a majority acknowledged it                         |
+| `capsid_durable_resets_total`        | Script objects that were reset, such as after a failed commit or a broken limit |
+| `capsid_durable_alarms_total`        | Alarms of script objects that ran                                               |
+| `capsid_durable_failed_alarms_total` | Those that threw or timed out; each retry counts again                          |
+| `capsid_durable_stored_bytes`        | What its durables store, as the worker that keeps the shard last reported       |
+| `capsid_durable_sockets`             | WebSockets open to its script objects, as the owner last reported               |
+| `capsid_durable_shard_generation`    | The shard's generation, which rises with each new owner or set of replicas      |
+
+Workers report requests, commits, and sizes about every 30 seconds, and script hosts report theirs once a minute.
+A shard of a sandbox class counts the requests that reach its sandboxes and the commits of their storage.
 
 ## Workers and GPUs
 

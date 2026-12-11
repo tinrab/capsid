@@ -1,26 +1,57 @@
 use std::{collections::BTreeMap, num::NonZeroU16};
 
-use capsid_core::{len_u64, named_enum};
-use capsid_protocol::{ContentDigest, secrets::OnChange};
+use capsid_core::{is_default, len_u64, named_enum, range};
+use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name, ProjectId, RequestId, ScriptId, SecretBindings, Validate,
+    DurableClassId, EgressPolicy, Instance, Name, ProjectId, RequestId, Resources, Runtime,
+    ScriptId, SecretBindings, Validate, WorkloadId,
     access::Principal,
+    autoscale::{Policy, Source},
     conversion::to_u32,
+    durable,
     error::{Error, Result},
     job::schedule::Schedule,
     profile::{Ceiling, Terms},
+    spec::Launch,
     time::UnixMillis,
     validate_secret_bindings,
+    workload::{self, Kind, MAX_REPLICAS, Template},
 };
 
-// Guest port 8788, where a script host takes requests that name their script,
-// from `capsid script fetch`; it is reached only through the API.
+// Guest port 8788, where a script host takes requests that name their script:
+// from edges, from `capsid script fetch`, and from workers for durables. It is
+// reached only through Capsid.
 pub const CONTROL_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8787);
 
 // The request header that names the script on the control port.
 pub const SCRIPT_HEADER: &str = "x-capsid-script";
+
+// The service workload that runs a project's scripts. The leader deploys it
+// while the project has a script or a script durable class, and nobody else
+// may change it.
+pub const HOST_WORKLOAD: &str = "script-host";
+
+// Where the image that the daemon provides for script hosts keeps
+// `capsid-isolate`.
+pub const HOST_PROGRAM: &str = "/capsid-isolate";
+
+// What a host's workload names as its image; the image comes from the
+// daemon's assets, never from a registry or the project's catalog.
+pub const HOST_IMAGE: &str = "capsid-isolate";
+
+// Requests one host replica takes at a time before the autoscaler adds one.
+const HOST_CONCURRENCY: u32 = 64;
+
+// How busy a host's CPUs may be before the autoscaler adds one.
+const HOST_CPU_PERCENT: u8 = 70;
+
+const MIN_HOST_MEMORY_MIB: u32 = 256;
+
+const MAX_HOST_MEMORY_MIB: u32 = 65_536;
+
+const MAX_HOST_VCPUS: u8 = 64;
 
 // The most scripts the cluster holds across every project.
 pub const MAX_SCRIPTS: u64 = 1024;
@@ -37,13 +68,8 @@ const MAX_MODULE_NAME_BYTES: usize = 256;
 
 const MAX_BINDING_NAME_BYTES: usize = 128;
 
-const MAX_ROUTES: usize = 16;
-
-const MAX_HOST_BYTES: usize = 253;
-
-const MAX_PATH_BYTES: usize = 1024;
-
-// Vars and secrets together, as open-compute bounds a Worker's `env`.
+// Vars, secrets, and durable bindings together, as open-compute bounds a
+// Worker's `env`.
 const MAX_BINDINGS: usize = 128;
 
 const MAX_VAR_BYTES: usize = 5 * 1024;
@@ -59,13 +85,9 @@ pub(crate) const MAX_MEMORY_MIB: u32 = 512;
 
 pub(crate) const MIN_MEMORY_MIB: u32 = 16;
 
-pub(crate) const MAX_WALL_MS: u64 = 600_000;
+pub const MAX_WALL_MS: u64 = 600_000;
 
 pub(crate) const MAX_SUBREQUESTS: u32 = 10_000;
-
-fn default_path() -> String {
-    "/".to_owned()
-}
 
 // How a script is reached and what its handlers see. The modules travel
 // beside it in a deploy.
@@ -77,14 +99,16 @@ pub struct Spec {
     // The module whose default export holds the handlers.
     pub main: String,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub routes: Vec<Route>,
-
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vars: BTreeMap<String, String>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: SecretBindings,
+
+    // Names in `env` bound to durable classes of the project that this
+    // script backs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub durables: BTreeMap<String, Name>,
 
     // Values left out get the project's defaults when the version is created.
     #[serde(default, skip_serializing_if = "LimitRequest::is_empty")]
@@ -93,18 +117,6 @@ pub struct Spec {
     // Five-field cron expressions in UTC; each slot runs `scheduled` once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crons: Vec<String>,
-}
-
-// A request whose host and path match reaches the script on the script
-// host's published port. Without a host, any host matches.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Route {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-
-    #[serde(default = "default_path")]
-    pub path: String,
 }
 
 // What one invocation of a version may use.
@@ -277,26 +289,9 @@ pub struct ModuleEntry {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         validate_module_name(&self.main)?;
-        if self.routes.len() > MAX_ROUTES {
+        if self.vars.len() + self.secrets.len() + self.durables.len() > MAX_BINDINGS {
             return Err(Error::invalid(format!(
-                "a script has at most {MAX_ROUTES} routes"
-            )));
-        }
-
-        for route in &self.routes {
-            route.validate()?;
-        }
-
-        let mut routes = self.routes.clone();
-        routes.sort();
-        routes.dedup();
-        if routes.len() != self.routes.len() {
-            return Err(Error::invalid("a script lists a route twice"));
-        }
-
-        if self.vars.len() + self.secrets.len() > MAX_BINDINGS {
-            return Err(Error::invalid(format!(
-                "a script has at most {MAX_BINDINGS} vars and secrets"
+                "a script has at most {MAX_BINDINGS} vars, secrets, and durable bindings"
             )));
         }
 
@@ -311,6 +306,15 @@ impl Validate for Spec {
 
         for name in self.secrets.keys() {
             validate_binding_name(name)?;
+        }
+
+        for name in self.durables.keys() {
+            validate_binding_name(name)?;
+            if self.vars.contains_key(name) || self.secrets.contains_key(name) {
+                return Err(Error::invalid(format!(
+                    "script binding {name} is both a durable binding and a var or secret"
+                )));
+            }
         }
 
         validate_secret_bindings(&self.secrets, &self.vars)?;
@@ -332,64 +336,6 @@ impl Validate for Spec {
 
         for cron in &self.crons {
             Schedule::create(cron, None)?;
-        }
-        Ok(())
-    }
-}
-
-impl Route {
-    // Whether a request for `host` and `path` reaches this route: the host is
-    // the same, without its port, and the path starts with the route's path at
-    // a segment boundary.
-    pub fn matches(&self, host: Option<&str>, path: &str) -> bool {
-        let host_matches = match (&self.host, host) {
-            (None, _) => true,
-            (Some(route), Some(host)) => {
-                let host = host.rsplit_once(':').map_or(host, |(name, port)| {
-                    if port.bytes().all(|byte| byte.is_ascii_digit()) {
-                        name
-                    } else {
-                        host
-                    }
-                });
-                route.eq_ignore_ascii_case(host)
-            }
-            (Some(_), None) => false,
-        };
-        let prefix = self.path.trim_end_matches('/');
-        host_matches
-            && (prefix.is_empty()
-                || path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with(['/', '?'])))
-    }
-}
-
-impl Validate for Route {
-    fn validate(&self) -> Result<()> {
-        if let Some(host) = &self.host
-            && (host.is_empty()
-                || host.len() > MAX_HOST_BYTES
-                || !host.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
-                }))
-        {
-            return Err(Error::invalid(
-                "a route host is a lowercase DNS name without a port",
-            ));
-        }
-
-        if !self.path.starts_with('/')
-            || self.path.len() > MAX_PATH_BYTES
-            || self
-                .path
-                .bytes()
-                .any(|byte| byte.is_ascii_control() || byte == b' ')
-        {
-            return Err(Error::invalid(
-                "a route path starts with / and has no spaces",
-            ));
         }
         Ok(())
     }
@@ -614,7 +560,127 @@ pub struct Inspection {
     pub versions: Vec<Version>,
 }
 
-// What a script host needs to route a script's requests and run its crons.
+// How the project's script host runs. Capsid keeps `replicas` of it, and
+// adds more, up to `max_replicas`, for edge requests and CPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HostSettings {
+    pub replicas: u16,
+
+    pub max_replicas: u16,
+
+    pub vcpus: u8,
+
+    pub memory_mib: u32,
+
+    pub egress: EgressPolicy,
+
+    pub runtime: Runtime,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        Self {
+            replicas: 1,
+            max_replicas: 1,
+            vcpus: 1,
+            memory_mib: 512,
+            egress: EgressPolicy::None,
+            runtime: Runtime::default(),
+        }
+    }
+}
+
+impl Validate for HostSettings {
+    fn validate(&self) -> Result<()> {
+        range::check("replicas", self.replicas, 1..=MAX_REPLICAS)?;
+        range::check(
+            "max_replicas",
+            self.max_replicas,
+            self.replicas..=MAX_REPLICAS,
+        )?;
+        range::check("vcpus", self.vcpus, 1..=MAX_HOST_VCPUS)?;
+        range::check(
+            "memory_mib",
+            self.memory_mib,
+            MIN_HOST_MEMORY_MIB..=MAX_HOST_MEMORY_MIB,
+        )?;
+        // Hosts run Capsid's own image, which Docker and the host runtime
+        // can't take without a registry or trust.
+        if !matches!(self.runtime, Runtime::Firecracker | Runtime::Gvisor) {
+            return Err(Error::invalid(format!(
+                "a script host runs on firecracker or gvisor, not {}",
+                self.runtime
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl HostSettings {
+    // The service workload that runs the project's scripts with these
+    // settings.
+    pub fn workload(&self) -> workload::Spec {
+        let mut launch = Launch::new(HOST_IMAGE.to_owned());
+        launch.argv = vec![HOST_PROGRAM.to_owned(), "serve".to_owned()];
+        launch.exposed_ports = vec![CONTROL_PORT];
+        launch.readiness = Some(Probe::Tcp(TcpProbe {
+            port: CONTROL_PORT,
+            timing: Timing::NETWORK,
+        }));
+        launch.egress = self.egress;
+        launch.runtime = self.runtime;
+        launch.resources = Resources {
+            vcpus: self.vcpus,
+            memory_mib: self.memory_mib,
+            ..Resources::default()
+        };
+        workload::Spec {
+            failover: workload::FailoverPolicy::ReplaceUnreachable,
+            autoscale: (self.max_replicas > self.replicas).then(|| Policy {
+                min_replicas: self.replicas,
+                max_replicas: self.max_replicas,
+                source: Source::Http {
+                    concurrency_per_replica: HOST_CONCURRENCY,
+                },
+                cpu_percent: Some(HOST_CPU_PERCENT),
+                ..Policy::default()
+            }),
+            disruption: None,
+            replicas: self.replicas,
+            template: Template {
+                name: HOST_WORKLOAD.to_owned(),
+                kind: Kind::Service,
+                tcp: Default::default(),
+                job: None,
+                update: Default::default(),
+                volumes: BTreeMap::new(),
+                ordering: Default::default(),
+                actions: BTreeMap::new(),
+                launch,
+            },
+        }
+    }
+}
+
+// What `capsid script host` shows: the settings, and the workload that runs
+// them while the project has scripts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostStatus {
+    pub settings: HostSettings,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<WorkloadId>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub desired_replicas: u16,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<Instance>,
+}
+
+// What a script host needs to run a script's requests and crons.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostScript {
@@ -622,9 +688,6 @@ pub struct HostScript {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<ContentDigest>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub routes: Vec<Route>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crons: Vec<String>,
@@ -641,15 +704,59 @@ pub struct HostScript {
     pub limits: Option<Limits>,
 }
 
-// What a script host polls: the project's scripts, and why a budget on a
-// script meter refuses invocations while one does.
+// A durable class whose objects the project's script hosts run, with the
+// shards that the polling host attempt owns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostClass {
+    pub id: DurableClassId,
+
+    pub name: Name,
+
+    pub script: Name,
+
+    pub export: String,
+
+    pub shards: u16,
+
+    // The most storage one object's database may hold.
+    pub storage_mib: u32,
+
+    // An object with no event for this long leaves memory.
+    pub idle_ms: u64,
+
+    // The project's ceilings on one object.
+    pub limits: durable::Limits,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned: Vec<OwnedShard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnedShard {
+    pub index: u16,
+
+    pub generation: u64,
+}
+
+// What a script host polls: the project's scripts and durable classes, and
+// why a budget on a script meter refuses invocations while one does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostView {
     pub scripts: Vec<HostScript>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durables: Vec<HostClass>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+
+    // Why the host refuses events for objects while a budget on a script or
+    // durable meter is used up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_durables: Option<String>,
 }
 
 // What a script host's invocations used since its last acknowledged report.
@@ -662,6 +769,18 @@ pub struct MeterReport {
     pub sequence: u64,
 
     pub scripts: Vec<ScriptMeter>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectMeter>,
+
+    // The sockets open on each shard the host owns, where that changed
+    // since its last report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sockets: Vec<ShardSockets>,
+
+    // Objects that were reset, the first of them since the last report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resets: Vec<ObjectReset>,
 }
 
 impl Validate for MeterReport {
@@ -671,9 +790,70 @@ impl Validate for MeterReport {
                 "a meter report covers at most {MAX_METERED_SCRIPTS} scripts"
             )));
         }
+
+        if self.objects.len() > durable::MAX_REPORTED || self.sockets.len() > durable::MAX_REPORTED
+        {
+            return Err(Error::invalid(format!(
+                "a meter report covers at most {} shards",
+                durable::MAX_REPORTED
+            )));
+        }
+
+        if self.resets.len() > MAX_REPORTED_RESETS {
+            return Err(Error::invalid(format!(
+                "a meter report names at most {MAX_REPORTED_RESETS} reset objects"
+            )));
+        }
         Ok(())
     }
 }
+
+// What the objects of one shard used: the events that reached them, and how
+// many of them were reset and ran their alarm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectMeter {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    // Requests, alarm runs, and socket messages.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub requests: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub resets: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub alarms: u64,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub failed_alarms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShardSockets {
+    pub class: DurableClassId,
+
+    pub shard: u16,
+
+    pub open: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectReset {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub reason: String,
+
+    pub at: UnixMillis,
+}
+
+pub const MAX_REPORTED_RESETS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -701,7 +881,21 @@ pub struct LoadedVersion {
 
     pub env: BTreeMap<String, String>,
 
+    // The durable classes bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub durables: BTreeMap<String, DurableBinding>,
+
     pub limits: Limits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurableBinding {
+    pub class: Name,
+
+    pub id: DurableClassId,
+
+    pub shards: u16,
 }
 
 // What a script host learned from loading a version.
@@ -737,7 +931,6 @@ mod tests {
         Ok(serde_json::from_value(serde_json::json!({
             "name": "hello",
             "main": "index.js",
-            "routes": [{"host": "hello.example", "path": "/api"}],
             "vars": {"GREETING": "hi"},
             "crons": ["*/5 * * * *"],
         }))?)
@@ -752,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_spec_checks_its_routes_bindings_limits_and_crons() -> Result {
+    fn test_a_spec_checks_its_bindings_limits_and_crons() -> Result {
         spec()?.validate()?;
         let mut bad = spec()?;
         bad.vars.insert("CAPSID_X".to_owned(), "1".to_owned());
@@ -761,34 +954,69 @@ mod tests {
         bad.crons = vec!["not a cron".to_owned()];
         assert!(bad.validate().is_err());
         let mut bad = spec()?;
-        bad.routes.push(Route {
-            host: Some("Upper.Example".to_owned()),
-            path: "/".to_owned(),
-        });
-        assert!(bad.validate().is_err());
-        let mut bad = spec()?;
         bad.limits.memory_mib = Some(1);
+        assert!(bad.validate().is_err());
+        let mut bound = spec()?;
+        bound
+            .durables
+            .insert("ROOMS".to_owned(), Name::create("rooms")?);
+        bound.validate()?;
+        let mut bad = bound.clone();
+        bad.durables
+            .insert("GREETING".to_owned(), Name::create("rooms")?);
+        assert!(bad.validate().is_err());
+        let mut bad = bound.clone();
+        bad.durables
+            .insert("CAPSID_ROOMS".to_owned(), Name::create("rooms")?);
+        assert!(bad.validate().is_err());
+        let mut bad = bound;
+        for index in 0..MAX_BINDINGS {
+            bad.vars.insert(format!("VAR_{index}"), String::new());
+        }
         assert!(bad.validate().is_err());
         Ok(())
     }
 
     #[test]
-    fn test_a_route_matches_its_host_and_path_prefix() {
-        let route = Route {
-            host: Some("hello.example".to_owned()),
-            path: "/api".to_owned(),
-        };
-        assert!(route.matches(Some("hello.example"), "/api"));
-        assert!(route.matches(Some("hello.example:8080"), "/api/users"));
-        assert!(route.matches(Some("HELLO.example"), "/api?x=1"));
-        assert!(!route.matches(Some("hello.example"), "/apix"));
-        assert!(!route.matches(Some("other.example"), "/api"));
-        assert!(!route.matches(None, "/api"));
-        let any = Route {
-            host: None,
-            path: "/".to_owned(),
-        };
-        assert!(any.matches(None, "/anything"));
+    fn test_script_host_settings_are_bounded() {
+        let valid = |settings: HostSettings| settings.validate().is_ok();
+        assert!(valid(HostSettings::default()));
+        assert!(!valid(HostSettings {
+            replicas: 0,
+            ..HostSettings::default()
+        }));
+        assert!(!valid(HostSettings {
+            replicas: 2,
+            max_replicas: 1,
+            ..HostSettings::default()
+        }));
+        assert!(!valid(HostSettings {
+            memory_mib: 64,
+            ..HostSettings::default()
+        }));
+        assert!(valid(HostSettings {
+            runtime: Runtime::Gvisor,
+            ..HostSettings::default()
+        }));
+        assert!(!valid(HostSettings {
+            runtime: Runtime::Docker,
+            ..HostSettings::default()
+        }));
+        // A fixed count has no autoscaler, and a range has one on edge requests
+        // and CPU.
+        assert!(HostSettings::default().workload().autoscale.is_none());
+        let scaled = HostSettings {
+            max_replicas: 4,
+            ..HostSettings::default()
+        }
+        .workload();
+        let policy = scaled.autoscale.as_ref();
+        assert_eq!(
+            policy.map(|policy| (policy.min_replicas, policy.max_replicas)),
+            Some((1, 4))
+        );
+        assert!(policy.is_some_and(|policy| policy.cpu_percent.is_some()));
+        assert!(scaled.validate().is_ok());
     }
 
     #[test]

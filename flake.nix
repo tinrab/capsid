@@ -25,6 +25,7 @@
           hash = "sha256-wWKIhUx5je1GxFs8yrS8hbgEFVKrUPiZ/sutVQpkHpI=";
         };
         guestBusybox = pkgs.pkgsStatic.busybox;
+        guestCc = pkgs.pkgsStatic.stdenv.cc;
         # Prebuilt V8 for the `v8` crate in Cargo.lock, for the host build and
         # capsid-isolate's musl build; its build script reads this directory
         # through RUSTY_V8_ARCHIVE instead of downloading.
@@ -251,6 +252,10 @@
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
           RUSTY_V8_ARCHIVE = "${rustyV8}";
+          # C code in guest programs, such as SQLite in capsid-isolate, needs
+          # musl's headers; the host compiler would link glibc's symbols.
+          CC_x86_64_unknown_linux_musl = "${guestCc}/bin/x86_64-unknown-linux-musl-cc";
+          AR_x86_64_unknown_linux_musl = "${guestCc}/bin/x86_64-unknown-linux-musl-ar";
 
           shellHook = ''
             # Keep GCC as the default despite also including Clang.

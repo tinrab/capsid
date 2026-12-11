@@ -1,4 +1,4 @@
-"""Run a script host under restricted egress with a broker route.
+"""Run the project's script host under restricted egress with a broker route.
 
 Runs inside test_restricted_network's namespace before the workload scenarios,
 against its `native` policy: the fixture page through the egress proxy, the
@@ -6,8 +6,6 @@ against its `native` policy: the fixture page through the egress proxy, the
 """
 
 import json
-import shutil
-import subprocess
 
 SOURCE = """
 const read = async (attempt) => {
@@ -32,43 +30,15 @@ export default {
 """
 
 
-def run(session, root, report, registry, binary):
+def run(session, root, report):
     """Returns the names of the checks that passed."""
-    directory = root / "isolate"
-    directory.mkdir()
-    shutil.copy2(binary, directory / "capsid-isolate")
-    subprocess.run(["strip", str(directory / "capsid-isolate")], check=True)
-    bundle = session.json("bundle", "push", directory, timeout=300)["id"]
-    session.command(
-        "run",
-        "-d",
-        "--name",
-        "script-host",
-        "--script-host",
-        "--memory-mib",
-        512,
-        "--writable-mib",
-        128,
-        "--egress-policy",
-        "native",
-        "--bundle",
-        f"{bundle}:/app/isolate",
-        # The fixture image's entrypoint is its own program.
-        "--entrypoint",
-        "/app/isolate/capsid-isolate",
-        f"{registry.authority}/test/app:latest",
-        "--",
-        "serve",
-        "--port",
-        8080,
-        timeout=300,
-    )
+    session.json("script", "host", "--egress-policy", "native")
     script = root / "egress-script"
     script.mkdir()
     (script / "script.toml").write_text('name = "egress"\n')
     (script / "index.js").write_text(SOURCE)
     deployed = session.json(
-        "script", "deploy", script, "--timeout", "180s", timeout=240
+        "script", "deploy", script, "--timeout", "300s", timeout=360
     )
     assert deployed["state"] == "ready", deployed
 
@@ -104,6 +74,9 @@ def run(session, root, report, registry, binary):
     assert token not in json.dumps(session.json("script", "inspect", "egress"))
     checks.append("broker_credentials_stay_out_of_script_records")
     session.json("script", "rm", "egress")
-    session.command("stop", "script-host", timeout=120)
-    session.command("rm", "script-host", timeout=60)
+    # The host goes with the project's last script.
+    session.wait(
+        lambda: not session.json("script", "host").keys() & {"workload", "instances"},
+        timeout=180,
+    )
     return checks

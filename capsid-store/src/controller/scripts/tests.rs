@@ -3,27 +3,28 @@ use std::slice;
 use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    AttemptId, RequestId, Valid,
+    AttemptId, ProjectId, RequestId, Valid,
+    durable::ClassSpec,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     script::{
-        CronClaim, MAX_VERSIONS, MeterReport, Module, ModuleKind, ScriptMeter, ScriptState, Spec,
-        Version, VersionState,
+        CronClaim, HOST_WORKLOAD, HostSettings, MAX_VERSIONS, MeterReport, Module, ModuleKind,
+        ScriptMeter, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
     usage::{Meter, Query},
+    workload::Lifecycle,
 };
 
 use crate::{
-    ControllerStore,
+    ControllerStore, HostChange,
     scope::Scope,
-    testing::{self, store},
+    testing::{self, scripts::script_host_replica, store},
 };
 
 fn spec() -> Result<Valid<Spec>> {
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name": "hello",
         "main": "index.js",
-        "routes": [{"path": "/"}],
         "vars": {"GREETING": "hi"},
         "crons": ["* * * * *"],
     }))?;
@@ -52,7 +53,7 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     let first = deploy(&mut store, "one")?;
     assert_eq!(first.state, VersionState::Validating);
     assert_eq!(first.number, 1);
-    let view = store.script_host_view()?.scripts;
+    let view = store.script_host_view(AttemptId::new())?.scripts;
     assert_eq!(view.len(), 1);
     assert_eq!(view[0].active, None);
     assert_eq!(view[0].validating, slice::from_ref(&first.id));
@@ -212,6 +213,9 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
             invocations: 6,
             cpu_ms: 40,
         }],
+        objects: Vec::new(),
+        sockets: Vec::new(),
+        resets: Vec::new(),
     };
     store.report_script_meters(attempt, &report, start)?;
     // A host that did not hear the answer sends the same report again.
@@ -225,7 +229,7 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
     };
     assert_eq!(total(Meter::ScriptInvocations), Some(6000));
     assert_eq!(total(Meter::ScriptCpuMs), Some(40_000));
-    assert!(store.script_host_view()?.refused.is_none());
+    assert!(store.script_host_view(AttemptId::new())?.refused.is_none());
 
     let next = MeterReport {
         sequence: 6,
@@ -233,7 +237,7 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
     };
     store.report_script_meters(attempt, &next, start)?;
     let refused = store
-        .script_host_view()?
+        .script_host_view(AttemptId::new())?
         .refused
         .ok_or("the spent budget did not refuse")?;
     assert!(
@@ -243,7 +247,7 @@ fn test_script_meters_count_each_report_once_and_a_spent_budget_refuses() -> Res
 
     // The next day's period starts empty.
     store.sample_usage(start.after(24 * HOUR_MS), &Default::default())?;
-    assert!(store.script_host_view()?.refused.is_none());
+    assert!(store.script_host_view(AttemptId::new())?.refused.is_none());
     Ok(())
 }
 
@@ -279,7 +283,173 @@ fn test_a_version_takes_the_profile_defaults_and_hosts_see_lower_ceilings() -> R
         ceilings: vec![(Ceiling::ScriptCpuMs, Some(5))],
         ..LimitsUpdate::default()
     })?;
-    let view = store.script_host_view()?.scripts;
+    let view = store.script_host_view(AttemptId::new())?.scripts;
     assert_eq!(view[0].limits.map(|limits| limits.cpu_ms), Some(5));
+    Ok(())
+}
+
+#[test]
+fn test_a_deploy_binds_only_existing_durable_classes() -> Result {
+    let mut store = store()?;
+    let mut bound = spec()?.into_inner();
+    bound.durables.insert("ROOMS".to_owned(), "rooms".parse()?);
+    let refused = store.deploy_script(
+        RequestId::new(),
+        Valid::create(bound.clone())?,
+        modules("one"),
+        UnixMillis::from_ms(0),
+    );
+    assert!(refused.is_err(), "a binding to a missing class deployed");
+
+    deploy(&mut store, "one")?;
+    let rooms: ClassSpec = serde_json::from_value(serde_json::json!({
+        "name": "rooms", "script": "hello", "export": "Room", "shards": 8
+    }))?;
+    let class = store.create_durable_class(
+        RequestId::new(),
+        Valid::create(rooms)?,
+        None,
+        UnixMillis::from_ms(0),
+    )?;
+    let version = store.deploy_script(
+        RequestId::new(),
+        Valid::create(bound)?,
+        modules("two"),
+        UnixMillis::from_ms(0),
+    )?;
+    let loaded = store.load_script_version(&Keyring::default(), version.id)?;
+    let binding = loaded.durables.get("ROOMS").ok_or("ROOMS is not bound")?;
+    assert_eq!(binding.id, class.id);
+    assert_eq!(binding.class.as_str(), "rooms");
+    assert_eq!(binding.shards, 8);
+
+    // A class that another script backs can be bound too.
+    let other: Spec =
+        serde_json::from_value(serde_json::json!({"name": "other", "main": "index.js"}))?;
+    store.deploy_script(
+        RequestId::new(),
+        Valid::create(other)?,
+        modules("other"),
+        UnixMillis::from_ms(0),
+    )?;
+    let lobby: ClassSpec = serde_json::from_value(serde_json::json!({
+        "name": "lobby", "script": "other", "export": "Lobby"
+    }))?;
+    store.create_durable_class(
+        RequestId::new(),
+        Valid::create(lobby)?,
+        None,
+        UnixMillis::from_ms(0),
+    )?;
+    let mut foreign = spec()?.into_inner();
+    foreign
+        .durables
+        .insert("LOBBY".to_owned(), "lobby".parse()?);
+    store.deploy_script(
+        RequestId::new(),
+        Valid::create(foreign)?,
+        modules("three"),
+        UnixMillis::from_ms(0),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Result {
+    let mut store = store()?;
+    let now = UnixMillis::from_ms(0);
+    assert!(store.reconcile_script_hosts(now)?.is_empty());
+    assert_eq!(store.script_host()?.workload, None);
+
+    deploy(&mut store, "one")?;
+    let changes = store.reconcile_script_hosts(now)?;
+    assert!(
+        matches!(
+            changes[..],
+            [(ProjectId::DEFAULT, Ok(HostChange::Deployed))]
+        ),
+        "{changes:?}"
+    );
+    let workload = store.find_workload(HOST_WORKLOAD)?;
+    assert_eq!(workload.script_host, Some(HostSettings::default()));
+    assert_eq!(workload.desired_replicas, 1);
+    assert_eq!(store.script_host()?.workload, Some(workload.id));
+    let revision = store.find_workload_revision(workload.revision)?;
+    assert_eq!(revision.spec, HostSettings::default().workload().template);
+    // Nothing changed, so nothing is deployed again.
+    assert!(store.reconcile_script_hosts(now)?.is_empty());
+
+    // A replica of the host may load the project's scripts; others may not.
+    let (_, replica) = script_host_replica(&mut store)?;
+    let host = store.create_instance(replica)?.instance;
+    assert!(host.script_host && store.is_script_host(host.id)?);
+    let other = store
+        .create_instance(testing::new_instance(
+            RequestId::new(),
+            testing::small_spec("web"),
+        ))?
+        .instance;
+    assert!(!other.script_host && !store.is_script_host(other.id)?);
+
+    // The project's settings reach the workload at the next reconciliation.
+    let settings = HostSettings {
+        replicas: 3,
+        max_replicas: 5,
+        memory_mib: 1024,
+        ..HostSettings::default()
+    };
+    store.set_script_host(Valid::create(settings.clone())?)?;
+    store.reconcile_script_hosts(now)?;
+    let updated = store.find_workload(HOST_WORKLOAD)?;
+    assert_eq!(updated.id, workload.id);
+    assert_eq!(updated.script_host, Some(settings.clone()));
+    assert_eq!(updated.desired_replicas, 3);
+    let revision = store.find_workload_revision(updated.revision)?;
+    assert_eq!(revision.spec.launch.resources.memory_mib, 1024);
+
+    // Nobody else changes or removes it, or takes its name.
+    assert!(
+        store
+            .remove_workload(HOST_WORKLOAD, RequestId::new(), false, now)
+            .is_err()
+    );
+    assert!(
+        store
+            .scale_workload(HOST_WORKLOAD, RequestId::new(), 5, now)
+            .is_err()
+    );
+    assert!(
+        store
+            .deploy_workload(RequestId::new(), Valid::create(settings.workload())?, now)
+            .is_err()
+    );
+
+    // It goes with the last script.
+    store.remove_script("hello")?;
+    let changes = store.reconcile_script_hosts(now)?;
+    assert!(
+        matches!(changes[..], [(ProjectId::DEFAULT, Ok(HostChange::Removed))]),
+        "{changes:?}"
+    );
+    assert_eq!(store.find_workload(updated.id)?.state, Lifecycle::Deleting);
+    assert_eq!(store.script_host()?.workload, None);
+    assert!(store.reconcile_script_hosts(now)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_script_durable_class_alone_keeps_a_script_host() -> Result {
+    let mut store = store()?;
+    let class: ClassSpec = serde_json::from_value(serde_json::json!({
+        "name": "rooms", "script": "chat", "export": "Room"
+    }))?;
+    store.create_durable_class(
+        RequestId::new(),
+        Valid::create(class)?,
+        None,
+        UnixMillis::from_ms(0),
+    )?;
+    store.reconcile_script_hosts(UnixMillis::from_ms(0))?;
+    assert!(store.script_host()?.workload.is_some());
     Ok(())
 }

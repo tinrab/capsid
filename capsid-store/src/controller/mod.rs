@@ -65,7 +65,7 @@ pub use admission::PathHook;
 pub use autoscale::Scaled;
 pub use children::{Child, ChildDefinition};
 pub use dispatch::RecoveryOwnership;
-pub use durables::ClassSource;
+pub use durables::{ClassSource, WorkerContact};
 pub use events::EventFilter;
 pub use failure::WorkerPresence;
 pub use functions::{Followed, Interruption, Readable};
@@ -74,10 +74,13 @@ pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
-pub use measures::{FunctionMeasures, Measures, ProjectMeasures, RouteMeasures};
+pub use measures::{
+    DurableMeasures, FunctionMeasures, Measures, ProjectMeasures, RouteMeasures, ShardMeasures,
+};
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
 pub use runs::{NewInstance, Placement};
+pub use scripts::HostChange;
 pub use volumes::VolumeReferences;
 pub use workloads::{ActionRun, claims::ClaimVolumes};
 pub use workspaces::GrantReport;

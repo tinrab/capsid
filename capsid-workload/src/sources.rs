@@ -90,20 +90,34 @@ fn advance(context: &mut Context<'_>, revision: &Revision, source: &Acquisition)
 }
 
 // Picks where a queued revision's image comes from: the local cache, a running
-// preparation, or a registry pull.
+// preparation, or a registry pull. A script host's image comes from the
+// daemon's assets, whatever its launch names.
 fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) -> Result<()> {
-    let _guard = ArtifactCache::open(context.root).try_lock()?;
     let launch = &revision.spec.launch;
-    let project = context.store.find_workload(revision.workload)?.project;
-    let lineage = context.store.lineage(project)?;
-    let selection = match acquisition::select(
-        context.images,
-        &lineage,
-        &launch.image,
-        launch.runtime,
-        launch.pull_policy,
-        source.request_id,
-    )? {
+    let workload = context.store.find_workload(revision.workload)?;
+    // Its archive goes into the cache, which takes the cache's lock.
+    let provided = match workload.script_host {
+        Some(_) => Some(acquisition::script_host(
+            context.images,
+            workload.project,
+            launch.runtime,
+            source.request_id,
+        )?),
+        None => None,
+    };
+    let _guard = ArtifactCache::open(context.root).try_lock()?;
+    let selected = match provided {
+        Some(selected) => selected,
+        None => acquisition::select(
+            context.images,
+            &context.store.lineage(workload.project)?,
+            &launch.image,
+            launch.runtime,
+            launch.pull_policy,
+            source.request_id,
+        )?,
+    };
+    let selection = match selected {
         Selection::Ready { image, .. } => return pin(context.store, revision, source, *image),
         Selection::Pending(selection) => selection,
     };

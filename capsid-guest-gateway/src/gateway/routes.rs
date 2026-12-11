@@ -5,7 +5,7 @@ use axum::{
     body::{self, Body},
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{any, get, post, put},
 };
 use capsid_attempt::local_channel;
 use capsid_authority::MAX_READ_WAIT;
@@ -17,8 +17,9 @@ use capsid_model::{
     Resources, Validate,
     event::{Page as EventPage, Query as EventQuery},
     function::{
-        Answer, AnswersRequest, CancelRequest, KeptPart, Next, Part, PartRequest, Payload, Report,
-        StreamPage, StreamPart, StreamRequest, SubmitRequest, Submitted, Verdict, Written,
+        Answer, AnswersRequest, CancelRequest, KeptPart, Next, Part, PartRequest, Payload, Receipt,
+        ReceiveRequest, Report, SendRequest, SleepRequest, Slept, StepName, StreamPage, StreamPart,
+        StreamRequest, SubmitRequest, Submitted, Verdict, Written,
     },
     ledger::{
         Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
@@ -33,7 +34,11 @@ use capsid_model::{
 };
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
-    guest::{LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER},
+    guest::{
+        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
+        STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
+        STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
+    },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
     },
@@ -54,7 +59,7 @@ use crate::{
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
-        authority,
+        authority, durables, storage,
     },
     reply::unexpected,
 };
@@ -66,7 +71,7 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
 // The inputs of a batch or one result, in base64 with their IDs.
 const MAX_CALLS_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
 
-type Parameters<T> = Result<Query<T>, QueryRejection>;
+pub(crate) type Parameters<T> = Result<Query<T>, QueryRejection>;
 
 type Reply<T> = Result<Json<T>, Error>;
 
@@ -146,11 +151,47 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/script-meters", post(script_meters))
+        .route(STORAGE_COMMITS_PATH, post(storage::commit))
+        .route(STORAGE_ALARMS_PATH, get(storage::alarms))
+        .route(STORAGE_SEAT_PATH, get(storage::seat))
+        .route(STORAGE_DATABASE_PATH, get(storage::database))
+        .route(
+            STORAGE_ALARM_PATH,
+            put(storage::note_alarm).post(storage::deliver_alarm),
+        )
+        .route(
+            &format!("{STORAGE_OBJECTS_PATH}/{{class}}/{{key}}"),
+            get(storage::object),
+        )
+        .route(
+            &format!("{STORAGE_OBJECT_STATES_PATH}/{{class}}/{{key}}"),
+            get(storage::object_state),
+        )
+        .route(
+            &format!("{DURABLES_PATH}/{{class}}/{{key}}"),
+            any(durables::call),
+        )
+        // A wildcard matches no empty path, and a call of a named method is
+        // to `/`.
+        .route(
+            &format!("{DURABLES_PATH}/{{class}}/{{key}}/"),
+            any(durables::call),
+        )
+        .route(
+            &format!("{DURABLES_PATH}/{{class}}/{{key}}/{{*path}}"),
+            any(durables::call_path),
+        )
         .route("/calls/next", post(next_call))
         .route("/calls/setup-failed", post(setup_failed))
         .route("/calls/{call}", post(report_call))
         .route("/calls/{call}/stream", post(write_stream))
         .route("/calls/{call}/input/{index}", get(input_part))
+        .route(
+            "/calls/{call}/steps/{name}",
+            get(read_step).put(record_step),
+        )
+        .route("/calls/{call}/sleeps/{name}", post(sleep))
+        .route("/calls/{call}/messages/{name}", post(receive))
         .route("/call-parts", post(keep_result_part))
         .route("/functions/{function}/calls", post(submit_calls))
         .route("/functions/{function}/answers", post(call_answers))
@@ -158,6 +199,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/functions/{function}/parts", post(keep_input_part))
         .route("/functions/{function}/result", post(result_part))
         .route("/functions/{function}/cancel", post(cancel_calls))
+        .route("/functions/{function}/messages", post(send_message))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/snapshot", post(snapshot))
@@ -522,6 +564,69 @@ async fn input_part(
 ) -> Reply<Part> {
     let request = PartRequest { call, index };
     function(&context, FunctionOperation::InputPart(request)).await
+}
+
+async fn read_step(
+    State(context): State<Arc<Context>>,
+    Path((call, name)): Path<(CallId, StepName)>,
+) -> Reply<Option<Payload>> {
+    function(&context, FunctionOperation::Step { call, name }).await
+}
+
+async fn record_step(
+    State(context): State<Arc<Context>>,
+    Path((call, name)): Path<(CallId, StepName)>,
+    body: Body,
+) -> Reply<()> {
+    let value: Payload = json_body(body, MAX_CALLS_BYTES, "invalid result of a step").await?;
+    function(
+        &context,
+        FunctionOperation::RecordStep { call, name, value },
+    )
+    .await
+}
+
+async fn sleep(
+    State(context): State<Arc<Context>>,
+    Path((call, name)): Path<(CallId, StepName)>,
+    body: Body,
+) -> Reply<Slept> {
+    let request: SleepRequest =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid request to sleep").await?;
+    let operation = FunctionOperation::Sleep {
+        call,
+        name,
+        request,
+    };
+    function(&context, operation).await
+}
+
+async fn receive(
+    State(context): State<Arc<Context>>,
+    Path((call, name)): Path<(CallId, StepName)>,
+    body: Body,
+) -> Reply<Receipt> {
+    let request: ReceiveRequest =
+        json_body(body, MAX_DEFINITION_BYTES, "invalid request for a message").await?;
+    let operation = FunctionOperation::Receive {
+        call,
+        name,
+        request,
+    };
+    function(&context, operation).await
+}
+
+async fn send_message(
+    State(context): State<Arc<Context>>,
+    Path(id): Path<FunctionId>,
+    body: Body,
+) -> Reply<()> {
+    let request: SendRequest = json_body(body, MAX_CALLS_BYTES, "invalid message").await?;
+    let operation = FunctionOperation::Send {
+        function: id,
+        request,
+    };
+    function(&context, operation).await
 }
 
 async fn keep_result_part(State(context): State<Arc<Context>>, body: Body) -> Reply<KeptPart> {
@@ -994,7 +1099,7 @@ where
     }
 }
 
-fn parameters<T>(query: Parameters<T>) -> Result<T> {
+pub(crate) fn parameters<T>(query: Parameters<T>) -> Result<T> {
     query
         .map(|Query(value)| value)
         .map_err(|rejection| Error::invalid("invalid query").with_source(rejection))

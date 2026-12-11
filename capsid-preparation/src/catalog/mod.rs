@@ -2,16 +2,20 @@ mod names;
 
 use std::{collections::HashMap, io, path::Path, process::Child, time::Instant};
 
-use capsid_artifact::Roots;
+use capsid_artifact::{ArtifactCache, Roots, WriterKind};
 use capsid_core::{files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::ImageLimits;
 use capsid_image_catalog::{ImageCatalog, ImageTransaction};
 use capsid_model::{
-    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, Runtime, RuntimeMode,
-    image::{Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, State},
+    AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
+    RuntimeMode, TransferId,
+    image::{
+        Availability, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
+    },
     project::{Lineage, Share},
+    script::HOST_IMAGE,
     time::BootId,
     versions,
     worker::CleanupState,
@@ -94,6 +98,51 @@ impl Controller {
 
     pub fn import(&mut self, project: ProjectId, request: ImportRequest) -> Result<Preparation> {
         self.import_inner(request, Some(project), project)
+    }
+
+    // The preparation of the image that script hosts run under `runtime`,
+    // made from the daemon's assets. One preparation for each runtime serves
+    // every project, and it has no name, so no project can replace it or run
+    // it by name.
+    pub fn script_host_image(
+        &mut self,
+        project: ProjectId,
+        runtime: Runtime,
+        request_id: RequestId,
+    ) -> Result<Preparation> {
+        let archive = self
+            .assets
+            .as_ref()
+            .ok_or_else(|| {
+                Error::internal(
+                    "script hosts need a guest asset bundle; configure the daemon with --guest-assets",
+                )
+            })?
+            .script_host
+            .clone();
+        let object = ObjectSpec {
+            digest: archive.digest.clone(),
+            bytes: archive.size_bytes,
+        };
+        if !self.root.artifact(&object.digest).is_file() {
+            let cache = ArtifactCache::open(&self.root);
+            let transfer = TransferId::new();
+            let writer =
+                cache.reserve(transfer, vec![object.clone()], None, WriterKind::Transfer)?;
+            writer.publish(&object, &archive.path)?;
+            writer.finish()?;
+            cache.lock()?.consume(transfer)?;
+        }
+
+        let request = ImportRequest {
+            request_id,
+            archive: object.digest,
+            name: HOST_IMAGE.to_owned(),
+            reference: None,
+            manifest: None,
+            runtime,
+        };
+        self.import_inner(request, None, project)
     }
 
     // `project` is the project whose pull asked for the preparation.

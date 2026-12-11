@@ -107,6 +107,9 @@ Its credentials for the replicas last 5 minutes, and after that it can't open a 
 ## How fast
 
 The target is the load divided by what one replica takes.
+A policy with a CPU share also counts the replicas' CPU use: when it's above the share, the target is at least the use divided by the share, so 150% against 70% asks for 3.
+The larger of the two counts wins.
+The project's [script host](/docs/architecture/scripts#requests) scales this way, on 64 edge requests a replica and 70% CPU, when its `--max-replicas` is above `--replicas`.
 The count goes there directly, with two limits in every 15 seconds: up to double, or 4 more if that's more, and down to half.
 From 1 replica to 16 takes about half a minute.
 
@@ -162,6 +165,10 @@ If the connection breaks, it sends the same call again, and nothing runs twice f
 A call belongs to one sandbox at a time.
 When the leader gives up on a sandbox, the call goes back to the queue, and a late result from the first one is refused.
 So a call may run twice, but it has one result.
+
+A call can also record [steps](/docs/reference/function#steps) on the controllers, beside the call.
+A call that sleeps or waits for a message ends its attempt with the verdict `suspended`, and the leader puts it back in the queue with the time it may run again, so it holds no sandbox meanwhile.
+Its next attempt runs from the start and gets each recorded step's result instead of running the step.
 
 Arguments and results up to 4 KiB are in the record.
 Larger ones are files on the controllers, named by their digest, so the replicated log stays small.

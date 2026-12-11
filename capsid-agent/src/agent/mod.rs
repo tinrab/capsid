@@ -41,7 +41,9 @@ use crate::{
     process::{
         LaunchContext, LogBuffer, Process, Sink, kill_all, spawn, to_signal, validate_command,
     },
-    sessions, volumes, workspaces,
+    sessions,
+    storage::Storage,
+    volumes, workspaces,
 };
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -172,6 +174,8 @@ pub(crate) struct Agent {
     staging: Option<capsid_file::Owner>,
     root: ApplicationRoot,
     transport: Transport,
+    // The storage of the durable sandbox it may be.
+    storage: Arc<Storage>,
     credentials: Option<Renewal>,
     secrets: Option<Secrets>,
     issued: Option<Issued>,
@@ -193,6 +197,7 @@ impl Agent {
         boot: &BootConfig,
         root: ApplicationRoot,
         transport: Transport,
+        storage: Arc<Storage>,
     ) -> Result<Self> {
         Ok(Self {
             checkpoint: None,
@@ -215,6 +220,7 @@ impl Agent {
             staging: None,
             root,
             transport,
+            storage,
             credentials: None,
             secrets: None,
             issued: None,

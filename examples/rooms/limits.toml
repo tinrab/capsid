@@ -1,0 +1,6 @@
+# One object per API key, from the `RateLimit` class of the `chat` script.
+name = "limits"
+script = "chat"
+export = "RateLimit"
+shards = 8
+storage_mib = 1

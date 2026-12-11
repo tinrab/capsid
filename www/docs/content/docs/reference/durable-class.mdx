@@ -1,9 +1,10 @@
 ---
 title: Durable class
-description: Every field of a durable class file, and what happens to its sandboxes when they're idle, updated, or lose their host.
+description: Every field of a durable class file, its two backings, how a class with storage spreads its keys over shards, and what happens to sandboxes when they're idle, updated, or lose their host.
 ---
 
-A class describes a kind of [durable sandbox](/docs/guides/keep-state-per-key).
+A class describes a kind of durable: one live copy per key, addressed as `CLASS/KEY`.
+A class is backed by an image, and then each key gets a [durable sandbox](/docs/guides/keep-state-per-key), or by a [script](/docs/reference/script) that exports a JavaScript class, and then the project's script hosts run its keys.
 Create it with `capsid durable class create FILE`, and change it with `capsid durable class update NAME FILE`.
 
 ```toml title="counter.toml"
@@ -23,28 +24,193 @@ size_mib = 64
 path = "/data"
 ```
 
-| Field              | Default          | Meaning                                                                                  |
-| ------------------ | ---------------- | ---------------------------------------------------------------------------------------- |
-| `name`             | required         | At most 50 characters                                                                    |
-| `image`            | required         | An image that's already here. A class never pulls                                        |
-| `port`             | required         | The guest port that requests go to                                                       |
-| `idle_ms`          | 300,000          | Stops a sandbox after this long without a request, 1 second to a day                     |
-| `idle`             | `stop`           | `checkpoint` saves the memory too, so programs continue where they were                  |
-| `ready_timeout_ms` | 60,000           | How long a request waits for the sandbox to start, up to 600,000                         |
-| `[placement]`      | any worker       | `node`, `labels`, and `tolerate`, as in a [manifest](/docs/reference/manifest#placement) |
-| `argv`             | the image's      | The command                                                                              |
-| `environment`      | empty            | A table of variables                                                                     |
-| `egress`           | `none`           | As in a [manifest](/docs/reference/manifest#network)                                     |
-| `runtime`          | `firecracker`    | `firecracker`, `gvisor`, or `docker`. `idle = "checkpoint"` needs `firecracker`          |
-| `[resources]`      | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                |
-| `[readiness]`      | none             | A [check](/docs/reference/manifest#checks)                                               |
-| `[volume]`         | none             | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`                   |
+```toml title="rooms.toml"
+name = "rooms"
+script = "chat"
+export = "Room"
+shards = 64
+storage_mib = 1024
+```
 
-A cluster can have 64 classes, and a class 4,096 sandboxes.
+A file names either `image` or `script`, never both, and each backing refuses the fields of the other.
+
+## Fields of both backings
+
+| Field              | Default                                             | Meaning                                                           |
+| ------------------ | --------------------------------------------------- | ----------------------------------------------------------------- |
+| `name`             | required                                            | At most 50 characters                                             |
+| `idle_ms`          | 300,000 for an image class, 10,000 for a script one | How long a durable stays up without a request, 1 second to a day  |
+| `ready_timeout_ms` | 60,000                                              | How long a request waits for the durable to start, 100 to 600,000 |
+| `storage_mib`      | 1,024 for a script class, none for an image one     | The most storage one durable can hold, 1 to 10,240                |
+| `shards`           | 64                                                  | How many shards the keys spread over, 1 to 1,024                  |
+
+An image class with `storage_mib` gives each key a SQLite database that its replicas keep, as [Storage](#storage) describes; `shards` needs `storage_mib` in an image class.
+
+The project's [profile](/docs/reference/profiles#ceilings) can lower the highest `shards` and `storage_mib` with the `durable_shards` and `durable_storage_mib` ceilings, and set their defaults.
+A class that leaves either out gets the default when it's created, and keeps it.
+
+## Fields of an image class
+
+| Field               | Default          | Meaning                                                                                                   |
+| ------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `image`             | required         | An image that's already here. A class never pulls                                                         |
+| `port`              | required         | The guest port that requests go to                                                                        |
+| `idle`              | `stop`           | `checkpoint` saves the memory too, so programs continue where they were                                   |
+| `serial`            | `false`          | Whether a sandbox takes one request at a time                                                             |
+| `[placement]`       | any worker       | `node`, `labels`, and `tolerate`, as in a [manifest](/docs/reference/manifest#placement)                  |
+| `argv`              | the image's      | The command                                                                                               |
+| `environment`       | empty            | A table of variables                                                                                      |
+| `working_directory` | the image's      | Where the command starts                                                                                  |
+| `[[bundles]]`       | none             | Code bundles in the guest, `bundle` and `target`, as in a [manifest](/docs/reference/manifest#storage)    |
+| `durables`          | empty            | The classes whose keys its sandboxes may call through the [guest API](/docs/reference/guest-api#durables) |
+| `functions`         | empty            | The functions its sandboxes may call                                                                      |
+| `egress`            | `none`           | As in a [manifest](/docs/reference/manifest#network)                                                      |
+| `runtime`           | `firecracker`    | `firecracker`, `gvisor`, or `docker`. `idle = "checkpoint"` needs `firecracker`                           |
+| `[resources]`       | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                                 |
+| `[readiness]`       | none             | A [check](/docs/reference/manifest#checks)                                                                |
+| `[volume]`          | none             | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`                                    |
+
+With `serial`, the worker in front of a sandbox sends it one request at a time, and up to 128 more wait, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
+A connection that `capsid durable forward` opens counts as one request for as long as it is open.
+
+A class that the Python SDK's [`@app.durable`](/docs/reference/python-sdk#appdurable) deploys has the app's image, its code bundle, `serial = true`, and the app's functions and durable classes.
+
+## Fields of a script class
+
+| Field    | Default  | Meaning                                                                                                                            |
+| -------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `script` | required | A script in the class's project; it can come after the class, and requests fail until it has a version                             |
+| `export` | required | The name of the class that the script's main module exports, other than `default`: a JavaScript identifier of up to 128 characters |
+
+A script class has no sandboxes, so `capsid durable ls`, `activate`, `restart`, and `forward` refuse its keys, `capsid durable inspect` [asks the key's host](#inspecting-a-key) instead, and `capsid durable rm` [deletes a key's storage](/docs/reference/script#deleting-a-key).
+To use the class from its script, bind it in the script's [`[durables]`](/docs/reference/script#durables).
+
+A cluster can have 64 classes of either backing, and an image class 4,096 sandboxes.
+Each class counts toward the project's `durable_classes` quota, and what its durables store toward its `durable_mib` quota, as [Storage limits](#storage-limits) describes.
+
+## Shards
+
+A class with storage, a script class or an image class with `storage_mib`, splits its keys into a fixed number of shards.
+A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
+A key's shard is the first two bytes of the SHA-256 of the key, read as a big-endian number, modulo `shards`.
+The shards of an image class have replicas and no owner; [Storage](#storage) describes them.
+The rest of this section is about script classes.
+
+The leader gives each shard to one of the replicas of the project's [script host](/docs/reference/script#the-script-host) that runs and is ready; below, each of them is a host.
+A shard without an owner, whose owner's attempt has ended, or whose owner's worker has been silent for 20 seconds, goes to the host with the fewest shards of the class on a live worker.
+When a host joins, shards move from the hosts with the most to those with the fewest, until their counts differ by at most one.
+Such a move waits until the shard has stayed with its owner for 30 seconds.
+A host that is being replaced or drained gives its shards to others before it stops.
+Each new owner, and each change of `REPLICAS`, raises the shard's generation by one.
+When no host runs, shards have no owner and keep their generation.
+
+Each shard keeps its storage on up to three workers, its `REPLICAS`, and a commit is acknowledged once a majority of them have it.
+The new generation is what keeps two hosts from writing one object: before the new owner serves, its worker claims the generation at a majority of the replicas, which then refuse the old one.
+A request that the old owner was running when its shard moved fails if it writes, and the object starts again from storage on its new host.
+[Durable storage](/docs/architecture/durable-storage) explains the replicas and failover.
+
+```sh
+capsid durable shards rooms
+```
+
+It prints a row for each shard: its index, its generation, the host's instance as `OWNER`, the worker it runs on as `NODE`, `REPLICAS`, and `WAITING`.
+`REPLICAS` lists the workers that keep the shard's storage, the owner's first.
+`WAITING` says why a shard whose owner's worker is silent hasn't moved yet, such as too few replicas answering.
+`--json` shows each shard's attempt, when it last moved, and, while new replicas get their copies, the replicas before the change as `previous`.
+It also shows `stored_bytes`, what the shard's objects hold as the worker that keeps it last reported, and `sockets`, the WebSockets open to them, as its owner last reported.
+
+Each change of owner is a `durable_shard` [event](/docs/concepts/usage-and-events#events) named `CLASS/SHARD`, whose details give the reason, the old and new owner's instance, and the old and new generation:
+
+| Reason      | When                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `assign`    | The shard had no owner                                                                   |
+| `rebalance` | Another host had at least two fewer shards of the class                                  |
+| `failover`  | The owner's attempt ended, or its worker was silent for its lease and the margin         |
+| `drain`     | The owner's host was being replaced, scaled down, or drained, or its worker was draining |
+
+## Storage
+
+An image class with `storage_mib` keeps each key's data in a SQLite database instead of a volume.
+The sandbox reaches it through its guest agent, with [`/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm`](/docs/reference/guest-api#storage-of-a-durable-sandbox).
+The database file is on the sandbox's own disk, and each write is on a majority of the key's shard's replicas, up to three workers, before the sandbox gets its answer.
+Reads run in the sandbox.
+
+Each key has a generation, which rises by one every time a new instance serves it.
+When a sandbox starts, its worker claims the key at that generation at a majority of the replicas, and loads the newest database they hold.
+From then on, the replicas refuse the commits of the key's older sandboxes, even if one still runs on a worker that is cut off.
+A write that fails answers 503, and the sandbox loads its database again from the replicas.
+
+The alarm is a time stored with the database.
+When it's due, the guest agent sends `POST /__capsid/alarm` to the class port, and a sandbox that stopped is started for it.
+A key that is removed and made again starts with an empty database.
+`capsid durable inspect` shows what the key's database holds, as `stored_bytes`, as its worker last reported, about every 30 seconds, along with the key's `generation` and `alarm`.
+
+`capsid durable shards CLASS` lists the shards with their replicas; the first replica copies a shard to new replicas when they change.
+A class can't gain or lose `storage_mib` once it exists.
+
+## Requests
+
+Every way to reach a durable sends the request to the one place that runs its key, and none of them waits for the controller while the key is up:
+
+| From                    | How                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Outside the cluster     | A [route](/docs/reference/route#durables) with `--durable`, to a script class                                       |
+| A script of the project | Its binding in `env`: `env.ROOMS.get(key).fetch(request)`, or a method by name                                      |
+| A sandbox               | `/v1/durables/CLASS/KEY/PATH` on the [guest API](/docs/reference/guest-api#durables), for a class in its `durables` |
+| The CLI or the API      | `capsid durable fetch CLASS/KEY [PATH]`                                                                             |
+
+For a script class, the request goes to the script host that owns the key's shard.
+A host sends a script's call to an object of a shard it doesn't own through its worker, which passes it to the owner's worker; that worker checks the shard's generation before the host sees the request.
+While a shard moves, a request waits for up to 10 seconds for the new owner.
+An object takes one request at a time, and up to 128 more wait for it, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
+
+For an image class, `capsid durable fetch` starts the sandbox if it isn't up, waits until it's ready, and sends the request to the class port.
+The worker of a sandbox that is up counts the requests that reach it and tells the controller every 2 seconds, which keeps the sandbox up without a write per request.
+
+```sh
+capsid durable fetch rooms/room-42 /messages
+capsid durable fetch rooms/room-42 /messages -X POST -d 'hello'
+```
+
+`fetch` prints the response's body, and exits with an error for a status of 400 or more.
+
+## Inspecting a key
+
+```sh
+capsid durable inspect rooms/room-42
+```
+
+For an image class, it shows the key's record and its sandbox's instance.
+
+For a script class, it asks the host that owns the key's shard, without waking the object:
+
+| Field        | Meaning                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `shard`      | The key's shard                                                                                                         |
+| `generation` | The shard's generation at its owner                                                                                     |
+| `awake`      | Whether the object is in its host's memory                                                                              |
+| `stored`     | The owner's worker's copy: `bytes`, the `generation` and `sequence` of its last commit, and its `alarm`; none before it |
+| `alarm`      | When its alarm is due, in milliseconds since the Unix epoch                                                             |
+| `sockets`    | The WebSockets open to it, which stay open while it sleeps                                                              |
+| `tags`       | How many of them have each tag                                                                                          |
+
+It needs `durable.read` on the class.
+
+## Storage limits
+
+The project's `durable_mib` [quota](/docs/reference/profiles#quota) bounds what the durables of its classes, of both backings, store together.
+The worker that keeps each shard reports what its objects hold about every 30 seconds, and the leader adds it up for each project.
+While a project holds as much as its quota, or a project above it holds as much as its own, a commit that would make an object bigger is refused with 507.
+A script object that gets one is reset, and its request gets the 507; a sandbox's `/v1/storage` write gets it too.
+Commits that keep an object's size or make it smaller, such as deletes, still work.
+Since sizes come in about every 30 seconds, a project can go over its quota by what it writes in that time.
+
+What durables store is the `durable_mib_seconds` meter, and the requests, alarm runs, and WebSocket messages that reach them are the `durable_requests` meter; [Profiles](/docs/reference/profiles#budgets) lists the budgets on them.
 
 ## Idle sandboxes
 
 Each request starts the idle time again, and `capsid durable forward` keeps the sandbox up while a connection is open.
+A sandbox's worker reports its requests and open connections every 2 seconds, so the idle time counts from the last report.
 For a sandbox that's starting, the time counts from when it's ready.
 One that still isn't ready `ready_timeout_ms` after its idle time is stopped.
 
@@ -58,18 +224,22 @@ One that you stop, or that stops because its project is suspended, stays down un
 
 ## Updates
 
-A change to `idle`, `idle_ms`, or `ready_timeout_ms` applies at once.
+A change to `idle`, `idle_ms`, `ready_timeout_ms`, or `storage_mib` applies at once.
 Any other change makes a new revision of the class.
 A running sandbox keeps its revision until it has stopped, and the next request starts the new one with the same volume.
 To replace it sooner, use `capsid durable restart`.
 
-You can't change the volume or the node.
+A script class can change its `script` and `export`.
+
+You can't change the name, the backing, the shards, whether it has `storage_mib`, or the volume.
 Make a new class for that.
 
 ## Removing
 
 `capsid durable rm` removes a sandbox with its volume, and the next request for that key starts from nothing.
-You can remove a class when it has no sandboxes left.
+For a key of a script class, it deletes the object's storage and alarm and closes its sockets, through the host that owns the key's shard.
+You can remove an image class when it has no sandboxes left, and a script class at any time; its shards go with it.
+A script can't be removed while a class names it.
 
 ## When a worker drains or is lost
 
@@ -77,6 +247,18 @@ A drain moves a sandbox together with its volume.
 If a worker is lost for good, its sandboxes start on another one from the latest backup of their volume.
 Without `backups`, they can't come back.
 
+A sandbox of a class with `storage_mib` and no `[volume]` needs no operator.
+Once its worker has been silent for 20 seconds, the leader starts the key on another worker at a newer generation: at once if a request keeps it up, otherwise at its next request.
+A start on another worker is a `durable` [event](/docs/concepts/usage-and-events#events) of the key, with the lost worker and instance in its details.
+The new sandbox loads the key's database from the replicas, with every write that was answered.
+The old instance stops when its worker returns, and is removed then.
+
 ## Access
 
-Starting a sandbox needs `durable.write` on its class, and sending requests to it needs `instance.exec`.
+| Verb on the class | Lets you                                                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `durable.read`    | `class ls`, `class inspect`, `ls`, `inspect`, and `shards`, and putting a route to the class |
+| `durable.write`   | `class create`, `class update`, and `class rm`, and `activate`, `restart`, and `rm` of a key |
+| `durable.act`     | `fetch`, which also starts an image class's sandbox; the `caller` role has it                |
+
+`capsid durable forward` reads the class, activates the key, and connects to the sandbox's instance, so it needs `durable.read`, `durable.write`, and `instance.exec`.

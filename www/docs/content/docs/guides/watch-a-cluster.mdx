@@ -204,5 +204,6 @@ Make a new one before that.
 - **Calls that wait.** `capsid_function_oldest_call_seconds` says for how long.
 - **The age of your last [snapshot](/docs/guides/back-up-the-controllers).** `capsid cluster snapshot inspect` prints it.
 - **Failed requests.** Look at `capsid_api_requests_total` with a status of 500 or higher.
+- **Durables that fail over or break.** `capsid events --kind durable_shard` shows shards that changed owner and why, and `capsid_durable_resets_total` counts script objects that were reset.
 
 `capsid activity` shows who changed what, and `capsid usage` who uses how much.

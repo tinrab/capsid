@@ -94,7 +94,7 @@ pub const DURABLE_KEY: NameRule = NameRule {
     uuid: true,
     lowercase: false,
     alphanumeric_end: false,
-    message: "durable sandbox keys require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
+    message: "durable keys require 1 to 128 letters, digits, dots, hyphens, or underscores and start with a letter or digit",
 };
 
 pub const IMAGE_ALIAS: NameRule = NameRule {

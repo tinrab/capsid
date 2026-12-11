@@ -3,9 +3,11 @@ use std::{collections::BTreeMap, net::Ipv4Addr, num::NonZeroU16};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, ServiceId, WorkloadId,
+    DurableClassId, InstanceId, ServiceId, WorkloadId,
     error::{Error, Result},
-    private_network::{CallRoute, Canary, Endpoint, HttpRule, Identity, Routes, ServeRoute},
+    private_network::{
+        CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, Routes, Seat, ServeRoute,
+    },
 };
 
 // Replicas of one workload reach the same backends and admit the same callers,
@@ -24,6 +26,15 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     serves: Vec<Serve>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    durables: Vec<DurableRoute>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed_durables: Vec<DurableClassId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seats: Vec<Seat>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +148,9 @@ impl From<Routes> for Packed {
             callers,
             calls,
             serves,
+            durables: routes.durables,
+            removed_durables: routes.removed_durables,
+            seats: routes.seats,
         }
     }
 }
@@ -184,7 +198,13 @@ impl TryFrom<Packed> for Routes {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(Self { calls, serves })
+        Ok(Self {
+            calls,
+            serves,
+            durables: packed.durables,
+            removed_durables: packed.removed_durables,
+            seats: packed.seats,
+        })
     }
 }
 
@@ -193,7 +213,10 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
-    use crate::{AttemptId, NodeId, workload::MAX_REPLICAS};
+    use crate::{
+        AttemptId, NodeId, ProjectId, durable::Limits, private_network::Fencing,
+        workload::MAX_REPLICAS,
+    };
 
     fn endpoints(count: u16) -> Vec<Endpoint> {
         (0..count)
@@ -235,6 +258,33 @@ mod tests {
                     identities: BTreeMap::new(),
                 })
                 .collect(),
+            durables: vec![DurableRoute {
+                class: DurableClassId::new(),
+                project: ProjectId::DEFAULT,
+                shard: 3,
+                shards: 64,
+                generation: 2,
+                owner: Some(backends[0]),
+                replicas: vec![backends[0].node],
+                previous: Vec::new(),
+                storage_mib: 1024,
+                call_only: false,
+                fencing: Fencing::Key,
+                storage_full: true,
+            }],
+            removed_durables: vec![DurableClassId::new()],
+            seats: vec![Seat {
+                class: DurableClassId::new(),
+                project: ProjectId::DEFAULT,
+                key: "room-42".to_owned(),
+                instance: backends[0].instance,
+                generation: 4,
+                since: 2,
+                port: NonZeroU16::MIN,
+                serial: true,
+                shard: Some(3),
+                limits: Limits::default(),
+            }],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);
@@ -260,6 +310,9 @@ mod tests {
                 wakes: None,
             }],
             serves: Vec::new(),
+            durables: Vec::new(),
+            removed_durables: Vec::new(),
+            seats: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

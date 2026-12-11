@@ -24,7 +24,9 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Creates or changes a route from a host name to a service or a function")]
+    #[command(
+        about = "Creates or changes a route from a host name to a service, a function, or a durable class"
+    )]
     Put(Box<PutArgs>),
 
     Ls,
@@ -45,16 +47,37 @@ pub(crate) struct PutArgs {
     #[arg(
         long,
         requires = "port",
-        conflicts_with = "function",
-        required_unless_present = "function"
+        conflicts_with_all = ["function", "script", "durable"],
+        required_unless_present_any = ["function", "script", "durable"]
     )]
     service: Option<Name>,
 
     #[arg(long, help = "One of the service's `exposed_ports`")]
     port: Option<NonZeroU16>,
 
-    #[arg(long, conflicts_with = "port")]
+    #[arg(long, conflicts_with_all = ["port", "script", "durable"])]
     function: Option<Name>,
+
+    #[arg(
+        long,
+        conflicts_with_all = ["port", "durable"],
+        help = "A script of the project, which the project's script host runs"
+    )]
+    script: Option<Name>,
+
+    #[arg(
+        long,
+        conflicts_with = "port",
+        help = "A durable class backed by a script; the key is the first path segment below the route's path"
+    )]
+    durable: Option<Name>,
+
+    #[arg(
+        long,
+        requires = "durable",
+        help = "Takes the durable's key from this header instead of the path, such as x-room"
+    )]
+    key_header: Option<String>,
 
     #[arg(
         long,
@@ -124,12 +147,23 @@ pub(crate) struct PutArgs {
 impl PutArgs {
     fn spec(self) -> Result<RouteSpec> {
         let limits = Limits::default();
-        let target = match (self.service, self.port, self.function) {
-            (Some(service), Some(port), None) => Target::Service { service, port },
-            (None, None, Some(function)) => Target::Function { function },
+        let target = match (
+            self.service,
+            self.port,
+            self.function,
+            self.script,
+            self.durable,
+        ) {
+            (Some(service), Some(port), None, None, None) => Target::Service { service, port },
+            (None, None, Some(function), None, None) => Target::Function { function },
+            (None, None, None, Some(script), None) => Target::Script { script },
+            (None, None, None, None, Some(durable)) => Target::Durable {
+                durable,
+                key_header: self.key_header,
+            },
             _ => {
                 return Err(Error::invalid(
-                    "a route leads to --service and --port, or to --function",
+                    "a route leads to --service and --port, to --function, to --script, or to --durable",
                 ));
             }
         };

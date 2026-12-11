@@ -3,11 +3,13 @@ use std::{future::Future, sync::Arc};
 use capsid_artifact::payload;
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
+use capsid_cluster_registry::placement::placement_candidates;
 use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    DesiredState, FunctionId, Instance, NodeId, Validate as _,
+    DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Validate as _,
+    durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
     ledger::LedgerReply,
@@ -23,7 +25,8 @@ use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Broker, FunctionOperation, GuestCall, GuestOperation, GuestReply, ScriptOperation, children,
+    Broker, FunctionOperation, GuestCall, GuestOperation, GuestReply, Reach, ScriptOperation,
+    children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended.
@@ -31,7 +34,9 @@ fn ends_call(operation: &GuestOperation) -> bool {
     matches!(
         operation,
         GuestOperation::Function(
-            FunctionOperation::Report(_) | FunctionOperation::KeepPart { function: None, .. }
+            FunctionOperation::Report(_)
+                | FunctionOperation::KeepPart { function: None, .. }
+                | FunctionOperation::RecordStep { .. }
         )
     )
 }
@@ -87,9 +92,51 @@ pub fn execute(
             .private_service_view(instance.id, name)
             .map(GuestReply::Service)
             .map_err(Error::from),
+        GuestOperation::Durable { class, key } => {
+            durable(root, store, &instance, class, key, now).map(GuestReply::Durable)
+        }
     };
     store.set_scope(previous);
     reply
+}
+
+// Where the instance's request to a durable of a class its spec lists goes.
+// A sandbox that is up is reached without a write; one that isn't starts.
+fn durable(
+    root: &StateRoot,
+    store: &mut ControllerStore,
+    instance: &Instance,
+    class: &Name,
+    key: &str,
+    now: UnixMillis,
+) -> Result<Reach> {
+    if !instance.spec.durables.contains(class) {
+        return Err(Error::denied(format!(
+            "the instance's spec does not list durable class {class}"
+        )));
+    }
+
+    DURABLE_KEY.validate(key)?;
+    let found = store.find_durable_class(class.as_str())?;
+    if found.spec.is_script() {
+        return Ok(Reach::Script { class: found.id });
+    }
+
+    let candidates = placement_candidates(root, store)?;
+    let inspection = store.reach_durable(class.as_str(), key, now, &candidates)?;
+    match &inspection.instance {
+        Some(sandbox) if inspection.ready() => Ok(Reach::Sandbox {
+            node: sandbox.worker,
+            call: SandboxCall {
+                class: found.id,
+                key: key.to_owned(),
+                generation: inspection.durable.generation,
+            },
+        }),
+        _ => Ok(Reach::Starting {
+            blocked: inspection.durable.blocked,
+        }),
+    }
 }
 
 pub async fn decide_waiting<E, F, D>(
@@ -261,6 +308,39 @@ fn function(
             )?;
             GuestReply::Done
         }
+        FunctionOperation::Step { call, name } => {
+            GuestReply::Step(functions::step(root, store, instance, *call, name)?)
+        }
+        FunctionOperation::RecordStep { call, name, value } => {
+            functions::record_step(root, store, instance, *call, name, value.clone())?;
+            GuestReply::Done
+        }
+        FunctionOperation::Sleep {
+            call,
+            name,
+            request,
+        } => GuestReply::Slept(functions::sleep(
+            store, instance, *call, name, request, now,
+        )?),
+        FunctionOperation::Receive {
+            call,
+            name,
+            request,
+        } => GuestReply::Receipt(functions::receive(
+            root, store, instance, *call, name, request, now,
+        )?),
+        FunctionOperation::Send { function, request } => {
+            let function = callable(store, instance, *function)?;
+            functions::send(
+                root,
+                store,
+                function,
+                request.clone(),
+                &Readable::From(instance.project),
+                now,
+            )?;
+            GuestReply::Done
+        }
     })
 }
 
@@ -298,12 +378,12 @@ fn script(
 ) -> Result<GuestReply> {
     // A script host gets every script of its project with its secrets, so
     // no other instance may ask.
-    if !instance.spec.script_host {
+    if !store.is_script_host(instance.id)? {
         return Err(Error::denied("only a script host loads scripts"));
     }
 
     Ok(match operation {
-        ScriptOperation::List => GuestReply::Scripts(store.script_host_view()?),
+        ScriptOperation::List => GuestReply::Scripts(store.script_host_view(instance.attempt)?),
         ScriptOperation::Load { version } => GuestReply::ScriptVersion(Box::new(
             store.load_script_version(keyring, version.clone())?,
         )),

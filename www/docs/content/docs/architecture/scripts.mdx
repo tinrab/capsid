@@ -7,6 +7,7 @@ Starting a VM for a handler that runs for two milliseconds is a waste.
 [Scripts](/docs/guides/run-javascript-handlers) share one instead.
 
 A script host is an ordinary Capsid service that runs `capsid-isolate`, a program built on V8, the JavaScript engine in Chrome.
+The leader deploys one, named `script-host`, for each project with a script or a script-backed durable class, from settings in the project's record, and removes it with the last of them.
 Each script gets an **isolate** in it: its own JavaScript world, with its own memory, that can't see the others.
 Creating one is far cheaper than booting a VM.
 
@@ -15,21 +16,38 @@ Creating one is far cheaper than booting a VM.
 An isolate is a good wall, but V8 is a large program, and people do find holes in it.
 So Capsid doesn't rely on it between customers.
 
-Each project has its own script hosts, and each host is in its own VM or container.
+Each project has its own script host, and each replica of it is in its own VM or gVisor sandbox.
 Scripts of the same project are separated by isolates.
 Scripts of different projects are separated by whatever [runtime](/docs/architecture/runtimes) the hosts use.
 
 ## From deploy to running
 
 1. `capsid script deploy` stores the new version on the controller.
-2. Every script host of the project asks for changes once a second, through the [guest API](/docs/architecture/guest-agent#the-guest-api).
-   A host sees the new version and tries to load it.
-3. If it loads, the host says so, and the version becomes the active one.
+2. Every replica of the project's host asks for changes once a second, through the [guest API](/docs/architecture/guest-agent#the-guest-api).
+   A replica sees the new version and tries to load it.
+3. If it loads, the replica says so, and the version becomes the active one.
    If it has a syntax error or takes more than a second of CPU to start, the deploy fails and the old version stays.
 4. The next request gets the new version.
    Requests that are already running finish on the old one.
 
 No process restarts for any of this.
+
+## The image
+
+The daemon's guest assets carry `capsid-isolate.oci.tar`, an OCI archive with one layer: the static `capsid-isolate` program and the empty directories a runtime mounts over, without a shell.
+The assets' manifest records its digest, which the daemon checks at start, as it does for the guest agent.
+When the leader first places a host for a runtime, it imports the archive as an image that no project names, so no user can run or replace it, and the builder turns it into a disk for Firecracker or a root for gVisor.
+Workers get the prepared image from the controller like any other.
+`capsid-isolate` brings its own root certificates for HTTPS, since the image has none.
+
+## Requests
+
+A replica takes requests on one port, which only Capsid reaches: from edges, from `capsid script fetch` through the guest agent, and from workers for durable objects.
+Each request names its script in the `x-capsid-script` header, which the edge sets from the route and removes from clients' requests.
+The edge treats the host as it does any service: it picks a ready replica and counts its requests.
+With `capsid script host --max-replicas` above `--replicas`, the host gets an autoscaler that adds a replica for every 64 edge requests at once, or when its CPU is above 70%; without it, the host keeps `--replicas`, 1 by default.
+
+The control plane also refuses the host's guest API to any other instance: only the replicas of a project's host may read its scripts and their secrets, which the controller checks by the workload that created the instance.
 
 ## Inside the host
 
@@ -59,12 +77,26 @@ To catch endless loops, a second thread checks every 10 milliseconds how much CP
 
 ## Cron
 
-Every host knows the schedules, and at the right time each of them tries to claim the run.
+Every replica knows the schedules, and at the right time each of them tries to claim the run.
 The controller lets one win.
-So a schedule fires once, however many hosts you have.
+So a schedule fires once, however many replicas the host has.
+
+## Durable objects
+
+The host's replicas also run the objects of the project's script-backed [durable classes](/docs/reference/durable-class).
+The leader gives each shard of a class to one ready replica, and that replica runs every object of the shard, one event at a time.
+At the end of a turn, the replica sends the turn's writes to its worker as one commit and holds the turn's responses and socket messages until the worker says a majority of the shard's replicas have it.
+[Durable storage](/docs/architecture/durable-storage) describes the replicas, generations, and failover.
+
+The replica reads its shards' alarms from its worker's index, and looks again every second for shards it gained.
+It holds the objects' WebSockets itself, up to 65,536, so an object can leave memory while its sockets stay open.
+When it loses a shard, or stops, it closes that shard's sockets with 1012.
+
+The host's workload, `script-host`, always has `failover = "replace_unreachable"`: when its worker is unavailable, about 40 seconds after its last report, the leader starts a replacement replica elsewhere.
+`capsid workload` commands can't change it, and no other workload can take its name.
 
 ## Where the code is
 
-`capsid-isolate` is the host.
+`capsid-isolate` is the host; its objects are in `src/executor/durable.rs`, their alarms in `src/alarms.rs`, and their WebSockets in `src/sockets.rs`.
 Its Web APIs, such as `Request`, `fetch`, and `crypto`, are in `js/runtime.js`, with native parts in Rust.
-The controller's records are in `capsid-store`.
+The controller's records are in `capsid-store`, and the reconciliation of each project's host is in its `scripts/hosts.rs`.

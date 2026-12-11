@@ -20,7 +20,9 @@ use capsid_model::{
     time::UnixMillis,
     usage::MILLI,
 };
-use capsid_store::{FunctionMeasures, Measures, ProjectMeasures, RouteMeasures};
+use capsid_store::{
+    DurableMeasures, FunctionMeasures, Measures, ProjectMeasures, RouteMeasures, ShardMeasures,
+};
 
 use crate::{
     ApiState,
@@ -285,10 +287,88 @@ fn route_families(text: &mut Text, routes: &[RouteMeasures]) {
     );
 }
 
+fn durable_families(text: &mut Text, classes: &[DurableMeasures]) {
+    let shards = |class: &DurableMeasures, value: fn(&ShardMeasures) -> u64| {
+        class
+            .shards
+            .iter()
+            .map(|shard| {
+                let labels = vec![
+                    ("project", class.project.clone()),
+                    ("class", class.name.clone()),
+                    ("shard", shard.index.to_string()),
+                ];
+                (labels, value(shard).to_string())
+            })
+            .collect()
+    };
+    text.counters(
+        "capsid_durable_requests_total",
+        "Requests, alarm runs, and socket messages that reached the shard's durables.",
+        classes,
+        |class| shards(class, |shard| shard.requests),
+    );
+    text.counters(
+        "capsid_durable_commits_total",
+        "Commits that a majority of the shard's replicas acknowledged.",
+        classes,
+        |class| shards(class, |shard| shard.commits),
+    );
+    text.counters(
+        "capsid_durable_resets_total",
+        "Objects of the shard that were reset.",
+        classes,
+        |class| shards(class, |shard| shard.resets),
+    );
+    text.counters(
+        "capsid_durable_alarms_total",
+        "Alarm runs on the shard's objects, also those that failed.",
+        classes,
+        |class| shards(class, |shard| shard.alarms),
+    );
+    text.counters(
+        "capsid_durable_failed_alarms_total",
+        "Alarm runs on the shard's objects that failed.",
+        classes,
+        |class| shards(class, |shard| shard.failed_alarms),
+    );
+    text.gauges(
+        "capsid_durable_stored_bytes",
+        "What the shard's durables store, as the worker that keeps it reported.",
+        classes,
+        |class| shards(class, |shard| shard.stored_bytes),
+    );
+    text.gauges(
+        "capsid_durable_sockets",
+        "WebSockets open to the shard's objects.",
+        classes,
+        |class| shards(class, |shard| shard.sockets),
+    );
+    text.gauges(
+        "capsid_durable_shard_generation",
+        "The shard's generation, which rises with each new owner or set of replicas.",
+        classes,
+        |class| shards(class, |shard| shard.generation),
+    );
+    text.histograms(
+        "capsid_durable_commit_seconds",
+        "How long commits of the class took to become durable.",
+        classes,
+        |class| {
+            let labels = vec![
+                ("project", class.project.clone()),
+                ("class", class.name.clone()),
+            ];
+            (labels, class.commit_times)
+        },
+    );
+}
+
 fn render(text: &mut Text, measures: &Measures, now: UnixMillis) {
     project_families(text, &measures.projects);
     function_families(text, &measures.functions, now);
     route_families(text, &measures.routes);
+    durable_families(text, &measures.durables);
 }
 
 fn gpu_families(text: &mut Text, gpus: &[(NodeId, Gpu)]) {
@@ -466,6 +546,18 @@ mod tests {
                 ..FunctionMeasures::default()
             }],
             routes: Vec::new(),
+            durables: vec![DurableMeasures {
+                project: "acme".into(),
+                name: "rooms".into(),
+                shards: vec![ShardMeasures {
+                    index: 3,
+                    generation: 2,
+                    requests: 7,
+                    stored_bytes: 8192,
+                    ..ShardMeasures::default()
+                }],
+                commit_times: times,
+            }],
         };
         let mut gpu = testing::gpu("one", "l4-24gb");
         gpu.used = Some(Use {
@@ -493,6 +585,9 @@ mod tests {
             r#"capsid_function_call_seconds_bucket{project="acme",function="embed",le="0.1"} 1"#,
             r#"capsid_function_call_seconds_bucket{project="acme",function="embed",le="+Inf"} 2"#,
             r#"capsid_function_call_seconds_sum{project="acme",function="embed"} 2.07"#,
+            r#"capsid_durable_requests_total{project="acme",class="rooms",shard="3"} 7"#,
+            r#"capsid_durable_stored_bytes{project="acme",class="rooms",shard="3"} 8192"#,
+            r#"capsid_durable_commit_seconds_count{project="acme",class="rooms"} 2"#,
             r#"capsid_gpu_waiting{kinds="any"} 4"#,
             r#"capsid_gpu_oldest_wait_seconds{kinds="any"} 20"#,
             r#"capsid_api_requests_total{route="/v1/instances",status="200"} 3"#,

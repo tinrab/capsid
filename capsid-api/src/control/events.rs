@@ -44,7 +44,7 @@ fn object_kind(kind: Kind) -> ObjectKind {
         Kind::Instance | Kind::Run => ObjectKind::Instance,
         Kind::Workload | Kind::JobRun => ObjectKind::Workload,
         Kind::Volume => ObjectKind::Volume,
-        Kind::Durable => ObjectKind::Durable,
+        Kind::Durable | Kind::DurableShard => ObjectKind::Durable,
         Kind::JobGroup => ObjectKind::JobGroup,
         Kind::Function => ObjectKind::Function,
         Kind::Pool => ObjectKind::Pool,

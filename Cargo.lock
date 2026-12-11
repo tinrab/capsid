@@ -644,6 +644,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "rustix 1.1.5",
  "serde",
  "serde_json",
@@ -658,7 +659,9 @@ dependencies = [
 name = "capsid-agent"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "base64 0.22.1",
  "capsid-core",
+ "capsid-durable-sqlite",
  "capsid-file",
  "capsid-guest",
  "capsid-protocol",
@@ -906,6 +909,7 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-dataset",
+ "capsid-durable-storage",
  "capsid-edge",
  "capsid-egress",
  "capsid-egress-authority",
@@ -1050,6 +1054,7 @@ dependencies = [
  "capsid-bundle",
  "capsid-client",
  "capsid-cluster",
+ "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
@@ -1141,6 +1146,33 @@ dependencies = [
  "serde",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "capsid-durable-sqlite"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "capsid-core",
+ "capsid-protocol",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "capsid-durable-storage"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1302,6 +1334,7 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-core",
  "capsid-database",
+ "capsid-durable-storage",
  "capsid-egress",
  "capsid-error",
  "capsid-host",
@@ -1407,23 +1440,29 @@ name = "capsid-isolate"
 version = "0.1.0-alpha.2"
 dependencies = [
  "capsid-core",
+ "capsid-durable-sqlite",
  "capsid-model",
  "capsid-protocol",
  "clap",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
  "reqwest",
+ "rusqlite",
  "rustix 1.1.5",
  "rustls",
  "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "url",
  "v8",
+ "webpki-root-certs",
 ]
 
 [[package]]
@@ -1502,6 +1541,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "url",
  "uuid",
@@ -5885,6 +5925,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6384,6 +6435,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6543,6 +6606,22 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.9.5",
+ "sha1",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "twox-hash"

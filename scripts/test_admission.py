@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Admission hooks: scripts that refuse or change a deploy before Capsid stores it.
 
-The daemon runs two projects, `platform` and `platform/team`, each with a
-script host on the Python image serving the `capsid-isolate` fixture.
+The daemon runs two projects, `platform` and `platform/team`, each with the
+script host that Capsid runs for its scripts.
 `platform` has a validating hook that refuses images from `forbidden.example`
 and a mutating hook that appends `platform` to the `ORDER` variable; the team
 has a mutating hook that appends `team` first.
@@ -18,7 +18,7 @@ import subprocess
 import sys
 import uuid
 
-from acceptance_arguments import ISOLATE, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
@@ -27,7 +27,6 @@ sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
-BUNDLE_PATH = "/opt/capsid-isolate"
 PLATFORM = "platform"
 TEAM = "platform/team"
 
@@ -62,9 +61,7 @@ export default {{
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", isolate=ISOLATE
-    )
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
     with suite(args, "cad", image=args.image) as report:
@@ -112,38 +109,21 @@ def main():
         )
 
         def host(project):
-            pushed = session.json(
-                "--project",
-                project,
-                "bundle",
-                "push",
-                args.isolate.resolve(),
-                timeout=300,
-            )
-            name = project.replace("/", "-") + "-host"
-            session.command(
-                "--project",
-                project,
-                "run",
-                "-d",
-                "--name",
-                name,
-                "--script-host",
-                "--memory-mib",
-                512,
-                "--bundle",
-                f"{pushed['id']}:{BUNDLE_PATH}",
-                args.image,
-                "--pull",
-                "never",
-                "--",
-                f"{BUNDLE_PATH}/capsid-isolate",
-                "serve",
-                "--port",
-                8080,
-                timeout=180,
-            )
-            return name
+            """The replica of the project's script host that passed its readiness
+            probe, as a script hook needs."""
+
+            def serving():
+                status = session.json("--project", project, "script", "host")
+                return next(
+                    (
+                        instance["id"]
+                        for instance in status.get("instances", [])
+                        if instance["observed"].get("application_ready")
+                    ),
+                    None,
+                )
+
+            return session.wait(serving, timeout=300)
 
         def script(project, name, source):
             directory = base / "scripts" / project.replace("/", "-") / name
@@ -157,8 +137,8 @@ def main():
                 "deploy",
                 directory,
                 "--timeout",
-                "180s",
-                timeout=240,
+                "300s",
+                timeout=360,
             )
 
         def hook(project, name, *extra):
@@ -195,8 +175,6 @@ def main():
             session.command("project", "create", project)
             session.command("--project", project, "pull", args.image, timeout=900)
         session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
-        platform_host = host(PLATFORM)
-        host(TEAM)
         script(PLATFORM, "policy", POLICY)
         script(PLATFORM, "order", order("platform"))
         script(TEAM, "order", order("team"))
@@ -206,6 +184,9 @@ def main():
         )
         hook(TEAM, "order", "--script", "order", "--on", "deploy", "--mode", "mutate")
 
+        # A script hook needs its project's host to serve.
+        for project in (PLATFORM, TEAM):
+            host(project)
         refused = deploy(manifest("blocked", "forbidden.example/app:1"), expected=1)
         assert "admission hook policy of project platform refused" in refused.stderr, (
             refused.stderr
@@ -255,7 +236,7 @@ def main():
         assert policy_calls(request_id) == 1
         report.check("a_retry_under_the_same_request_id_calls_no_hook")
 
-        session.command("--project", PLATFORM, "stop", platform_host, timeout=120)
+        session.command("--project", PLATFORM, "stop", host(PLATFORM), timeout=120)
         unreachable = deploy(manifest("late", args.image), expected=1)
         assert (
             "admission hook order of project platform refused" in unreachable.stderr

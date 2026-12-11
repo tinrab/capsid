@@ -1,22 +1,26 @@
 mod clients;
+mod durable;
+mod durable_ops;
 mod failure;
 mod heap;
 mod isolate;
 mod limits;
 mod modules;
+pub(crate) mod objects;
 mod ops;
 mod state;
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
     mem,
-    sync::{Arc, Once},
+    path::PathBuf,
+    sync::{Arc, Mutex, Once},
     thread,
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, diagnostic, len_u64};
+use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::ContentDigest;
 pub(crate) use failure::LoadError;
@@ -32,16 +36,20 @@ use tokio::{
 use v8::V8;
 
 use crate::{
+    alarms::Note,
     conversion::to_usize,
     error::{Error, Result},
     executor::{
         clients::Clients,
         isolate::ScriptIsolate,
         limits::Watchdog,
-        state::{Completion, Signal, State},
+        objects::{Object, Objects, Queued},
+        state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
-    invocation::{Answer, Event, Outcome, Record},
+    invocation::{Address, Answer, Call, Event, ObjectEvent, ObjectName, Outcome, Record},
     meters::Meters,
+    sockets::Sockets,
+    storage::Committer,
 };
 
 // CPU time a version may use to evaluate its modules.
@@ -50,7 +58,8 @@ const STARTUP_CPU: Duration = Duration::from_secs(1);
 // Isolates one executor keeps; the least recently used idle one goes first.
 const MAX_ISOLATES: usize = 64;
 
-// How often an executor drops invocations past their deadline.
+// How often an executor drops invocations past their deadline and objects
+// past their idle time.
 const SWEEP_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) enum Job {
@@ -62,6 +71,28 @@ pub(crate) enum Job {
         reply: oneshot::Sender<Answer>,
     },
 
+    // An event of the object at `address`, whose class `version`'s script
+    // exports.
+    Durable {
+        version: Arc<LoadedVersion>,
+
+        address: Address,
+
+        event: ObjectEvent,
+
+        reply: oneshot::Sender<Answer>,
+    },
+
+    // Whether the object `name` is in memory, on the executor of `version`'s
+    // script.
+    Inspect {
+        version: Arc<LoadedVersion>,
+
+        name: ObjectName,
+
+        reply: oneshot::Sender<bool>,
+    },
+
     // Loads a version to check it, and keeps its isolate.
     Validate {
         version: Arc<LoadedVersion>,
@@ -70,8 +101,35 @@ pub(crate) enum Job {
     },
 }
 
-// The executor threads. A version always runs on the same one, which owns its
-// isolate; V8 isolates do not move between threads.
+impl Job {
+    fn version(&self) -> &LoadedVersion {
+        match self {
+            Self::Invoke { version, .. }
+            | Self::Durable { version, .. }
+            | Self::Inspect { version, .. }
+            | Self::Validate { version, .. } => version,
+        }
+    }
+}
+
+// What durable objects need from outside the executors.
+pub(crate) struct Durables {
+    // Object databases go under `<root>/durables`.
+    pub(crate) root: PathBuf,
+
+    pub(crate) committer: Arc<dyn Committer>,
+
+    pub(crate) calls: mpsc::UnboundedSender<Call>,
+
+    pub(crate) sockets: Arc<Sockets>,
+
+    pub(crate) alarms: mpsc::UnboundedSender<Note>,
+}
+
+// The executor threads. Every version of a script runs on the same one,
+// which owns their isolates and the script's objects; V8 isolates do not
+// move between threads, and an object moves between versions only within
+// its thread.
 pub(crate) struct Pool {
     senders: Vec<mpsc::UnboundedSender<Job>>,
 
@@ -80,7 +138,7 @@ pub(crate) struct Pool {
 
 impl Pool {
     // Starts V8, once per process, and `executors` threads.
-    pub(crate) fn start(executors: usize, heap: Heap) -> Result<Self> {
+    pub(crate) fn start(executors: usize, heap: Heap, durables: Durables) -> Result<Self> {
         static PLATFORM: Once = Once::new();
         PLATFORM.call_once(|| {
             let platform = v8::new_default_platform(0, false).make_shared();
@@ -97,6 +155,11 @@ impl Pool {
                 watchdog: Arc::clone(&watchdog),
                 heap: Arc::clone(&heap),
                 meters: Arc::clone(&meters),
+                root: durables.root.clone(),
+                committer: Arc::clone(&durables.committer),
+                calls: durables.calls.clone(),
+                sockets: Arc::clone(&durables.sockets),
+                alarms: durables.alarms.clone(),
             };
             thread::Builder::new()
                 .name(format!("isolate executor {slot}"))
@@ -106,9 +169,9 @@ impl Pool {
         Ok(Self { senders, meters })
     }
 
-    pub(crate) fn submit(&self, version: &ContentDigest, job: Job) -> Result<()> {
+    pub(crate) fn submit(&self, job: Job) -> Result<()> {
         let mut hasher = DefaultHasher::new();
-        version.hash(&mut hasher);
+        job.version().script.hash(&mut hasher);
         let slot = to_usize(
             hasher.finish() % len_u64(self.senders.len()),
             "executor slot",
@@ -128,6 +191,16 @@ struct Shared {
     heap: Arc<Heap>,
 
     meters: Arc<Meters>,
+
+    root: PathBuf,
+
+    committer: Arc<dyn Committer>,
+
+    calls: mpsc::UnboundedSender<Call>,
+
+    sockets: Arc<Sockets>,
+
+    alarms: mpsc::UnboundedSender<Note>,
 }
 
 fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
@@ -152,6 +225,11 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         watchdog,
         heap,
         meters,
+        root,
+        committer,
+        calls,
+        sockets,
+        alarms,
     } = shared;
     let executor = Executor {
         slot,
@@ -161,8 +239,23 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         clients,
         completions,
         isolates: HashMap::new(),
+        objects: Arc::new(Mutex::new(Objects::new(root, committer, sockets, alarms))),
+        calls,
+        retry: VecDeque::new(),
+        forgotten: Vec::new(),
+        attending: false,
     };
     LocalSet::new().block_on(&runtime, executor.serve(jobs, finished));
+}
+
+// An object's instance that its version's runtime layer drops, unless a
+// newer incarnation replaced it already.
+struct Forgotten {
+    version: ContentDigest,
+
+    name: ObjectName,
+
+    incarnation: u64,
 }
 
 struct Executor {
@@ -176,16 +269,30 @@ struct Executor {
 
     clients: Clients,
 
-    completions: mpsc::UnboundedSender<Completion>,
+    completions: mpsc::UnboundedSender<Wake>,
 
     isolates: HashMap<ContentDigest, ScriptIsolate>,
+
+    objects: Arc<Mutex<Objects>>,
+
+    calls: mpsc::UnboundedSender<Call>,
+
+    // Requests that waited for an object that was reset, to run again.
+    retry: VecDeque<Job>,
+
+    // Instances to drop from the runtime layer of their version's isolate.
+    forgotten: Vec<Forgotten>,
+
+    // Set while the executor works through the objects that need it, so a
+    // turn it runs meanwhile leaves its objects to that loop.
+    attending: bool,
 }
 
 impl Executor {
     async fn serve(
         mut self,
         mut jobs: mpsc::UnboundedReceiver<Job>,
-        mut finished: mpsc::UnboundedReceiver<Completion>,
+        mut finished: mpsc::UnboundedReceiver<Wake>,
     ) {
         let mut sweep = time::interval(SWEEP_INTERVAL);
         loop {
@@ -194,22 +301,70 @@ impl Executor {
                     Some(job) => self.job(job),
                     None => break,
                 },
-                Some(completion) = finished.recv() => self.complete(completion),
+                Some(wake) = finished.recv() => self.wake(wake),
                 _ = sweep.tick() => self.sweep(),
             }
+            self.drain();
         }
     }
 
     fn job(&mut self, job: Job) {
         match job {
+            Job::Inspect { name, reply, .. } => {
+                let awake = lock(&self.objects)
+                    .table
+                    .get(&name)
+                    .is_some_and(Object::is_open);
+                let _ = reply.send(awake);
+            }
             Job::Invoke {
                 version,
                 event,
                 reply,
-            } => self.invoke(&version, event, reply),
+            } => {
+                let (kind, meta, body) = event.encode();
+                self.run(&version, kind, &meta, body, reply, None);
+            }
+            Job::Durable {
+                version,
+                address,
+                event,
+                reply,
+            } => self.enqueue(Queued {
+                version,
+                address,
+                event,
+                reply,
+            }),
             Job::Validate { version, reply } => {
                 let result = self.prepare(&version).map(drop);
                 let _ = reply.send(result);
+            }
+        }
+    }
+
+    fn wake(&mut self, wake: Wake) {
+        match wake {
+            Wake::Settled(completion) => self.complete(completion),
+            Wake::Acknowledged {
+                name,
+                sequence,
+                result,
+            } => self.acknowledged(&name, sequence, result),
+            Wake::Loaded { name, result } => self.loaded(&name, result),
+        }
+    }
+
+    // Delivers what the last step left: dropped instances first, so a request
+    // that runs again meets a new one.
+    fn drain(&mut self) {
+        loop {
+            if let Some(forgotten) = self.forgotten.pop() {
+                self.forget(&forgotten);
+            } else if let Some(job) = self.retry.pop_front() {
+                self.job(job);
+            } else {
+                break;
             }
         }
     }
@@ -226,9 +381,13 @@ impl Executor {
                 let memory_mib = u64::from(version.limits.memory_mib);
                 let state = State::new(
                     version,
-                    self.completions.clone(),
-                    self.clients.clone(),
-                    Arc::clone(&self.meters),
+                    Links {
+                        completions: self.completions.clone(),
+                        clients: self.clients.clone(),
+                        meters: Arc::clone(&self.meters),
+                        objects: Arc::clone(&self.objects),
+                        calls: self.calls.clone(),
+                    },
                 );
                 let loaded = isolate::create(version, state).and_then(|raw| {
                     let turn =
@@ -287,16 +446,22 @@ impl Executor {
         }
     }
 
-    // Drops the least recently used isolate that runs nothing; returns
-    // whether there was one.
+    // Drops the least recently used isolate that runs nothing and holds no
+    // object; returns whether there was one.
     fn evict(&mut self) -> bool {
+        let hosting: Vec<ContentDigest> = lock(&self.objects)
+            .table
+            .values()
+            .map(|object| object.version.clone())
+            .collect();
         let idle = self
             .isolates
             .iter()
             .filter_map(|(version, isolate)| {
                 let busy = isolate
                     .with_state(|state| !state.invocations.is_empty())
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    || hosting.contains(version);
                 (!busy).then_some((version.clone(), isolate.last_used))
             })
             .min_by_key(|(_, used)| *used)
@@ -310,8 +475,18 @@ impl Executor {
         }
     }
 
-    fn invoke(&mut self, version: &LoadedVersion, event: Event, reply: oneshot::Sender<Answer>) {
-        let (kind, meta, body) = event.encode();
+    // Runs one event in `version`'s isolate as a new invocation, on
+    // `object` when it is a durable's event, and as its alarm handler when
+    // it carries the alarm's mark.
+    fn run(
+        &mut self,
+        version: &LoadedVersion,
+        kind: &'static str,
+        meta: &str,
+        body: Option<Vec<u8>>,
+        reply: oneshot::Sender<Answer>,
+        object: Option<(ObjectName, Option<AlarmMark>)>,
+    ) {
         let watchdog = Arc::clone(&self.watchdog);
         let slot = self.slot;
         let isolate = match self.prepare(version) {
@@ -324,9 +499,16 @@ impl Executor {
         };
         let registered = isolate.with_state(|state| {
             let id = state.issue_id();
-            state
-                .invocations
-                .insert(id, Invocation::new(kind, &version.limits, reply));
+            let mut invocation = Invocation::new(kind, &version.limits, reply);
+            if let Some((name, alarm)) = object {
+                invocation.object = Some(name);
+                if let Some(mark) = alarm {
+                    invocation.deadline = invocation.started + mark.wall;
+                    invocation.alarm = Some(mark);
+                }
+            }
+
+            state.invocations.insert(id, invocation);
             id
         });
         let Some(id) = registered else {
@@ -335,7 +517,7 @@ impl Executor {
         let budget = Duration::from_millis(version.limits.cpu_ms);
         let handle = isolate.handle();
         let turn = watchdog.enter(slot, handle, budget);
-        isolate.dispatch(id, kind, &meta, body);
+        isolate.dispatch(Some(id), kind, meta, body);
         let (used, breach) = turn.finish();
         self.settle(&version.id, Some(id), used, breach);
     }
@@ -365,8 +547,10 @@ impl Executor {
         self.settle(&completion.version, completion.invocation, used, breach);
     }
 
-    // Applies what a turn of `version`'s isolate reported, charges its CPU
-    // time to `invocation`, and drops the isolate when it broke a limit.
+    // Ends a turn of `version`'s isolate: commits or rolls back the
+    // transactions it opened, applies what it reported, charges its CPU
+    // time to `invocation`, and drops the isolate, with every object in it,
+    // when it broke a limit.
     fn settle(
         &mut self,
         version: &ContentDigest,
@@ -374,21 +558,42 @@ impl Executor {
         used: Duration,
         breach: Option<Breach>,
     ) {
-        let Some(isolate) = self.isolates.get(version) else {
-            return;
-        };
-        let broken = isolate.with_state(|state| apply(state, invocation, used, breach));
-        if broken == Some(true) {
-            self.remove(version);
+        self.finish_turn(breach.is_none());
+        if let Some(isolate) = self.isolates.get(version) {
+            let broken = isolate.with_state(|state| apply(state, invocation, used, breach));
+            let ended = isolate
+                .with_state(|state| mem::take(&mut state.ended))
+                .unwrap_or_default();
+            for ended in ended {
+                self.end_alarm(ended);
+            }
+
+            if let (Some(true), Some(breach)) = (broken, breach) {
+                self.break_version(version, breach);
+                self.remove(version);
+            }
         }
+
+        self.attend();
     }
 
-    // Answers and drops invocations whose time ran out.
-    fn sweep(&self) {
+    // Answers and drops invocations whose time ran out, and resets or
+    // evicts objects whose time ran out.
+    fn sweep(&mut self) {
         let now = Instant::now();
+        let mut ended = Vec::new();
         for isolate in self.isolates.values() {
-            isolate.with_state(|state| expire(state, now));
+            isolate.with_state(|state| {
+                expire(state, now);
+                ended.append(&mut state.ended);
+            });
         }
+
+        for ended in ended {
+            self.end_alarm(ended);
+        }
+
+        self.sweep_objects(now);
     }
 }
 
@@ -409,18 +614,31 @@ fn apply(
             Signal::Respond { id, response } => {
                 if let Some(current) = state.invocations.get_mut(&id) {
                     current.status = Some(response.status);
-                    current.answer(Answer::Response(response));
+                    deliver(&state.objects, current, Answer::Response(response));
                 }
             }
             Signal::Fail { id, error } => {
                 if let Some(current) = state.invocations.get_mut(&id) {
-                    current.answer(Answer::Failed);
+                    // An alarm handler is answered when it ends.
+                    if current.alarm.is_none() {
+                        deliver(&state.objects, current, Answer::Failed);
+                    }
+
                     current.error = Some(error);
                 }
             }
             Signal::Done { id } => {
                 if let Some(mut current) = state.invocations.remove(&id) {
+                    let ok = current.error.is_none();
+                    if let Some(ended) = current.ended_alarm(ok) {
+                        state.ended.push(ended);
+                    }
+
                     current.answer(Answer::Completed);
+                    if let Some(name) = current.object.clone() {
+                        lock(&state.objects).attention.insert(name);
+                    }
+
                     let outcome = if current.error.is_some() {
                         Outcome::Exception
                     } else {
@@ -445,6 +663,23 @@ fn apply(
     true
 }
 
+// Answers an invocation, or holds the answer behind its object's output gate
+// while a commit made before it is unacknowledged.
+fn deliver(objects: &Mutex<Objects>, invocation: &mut Invocation, answer: Answer) {
+    if let Some(name) = &invocation.object {
+        let mut objects = lock(objects);
+        if let Some(object) = objects.table.get_mut(name)
+            && object.gate_closed()
+            && let Some(reply) = invocation.reply.take()
+        {
+            object.hold(reply, answer);
+            return;
+        }
+    }
+
+    invocation.answer(answer);
+}
+
 fn expire(state: &mut State, now: Instant) {
     let expired: Vec<u32> = state
         .invocations
@@ -454,10 +689,18 @@ fn expire(state: &mut State, now: Instant) {
         .collect();
     for id in expired {
         if let Some(mut current) = state.invocations.remove(&id) {
+            if let Some(ended) = current.ended_alarm(false) {
+                state.ended.push(ended);
+            }
+
             current.answer(Answer::TimedOut);
             current
                 .error
                 .get_or_insert_with(|| "the invocation ran out of time".to_owned());
+            if let Some(name) = current.object.clone() {
+                lock(&state.objects).attention.insert(name);
+            }
+
             Record::finished(&state.script, &state.version, &current, Outcome::Timeout)
                 .emit(&state.meters);
         }

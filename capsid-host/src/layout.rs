@@ -7,8 +7,8 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DiskStagingId, InstanceId, PreparationId, ProjectId,
-    VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
+    AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, PreparationId,
+    ProjectId, VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -102,6 +102,9 @@ directory! {
         checkpoints = "checkpoints";
         checkpoint_lock = "checkpoints.lock";
         checkpoint_promises = "checkpoint-promises";
+        // The storage of script durables: a directory for each class, with
+        // one for each shard this worker keeps.
+        durables = "durables";
         storage_options = "storage.json";
         snapshots = "snapshots";
         disk_leases = "disk-leases";
@@ -256,6 +259,17 @@ directory! {
         manifest = MANIFEST;
         fetched = FETCHED;
     }
+
+    DurableShardDir {
+        // The generation the shard last accepted.
+        state = "state.json";
+        // The key and alarm time of each object whose alarm is set, kept
+        // from commits so the shard's owner learns them without opening
+        // every database.
+        alarms = "alarms.json";
+        // Each object's database file and the record of its last commit.
+        objects = "objects";
+    }
 }
 
 impl StateRoot {
@@ -343,6 +357,14 @@ impl StateRoot {
         CheckpointDir(self.checkpoints().join(id.to_string()))
     }
 
+    pub fn durable_class(&self, class: DurableClassId) -> PathBuf {
+        self.durables().join(class.to_string())
+    }
+
+    pub fn durable_shard(&self, class: DurableClassId, shard: u16) -> DurableShardDir {
+        DurableShardDir(self.durable_class(class).join(shard.to_string()))
+    }
+
     pub fn disk_lease_owners(&self) -> PathBuf {
         self.disk_leases().join("owners")
     }
@@ -394,6 +416,25 @@ impl InstanceDir {
 impl PreparationDir {
     pub fn write_launch_intent(&self) -> io::Result<()> {
         write_launch_intent(&self.0, &self.launch_intent())
+    }
+}
+
+impl DurableShardDir {
+    // An object's files are named by the hex SHA-256 of its key, so any key
+    // is a safe file name.
+    pub fn object(&self, name: &str) -> PathBuf {
+        self.objects().join(format!("{name}.db"))
+    }
+
+    // The sequence of the last commit applied to the object's file.
+    pub fn object_record(&self, name: &str) -> PathBuf {
+        self.objects().join(format!("{name}.json"))
+    }
+
+    // A commit kept whole before its pages are written, so a crash in the
+    // middle of writing them can finish them.
+    pub fn object_pending(&self, name: &str) -> PathBuf {
+        self.objects().join(format!("{name}.commit"))
     }
 }
 

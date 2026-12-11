@@ -254,6 +254,7 @@ impl Controllers {
             reaped: Every::new(REAP_INTERVAL),
             purged: Every::new(PURGE_INTERVAL),
             durables: Every::new(DURABLE_INTERVAL),
+            contacts: Default::default(),
             issuers: Default::default(),
         }
     }

@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, edge, functions, instances, projects},
+    controller::{ControllerStore, durables, edge, functions, instances, projects},
     scope::{Scope, in_scope},
 };
 
@@ -45,6 +45,14 @@ named_enum! {
         SetupTimes = "setup_times",
         Answers = "answers",
         AnswerTimes = "answer_times",
+        // Of a durable class, by shard.
+        DurableRequests = "durable_requests",
+        DurableCommits = "durable_commits",
+        DurableResets = "durable_resets",
+        DurableAlarms = "durable_alarms",
+        DurableFailedAlarms = "durable_failed_alarms",
+        // Of a durable class as a whole.
+        DurableCommitTimes = "durable_commit_times",
     }
 }
 
@@ -98,6 +106,8 @@ pub struct Measures {
     pub functions: Vec<FunctionMeasures>,
 
     pub routes: Vec<RouteMeasures>,
+
+    pub durables: Vec<DurableMeasures>,
 }
 
 #[derive(Debug, Default)]
@@ -149,6 +159,40 @@ pub struct RouteMeasures {
     pub answers: BTreeMap<String, u64>,
 
     pub times: Times,
+}
+
+// One durable class with storage: what its objects did, by shard, and how
+// long its commits took.
+#[derive(Debug, Default)]
+pub struct DurableMeasures {
+    pub project: String,
+
+    pub name: String,
+
+    pub shards: Vec<ShardMeasures>,
+
+    pub commit_times: Times,
+}
+
+#[derive(Debug, Default)]
+pub struct ShardMeasures {
+    pub index: u16,
+
+    pub generation: u64,
+
+    pub requests: u64,
+
+    pub commits: u64,
+
+    pub resets: u64,
+
+    pub alarms: u64,
+
+    pub failed_alarms: u64,
+
+    pub stored_bytes: u64,
+
+    pub sockets: u64,
 }
 
 type Counters = BTreeMap<(ProjectId, String), BTreeMap<(Counter, String), u64>>;
@@ -298,9 +342,40 @@ impl ControllerStore {
                 times: times(counted, Counter::AnswerTimes)?,
             });
         }
+
+        let mut stored = Vec::new();
+        for (class, shards) in durables::measured(&tx, scope)? {
+            let counted = counted(class.project, class.id.to_string());
+            let count = |counter: Counter, index: u16| {
+                counted
+                    .get(&(counter, index.to_string()))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            stored.push(DurableMeasures {
+                project: path(class.project),
+                name: class.spec.name.to_string(),
+                shards: shards
+                    .iter()
+                    .map(|shard| ShardMeasures {
+                        index: shard.index,
+                        generation: shard.generation,
+                        requests: count(Counter::DurableRequests, shard.index),
+                        commits: count(Counter::DurableCommits, shard.index),
+                        resets: count(Counter::DurableResets, shard.index),
+                        alarms: count(Counter::DurableAlarms, shard.index),
+                        failed_alarms: count(Counter::DurableFailedAlarms, shard.index),
+                        stored_bytes: shard.stored_bytes,
+                        sockets: shard.sockets,
+                    })
+                    .collect(),
+                commit_times: times(counted, Counter::DurableCommitTimes)?,
+            });
+        }
         Ok(Measures {
             functions: called,
             routes,
+            durables: stored,
             projects: by_project.into_values().collect(),
         })
     }

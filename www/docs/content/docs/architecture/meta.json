@@ -18,6 +18,7 @@
     "checkpoints",
     "scripts",
     "---On many hosts---",
+    "durable-storage",
     "replication",
     "cluster-network",
     "scheduling",

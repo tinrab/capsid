@@ -17,19 +17,23 @@ If you've used Cloudflare Workers, this looks familiar.
 
 Scripts are for small things: a webhook, a redirect, a cron job that calls an API.
 They start in milliseconds and use little memory, because they don't each have a VM.
-Many scripts share a **script host**, an instance in your project that runs them in V8, the engine from Chrome.
+Many scripts share a **script host**, a service that Capsid runs in your project, which runs them in V8, the engine from Chrome.
+You don't build or start it: it comes with your first script and goes with the last one, and you only choose its size and how far it scales.
 
 ## What a script can do
 
 It can call other services with `fetch`, read its settings and secrets from `env`, and run on a schedule.
 It has the usual Web APIs, but no files, no processes, and no Node.js modules.
+If you need those, use a [service](/docs/concepts/workloads) or a [function](/docs/concepts/functions).
 
-If you need those, use a [service](/docs/concepts/workloads) or a [durable sandbox](/docs/concepts/durable-sandboxes).
+A script can also export classes whose objects keep state per key, such as one object per chat room with its own SQLite database.
+Those are [durables](/docs/concepts/durables), and the same script hosts run them.
 
 ## Deploying
 
 `capsid script deploy` uploads your files.
-A host loads the new version, and if that works, it takes over.
+The host loads the new version, and if that works, it takes over.
+A [route](/docs/concepts/routes) with `--script` takes requests from outside to it.
 A version with an error never gets any traffic.
 
 `capsid script rollback` goes back.
@@ -46,5 +50,5 @@ Scripts of different projects never share a host.
 
 ## Next
 
-- [Run JavaScript handlers](/docs/guides/run-javascript-handlers) sets up a host and deploys a script.
+- [Run JavaScript handlers](/docs/guides/run-javascript-handlers) deploys a script, routes requests to it, and sizes its host.
 - The [reference](/docs/reference/script) lists the APIs and limits.

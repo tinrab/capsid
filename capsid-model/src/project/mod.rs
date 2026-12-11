@@ -16,6 +16,7 @@ use crate::{
     error::{Error, Result},
     name::NameRule,
     profile::{self, Restriction, Terms},
+    script::HostSettings,
     time::UnixMillis,
 };
 
@@ -107,6 +108,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal: Option<Removal>,
 
+    // How the script host runs while the project has scripts.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub script_host: HostSettings,
+
     pub created_at: UnixMillis,
 }
 
@@ -124,6 +129,7 @@ impl Project {
             labels: Labels::default(),
             suspension: None,
             removal: None,
+            script_host: HostSettings::default(),
             created_at,
         }
     }
@@ -400,6 +406,7 @@ mod tests {
             labels: Labels::default(),
             suspension: None,
             removal: None,
+            script_host: HostSettings::default(),
             created_at: UnixMillis::from_ms(1),
         }
     }

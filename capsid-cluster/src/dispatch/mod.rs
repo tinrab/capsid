@@ -21,9 +21,10 @@ use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
+    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, Validate, VolumeId,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
+    durable::{Activity, KeyAlarm, Settled, ShardReport},
     edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
@@ -137,6 +138,18 @@ pub(crate) struct WorkerReport {
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Traffic>,
+    // Shards that the worker claimed and copied to their new replicas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled: Vec<Settled>,
+    // The durable sandboxes here that requests reached since the last report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durables: Vec<Activity>,
+    // The alarms that the storage of durable sandboxes here now holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<KeyAlarm>,
+    // What the durable shards here hold and did since the last report taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shards: Option<ShardReport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -662,12 +675,16 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             let held = request.private_networks.as_ref() == Some(&networks_digest(&networks)?);
             routed = !networks.is_empty();
             polled.private_networks = (!held).then_some(networks);
-            let routes = RouteTable::compile(store, &nodes, node)?;
-            match routes.digest() {
-                Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
-                Ok(_) => polled.private_routes = Some(routes),
-                Err(error) => polled.private_routes_error = Some(reason::of(&error)),
-            }
+        }
+
+        // Every worker may own or keep durable shards, or run durable
+        // sandboxes, whether or not it serves private networks.
+        routed |= store.has_durable_routes()?;
+        let routes = RouteTable::compile(store, &nodes, node)?;
+        match routes.digest() {
+            Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
+            Ok(_) => polled.private_routes = Some(routes),
+            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
         }
 
         let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;
@@ -736,6 +753,13 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         if let Some(traffic) = &request.traffic {
             check_edge(&controllers, store, node)?;
             store.report_traffic(traffic, now.wall)?;
+        }
+
+        store.settle_durable_shards(node, &request.settled)?;
+        store.report_durable_activity(node, &request.durables, &request.alarms, now.wall)?;
+        if let Some(shards) = &request.shards {
+            shards.validate()?;
+            store.report_durable_shards(node, shards, now.wall)?;
         }
 
         let (commits, now) = (store.commits(), Instant::now());

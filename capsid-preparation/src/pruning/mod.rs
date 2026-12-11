@@ -276,8 +276,12 @@ fn roots(
         roots.images.insert(revision.sandbox.image);
     }
 
-    for class in store.list_durable_classes()? {
-        roots.images.insert(class.sandbox.image);
+    for sandbox in store
+        .list_durable_classes()?
+        .into_iter()
+        .filter_map(|class| class.sandbox)
+    {
+        roots.images.insert(sandbox.image);
     }
 
     roots.images.extend(store.list_management_images()?);

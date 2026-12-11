@@ -1,67 +1,59 @@
 #!/usr/bin/env python3
-"""Scripts: JavaScript handlers in V8 isolates, served by script hosts.
+"""Scripts: JavaScript handlers in V8 isolates, served by managed script hosts.
 
-The suite pushes the `capsid-isolate` fixture that `just fixtures` builds as a
-bundle, and runs two script hosts on the Python image in the default project,
-one of them on a published port.
-It deploys `examples/scripts/hello`, and checks that a deploy waits for a host
-to load the version, that requests reach the script by route through the
-published port and by name through `capsid script fetch`, that vars and
-secrets reach `env`, that a broken version fails without replacing the active
-one, that rollback and redeploy switch versions, that CPU and memory limits
-stop an invocation and the next one runs, that fetch follows the host's egress
-policy, that a cron slot runs on one host only, that logs carry one record
-per invocation, that a request in flight keeps its version, and that a secret
-stays out of logs and inspection.
-A third host in a second project serves only that project's scripts, and
+The suite runs a controller with an edge and one enrolled worker.
+It checks that the project has no script host until its first script, that
+the leader then runs one from the image in the guest assets and the host
+loads the version, and that `capsid script host` raises its replicas.
+It deploys `examples/scripts/hello`, and checks that an edge route with
+`--script` reaches the script and another route reaches another script,
+that `capsid script fetch` reaches it by name, that vars and secrets reach
+`env`, that `routes` in script.toml is refused, that a broken version fails
+without replacing the active one, that rollback and redeploy switch versions,
+that CPU and memory limits stop an invocation and the next one runs, that
+fetch follows the host's egress policy, that a cron slot runs on one host
+only, that logs carry one record per invocation, that a request in flight
+keeps its version, and that a secret stays out of logs and inspection.
+A second project gets a host of its own that serves only its scripts, and
 purging the project removes them.
-The daemon is a controller with one enrolled worker; the hosts above run on the
-controller, and a last host on the worker loads a version larger than 32 KiB
-with a secret and runs its cron, through guest calls the worker forwards to
-the controller.
+Draining the controller moves the hosts to the worker, where a host loads a
+version larger than 32 KiB with a secret and runs its cron, through guest
+calls the worker forwards to the controller.
+Last, the host goes with the project's last script.
 """
 
 import json
 import shutil
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request
 
-from acceptance_arguments import ISOLATE, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll
 
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
-
 EXAMPLE = REPO / "examples/scripts/hello"
-BUNDLE_PATH = "/opt/capsid-isolate"
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", isolate=ISOLATE
-    )
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
-    with suite(args, "csc", image=args.image) as report:
+    with suite(args, "csc") as report:
         base, output = report.root, report.directory
         root = base / "state"
         root.mkdir(mode=0o700)
         key = base / "seal.key"
+        edge = unused_port()
         session = CliSession(
             args.capsid.resolve(),
             root,
             output,
             args.diagnostic_unjailed,
             args.assets.resolve(),
-            daemon_args=["--seal-file", key],
+            daemon_args=["--seal-file", key, "--edge", f"127.0.0.1:{edge}"],
         )
         report.defer(session.stop_daemon)
         worker = None
@@ -75,26 +67,35 @@ def main():
                 except subprocess.TimeoutExpired:
                     worker.kill()
 
-        # A failed run stops its hosts, whose supervisors outlive the daemon.
+        # A failed run removes the projects' scripts, and so their hosts, whose
+        # supervisors outlive the daemon.
         @report.defer
         def stop_instances():
             if session.daemon is None or session.daemon.poll() is not None:
                 return
             for instance in session.json("--all-projects", "ps", expected=None) or []:
                 if not report.passed:
-                    (output / f"{instance['spec']['name']}.json").write_text(
+                    (output / f"{instance['id']}.json").write_text(
                         json.dumps(instance, indent=2)
                     )
                     logs = session.execute(
                         "--all-projects", "logs", instance["id"], expected=None
                     )
-                    (output / f"{instance['spec']['name']}.log").write_text(
+                    (output / f"{instance['id']}.log").write_text(
                         logs.stdout + logs.stderr
                     )
-                session.execute(
-                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
-                )
-                session.execute("--all-projects", "rm", instance["id"], expected=None)
+            for project in session.json("project", "ls", expected=None) or []:
+                scoped = ("--project", project["path"])
+                for listed in (
+                    session.json(*scoped, "script", "ls", expected=None) or []
+                ):
+                    session.execute(
+                        *scoped, "script", "rm", listed["name"], expected=None
+                    )
+            session.wait(
+                lambda: session.json("--all-projects", "ps", expected=None) == [],
+                timeout=180,
+            )
 
         subprocess.run(
             [session.capsid, "keyring", "keygen", "--output", key],
@@ -102,7 +103,6 @@ def main():
             check=True,
             timeout=10,
         )
-        port = unused_port()
 
         def scoped(project):
             return ["--project", project] if project else []
@@ -116,37 +116,25 @@ def main():
                 env=session.environment,
             )
 
-        def bundle(directory, project=None):
-            pushed = session.json(
-                *scoped(project), "bundle", "push", directory, timeout=300
+        def host(project=None, *settings):
+            """The project's script host, after changing `settings`."""
+            return session.json(
+                *scoped(project), "script", "host", *settings, timeout=60
             )
-            return pushed["id"]
 
-        def host(name, bundle_id, *extra, project=None, node=None):
-            if node:
-                extra = ("--node", node, *extra)
-            session.command(
-                *scoped(project),
-                "run",
-                "-d",
-                "--name",
-                name,
-                "--script-host",
-                "--memory-mib",
-                512,
-                "--bundle",
-                f"{bundle_id}:{BUNDLE_PATH}",
-                *extra,
-                args.image,
-                "--pull",
-                "never",
-                "--",
-                f"{BUNDLE_PATH}/capsid-isolate",
-                "serve",
-                "--port",
-                8080,
-                timeout=180,
-            )
+        def serving(project=None, count=1, node=None):
+            """The host's serving instances, once there are `count`."""
+
+            def ready():
+                found = [
+                    instance
+                    for instance in host(project).get("instances", [])
+                    if instance["observed"].get("application_ready")
+                    and (node is None or instance["worker"] == node)
+                ]
+                return found if len(found) >= count else None
+
+            return session.wait(ready, timeout=300)
 
         def script(name, source, *, settings="", project=None):
             directory = base / "scripts" / (project or "default") / name
@@ -165,9 +153,9 @@ def main():
                 "deploy",
                 directory,
                 "--timeout",
-                "180s",
+                "300s",
                 expected=expected,
-                timeout=240,
+                timeout=360,
             )
 
         def fetch(name, path="/", *, project=None, expected=0):
@@ -191,10 +179,11 @@ def main():
 
             session.wait(served, timeout=10)
 
-        def published(path, host_header=None):
-            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
-            if host_header:
-                request.add_header("Host", host_header)
+        def routed(route, path="/"):
+            """The status and body of a request through the edge."""
+            request = urllib.request.Request(f"http://127.0.0.1:{edge}{path}")
+            request.add_header("Host", route["host"])
+            request.add_header("Authorization", f"Bearer {api_key}")
             try:
                 with urllib.request.urlopen(request, timeout=30) as response:
                     return response.status, response.read().decode()
@@ -205,7 +194,6 @@ def main():
             lines = session.command("script", "logs", name, timeout=60).splitlines()
             return [json.loads(line) for line in lines if line.strip()]
 
-        isolate = args.isolate.resolve()
         session.start()
         worker, _ = enroll(session, base, base / "worker", output)
         controller = session.json("whoami")["controller"]
@@ -214,34 +202,30 @@ def main():
             for node in session.json("cluster", "nodes")
             if node["id"] != controller
         )
-        session.command("pull", args.image, timeout=900)
-        session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
+        before = host()
+        report.check(
+            "a project without scripts has no script host",
+            "workload" not in before and before["settings"]["replicas"] == 1,
+        )
         early = script(
             "early", "export default { fetch() { return new Response('early'); } };"
         )
-        result = session.execute(
-            "script",
-            "deploy",
-            early,
-            "--timeout",
-            "3s",
-            expected=None,
-            timeout=60,
+        loaded = json.loads(deploy(early).stdout)
+        report.check(
+            "the first script brings up the project's script host, which loads it",
+            loaded["state"] == "ready" and "workload" in host(),
         )
         report.check(
-            "a deploy without a script host says how to start one",
-            result.returncode != 0 and "capsid run --script-host" in result.stderr,
+            "a project's script host is no workload of the user's",
+            session.execute("workload", "rm", "script-host", expected=None).returncode
+            != 0,
         )
 
-        bundle_id = bundle(isolate)
-        host("scripts-a", bundle_id, "--publish", f"127.0.0.1:{port}:8080")
-        host("scripts-b", bundle_id)
-        session.wait(
-            lambda: session.json("script", "inspect", "early")["script"].get("active"),
-            timeout=180,
-        )
-        report.check("a host loads a version deployed before it started")
+        host(None, "--replicas", 2)
+        hosts = serving(count=2)
+        report.check("capsid script host raises the host's replicas", len(hosts) == 2)
+        api_key = session.json("key", "create", "scripts-app")["secret"]
 
         session.json("secret", "put", "script-token", input="secret-value", timeout=30)
         settings = EXAMPLE.joinpath("script.toml").read_text()
@@ -271,15 +255,19 @@ def main():
         first = json.loads(deploy(hello).stdout)
         report.check("the example deploys and becomes ready", first["state"] == "ready")
 
-        # Hosts reread the scripts every second, so a deploy reaches them
-        # shortly after it settles.
+        hello_route = session.json("route", "put", "hello", "--script", "hello")
+        # Hosts reread the scripts every second, and edges their table, so a
+        # deploy and a route reach them shortly after they settle.
         status, body = session.wait(
-            lambda: (reply := published("/?name=capsid&lang=sl"))[0] != 404 and reply,
-            timeout=10,
+            lambda: (
+                (reply := routed(hello_route, "/?name=capsid&lang=sl"))[0] == 200
+                and reply
+            ),
+            timeout=60,
         )
         report.check(
-            "a route on the published port reaches the script",
-            status == 200 and json.loads(body)["message"] == "Živjo, capsid!",
+            "an edge route with --script reaches the script",
+            json.loads(body)["message"] == "Živjo, capsid!",
         )
         report.check(
             "fetch by name reaches the script and its vars",
@@ -289,7 +277,7 @@ def main():
         exposed = [
             session.command("script", "logs", "hello", timeout=60),
             json.dumps(session.json("script", "inspect", "hello")),
-            json.dumps(session.json("inspect", "scripts-a")),
+            json.dumps(session.json("inspect", hosts[0]["id"])),
         ]
         report.check(
             "a secret never appears in logs or inspection",
@@ -309,25 +297,49 @@ def main():
             and ("500" in egress.stderr or "504" in egress.stderr),
         )
 
-        routed = script(
-            "scoped",
-            "export default { fetch() { return new Response('scoped'); } };",
-            settings='routes = [{ path = "/scoped" }, { host = "api.example", path = "/" }]\n',
+        refused = deploy(
+            script(
+                "listed",
+                "export default {};",
+                settings='routes = [{ path = "/" }]\n',
+            ),
+            expected=None,
         )
-        deploy(routed)
-        session.wait(lambda: published("/scoped/x")[1] == "scoped", timeout=30)
         report.check(
-            "the longest matching route wins, then a host route",
-            published("/scoped/x")[1] == "scoped"
-            and published("/scopedx")[0] == 200
-            and published("/", "api.example")[1] == "scoped"
-            and json.loads(published("/")[1])["message"] == "Hello, world!",
+            "script.toml takes no routes; edge routes reach scripts",
+            refused.returncode != 0 and "routes" in refused.stderr,
+        )
+
+        deploy(
+            script(
+                "scoped",
+                "export default { fetch() { return new Response('scoped'); } };",
+            )
+        )
+        scoped_route = session.json(
+            "route",
+            "put",
+            "scoped",
+            "--script",
+            "scoped",
+            "--host",
+            hello_route["host"],
+            "--path",
+            "/scoped",
+        )
+        session.wait(
+            lambda: routed(scoped_route, "/scoped/x") == (200, "scoped"), timeout=60
+        )
+        report.check(
+            "the edge sends each route's requests to its own script",
+            routed(scoped_route, "/scopedx")[0] == 200
+            and json.loads(routed(hello_route, "/scopedx")[1])["message"]
+            == "Hello, world!",
         )
 
         broken = script(
             "hello",
             "export default { fetch() { return new Response('two'); } };\nsyntax error(",
-            settings='routes = [{ path = "/" }]\n',
         )
         result = deploy(broken, expected=None)
         inspection = session.json("script", "inspect", "hello")
@@ -343,7 +355,6 @@ def main():
         second_source = script(
             "hello",
             "export default { fetch() { return new Response('two'); } };",
-            settings='routes = [{ path = "/" }]\n',
         )
         second = json.loads(deploy(second_source).stdout)
         session.wait(lambda: fetch("hello").stdout == "two", timeout=30)
@@ -487,8 +498,6 @@ def main():
             "script_cpu_ms=10",
         )
         session.command("project", "create", "other", "--profile", "scripts-plan")
-        session.command("--project", "other", "pull", args.image, timeout=900)
-        host("scripts-other", bundle(isolate, "other"), project="other")
         other = script(
             "hello",
             "export default { fetch() { return new Response('other'); } };",
@@ -496,11 +505,14 @@ def main():
         )
         deploy(other, project="other")
         known("hello", project="other")
+        others = serving("other")
         report.check(
-            "each project's hosts serve only its own scripts",
+            "each project's host serves only its own scripts",
             fetch("hello", project="other").stdout == "other"
             and fetch("hello").stdout == "two"
-            and fetch("scoped", project="other", expected=None).returncode != 0,
+            and fetch("scoped", project="other", expected=None).returncode != 0
+            and not {instance["id"] for instance in others}
+            & {instance["id"] for instance in host()["instances"]},
         )
 
         versions = session.json("--project", "other", "script", "inspect", "hello")[
@@ -571,25 +583,24 @@ def main():
             "a removed script leaves the list",
             "ticker" not in {s["name"] for s in session.json("script", "ls")},
         )
-        for name in ("hello", "scoped"):
-            session.json("script", "rm", name)
-        # Each script host drops the removed routes on its own poll.
+        session.json("script", "rm", "scoped")
         report.check(
-            "a request matching no route answers 404",
-            session.wait(
-                lambda: (
-                    published("/")[0] == 404
-                    and published("/", "unknown.example")[0] == 404
-                    and published("/", "api.example")[0] == 404
-                ),
-                timeout=30,
-            ),
+            "a route to a removed script answers no more",
+            session.wait(lambda: routed(scoped_route, "/scoped")[0] != 200, timeout=60),
         )
-        for name in ("scripts-a", "scripts-b"):
-            session.command("stop", name, timeout=120)
-            session.command("rm", name, timeout=60)
+        session.command("route", "rm", "scoped")
 
-        host("scripts-remote", bundle_id, node=remote)
+        # Draining the controller moves the hosts to the worker, surge first.
+        session.command("cluster", "drain", controller, "-d")
+        serving(count=2, node=remote)
+        session.wait(
+            lambda: all(
+                instance["worker"] == remote
+                for instance in host()["instances"]
+                if instance["observed"].get("kind") == "running"
+            ),
+            timeout=300,
+        )
         # Reaching a worker's port needs an attachment relay, so the check
         # reads the scheduled handler's record instead of fetching.
         large = script(
@@ -614,9 +625,16 @@ def main():
             and ran[0]["outcome"] == "ok"
             and ran[0]["logs"][0]["message"] == "600000 true",
         )
-        session.command("stop", "scripts-remote", timeout=120)
-        session.command("rm", "scripts-remote", timeout=60)
-        session.wait(lambda: session.json("ps") == [], timeout=120)
+        session.command("cluster", "resume", controller)
+
+        for name in ("hello", "early", "slow", "limited", "large"):
+            session.json("script", "rm", name)
+        session.command("route", "rm", "hello")
+        session.wait(lambda: session.json("ps") == [], timeout=180)
+        report.check(
+            "the script host goes with the project's last script",
+            "workload" not in host(),
+        )
         report.succeed()
 
 

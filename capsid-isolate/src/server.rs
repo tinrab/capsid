@@ -1,7 +1,11 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use capsid_core::ErrorReport;
-use capsid_model::script::SCRIPT_HEADER;
+use capsid_model::{
+    DurableClassId,
+    durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, INSPECT_HEADER, KEY_HEADER},
+    script::SCRIPT_HEADER,
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
@@ -9,19 +13,35 @@ use hyper::{
     header::{self, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
-use tokio::{net::TcpListener, sync::oneshot, time};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{
     catalog::{Catalog, Target},
+    connection,
     error::Result,
     executor::Job,
-    invocation::{Answer, Event, HttpRequest, HttpResponse, Record},
+    invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, ObjectEvent, Record, failure},
+    sockets::{SOCKET_HEADER, parse_id},
 };
 
 // The largest request body a script receives.
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+// Headers that route a request on this host and never reach a script.
+const ROUTING: [&str; 5] = [
+    SCRIPT_HEADER,
+    CLASS_HEADER,
+    KEY_HEADER,
+    DELETE_HEADER,
+    INSPECT_HEADER,
+];
+
+// The one WebSocket version (RFC 6455).
+const WEBSOCKET_VERSION: &str = "13";
 
 // Headers that describe one connection and never pass between a script and
 // its client.
@@ -37,30 +57,21 @@ const HOP_BY_HOP: [&str; 7] = [
 
 type Reply = Response<Full<Bytes>>;
 
-// Why a request got no response from a script, as its client reads it.
-type Failure = (StatusCode, String);
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Port {
-    // Routes a request by its host and path.
-    Published,
-
-    // Takes the script's name from the script header; `capsid script fetch`
-    // reaches it.
-    Control,
-}
-
-pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>, port: Port) -> Result<()> {
+// Serves the control port. A request names its script in the script header,
+// which edges and `capsid script fetch` set, or an object by its class and key
+// in the durable headers, which the worker sets.
+pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) -> Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         let catalog = Arc::clone(&catalog);
         tokio::spawn(async move {
             let service = service_fn(move |request| {
                 let catalog = Arc::clone(&catalog);
-                async move { Ok::<_, Infallible>(handle(&catalog, port, request).await) }
+                async move { Ok::<_, Infallible>(handle(&catalog, request).await) }
             });
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
                 .await;
         });
     }
@@ -76,28 +87,70 @@ fn plain(status: StatusCode, message: &str) -> Reply {
     reply
 }
 
-fn failure(status: StatusCode, message: impl Into<String>) -> Failure {
-    (status, message.into())
-}
-
-async fn handle(catalog: &Catalog, port: Port, request: Request<Incoming>) -> Reply {
-    match respond(catalog, port, request).await {
+async fn handle(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Reply {
+    // A caller of an object tells Capsid's answers from the object's own.
+    let durable = request.headers().contains_key(CLASS_HEADER);
+    match respond(catalog, request).await {
         Ok(reply) => reply,
-        Err((status, message)) => plain(status, &message),
+        Err((status, message)) => {
+            let mut reply = plain(status, &message);
+            if durable {
+                reply
+                    .headers_mut()
+                    .insert(FAILURE_HEADER, HeaderValue::from_static("1"));
+            }
+            reply
+        }
     }
 }
 
-async fn respond(
-    catalog: &Catalog,
-    port: Port,
-    request: Request<Incoming>,
-) -> Result<Reply, Failure> {
+async fn respond(catalog: &Arc<Catalog>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let Target { name, active } = target(catalog, port, host.as_deref(), &request)?;
+    if let Some((class, key)) = durable(&request)? {
+        let name = format!("durable {class}/{key}");
+        if request.headers().contains_key(DELETE_HEADER) {
+            let answer = catalog.durable(class, &key, ObjectEvent::Delete).await?;
+            return answered(&name, answer);
+        }
+
+        if request.headers().contains_key(INSPECT_HEADER) {
+            let state = catalog.inspect(class, &key).await?;
+            let body = serde_json::to_vec(&state)
+                .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            let mut reply = Response::new(Full::new(Bytes::from(body)));
+            reply.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return Ok(reply);
+        }
+
+        let socket_key = websocket_key(&request)?;
+        let upgrade = socket_key.as_ref().map(|_| upgrade::on(&mut request));
+        let mut request = incoming(request, host.as_deref().unwrap_or("durable")).await?;
+        // The object sees that the client asked for a socket.
+        if socket_key.is_some() {
+            request
+                .headers
+                .push((header::UPGRADE.as_str().to_owned(), "websocket".to_owned()));
+        }
+
+        let answer = catalog
+            .durable(class, &key, ObjectEvent::Fetch(request))
+            .await?;
+        return match answer {
+            Answer::Response(response) if response.status == 101 => {
+                switched(catalog, class, &key, &response, socket_key, upgrade)
+            }
+            answer => answered(&name, answer),
+        };
+    }
+
+    let Target { name, active } = target(catalog, &request)?;
     let active = active.ok_or_else(|| {
         failure(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -105,7 +158,7 @@ async fn respond(
         )
     })?;
     if let Some(reason) = catalog.refused() {
-        Record::refused(&name, &active, &reason).print();
+        Record::refused(&name, &active, &reason, None).print();
         return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
     }
 
@@ -115,70 +168,157 @@ async fn respond(
             format!("script {name} could not be loaded: {}", error.report()),
         )
     })?;
-    let event = event(request, host.as_deref().unwrap_or(&name)).await?;
-
-    let (reply, answer) = oneshot::channel();
+    let event = Event::Fetch(incoming(request, host.as_deref().unwrap_or(&name)).await?);
     let wall = Duration::from_millis(version.limits.wall_ms);
-    catalog
-        .pool
-        .submit(
-            &active,
-            Job::Invoke {
-                version,
-                event,
-                reply,
-            },
-        )
-        .map_err(|error| failure(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
-    let answer = match time::timeout(wall, answer).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(_)) => {
-            return Err(failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the script host dropped the request",
-            ));
-        }
-        Err(_) => Answer::TimedOut,
-    };
-    answered(&name, answer)
+    let answer = catalog
+        .invoke(wall, |reply| Job::Invoke {
+            version,
+            event,
+            reply,
+        })
+        .await?;
+    answered(&format!("script {name}"), answer)
 }
 
-// The script a request reaches on `port`.
-fn target(
-    catalog: &Catalog,
-    port: Port,
-    host: Option<&str>,
-    request: &Request<Incoming>,
-) -> Result<Target, Failure> {
-    match port {
-        Port::Published => catalog.route(host, request.uri().path()).ok_or_else(|| {
-            failure(
-                StatusCode::NOT_FOUND,
-                "no script route matches this request",
-            )
-        }),
-        Port::Control => {
-            let name = request
-                .headers()
-                .get(SCRIPT_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| {
-                    failure(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "a request on the control port names its script in {SCRIPT_HEADER}"
-                        ),
-                    )
-                })?;
-            catalog
-                .named(name)
-                .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("script {name} not found")))
+// The object a request on the control port names, by its class's ID and its
+// key, when it names one.
+fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String)>, Failure> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    match (header(CLASS_HEADER), header(KEY_HEADER)) {
+        (Some(class), Some(key)) => {
+            let class = class.parse().map_err(|_| {
+                failure(
+                    StatusCode::BAD_REQUEST,
+                    format!("{CLASS_HEADER} holds a durable class ID"),
+                )
+            })?;
+            Ok(Some((class, key)))
         }
+        (None, None) => Ok(None),
+        _ => Err(failure(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "a request to a durable names its class in {CLASS_HEADER} and its key in {KEY_HEADER}"
+            ),
+        )),
     }
 }
 
-// The fetch event a script receives for `request`, addressed to `host`.
-async fn event(request: Request<Incoming>, host: &str) -> Result<Event, Failure> {
+// The key of a client's WebSocket upgrade, when it asks for one.
+fn websocket_key(request: &Request<Incoming>) -> Result<Option<String>, Failure> {
+    let headers = request.headers();
+    let asked = headers
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    if !asked {
+        return Ok(None);
+    }
+
+    let version = headers
+        .get(header::SEC_WEBSOCKET_VERSION)
+        .and_then(|value| value.to_str().ok());
+    let key = headers
+        .get(header::SEC_WEBSOCKET_KEY)
+        .and_then(|value| value.to_str().ok());
+    match (version, key) {
+        (Some(WEBSOCKET_VERSION), Some(key)) => Ok(Some(key.to_owned())),
+        _ => Err(failure(
+            StatusCode::BAD_REQUEST,
+            format!("a WebSocket upgrade names version {WEBSOCKET_VERSION} and a key"),
+        )),
+    }
+}
+
+// Switches the connection to the socket the object accepted, and serves the
+// socket once the client's upgrade finishes.
+fn switched(
+    catalog: &Arc<Catalog>,
+    class: DurableClassId,
+    key: &str,
+    response: &HttpResponse,
+    socket_key: Option<String>,
+    upgrade: Option<OnUpgrade>,
+) -> Result<Reply, Failure> {
+    let id = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == SOCKET_HEADER)
+        .and_then(|(_, value)| parse_id(value));
+    let (Some(id), Some(socket_key), Some(upgrade)) = (id, socket_key, upgrade) else {
+        return Err(failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "durable {class}/{key} answered 101 without accepting the socket of a WebSocket upgrade"
+            ),
+        ));
+    };
+    let attached = catalog.sockets.attach(id, class, key).ok_or_else(|| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("durable {class}/{key} answered with a socket it did not accept"),
+        )
+    })?;
+    let mut reply = Response::new(Full::new(Bytes::new()));
+    *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    for (name, value) in &response.headers {
+        if HOP_BY_HOP.contains(&name.as_str()) || name == "content-length" || name == SOCKET_HEADER
+        {
+            continue;
+        }
+
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            reply.headers_mut().append(name, value);
+        }
+    }
+
+    // no-slop-allow: no-discarded-error -- the accept key is base64, always a valid header value
+    let accept = HeaderValue::from_str(&derive_accept_key(socket_key.as_bytes()))
+        .map_err(|_| failure(StatusCode::BAD_REQUEST, "invalid WebSocket key"))?;
+    let headers = reply.headers_mut();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+    tokio::spawn(connection::serve(
+        Arc::clone(catalog),
+        class,
+        key.to_owned(),
+        id,
+        upgrade,
+        attached,
+    ));
+    Ok(reply)
+}
+
+// The script that a request names.
+fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Failure> {
+    let name = request
+        .headers()
+        .get(SCRIPT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::BAD_REQUEST,
+                format!("a request names its script in {SCRIPT_HEADER}"),
+            )
+        })?;
+    catalog
+        .named(name)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("script {name} not found")))
+}
+
+// The request a script or an object receives for `request`, addressed to
+// `host`.
+async fn incoming(request: Request<Incoming>, host: &str) -> Result<HttpRequest, Failure> {
     let (parts, body) = request.into_parts();
     let body = Limited::new(body, MAX_BODY_BYTES)
         .collect()
@@ -194,7 +334,7 @@ async fn event(request: Request<Incoming>, host: &str) -> Result<Event, Failure>
         .headers
         .iter()
         .filter(|(header, _)| {
-            header.as_str() != SCRIPT_HEADER && !HOP_BY_HOP.contains(&header.as_str())
+            !ROUTING.contains(&header.as_str()) && !HOP_BY_HOP.contains(&header.as_str())
         })
         .map(|(header, value)| {
             (
@@ -204,40 +344,17 @@ async fn event(request: Request<Incoming>, host: &str) -> Result<Event, Failure>
         })
         .collect();
     let path = parts.uri.path_and_query().map_or("/", |path| path.as_str());
-    Ok(Event::Fetch(HttpRequest {
+    Ok(HttpRequest {
         method: parts.method.as_str().to_owned(),
         url: format!("http://{host}{path}"),
         headers,
         body: body.to_vec(),
-    }))
+    })
 }
 
-// The reply to the client of script `name` for how its invocation ended.
+// The reply to the client of `name` for how its invocation ended.
 fn answered(name: &str, answer: Answer) -> Result<Reply, Failure> {
-    match answer {
-        Answer::Response(response) => Ok(forwarded(response)),
-        Answer::TimedOut => Err(failure(
-            StatusCode::GATEWAY_TIMEOUT,
-            "the script did not respond in time",
-        )),
-        Answer::Completed => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the script finished without a response",
-        )),
-        // The exception is in the script's logs; a client sees only that it
-        // failed, as from any server.
-        Answer::Failed => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the script failed; see capsid script logs",
-        )),
-        Answer::Unloadable(error) => Err(failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("script {name} could not be loaded: {}", error.report()),
-        )),
-        Answer::Exceeded(breach) => {
-            Err(failure(StatusCode::SERVICE_UNAVAILABLE, breach.describe()))
-        }
-    }
+    answer.into_reply(name).map(forwarded)
 }
 
 fn forwarded(response: HttpResponse) -> Reply {

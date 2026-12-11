@@ -15,8 +15,9 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, FunctionId, Name, NodeId, ProjectId, ReporterId, RequestId, RouteId, Validate,
-    WorkloadId,
+    ApiKeyId, DurableClassId, FunctionId, Name, NodeId, ProjectId, ReporterId, RequestId, RouteId,
+    Validate, WorkloadId,
+    durable::HEADER_PREFIX as DURABLE_HEADER_PREFIX,
     error::{Error, Result},
     identity::Jwks,
     metrics::Times,
@@ -71,9 +72,28 @@ named_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
-    Service { service: Name, port: NonZeroU16 },
+    Service {
+        service: Name,
+        port: NonZeroU16,
+    },
 
-    Function { function: Name },
+    Function {
+        function: Name,
+    },
+
+    // A script of the project, through the project's script host.
+    Script {
+        script: Name,
+    },
+
+    // The objects of a script durable class, by the key in the first path
+    // segment below the route's path, or in `key_header`.
+    Durable {
+        durable: Name,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_header: Option<String>,
+    },
 }
 
 impl fmt::Display for Target {
@@ -81,6 +101,8 @@ impl fmt::Display for Target {
         match self {
             Self::Service { service, port } => write!(formatter, "service/{service}:{port}"),
             Self::Function { function } => write!(formatter, "function/{function}"),
+            Self::Script { script } => write!(formatter, "script/{script}"),
+            Self::Durable { durable, .. } => write!(formatter, "durable/{durable}"),
         }
     }
 }
@@ -184,19 +206,38 @@ impl Validate for RouteSpec {
         }
 
         validate_path(&self.path)?;
-        if let Some(header) = &self.sticky_header
-            && (header.is_empty()
-                || header.len() > MAX_HEADER_BYTES
-                || !header
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
+        if let Some(header) = &self.sticky_header {
+            validate_header("sticky_header", header, "x-conversation")?;
+        }
+
+        if let Target::Durable {
+            key_header: Some(header),
+            ..
+        } = &self.target
         {
-            return Err(Error::invalid(
-                "sticky_header is a header name in lowercase, such as x-conversation",
-            ));
+            validate_header("key_header", header, "x-room")?;
+            if header.starts_with(DURABLE_HEADER_PREFIX) {
+                return Err(Error::invalid(format!(
+                    "key_header can't be a header that starts with {DURABLE_HEADER_PREFIX}"
+                )));
+            }
         }
         self.limits.validate()
     }
+}
+
+fn validate_header(field: &str, header: &str, example: &str) -> Result<()> {
+    if header.is_empty()
+        || header.len() > MAX_HEADER_BYTES
+        || !header
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(Error::invalid(format!(
+            "{field} is a header name in lowercase, such as {example}"
+        )));
+    }
+    Ok(())
 }
 
 // Lowercase, without a port or a final dot, so that comparing text is enough.
@@ -566,14 +607,52 @@ pub enum Destination {
 
         // Whether a request without a replica may wait for one.
         wakes: bool,
+
+        // The script that requests reach, when the service is the project's
+        // script host; the edge names it in the script header.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<Name>,
     },
 
     Function {
         function: FunctionId,
     },
 
+    // The shards of a script durable class, each with its owner, so that the
+    // edge sends a request to the owner of its key's shard.
+    Durable {
+        class: DurableClassId,
+
+        name: Name,
+
+        key: KeySource,
+
+        // By index; their number is the class's shard count.
+        shards: Vec<ShardRoute>,
+    },
+
     // What the route names is gone, or isn't there yet.
     Missing,
+}
+
+// Where the edge reads a durable's key from a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeySource {
+    // The first path segment below the route's path.
+    Path,
+
+    Header { header: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShardRoute {
+    pub generation: u64,
+
+    // None while the project has no script host for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Endpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

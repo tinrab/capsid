@@ -8,7 +8,10 @@ use capsid_error::Result;
 use capsid_model::{
     access::ObjectKind,
     api::route,
-    script::{DeployRequest, Inspection, MAX_SOURCE_BYTES, RollbackRequest, Script, Version},
+    script::{
+        DeployRequest, HostSettings, HostStatus, Inspection, MAX_SOURCE_BYTES, RollbackRequest,
+        Script, Version,
+    },
 };
 
 use crate::{
@@ -44,12 +47,25 @@ async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Scri
     state.reply(control::Remove { target }).await
 }
 
+async fn host(state: ApiState) -> Result<Json<HostStatus>> {
+    state.reply(control::Host).await
+}
+
+async fn set_host(state: ApiState, Json(settings): Json<HostSettings>) -> Result<Json<HostStatus>> {
+    state.reply(control::SetHost { settings }).await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(
             route::SCRIPTS,
             collection(ObjectKind::Script),
             get(list).post(deploy.layer(DefaultBodyLimit::max(MAX_DEPLOY_BYTES))),
+        )
+        .route(
+            route::SCRIPT_HOST,
+            collection(ObjectKind::Script),
+            get(host).put(set_host),
         )
         .route(route::SCRIPT, record(ObjectKind::Script), get(inspect))
         .route(

@@ -22,6 +22,8 @@ members = [
     "capsid-database",
     "capsid-dataset",
     "capsid-disk",
+    "capsid-durable-sqlite",
+    "capsid-durable-storage",
     "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
@@ -87,6 +89,8 @@ default-members = [
     "capsid-database",
     "capsid-dataset",
     "capsid-disk",
+    "capsid-durable-sqlite",
+    "capsid-durable-storage",
     "capsid-edge",
     "capsid-egress",
     "capsid-egress-authority",
@@ -170,6 +174,8 @@ capsid-network = { version = "0.1.0-alpha.2", path = "capsid-network" }
 capsid-checkpoint = { version = "0.1.0-alpha.2", path = "capsid-checkpoint" }
 capsid-artifact = { version = "0.1.0-alpha.2", path = "capsid-artifact" }
 capsid-disk = { version = "0.1.0-alpha.2", path = "capsid-disk" }
+capsid-durable-sqlite = { version = "0.1.0-alpha.2", path = "capsid-durable-sqlite" }
+capsid-durable-storage = { version = "0.1.0-alpha.2", path = "capsid-durable-storage" }
 capsid-attempt = { version = "0.1.0-alpha.2", path = "capsid-attempt" }
 capsid-task = { version = "0.1.0-alpha.2", path = "capsid-task" }
 capsid-fault = { version = "0.1.0-alpha.2", path = "capsid-fault" }
@@ -249,12 +255,14 @@ time = "0.3"
 tokio = "1"
 tokio-postgres = { version = "0.7", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio-util = "0.7"
 toml = { version = "1.1.8", default-features = false }
 url = "2"
 uuid = "1"
 v8 = "158"
 vsock = "0.5.4"
+webpki-root-certs = "1"
 x509-parser = "0.18"
 yamux = "0.14.1"
 zeroize = "1.9.1"

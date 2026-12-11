@@ -168,6 +168,18 @@ class Call:
         """Stop the call."""
         _cancel(_client(self._cli), self.function, [self.id])
 
+    def send(self, name: str, value: Any = None) -> None:
+        """Send the call a message, which its `capsid.receive(name)` returns.
+
+        A call holds one message of a name; a second one is refused.
+        """
+        from capsid.steps import _encode
+
+        body = {"call": self.id, "name": name, "value": _encode(value)}
+        request(
+            _client(self._cli), "POST", f"/functions/{self.function}/messages", body
+        )
+
     def logs(self) -> str:
         """What the call wrote so far; only on the host."""
         if self._cli is None and in_sandbox():

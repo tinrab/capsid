@@ -110,6 +110,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "names no record; it reads and writes the restriction of the caller's own project",
     ),
     (
+        route::SCRIPT_HOST,
+        "names no record; it reads and writes the script host settings of the caller's own project",
+    ),
+    (
         route::ARTIFACT,
         "content-addressed bytes, not a record; using them needs the transfer that carried them",
     ),
@@ -453,10 +457,10 @@ impl World {
         core.store.create_durable_class(
             RequestId::new(),
             Valid::create(class_spec.clone())?,
-            ClassSource {
+            Some(ClassSource {
                 manifest: format!("sha256:{}", "c".repeat(64)).parse()?,
                 sandbox: spec("chat"),
-            },
+            }),
             UnixMillis::now(),
         )?;
         core.store

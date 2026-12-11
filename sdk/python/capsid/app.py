@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from capsid.call import in_sandbox, request
 from capsid.cls import Class
 from capsid.dataset import Dataset, mounts
+from capsid.durable import DurableClass, Keeping
 from capsid.endpoint import Endpoint
 from capsid.function import Function
 from capsid.image import Image, build
@@ -36,7 +37,9 @@ from capsid.options import (
     CODE,
     DEFAULT_IMAGE,
     LEASE_SECONDS,
+    MAX_CLASS_NAME,
     PYTHON,
+    REMOVE_SECONDS,
     RENEW_SECONDS,
     RUNNER,
     STOP_GRACE,
@@ -61,18 +64,23 @@ class App:
         image: "str | Image" = DEFAULT_IMAGE,
         labels: Mapping[str, str] | None = None,
         calls: Iterable[Function] = (),
+        durables: Iterable[str] = (),
         cli: "Cli | None" = None,
     ) -> None:
         """Its sandboxes run only on workers that carry `labels`.
 
-        They may call every function of the app, and of other apps those in `calls`.
+        They may call every function of the app, and of other apps those in `calls`;
+        and the keys of the app's durable classes, and of the classes named in
+        `durables`, such as a script's.
         """
         self.name = name
         self.image = image
         self.labels = dict(labels or {})
         self.calls = tuple(calls)
+        self.other_durables = tuple(durables)
         self.functions: dict[str, Function | Class] = {}
         self.endpoints: dict[str, Endpoint] = {}
+        self.durables: dict[str, DurableClass] = {}
         self._cli = cli
         self._code: str | None = None
         self._ready = False
@@ -295,6 +303,57 @@ class App:
 
         return declare
 
+    def durable(
+        self,
+        *,
+        storage_mib: int = 64,
+        idle: float = 60,
+        name: str | None = None,
+        shards: int | None = None,
+        ready_timeout: float = 60,
+        image: "str | Image | None" = None,
+        cpus: int = 1,
+        memory_mib: int = 512,
+        writable_mib: int = 1024,
+        runtime: str | None = None,
+        egress: str = "none",
+        env: Mapping[str, str] | None = None,
+    ) -> Callable[[type], DurableClass]:
+        """Declare a durable class: one object per key, each in a sandbox of its own.
+
+        `Class.get(key).method.remote(*args)` calls a public method of the key's
+        object with JSON values, one call at a time per key; the first call
+        starts the sandbox, which stops after `idle` seconds without one. The
+        object has `self.key`, and `self.storage`, a SQLite database of up to
+        `storage_mib` that outlives the sandbox and survives the loss of its
+        worker. `capsid.alarm.set(time)` has Capsid call the class's `alarm`
+        method then. `name` replaces the class's name in the cluster,
+        `app-class` by default.
+        """
+        options = self._options(
+            image,
+            cpus,
+            memory_mib,
+            writable_mib,
+            None,
+            None,
+            None,
+            runtime,
+            egress,
+            env,
+            None,
+            None,
+            None,
+        )
+        keeping = Keeping(storage_mib, idle, ready_timeout, shards, name)
+
+        def declare(cls):
+            declared = DurableClass(self, cls, options, keeping)
+            self.durables[cls.__qualname__] = declared
+            return declared
+
+        return declare
+
     def endpoint(
         self,
         *,
@@ -370,6 +429,8 @@ class App:
         self._prepare()
         for function in self.functions.values():
             self._deploy(function)
+        for durable in self.durables.values():
+            self._deploy_durable(durable)
         self._ready = True
         for endpoint in self.endpoints.values():
             endpoint._deploy()
@@ -397,7 +458,8 @@ class App:
         """Deploy the app for as long as the block runs, under names of its own.
 
         Functions lose their calls and go when the block ends, or two minutes
-        after this process died. Schedules stay off.
+        after this process died. Schedules stay off. Durable classes go with
+        their keys' storage when the block ends, and stay if the process died.
         """
         self._run = uuid.uuid4().hex[:8]
         ended = threading.Event()
@@ -407,6 +469,8 @@ class App:
             renewal.start()
             for function in self.functions.values():
                 self._deploy(function)
+            for durable in self.durables.values():
+                self._deploy_durable(durable)
             self._ready = True
             for endpoint in self.endpoints.values():
                 endpoint._deploy()
@@ -442,9 +506,42 @@ class App:
             with contextlib.suppress(CapsidError, CliError, OSError):
                 path = f"/functions/{self._name(function)}/remove"
                 request(self.cli.client(), "POST", path)
+        for durable in self.durables.values():
+            with contextlib.suppress(CapsidError, CliError, OSError):
+                self._remove_durable(durable)
+
+    def _remove_durable(self, durable):
+        """Remove a temporary class's keys, then the class once their sandboxes are gone."""
+        import time
+        import urllib.parse
+
+        from capsid.guest import CapsidError
+
+        client = self.cli.client()
+        name = self._name(durable)
+        for found in request(client, "GET", f"/durable-classes/{name}/durables"):
+            key = urllib.parse.quote(found["key"], safe="")
+            request(client, "POST", f"/durable-classes/{name}/durables/{key}/remove")
+        deadline = time.monotonic() + REMOVE_SECONDS
+        while True:
+            try:
+                request(client, "POST", f"/durable-classes/{name}/remove")
+                return
+            except CapsidError as error:
+                if error.category != "conflict" or time.monotonic() > deadline:
+                    raise
+            time.sleep(1)
 
     def _name(self, function):
-        return _deployed_name(self.name, function.__name__, self._run)
+        return self._stem(function, self._run)
+
+    def _stem(self, item, run):
+        keeping = getattr(item, "keeping", None)
+        if keeping is None:
+            return _deployed_name(self.name, item.__name__, run)
+        if keeping.name is not None:
+            return _deployed_name(None, keeping.name, run, MAX_CLASS_NAME)
+        return _deployed_name(self.name, item.__name__, run, MAX_CLASS_NAME)
 
     def _deployed(self, function):
         if in_sandbox():
@@ -452,7 +549,7 @@ class App:
             run = None
             if os.environ.get("CAPSID_APP") == self.name:
                 run = os.environ.get("CAPSID_RUN")
-            return _deployed_name(self.name, function.__name__, run)
+            return self._stem(function, run)
         if not self._ready:
             raise RuntimeError(
                 "deploy the app first, with `with app.run():` or `app.deploy()`; "
@@ -497,7 +594,11 @@ class App:
         """Push the code, and make every image ready to start from."""
         from capsid import bundle
 
-        declared = [*self.functions.values(), *self.endpoints.values()]
+        declared = [
+            *self.functions.values(),
+            *self.endpoints.values(),
+            *self.durables.values(),
+        ]
         roots = {bundle.reference(f.function)[0] for f in declared}
         if len(roots) > 1:
             raise bundle.BundleError(
@@ -538,6 +639,10 @@ class App:
             environment["CAPSID_RUN"] = self._run
         callable_names = {self._name(function) for function in self.functions.values()}
         callable_names.update(function.deployed_name for function in self.calls)
+        durables = sorted(
+            {self._name(durable) for durable in self.durables.values()}
+            | set(self.other_durables)
+        )
         launch = {
             "image": self._images[options.source],
             "argv": RUNNER,
@@ -545,6 +650,7 @@ class App:
             "environment": environment,
             "bundles": [{"bundle": self._code, "target": CODE}],
             "functions": sorted(callable_names),
+            "durables": durables,
             "egress": options.egress,
             "runtime": options.runtime,
             "resources": {
@@ -568,6 +674,23 @@ class App:
         if self.labels:
             launch["placement"] = {"labels": self.labels}
         return launch
+
+    def _deploy_durable(self, durable):
+        """Create the class, or update it to run this code."""
+        from capsid.guest import CapsidError
+
+        launch = self._launch(durable, {"CAPSID_DURABLE": "1"})
+        spec = durable._spec(launch, launch["durables"])
+        client = self.cli.client()
+        body = {"request_id": str(uuid.uuid4()), "spec": spec}
+        try:
+            request(client, "GET", f"/durable-classes/{spec['name']}")
+        except CapsidError as error:
+            if error.status != 404:
+                raise
+            request(client, "POST", "/durable-classes", body)
+            return
+        request(client, "POST", f"/durable-classes/{spec['name']}/update", body)
 
     def _deploy(self, function):
         running = function.running

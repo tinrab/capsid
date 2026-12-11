@@ -4,6 +4,7 @@ mod body;
 mod callers;
 mod certificates;
 mod clock;
+mod durable;
 mod function;
 mod memory;
 mod meter;

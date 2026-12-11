@@ -1,39 +1,41 @@
 use std::{
-    io::Write,
+    io::{Write, stdout},
     net::{Ipv4Addr, SocketAddrV4},
+    num::NonZeroU16,
     path::PathBuf,
     process::ExitCode,
-    time::Duration,
 };
 
-use capsid_client::{Attachment, Client};
+use capsid_client::{Attachment, Client, forward::Forwarder};
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
     Selector,
     api::route,
-    durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, parse_target},
+    durable::{
+        ClassRequest, ClassSpec, Durable, DurableClass, Inspected, Inspection, Removed, Shard,
+        parse_target,
+    },
 };
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use http_body_util::BodyExt as _;
+use hyper::{Method, body::Bytes};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     io,
     net::{TcpListener, TcpStream},
-    time::interval,
 };
 
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs},
     definition::read_definition,
     http,
-    output::Output,
+    output::{Output, Table},
 };
 
 const MAX_CONNECTIONS: usize = 16;
-
-// The shortest wait between two activations that keep a forwarded sandbox up.
-const MIN_RENEWAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -42,6 +44,11 @@ pub(crate) enum Command {
 
     #[command(about = "List the sandboxes of a class")]
     Ls {
+        class: Selector,
+    },
+
+    #[command(about = "List the shards of a class with storage, with their owners and replicas")]
+    Shards {
         class: Selector,
     },
 
@@ -61,7 +68,9 @@ pub(crate) enum Command {
         target: String,
     },
 
-    #[command(about = "Remove the sandbox with its instance and volume")]
+    #[command(
+        about = "Remove the sandbox with its instance and volume, or delete a script durable's storage"
+    )]
     Rm {
         target: String,
     },
@@ -76,7 +85,9 @@ pub(crate) enum Command {
         local_port: u16,
     },
 
-    #[command(about = "Send one HTTP request to the class port and print the response body")]
+    #[command(
+        about = "Send one HTTP request to the durable and print the response body: to the class port of a sandbox, which starts for it, or to the object of a script class"
+    )]
     Fetch {
         target: String,
 
@@ -129,9 +140,34 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let result: Vec<Durable> = client.get(&route::durables(&class)).await?;
             output.describe(&result)?;
         }
+        Command::Shards { class } => {
+            let shards: Vec<Shard> = client.get(&route::durable_class_shards(&class)).await?;
+            let mut table = Table::new("SHARD\tGENERATION\tOWNER\tNODE\tREPLICAS\tWAITING");
+            for shard in &shards {
+                let (owner, node) = shard.owner.map_or_else(
+                    || ("-".to_owned(), "-".to_owned()),
+                    |owner| (owner.instance.to_string(), owner.node.to_string()),
+                );
+                let replicas: Vec<String> =
+                    shard.replicas.iter().map(ToString::to_string).collect();
+                table.row(format_args!(
+                    "{}\t{}\t{owner}\t{node}\t{}\t{}",
+                    shard.index,
+                    shard.generation,
+                    if replicas.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        replicas.join(",")
+                    },
+                    shard.waiting.as_deref().unwrap_or("-")
+                ));
+            }
+
+            output.table(&shards, table)?;
+        }
         Command::Inspect { target } => {
             let (class, key) = parse_target(&target)?;
-            let result: Inspection = client.get(&route::durable(class, key)).await?;
+            let result: Inspected = client.get(&route::durable(class, key)).await?;
             output.describe(&result)?;
         }
         Command::Activate { target } => {
@@ -150,7 +186,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { target } => {
             let (class, key) = parse_target(&target)?;
-            let result: Durable = client
+            let result: Removed = client
                 .post_empty(&route::durable_remove(class, key))
                 .await?;
             output.describe(&result)?;
@@ -220,13 +256,24 @@ async fn activate(client: &Client, target: &str) -> Result<Inspection> {
         .map_err(Error::from)
 }
 
+// The port of an image class's sandboxes.
+fn class_port(class: &DurableClass) -> Result<NonZeroU16> {
+    class.spec.port.ok_or_else(|| {
+        Error::unsupported(format!(
+            "durable class {} is backed by a script and has no sandbox port",
+            class.spec.name
+        ))
+    })
+}
+
 // Activates the sandbox and connects to its class port.
 async fn connect(client: &Client, target: &str, class: &DurableClass) -> Result<Attachment> {
+    let port = class_port(class)?;
     let inspection = activate(client, target).await?;
     let instance = inspection
         .instance
         .ok_or_else(|| Error::conflict("the durable sandbox has no instance"))?;
-    Ok(client.attach_tcp(instance.id, class.spec.port).await?)
+    Ok(client.attach_tcp(instance.id, port).await?)
 }
 
 async fn find_class(client: &Client, target: &str) -> Result<DurableClass> {
@@ -236,25 +283,19 @@ async fn find_class(client: &Client, target: &str) -> Result<DurableClass> {
 
 async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
     let class = find_class(client, target).await?;
+    let port = class_port(&class)?;
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_port)).await?;
     let mut shutdown = Shutdown::listen()?;
     eprintln!(
-        "forwarding {} -> durable sandbox {target} port {}",
-        listener.local_addr()?,
-        class.spec.port
+        "forwarding {} -> durable sandbox {target} port {port}",
+        listener.local_addr()?
     );
-    let renewal = Duration::from_millis(class.spec.idle_ms / 3).max(MIN_RENEWAL);
-    let mut renew = interval(renewal);
+    // An open connection keeps the sandbox up: its worker reports it.
     let mut connections = FuturesUnordered::new();
     loop {
         tokio::select! {
             () = shutdown.requested() => return Ok(()),
             Some(()) = connections.next(), if !connections.is_empty() => {}
-            _ = renew.tick(), if !connections.is_empty() => {
-                if let Err(error) = activate(client, target).await {
-                    eprintln!("durable sandbox {target} activation: {}", error.report());
-                }
-            }
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                 let (socket, _) = accepted?;
                 connections.push(relay(client, target, &class, socket));
@@ -278,6 +319,7 @@ async fn relay(client: &Client, target: &str, class: &DurableClass, mut socket: 
     }
 }
 
+// Through the API, which reaches the durable wherever it runs.
 async fn fetch(
     client: &Client,
     target: &str,
@@ -286,8 +328,30 @@ async fn fetch(
     data: Option<&str>,
 ) -> Result<ExitCode> {
     http::check_request(method, path)?;
-    let class = find_class(client, target).await?;
-    let mut remote = connect(client, target, &class).await?;
-    let body = data.unwrap_or_default();
-    http::exchange(&mut remote, method, path, "Host: localhost\r\n", body).await
+    let (class, key) = parse_target(target)?;
+    let uri = format!(
+        "{}?path={}",
+        route::durable_fetch(class, key),
+        utf8_percent_encode(path, NON_ALPHANUMERIC)
+    );
+    let method = Method::from_bytes(method.as_bytes())
+        .map_err(|error| Error::invalid("invalid request method").with_source(error))?;
+    let request = hyper::Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Bytes::from(data.unwrap_or_default().to_owned()))
+        .map_err(|error| Error::invalid("invalid durable request").with_source(error))?;
+    let response = Forwarder::new(client.clone()).forward(request).await?;
+    let status = response.status();
+    let body = match response.into_body().collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(never) => match never {},
+    };
+    stdout().write_all(&body)?;
+    if status.is_success() || status.is_redirection() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("HTTP status {}", status.as_u16());
+        Ok(ExitCode::FAILURE)
+    }
 }

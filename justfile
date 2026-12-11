@@ -139,10 +139,20 @@ test-snapshots *args:
 test-durables *args:
     {{ python }} scripts/test_durables.py "$@"
 
+# Run Python function calls whose steps, sleeps, and messages survive a daemon restart.
+[positional-arguments]
+test-durable-execution *args:
+    {{ python }} scripts/test_durable_execution.py "$@"
+
 # Run JavaScript scripts in V8 isolates on script hosts: deploys, routes, limits, crons, and projects.
 [positional-arguments]
 test-scripts *args:
     {{ python }} scripts/test_scripts.py "$@"
+
+# Keep the objects of a script-backed durable class in SQLite, stored on the worker, across a restart of their host; `--cluster` loses the owner's worker of three.
+[positional-arguments]
+test-durable-scripts *args:
+    {{ python }} scripts/test_durable_scripts.py "$@"
 
 # Commit a Python environment from a sandbox and run independent local clones of the image.
 [positional-arguments]
@@ -266,7 +276,7 @@ build-crawler-image output:
 build-batch-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/batch
 
-# Run one of the examples, `chat`, `batch`, or `platform`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, or `durable`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"

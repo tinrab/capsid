@@ -666,6 +666,13 @@ fn retire(
         instance.desired == DesiredState::Running
             && !private_calls::finished(context.store, instance)
     });
+    // A script host hands its durable shards to another before it stops.
+    let mut owning = false;
+    for instance in &instances {
+        owning |= instance.desired == DesiredState::Running
+            && context.store.instance_owns_durable_shards(instance.id)?;
+    }
+
     let connected = publication.as_ref().is_some_and(|publication| {
         instances.iter().any(|instance| {
             publication
@@ -674,7 +681,7 @@ fn retire(
                 .is_some_and(|count| *count > 0)
         })
     });
-    if (connected || called) && !deadline.reached_by(context.wall) {
+    if (connected || called || owning) && !deadline.reached_by(context.wall) {
         return Ok(());
     }
 
