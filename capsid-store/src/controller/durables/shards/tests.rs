@@ -460,7 +460,7 @@ fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
     store.assign_durable_shards(UnixMillis::from_ms(10), &contacts)?;
     for shard in store.list_durable_shards("rooms")? {
         assert_eq!(shard.replicas, vec![a, c]);
-        assert!(shard.previous.is_empty());
+        assert_eq!(shard.previous, [] as [NodeId; 0]);
         assert_eq!(shard.generation, 1);
     }
 
@@ -506,7 +506,7 @@ fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
     assert_eq!(store.list_durable_shards("rooms")?, shards);
     store.settle_durable_shards(a, &settled)?;
     for shard in store.list_durable_shards("rooms")? {
-        assert!(shard.previous.is_empty());
+        assert_eq!(shard.previous, [] as [NodeId; 0]);
         assert_eq!(shard.generation, 2);
     }
 

@@ -1,4 +1,4 @@
-use std::{fs, io::Read as _};
+use std::{fs, io::Read as _, num::NonZeroU16};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
@@ -694,7 +694,7 @@ async fn test_new_replicas_get_a_copy_before_the_owner_serves() -> Result {
         ..replaced.clone()
     })?;
     assert_eq!(waiting.await??, vec![2; 4096]);
-    assert!(fixture.shards().settled().is_empty());
+    assert_eq!(fixture.shards().settled(), [] as [Settled; 0]);
 
     // The lost worker's copy goes once it is no replica.
     assert!(
@@ -714,7 +714,7 @@ fn seat(route: &DurableRoute, key: &str, generation: u64, since: u64) -> Seat {
         instance: InstanceId::new(),
         generation,
         since,
-        port: std::num::NonZeroU16::MIN,
+        port: NonZeroU16::MIN,
         serial: false,
         shard: Some(route.shard),
         limits: Limits::default(),

@@ -143,28 +143,25 @@ impl Storage {
             fs::create_dir_all(directory)?;
         }
 
-        let mut opened = match loaded.database {
-            Some(bytes) => {
-                fs::write(&self.path, bytes)?;
-                let (database, _) = Database::open(&self.path, seat.storage_mib).map_err(stored)?;
-                Opened {
-                    seat,
-                    database,
-                    sequence: loaded.sequence,
-                }
+        let mut opened = if let Some(bytes) = loaded.database {
+            fs::write(&self.path, bytes)?;
+            let (database, _) = Database::open(&self.path, seat.storage_mib).map_err(stored)?;
+            Opened {
+                seat,
+                database,
+                sequence: loaded.sequence,
             }
+        } else {
             // A new key, or one made again after its removal: its schema is
             // its first commit, which carries every page.
-            None => {
-                let database = Database::create(&self.path, seat.storage_mib).map_err(stored)?;
-                let mut opened = Opened {
-                    seat,
-                    database,
-                    sequence: loaded.sequence,
-                };
-                self.commit(&mut opened)?;
-                opened
-            }
+            let database = Database::create(&self.path, seat.storage_mib).map_err(stored)?;
+            let mut opened = Opened {
+                seat,
+                database,
+                sequence: loaded.sequence,
+            };
+            self.commit(&mut opened)?;
+            opened
         };
         let alarm = opened.database.alarm().map_err(stored)?;
         self.host.note_alarm(alarm)?;

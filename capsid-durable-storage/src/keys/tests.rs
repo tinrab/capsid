@@ -67,7 +67,7 @@ async fn test_a_serial_sandbox_takes_one_request_at_a_time_and_refuses_past_the_
     assert_eq!(activity[0].requests, WAITING + 1);
     assert!(!activity[0].open);
     let (activity, _) = keys.report();
-    assert!(activity.is_empty());
+    assert_eq!(activity, [] as [Activity; 0]);
     Ok(())
 }
 
@@ -83,13 +83,13 @@ async fn test_requests_run_side_by_side_unless_serial_and_an_open_one_keeps_the_
     let (activity, alarms) = keys.report();
     assert_eq!(activity.len(), 1);
     assert_eq!((activity[0].requests, activity[0].open), (2, true));
-    assert!(alarms.is_empty());
+    assert_eq!(alarms, [] as [KeyAlarm; 0]);
 
     // Without new requests, the open one is reported again.
     let (activity, _) = keys.report();
     assert_eq!((activity[0].requests, activity[0].open), (0, true));
     drop(first);
-    assert!(keys.report().0.is_empty());
+    assert_eq!(keys.report().0, [] as [Activity; 0]);
     Ok(())
 }
 
@@ -112,6 +112,6 @@ async fn test_an_alarm_is_reported_once_and_a_failed_report_puts_everything_back
     keys.alarm(&seat, None);
     let (_, alarms) = keys.report();
     assert_eq!(alarms[0].at, None);
-    assert!(keys.report().1.is_empty());
+    assert_eq!(keys.report().1, [] as [KeyAlarm; 0]);
     Ok(())
 }

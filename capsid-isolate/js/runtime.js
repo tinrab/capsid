@@ -1088,7 +1088,9 @@
               try {
                 message = JSON.parse(text).error ?? text;
               } catch {}
-              throw new Error(message.trim() || `durable ${cls}/${key} answered ${response.status}`);
+              throw new Error(
+                message.trim() || `durable ${cls}/${key} answered ${response.status}`,
+              );
             }
             return text === "" ? undefined : JSON.parse(text);
           };
@@ -1181,7 +1183,10 @@
       if (typeof data === "string") return ops.socketSend(this.#id, data);
       if (data instanceof ArrayBuffer) return ops.socketSend(this.#id, new Uint8Array(data));
       if (ArrayBuffer.isView(data))
-        return ops.socketSend(this.#id, new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        return ops.socketSend(
+          this.#id,
+          new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        );
       throw new TypeError("a socket sends a string or bytes");
     }
     close(code = 1000, reason = "") {
@@ -1232,10 +1237,14 @@
         // Accepts a WebSocket upgrade: the object answers with `response`
         // and talks to the client through `socket`.
         accept(request, options = {}) {
-          if (!(request instanceof Request) || request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+          if (
+            !(request instanceof Request) ||
+            request.headers.get("upgrade")?.toLowerCase() !== "websocket"
+          )
             throw new TypeError("sockets.accept takes a WebSocket upgrade request");
           const tags = [...(options.tags ?? [])].map(String);
-          const attachment = options.attachment === undefined ? undefined : JSON.stringify(options.attachment);
+          const attachment =
+            options.attachment === undefined ? undefined : JSON.stringify(options.attachment);
           const id = ops.socketAccept(JSON.stringify(tags), attachment);
           const socket = socketOf(record, { id, tags });
           const response = new Response(null, { status: 200, headers: { [SOCKET_HEADER]: id } });
@@ -1278,14 +1287,23 @@
   // Own methods of the instance's classes, not Object's.
   const isMethod = (instance, name) => {
     if (HANDLERS.includes(name)) return false;
-    for (let proto = instance; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    for (
+      let proto = instance;
+      proto && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
       if (Object.hasOwn(proto, name)) return typeof proto[name] === "function";
     }
     return false;
   };
 
   const json = (id, status, value) =>
-    ops.respond(id, status, JSON.stringify([["content-type", "application/json"]]), encodeText(JSON.stringify(value ?? null)));
+    ops.respond(
+      id,
+      status,
+      JSON.stringify([["content-type", "application/json"]]),
+      encodeText(JSON.stringify(value ?? null)),
+    );
 
   // The object's instance for the event, built when the object opened or
   // moved since the last one.
@@ -1296,7 +1314,12 @@
       const Exported = namespace[event.export];
       if (typeof Exported !== "function")
         throw new TypeError(`the script exports no class ${event.export}`);
-      record = { incarnation: event.incarnation, instance: undefined, blocked: undefined, sockets: new Map() };
+      record = {
+        incarnation: event.incarnation,
+        instance: undefined,
+        blocked: undefined,
+        sockets: new Map(),
+      };
       instances.set(name, record);
       try {
         record.instance = new Exported(objectContext(record, event.key, Exported), env);
@@ -1331,7 +1354,9 @@
         throw new TypeError(`class ${event.export} has no socketMessage method`);
       const data =
         event.text ??
-        (body === null ? new ArrayBuffer(0) : body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+        (body === null
+          ? new ArrayBuffer(0)
+          : body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
       await instance.socketMessage(socket, data);
       return;
     }

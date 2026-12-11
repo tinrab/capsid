@@ -11,7 +11,7 @@ use capsid_model::{DurableClassId, NodeId, cluster::Role, durable::MAX_STORAGE_M
 use capsid_protocol::forwarding;
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    time,
+    task, time,
 };
 use tokio_rustls::server;
 
@@ -110,7 +110,7 @@ where
     )
     .await??;
     let request = Request::decode(&message)?;
-    let reply = tokio::task::spawn_blocking(move || shards.serve(from, &request)).await??;
+    let reply = task::spawn_blocking(move || shards.serve(from, &request)).await??;
     write_message(&mut stream, &reply.encode()?).await?;
     stream.shutdown().await?;
     Ok(())

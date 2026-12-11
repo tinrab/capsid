@@ -31,7 +31,12 @@ struct Key {
 
     // The alarm its storage holds after the last commit or read, until
     // reported.
-    alarm: Option<Option<u64>>,
+    alarm: Option<NotedAlarm>,
+}
+
+#[derive(Clone, Copy)]
+struct NotedAlarm {
+    at: Option<u64>,
 }
 
 impl Key {
@@ -160,7 +165,7 @@ impl Keys {
             .entry((seat.class, seat.key.clone()))
             .or_insert_with(|| Key::new(seat.generation));
         key.generation = seat.generation;
-        key.alarm = Some(at);
+        key.alarm = Some(NotedAlarm { at });
     }
 
     // What to tell the leader: each key that had requests since the last
@@ -180,12 +185,12 @@ impl Keys {
                 });
             }
 
-            if let Some(at) = key.alarm.take() {
+            if let Some(noted) = key.alarm.take() {
                 alarms.push(KeyAlarm {
                     class: *class,
                     key: name.clone(),
                     generation: key.generation,
-                    at,
+                    at: noted.at,
                 });
             }
 
@@ -213,7 +218,7 @@ impl Keys {
                 .entry((alarm.class, alarm.key.clone()))
                 .or_insert_with(|| Key::new(alarm.generation));
             if key.generation == alarm.generation && key.alarm.is_none() {
-                key.alarm = Some(alarm.at);
+                key.alarm = Some(NotedAlarm { at: alarm.at });
             }
         }
     }

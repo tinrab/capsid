@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::Duration,
 };
 
@@ -583,9 +583,10 @@ fn assign(
                 .min_by_key(|(host, held)| (**held, **host))
                 .map(|(host, _)| *host);
             match next {
-                Some(owner) => match blocked(shard, workers) {
-                    Some(reason) => shard.waiting = Some(reason),
-                    None => {
+                Some(owner) => {
+                    if let Some(reason) = blocked(shard, workers) {
+                        shard.waiting = Some(reason);
+                    } else {
                         let reason = why_moved(shard, &leaving, workers);
                         give(shard, owner, workers, now);
                         moved(connection, class, &before, shard, reason, now)?;
@@ -593,7 +594,7 @@ fn assign(
                             *held += 1;
                         }
                     }
-                },
+                }
                 // A worker out of contact may still serve its shards until
                 // its lease runs out; they stay its own until then.
                 None if shard.owner.is_some_and(|owner| {
@@ -959,8 +960,8 @@ pub(crate) fn durable_routes(
             .collect();
     let mut full: BTreeMap<ProjectId, bool> = BTreeMap::new();
     for class in classes.values() {
-        if !full.contains_key(&class.project) {
-            full.insert(class.project, storage_full(connection, class.project)?);
+        if let Entry::Vacant(entry) = full.entry(class.project) {
+            entry.insert(storage_full(connection, class.project)?);
         }
     }
 

@@ -11,7 +11,10 @@
 // picks and moves, at a generation of the key's own, and the shard's first
 // replica copies it to new replicas.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs, mem, thread,
+};
 
 use capsid_core::{testing::Result, uuid::Uuid};
 use capsid_host::StateRoot;
@@ -157,7 +160,7 @@ enum Job {
         object: Option<(&'static str, u64)>,
         route: Route,
         round: ClaimRound,
-        phase: Phase,
+        phase: Box<Phase>,
         transfers: VecDeque<Transfer>,
         done: bool,
     },
@@ -255,7 +258,7 @@ impl World {
         let mut nodes = BTreeMap::new();
         for (index, id) in ids.iter().enumerate() {
             let root = StateRoot::new(directory.path().join(format!("worker-{index}")));
-            std::fs::create_dir(&*root)?;
+            fs::create_dir(&*root)?;
             let store = ShardStore::open(&root, class, SHARD)?;
             nodes.insert(
                 *id,
@@ -430,8 +433,8 @@ impl World {
                     Some(source) => self.node(source)?.store.export(&object_name(key))?,
                     None => None,
                 };
-                match copy {
-                    Some(copy) => self.send(
+                if let Some(copy) = copy {
+                    self.send(
                         node,
                         target,
                         job,
@@ -442,11 +445,10 @@ impl World {
                             name: object_name(key),
                             copy: Arc::new(copy),
                         },
-                    ),
-                    None => {
-                        self.local.push_back((job, target, None));
-                        Ok(())
-                    }
+                    )
+                } else {
+                    self.local.push_back((job, target, None));
+                    Ok(())
                 }
             }
             Next::Done(outcome) => {
@@ -492,21 +494,18 @@ impl World {
             return Ok(());
         };
         let (node, local, route) = (*node, *local, route.clone());
-        match phase {
+        match &mut **phase {
             Phase::Asking => {
                 round.receive(from, reply.as_ref());
                 if !round.finished() {
                     return Ok(());
                 }
-                match round.plan() {
-                    Ok(plan) => {
-                        *transfers = plan.into();
-                        self.next_transfer(job)
-                    }
-                    Err(_) => {
-                        *done = true;
-                        Ok(())
-                    }
+                if let Ok(plan) = round.plan() {
+                    *transfers = plan.into();
+                    self.next_transfer(job)
+                } else {
+                    *done = true;
+                    Ok(())
                 }
             }
             Phase::Fetching(transfer) => {
@@ -553,7 +552,7 @@ impl World {
         copy: Arc<ObjectFile>,
     ) -> Result {
         if let Job::Claim { phase, .. } = &mut self.jobs[job] {
-            *phase = Phase::Copying(Copying {
+            **phase = Phase::Copying(Copying {
                 transfer: transfer.clone(),
                 waiting: transfer.targets.len(),
                 copied: BTreeSet::new(),
@@ -606,7 +605,7 @@ impl World {
             };
         }
 
-        *phase = Phase::Fetching(transfer.clone());
+        **phase = Phase::Fetching(transfer.clone());
         self.send(
             node,
             transfer.source,
@@ -762,8 +761,7 @@ impl World {
         });
         // A worker that keeps no replica of the shard deletes it.
         if !route.replicas.contains(&id) && !route.previous.contains(&id) {
-            let store =
-                std::mem::replace(&mut node.store, ShardStore::open(&node.root, class, SHARD)?);
+            let store = mem::replace(&mut node.store, ShardStore::open(&node.root, class, SHARD)?);
             store.remove_shard()?;
             node.store = ShardStore::open(&node.root, class, SHARD)?;
         }
@@ -872,7 +870,7 @@ impl World {
             object,
             route,
             round,
-            phase: Phase::Asking,
+            phase: Box::new(Phase::Asking),
             transfers: VecDeque::new(),
             done: false,
         });
@@ -1076,7 +1074,7 @@ impl World {
 
     // Delivers everything still on its way, without losses.
     fn drain(&mut self) -> Result {
-        let lossy = std::mem::replace(&mut self.lossy, false);
+        let lossy = mem::replace(&mut self.lossy, false);
         while !self.network.is_empty() {
             let index = self.rng.below(self.network.len());
             self.deliver(index, false)?;
@@ -1230,7 +1228,11 @@ fn run(seed: u64, fencing: Fencing) -> Result<Stats, String> {
 // Each seed is its own world; they run side by side, since most of the time
 // goes to syncing files.
 fn run_all(fencing: Fencing) -> Result<Stats, String> {
-    let results: Vec<Result<Stats, String>> = std::thread::scope(|scope| {
+    let results: Vec<Result<Stats, String>> = thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "every seed starts before any is joined, so they run side by side"
+        )]
         let runs: Vec<_> = (1..=SEEDS)
             .map(|seed| scope.spawn(move || run(seed, fencing)))
             .collect();

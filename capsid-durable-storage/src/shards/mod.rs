@@ -732,20 +732,17 @@ impl Shards {
             held.key_generation == seat.generation && held.shard_generation == route.generation
         };
         let known = lock(&self.0.objects).get(&name).copied().filter(current);
-        let held = match known {
-            Some(held) => held,
+        let held = if let Some(held) = known {
+            held
+        } else {
             // The shard's replicas changed since the claim, or this worker
             // restarted: claim again, which fences any older sandbox.
-            None => {
-                self.object(seat).await?;
-                lock(&self.0.objects)
-                    .get(&name)
-                    .copied()
-                    .filter(current)
-                    .ok_or_else(|| {
-                        Error::busy(format!("durable {}/{} moved", seat.class, seat.key))
-                    })?
-            }
+            self.object(seat).await?;
+            lock(&self.0.objects)
+                .get(&name)
+                .copied()
+                .filter(current)
+                .ok_or_else(|| Error::busy(format!("durable {}/{} moved", seat.class, seat.key)))?
         };
         if route.storage_full {
             refuse_growth(&commit, held.bytes)?;

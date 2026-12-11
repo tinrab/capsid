@@ -1,5 +1,5 @@
 use std::{
-    io::Write,
+    io::{Write, stdout},
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     path::PathBuf,
@@ -347,7 +347,7 @@ async fn fetch(
         Ok(collected) => collected.to_bytes(),
         Err(never) => match never {},
     };
-    std::io::stdout().write_all(&body)?;
+    stdout().write_all(&body)?;
     if status.is_success() || status.is_redirection() {
         Ok(ExitCode::SUCCESS)
     } else {

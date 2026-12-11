@@ -564,7 +564,8 @@ impl Catalog {
                     format!("script {script} of durable class {class} has no version loaded yet"),
                 )
             })?;
-        if let Some(reason) = lock(&self.refused_durables).clone() {
+        let refused = lock(&self.refused_durables).clone();
+        if let Some(reason) = refused {
             let durable = format!("{class}/{key}");
             Record::refused(script, &active, &reason, Some(durable)).print();
             return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));

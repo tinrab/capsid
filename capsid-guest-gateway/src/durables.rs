@@ -9,7 +9,10 @@ use capsid_model::{
     durable::{CLASS_HEADER, HEADER_PREFIX, KEY_HEADER, METHOD_HEADER, ObjectCall, SandboxCall},
     private_network::Endpoint,
 };
-use hyper::{body::Incoming, client::conn::http1};
+use hyper::{
+    body::{Body, Incoming},
+    client::conn::http1,
+};
 use hyper_util::rt::TokioIo;
 
 pub type Opening<'a> = Pin<Box<dyn Future<Output = Result<Attachment>> + Send + 'a>>;
@@ -74,7 +77,7 @@ pub fn address(
 // response that switches protocols carries the upgraded stream.
 pub async fn send<B>(stream: Attachment, request: Request<B>) -> Result<Response<Incoming>>
 where
-    B: hyper::body::Body + Send + 'static,
+    B: Body + Send + 'static,
     B::Data: Send,
     B::Error: Into<Box<dyn StdError + Send + Sync>>,
 {
@@ -96,7 +99,7 @@ mod tests {
 
     use super::*;
 
-    fn headers() -> Result<HeaderMap> {
+    fn headers() -> HeaderMap {
         let mut headers = HeaderMap::new();
         for (name, value) in [
             (CLASS_HEADER, "other"),
@@ -111,13 +114,13 @@ mod tests {
                 HeaderValue::from_static(value),
             );
         }
-        Ok(headers)
+        headers
     }
 
     #[test]
     fn test_only_the_worker_names_the_object_a_request_reaches() -> Result {
         let class = DurableClassId::new();
-        let mut edge = headers()?;
+        let mut edge = headers();
         address(&mut edge, class, "room-1", Sender::Edge)?;
         assert_eq!(
             edge.get(CLASS_HEADER),
@@ -133,7 +136,7 @@ mod tests {
         assert!(edge.get("connection").is_none());
         assert_eq!(edge.get("x-room"), Some(&HeaderValue::from_static("lobby")));
 
-        let mut cluster = headers()?;
+        let mut cluster = headers();
         address(&mut cluster, class, "room-1", Sender::Cluster)?;
         assert_eq!(
             cluster.get(METHOD_HEADER),

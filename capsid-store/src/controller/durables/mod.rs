@@ -1,5 +1,7 @@
 mod shards;
 
+use std::mem;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, Name, NodeId, ObservedState,
@@ -1191,7 +1193,7 @@ impl ControllerStore {
     // class's sandbox under the key's name, with its volume, and the class
     // and key in its environment.
     fn sandbox_spec(
-        &mut self,
+        &self,
         durable: &Durable,
         class: &DurableClass,
     ) -> Result<(RunSpec, InstanceSpec)> {
@@ -1288,7 +1290,7 @@ impl ControllerStore {
     // stopped, and forgets those that are gone.
     fn sweep_abandoned(&mut self, durable: &mut Durable) -> Result<()> {
         let mut kept = Vec::new();
-        for id in std::mem::take(&mut durable.abandoned) {
+        for id in mem::take(&mut durable.abandoned) {
             let Some(instance) = named::get_id::<Instance>(&self.connection, &id)? else {
                 continue;
             };

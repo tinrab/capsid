@@ -1,9 +1,11 @@
+use std::slice;
+
 use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
     RequestId, Valid, checkpoint,
     durable::{self, Activity, ClassSpec, ClassState, Inspection, KeyAlarm, Settled, State},
-    private_network::Fencing,
+    private_network::{Fencing, Seat},
     run::RunSource,
     time::UnixMillis,
 };
@@ -471,7 +473,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(moved.durable.generation, 2);
     assert_eq!(moved.durable.state, State::Starting);
     let (_, _, seats) = durable_routes(&fixture.store.connection, node())?;
-    assert!(seats.is_empty());
+    assert_eq!(seats, [] as [Seat; 0]);
 
     // The old instance stops when its worker is back, and is then removed.
     assert_eq!(old.desired, DesiredState::Stopped);
@@ -489,7 +491,10 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     fixture
         .store
         .observe_instance(old.id, old.attempt, ObservedState::Removed)?;
-    assert!(fixture.advance(60)?.durable.abandoned.is_empty());
+    assert_eq!(
+        fixture.advance(60)?.durable.abandoned,
+        [] as [capsid_model::InstanceId; 0]
+    );
     Ok(())
 }
 
@@ -532,7 +537,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
     };
     fixture.store.report_durable_activity(
         node(),
-        std::slice::from_ref(&seen),
+        slice::from_ref(&seen),
         &[],
         UnixMillis::from_ms(4000),
     )?;
@@ -549,7 +554,7 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
     // ignored.
     fixture.store.report_durable_activity(
         other_node(),
-        std::slice::from_ref(&seen),
+        slice::from_ref(&seen),
         &[],
         UnixMillis::from_ms(8000),
     )?;
