@@ -148,6 +148,9 @@ impl Fixture {
     fn with(host: FakeHost) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let storage = Storage::new(Box::new(host.clone()), directory.path());
+        // The tests step the alarm loop themselves; a thread of its own would
+        // race them for the deliveries.
+        storage.alarms_started.store(true, Ordering::Release);
         Ok(Self {
             _directory: directory,
             host,

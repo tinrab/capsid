@@ -60,6 +60,7 @@ HOST = [
     ("actions", "core", "test_actions.py", [UNJAILED]),
     ("stateful", "core", "test_stateful.py", [UNJAILED]),
     ("functions", "core", "test_functions.py", [UNJAILED]),
+    ("durable-execution", "core", "test_durable_execution.py", [UNJAILED]),
     ("functions-cluster", "cluster", "test_functions.py", [UNJAILED, "--cluster"]),
     ("readiness", "core", "test_readiness.py", [UNJAILED]),
     ("registry-login", "core", "test_registry_login.py", []),

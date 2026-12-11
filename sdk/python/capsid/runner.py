@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from capsid import cls as classes
-from capsid import guest, remote
+from capsid import guest, remote, steps
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -282,6 +282,12 @@ class _Alarm:
         self.timer.cancel()
 
 
+async def _within(attempt, coroutine):
+    """Run a call's coroutine in the shared loop, where its steps find the call."""
+    steps._attempt.set(attempt)
+    return await coroutine
+
+
 def _wait(future, deadline):
     """Wait for a coroutine. An exception can't reach a thread that waits for a lock."""
     from concurrent import futures
@@ -507,22 +513,27 @@ class Runner:
         alarm = _Alarm(seconds)
         if alarm.main:
             self.alarm = alarm
+        attempt = steps._Attempt(work["call"])
+        token = steps._attempt.set(attempt)
         try:
             try:
                 data = _bytes(work)
                 args, kwargs, method = _arguments(format, data, self.script)
                 value = self._target(method)(*args, **kwargs)
                 if hasattr(value, "__await__"):
-                    future = self._submit(value)
+                    future = self._submit(_within(attempt, value))
                     _wait(future, deadline)
                     value = future.result()
                 value = self._drain(work, value, deadline)
             finally:
+                steps._attempt.reset(token)
                 self.alarm = None
                 alarm.clear()
                 # An exception that is still on its way has to arrive in here.
                 for _ in range(5 if alarm.fired else 0):
                     time.sleep(0.001)
+        except steps._Suspended:
+            return "suspended", None
         except _Ended:
             if future is not None:
                 future.cancel()
@@ -738,6 +749,14 @@ def _together(runner, most):
 
 
 def main():
+    if os.environ.get("CAPSID_DURABLE"):
+        # A durable class serves the calls of its key until the sandbox stops.
+        from capsid import durable
+
+        cls, _ = _load(os.environ["CAPSID_FUNCTION"])
+        durable.serve(cls)
+        return 0
+
     if os.environ.get("CAPSID_SERVE"):
         # A web endpoint runs its server until the sandbox stops.
         function, _ = _load(os.environ["CAPSID_FUNCTION"])

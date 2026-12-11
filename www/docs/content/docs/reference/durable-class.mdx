@@ -48,24 +48,29 @@ An image class with `storage_mib` gives each key a SQLite database that its repl
 
 ## Fields of an image class
 
-| Field         | Default          | Meaning                                                                                                   |
-| ------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `image`       | required         | An image that's already here. A class never pulls                                                         |
-| `port`        | required         | The guest port that requests go to                                                                        |
-| `idle`        | `stop`           | `checkpoint` saves the memory too, so programs continue where they were                                   |
-| `serial`      | `false`          | Whether a sandbox takes one request at a time                                                             |
-| `[placement]` | any worker       | `node`, `labels`, and `tolerate`, as in a [manifest](/docs/reference/manifest#placement)                  |
-| `argv`        | the image's      | The command                                                                                               |
-| `environment` | empty            | A table of variables                                                                                      |
-| `durables`    | empty            | The classes whose keys its sandboxes may call through the [guest API](/docs/reference/guest-api#durables) |
-| `egress`      | `none`           | As in a [manifest](/docs/reference/manifest#network)                                                      |
-| `runtime`     | `firecracker`    | `firecracker`, `gvisor`, or `docker`. `idle = "checkpoint"` needs `firecracker`                           |
-| `[resources]` | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                                 |
-| `[readiness]` | none             | A [check](/docs/reference/manifest#checks)                                                                |
-| `[volume]`    | none             | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`                                    |
+| Field               | Default          | Meaning                                                                                                   |
+| ------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `image`             | required         | An image that's already here. A class never pulls                                                         |
+| `port`              | required         | The guest port that requests go to                                                                        |
+| `idle`              | `stop`           | `checkpoint` saves the memory too, so programs continue where they were                                   |
+| `serial`            | `false`          | Whether a sandbox takes one request at a time                                                             |
+| `[placement]`       | any worker       | `node`, `labels`, and `tolerate`, as in a [manifest](/docs/reference/manifest#placement)                  |
+| `argv`              | the image's      | The command                                                                                               |
+| `environment`       | empty            | A table of variables                                                                                      |
+| `working_directory` | the image's      | Where the command starts                                                                                  |
+| `[[bundles]]`       | none             | Code bundles in the guest, `bundle` and `target`, as in a [manifest](/docs/reference/manifest#storage)    |
+| `durables`          | empty            | The classes whose keys its sandboxes may call through the [guest API](/docs/reference/guest-api#durables) |
+| `functions`         | empty            | The functions its sandboxes may call                                                                      |
+| `egress`            | `none`           | As in a [manifest](/docs/reference/manifest#network)                                                      |
+| `runtime`           | `firecracker`    | `firecracker`, `gvisor`, or `docker`. `idle = "checkpoint"` needs `firecracker`                           |
+| `[resources]`       | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                                 |
+| `[readiness]`       | none             | A [check](/docs/reference/manifest#checks)                                                                |
+| `[volume]`          | none             | A volume for each key: `size_mib`, `path`, `uid`, `gid`, and `backups`                                    |
 
 With `serial`, the worker in front of a sandbox sends it one request at a time, and up to 128 more wait; the next ones get a 503.
 A connection that `capsid durable forward` opens counts as one request for as long as it is open.
+
+A class that the Python SDK's [`@app.durable`](/docs/reference/python-sdk#appdurable) deploys has the app's image, its code bundle, `serial = true`, and the app's functions and durable classes.
 
 ## Fields of a script class
 

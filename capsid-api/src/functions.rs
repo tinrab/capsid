@@ -16,7 +16,7 @@ use capsid_model::{
     api::route,
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection, KeptPart,
-        MAX_BATCH_BYTES, Part, PartRequest, RollbackRequest, ScaleRequest, StreamPage,
+        MAX_BATCH_BYTES, Part, PartRequest, RollbackRequest, ScaleRequest, SendRequest, StreamPage,
         StreamRequest, SubmitRequest, Submitted, Summary,
     },
 };
@@ -200,6 +200,22 @@ async fn cancel(
         .await
 }
 
+async fn send(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<SendRequest>,
+) -> Result<Json<()>> {
+    let caller = state.caller()?.clone();
+    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    state
+        .reply(control::Send {
+            function,
+            request,
+            readable,
+        })
+        .await
+}
+
 async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
     state.reply(control::GetCall { call }).await
 }
@@ -232,5 +248,10 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::FUNCTION_RESULT, callable(), post(result_part))
         .route(route::FUNCTION_CANCEL, callable(), post(cancel))
+        .route(
+            route::FUNCTION_MESSAGES,
+            callable(),
+            post(send.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
+        )
         .route(route::CALL, function_call(), get(find_call))
 }

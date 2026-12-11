@@ -80,7 +80,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Guest programs
 
 - `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, and the guest error type.
-- `capsid-durable-sqlite`: the SQLite database of one durable, in write-ahead log mode with checkpoints held back, whose committed pages become a commit for the replicas, with user SQL kept off the hidden `_capsid_kv` and `_capsid_meta` tables; the script host and the guest agent of a durable sandbox share it.
+- `capsid-durable-sqlite`: the SQLite database of one durable, in write-ahead log mode with checkpoints held back, whose committed pages become a commit for the replicas, with user SQL kept off the hidden `_capsid_kv`, `_capsid_steps`, and `_capsid_meta` tables; the script host and the guest agent of a durable sandbox share it.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.

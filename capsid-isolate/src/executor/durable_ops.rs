@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use capsid_core::{ErrorReport as _, sync::lock};
+use capsid_model::function::{MAX_STEP_BYTES, StepName};
 use rusqlite::types::Value;
 use tokio::{sync::oneshot, task};
 
@@ -30,6 +31,9 @@ pub(crate) fn install(scope: &mut v8::PinScope<'_, '_>, ops: v8::Local<v8::Objec
     set(scope, ops, "kvPut", kv_put)?;
     set(scope, ops, "kvDelete", kv_delete)?;
     set(scope, ops, "kvList", kv_list)?;
+    set(scope, ops, "stepGet", step_get)?;
+    set(scope, ops, "stepPut", step_put)?;
+    set(scope, ops, "stepDelete", step_delete)?;
     set(scope, ops, "exclusive", exclusive)?;
     set(scope, ops, "alarmGet", alarm_get)?;
     set(scope, ops, "alarmSet", alarm_set)?;
@@ -214,6 +218,59 @@ fn kv_delete(
 ) {
     let key = text(scope, args.get(0));
     if let Some(deleted) = with_database(scope, |database| database.delete(&key)) {
+        rv.set(v8::Boolean::new(scope, deleted).into());
+    }
+}
+
+// A step's name as a call's steps have it, or a thrown TypeError.
+fn step_name(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Option<String> {
+    let name = text(scope, value);
+    match StepName::create(name.clone()) {
+        Ok(_) => Some(name),
+        Err(error) => {
+            throw(scope, &error.to_string());
+            None
+        }
+    }
+}
+
+fn step_get(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(name) = step_name(scope, args.get(0)) else {
+        return;
+    };
+    let Some(found) = with_database(scope, |database| database.step(&name)) else {
+        return;
+    };
+    if let Some(value) = found.and_then(|value| v8::String::new(scope, &value)) {
+        rv.set(value.into());
+    }
+}
+
+fn step_put(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let Some(name) = step_name(scope, args.get(0)) else {
+        return;
+    };
+    let value = text(scope, args.get(1));
+    if value.len() > MAX_STEP_BYTES {
+        return throw(scope, "a step's result holds at most 1 MiB of JSON");
+    }
+
+    with_database(scope, |database| database.record_step(&name, &value));
+}
+
+fn step_delete(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(name) = step_name(scope, args.get(0)) else {
+        return;
+    };
+    if let Some(deleted) = with_database(scope, |database| database.delete_step(&name)) {
         rv.set(v8::Boolean::new(scope, deleted).into());
     }
 }

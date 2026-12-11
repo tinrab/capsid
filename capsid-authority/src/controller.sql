@@ -342,6 +342,25 @@ CREATE INDEX IF NOT EXISTS function_calls_position ON function_calls(position);
 CREATE INDEX IF NOT EXISTS function_calls_project ON function_calls(project, state);
 CREATE INDEX IF NOT EXISTS function_calls_due ON function_calls(state, due);
 CREATE INDEX IF NOT EXISTS function_calls_runner ON function_calls(runner) WHERE runner IS NOT NULL;
+-- What a call recorded so that a re-run skips it: steps' results, sleeps, and
+-- waits for messages, by kind and name. They go with the call's record.
+CREATE TABLE IF NOT EXISTS function_call_steps (
+    call TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    -- The files that hold its value.
+    files TEXT,
+    record TEXT NOT NULL,
+    PRIMARY KEY(call, kind, name)
+);
+-- Messages sent to a call, by name, until a wait of that name receives them.
+CREATE TABLE IF NOT EXISTS function_call_messages (
+    call TEXT NOT NULL,
+    name TEXT NOT NULL,
+    files TEXT,
+    record TEXT NOT NULL,
+    PRIMARY KEY(call, name)
+);
 CREATE TABLE IF NOT EXISTS autoscale_policies (
     workload TEXT PRIMARY KEY REFERENCES workloads(id),
     record TEXT NOT NULL

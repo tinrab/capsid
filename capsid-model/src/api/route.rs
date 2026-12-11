@@ -202,6 +202,7 @@ routes! {
         FUNCTION_PARTS, function_parts = "/v1/functions/{target}/parts" (target);
         FUNCTION_RESULT, function_result = "/v1/functions/{target}/result" (target);
         FUNCTION_CANCEL, function_cancel = "/v1/functions/{target}/cancel" (target);
+        FUNCTION_MESSAGES, function_messages = "/v1/functions/{target}/messages" (target);
         CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);
         POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);

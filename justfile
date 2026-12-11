@@ -139,6 +139,11 @@ test-snapshots *args:
 test-durables *args:
     {{ python }} scripts/test_durables.py "$@"
 
+# Run Python function calls whose steps, sleeps, and messages survive a daemon restart.
+[positional-arguments]
+test-durable-execution *args:
+    {{ python }} scripts/test_durable_execution.py "$@"
+
 # Run JavaScript scripts in V8 isolates on script hosts: deploys, routes, limits, crons, and projects.
 [positional-arguments]
 test-scripts *args:

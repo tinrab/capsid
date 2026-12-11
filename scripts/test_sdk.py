@@ -10,6 +10,7 @@ bundles there.
 
 import base64
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -25,6 +26,7 @@ import threading
 import time
 import tomllib
 import unittest
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -238,6 +240,87 @@ if __name__ == "__main__":
 """
 
 
+STEPS = """
+import os
+
+import capsid
+
+app = capsid.App("steps")
+
+
+@app.function()
+def order(counter):
+    def charge():
+        count = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+        open(counter, "w").write(str(count))
+        return {"charged": count}
+
+    charged = capsid.step("charge", charge)
+    capsid.sleep(0.3)
+    try:
+        capsid.step("broken", lambda: 1 / 0)
+    except ZeroDivisionError:
+        pass
+    approved = capsid.receive("approval", timeout=30)
+    return [charged, approved, capsid.step("broken", lambda: "fixed")]
+
+
+@app.function()
+def impatient():
+    try:
+        capsid.receive("never", timeout=0.3)
+    except TimeoutError:
+        return "gave up"
+
+
+@app.function(batch=2)
+def batched(items):
+    return [capsid.step("x", lambda: 1) for _ in items]
+"""
+
+ROOMS = """
+import capsid
+
+app = capsid.App("rooms")
+
+
+@app.durable(storage_mib=16, idle=30)
+class Room:
+    def __init__(self):
+        self.storage.sql("CREATE TABLE IF NOT EXISTS messages (who TEXT, text BLOB)")
+
+    def post(self, who, text):
+        self.storage.sql("INSERT INTO messages VALUES (?, ?)", who, text.encode())
+        self.storage.put("last", who)
+        return {"key": self.key, "count": self.count()}
+
+    def count(self):
+        return self.storage.sql("SELECT count(*) AS n FROM messages")[0]["n"]
+
+    def history(self):
+        rows = self.storage.sql("SELECT who, text FROM messages")
+        return [[row["who"], row["text"].decode()] for row in rows]
+
+    def remind(self, at):
+        capsid.alarm.set(at)
+        return capsid.alarm.get()
+
+    def alarm(self):
+        self.storage.put("alarmed", True)
+
+    def fail(self):
+        raise KeyError("no such room")
+
+    def _hidden(self):
+        return "hidden"
+
+
+@app.function()
+def visit(key):
+    return Room.get(key).post.remote("fn", "hello")
+"""
+
+
 def fake(argv):
     state = Path(os.environ["FAKE_CAPSID_STATE"])
     assert argv[0] == "--json", argv
@@ -299,9 +382,11 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, path, answer):
+    def __init__(self, path, answer, forward=None):
         super().__init__(str(path), Handler)
         self.answer = answer
+        # Sends a request to a durable on to the port that serves it.
+        self.forward = forward
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
@@ -314,15 +399,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("content-length") or 0)
-        body = json.loads(self.rfile.read(length) or b"null")
-        status, reply = self.server.answer(self.path.removeprefix("/v1/"), body)
-        data = json.dumps(reply).encode()
+        raw = self.rfile.read(length)
+        if self.server.forward is not None and "/durables/" in self.path:
+            status, headers, data = self.server.forward(self.headers, raw)
+        else:
+            body = json.loads(raw or b"null")
+            path = urllib.parse.unquote(self.path.removeprefix("/v1/"))
+            status, reply = self.server.answer(self.command, path, body)
+            data = b"" if status == 204 else json.dumps(reply).encode()
+            headers = {}
         self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
-    do_GET = do_POST
+    do_GET = do_PUT = do_DELETE = do_POST
 
 
 def missing(what):
@@ -340,19 +433,67 @@ class Daemon:
         self.attempts = []
         self.refusals = 0
         self.parts = {}
+        # What calls recorded, by call, kind, and name; messages by call and name.
+        self.steps = {}
+        self.messages = {}
+        self.waiting = {}
+        self.classes = {}
+        self.removed_classes = []
+        self.durable_port = None
         self.changed = threading.Condition()
-        self.server = Server(state / "api.sock", self.answer)
+        self.server = Server(state / "api.sock", self.answer, self.forward)
 
     def close(self):
         self.server.shutdown()
         self.server.server_close()
 
-    def answer(self, path, body):
+    def forward(self, headers, body):
+        """A durable's call, sent to the port of the sandbox that serves its key."""
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.durable_port, timeout=10
+        )
+        try:
+            sent = {
+                name: value for name, value in headers.items() if name.lower() != "host"
+            }
+            connection.request("POST", "/", body=body, headers=sent)
+            response = connection.getresponse()
+            data = response.read()
+            kept = {
+                name: value
+                for name, value in response.getheaders()
+                if name.lower()
+                not in ("content-length", "connection", "date", "server")
+            }
+            return response.status, kept, data
+        finally:
+            connection.close()
+
+    def durable_class(self, method, parts, body):
+        if len(parts) == 1:
+            self.classes[body["spec"]["name"]] = body["spec"]
+            return 200, body["spec"]
+        name = parts[1]
+        if name not in self.classes:
+            return missing("durable class")
+        if len(parts) == 2:
+            return 200, {"spec": self.classes[name]}
+        if parts[2] == "update":
+            self.classes[name] = body["spec"]
+        elif parts[2] == "remove":
+            self.removed_classes.append(self.classes.pop(name))
+        elif parts[2] == "durables":
+            return 200, []
+        return 200, {"spec": body and body.get("spec")}
+
+    def answer(self, method, path, body):
         with self.changed:
             if self.refusals:
                 self.refusals -= 1
                 return 503, {"category": "busy", "error": "no controller leads"}
         parts = path.split("/")
+        if parts[0] == "durable-classes":
+            return self.durable_class(method, parts, body)
         if path == "functions":
             name = body["spec"]["name"]
             self.functions[name] = {"id": str(uuid.uuid4()), **body}
@@ -374,6 +515,17 @@ class Daemon:
         if action == "cancel":
             for call in body["calls"]:
                 self.finish(call, {"kind": "cancelled"})
+            return 200, None
+        if action == "messages":
+            with self.changed:
+                key = (body["call"], body["name"])
+                if (
+                    key in self.messages
+                    or (body["call"], "message", body["name"]) in self.steps
+                ):
+                    return 409, {"category": "conflict", "error": "a message is there"}
+                self.messages[key] = body["value"]
+                self.changed.notify_all()
             return 200, None
         function = self.functions.get(target)
         if function is None:
@@ -457,21 +609,73 @@ class Daemon:
             ]
 
     def run(self, spec, new):
-        outcome = None
-        for attempt in range(spec["retries"] + 1):
-            outcome, final = self.attempt(spec, new, attempt + 1)
+        outcome, failures = None, 0
+        while failures <= spec["retries"]:
+            outcome, final = self.attempt(spec, new, failures + 1)
+            if outcome == "suspended":
+                self.sleep(new["id"])
+                continue
+            failures += 1
             if final:
                 break
         self.finish(new["id"], outcome)
+
+    def sleep(self, call):
+        """Wait until a suspended call is due."""
+
+        def due():
+            kind, name, until = self.waiting[call]
+            return time.time() >= until or (
+                kind == "message" and (call, name) in self.messages
+            )
+
+        with self.changed:
+            self.changed.wait_for(due, 60)
+
+    def step(self, call, kind, name, body):
+        """What a call's attempt reads or records under a name."""
+        key = (call, kind, name)
+        now = time.time()
+        with self.changed:
+            found = self.steps.get(key)
+            if kind == "steps":
+                if body is not None and found is None:
+                    self.steps[key] = body
+                    return 200, None
+                return 200, found
+            if kind == "sleeps":
+                until = found or now + body["ms"] / 1000
+                self.steps[key] = until
+                if now < until:
+                    self.waiting[call] = ("sleep", name, until)
+                return 200, {"until": round(until * 1000), "done": now >= until}
+            if found is not None and found[0] != "receiving":
+                return 200, found[1]
+            until = found[1] if found else now + body["timeout_ms"] / 1000
+            if (call, name) in self.messages:
+                value = self.messages.pop((call, name))
+                receipt = {"kind": "message", "value": value}
+            elif now >= until:
+                receipt = {"kind": "timed_out"}
+            else:
+                self.steps[key] = ("receiving", until)
+                self.waiting[call] = ("message", name, until)
+                return 200, {"kind": "waiting", "until": round(until * 1000)}
+            self.steps[key] = ("ended", receipt)
+            return 200, receipt
 
     def attempt(self, spec, new, number):
         directory = Path(tempfile.mkdtemp(dir=self.state))
         self.attempts.append(spec["name"])
         told = []
 
-        def answer(path, body):
+        def answer(method, path, body):
             if path == "self":
                 return 200, {}
+            if path.startswith(f"calls/{new['id']}/") and path.count("/") == 3:
+                _, _, kind, name = path.split("/")
+                if kind in ("steps", "sleeps", "messages"):
+                    return self.step(new["id"], kind, name, body)
             if path == "calls/next":
                 if told:
                     return 200, "stop"
@@ -491,11 +695,11 @@ class Daemon:
                 return 200, None
             called = path.split("/")[1]
             allowed = called in spec["functions"] or path.endswith(
-                ("/answers", "/cancel")
+                ("/answers", "/cancel", "/messages")
             )
-            return self.answer(path, body) if allowed else missing("function")
+            return self.answer(method, path, body) if allowed else missing("function")
 
-        server = Server(directory / "s", answer)
+        server = Server(directory / "s", answer, self.forward)
         [mount] = spec["bundles"]
         code = self.state / "bundles" / mount["bundle"].removeprefix("sha256:")
         environment = {
@@ -526,10 +730,74 @@ class Daemon:
             reason = f"its sandbox exited with {process.returncode}"
             return {"kind": "failed", "reason": reason}, False
         report = told[1]
+        if report["verdict"] == "suspended":
+            return "suspended", False
         if report["verdict"] == "returned":
             return {"kind": "returned", "value": report["payload"]}, True
         raised = {"kind": "raised", "error": report["payload"]}
         return raised, report["verdict"] == "fatal"
+
+
+class Agent:
+    """The storage that a durable sandbox's guest agent serves, in one SQLite database."""
+
+    def __init__(self, path):
+        import sqlite3
+
+        self.database = sqlite3.connect(":memory:", check_same_thread=False)
+        self.kv = {}
+        self.alarm = None
+        self.lock = threading.Lock()
+        self.server = Server(path, self.answer)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.database.close()
+
+    def answer(self, method, path, body):
+        with self.lock:
+            if path == "storage/sql":
+                return 200, {"results": [self.run(item) for item in body["statements"]]}
+            if path == "alarm":
+                if method == "GET":
+                    return 200, {"time": self.alarm}
+                self.alarm = body["time"] if method == "PUT" else None
+                return 204, None
+            key = path.removeprefix("storage/kv/")
+            if method == "GET":
+                return (200, self.kv[key]) if key in self.kv else missing("key")
+            if method == "PUT":
+                self.kv[key] = body
+                return 204, None
+            return 200, {"deleted": self.kv.pop(key, None) is not None}
+
+    def run(self, statement):
+        def value(item):
+            if isinstance(item, dict):
+                return base64.b64decode(item["blob"])
+            return item
+
+        def shown(item):
+            if isinstance(item, bytes):
+                return {"blob": base64.b64encode(item).decode()}
+            return item
+
+        cursor = self.database.execute(
+            statement["sql"], [value(item) for item in statement.get("params", [])]
+        )
+        columns = [column[0] for column in cursor.description or []]
+        rows = [[shown(item) for item in row] for row in cursor.fetchall()]
+        self.database.commit()
+        return {"columns": columns, "rows": rows}
+
+
+def unused_port():
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 class Sdk(unittest.TestCase):
@@ -561,7 +829,7 @@ class Sdk(unittest.TestCase):
             self.cli._api.wait()
         self.daemon.close()
         sys.path.remove(str(self.project))
-        for module in ("tasks", "packages", "classes"):
+        for module in ("tasks", "packages", "classes", "steps", "rooms"):
             sys.modules.pop(module, None)
         os.environ.clear()
         os.environ.update(self.saved)
@@ -898,7 +1166,7 @@ class Sdk(unittest.TestCase):
         ]
         reports, ended = {}, threading.Event()
 
-        def answer(path, body):
+        def answer(method, path, body):
             if path == "self":
                 return 200, {}
             if path == "calls/next":
@@ -1018,6 +1286,112 @@ class Sdk(unittest.TestCase):
         self.assertIn("no weights here", errors)
         self.assertIn("in load", reports["setup-failed"]["error"])
         self.assertNotIn("0", reports)
+
+    def test_steps_run_once_and_a_call_waits_without_its_sandbox(self):
+        steps = self.module("steps", STEPS)
+        counter = self.directory / "counter"
+        with steps.app.run():
+            call = steps.order.spawn(str(counter))
+            deadline = time.monotonic() + 30
+            while self.daemon.waiting.get(call.id, ("",))[0] != "message":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+            call.send("approval", {"ok": True})
+            self.assertEqual(
+                call.get(timeout=30), [{"charged": 1}, {"ok": True}, "fixed"]
+            )
+            name = steps.order.deployed_name
+            self.assertEqual(steps.impatient.remote(), "gave up")
+            with self.assertRaisesRegex(RuntimeError, "no batches"):
+                steps.batched.remote(1)
+        # A sleep and a wait each ended an attempt, and the step ran once.
+        self.assertEqual(counter.read_text(), "1")
+        self.assertEqual(self.daemon.attempts.count(name), 3)
+
+    def test_a_durable_class_runs_the_apps_code_and_goes_with_a_temporary_app(self):
+        rooms = self.module("rooms", ROOMS)
+        with rooms.app.run():
+            name = rooms.Room.deployed_name
+            spec = self.daemon.classes[name]
+            [function] = [
+                deployed["spec"]
+                for deployed in self.daemon.functions.values()
+                if "visit" in deployed["spec"]["name"]
+            ]
+        self.assertRegex(name, "^rooms-room-[0-9a-f]{8}$")
+        self.assertTrue(spec["serial"])
+        self.assertEqual((spec["storage_mib"], spec["idle_ms"]), (16, 30_000))
+        self.assertEqual(spec["argv"], options.RUNNER)
+        self.assertEqual(spec["environment"]["CAPSID_DURABLE"], "1")
+        self.assertEqual(spec["environment"]["CAPSID_FUNCTION"], "rooms:Room")
+        self.assertEqual(spec["readiness"]["path"], "/__capsid/ready")
+        self.assertEqual(spec["bundles"], function["bundles"])
+        self.assertEqual((function["durables"], spec["durables"]), ([name], [name]))
+        self.assertEqual(
+            [removed["name"] for removed in self.daemon.removed_classes], [name]
+        )
+
+    def test_a_durable_serves_its_methods_with_its_storage_and_alarm(self):
+        rooms = self.module("rooms", ROOMS)
+        agent = Agent(self.directory / "agent")
+        self.addCleanup(agent.close)
+        port = unused_port()
+        process = subprocess.Popen(
+            [sys.executable, "-m", "capsid.runner"],
+            cwd=self.project,
+            env={
+                "PATH": os.environ["PATH"],
+                "PYTHONPATH": f"{SDK}:{self.project}",
+                "CAPSID_SOCKET": str(self.directory / "agent"),
+                "CAPSID_FUNCTION": "rooms:Room",
+                "CAPSID_DURABLE": "1",
+                "CAPSID_DURABLE_KEY": "kitchen",
+                "CAPSID_DURABLE_PORT": str(port),
+            },
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.daemon.durable_port = port
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    connection.request("GET", "/__capsid/ready")
+                    if connection.getresponse().status == 200:
+                        break
+                finally:
+                    connection.close()
+            except OSError:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+
+        room = capsid.Durable("rooms-room", "kitchen", cli=self.cli)
+        self.assertEqual(room.post.remote("ana", "hi"), {"key": "kitchen", "count": 1})
+        self.assertEqual(room.history.remote(), [["ana", "hi"]])
+        self.assertEqual(agent.kv["last"], "ana")
+        with self.assertRaises(capsid.RemoteError) as raised:
+            room.fail.remote()
+        self.assertEqual(raised.exception.kind, "builtins.KeyError")
+        self.assertIn("raise KeyError", raised.exception.remote_traceback)
+        with self.assertRaises(capsid.CapsidError) as refused:
+            room.missing.remote()
+        self.assertEqual(refused.exception.status, 404)
+        with self.assertRaises(AttributeError):
+            room._hidden  # noqa: B018
+        self.assertEqual(room.remind.remote(1234.5), 1234.5)
+
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("POST", "/__capsid/alarm", body=b"")
+        self.assertEqual(connection.getresponse().status, 200)
+        connection.close()
+        self.assertIs(agent.kv["alarmed"], True)
+
+        # A function of the app calls the durable from its sandbox.
+        with rooms.app.run():
+            self.assertEqual(
+                rooms.visit.remote("kitchen"), {"key": "kitchen", "count": 2}
+            )
 
     def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
         script = self.project / "script.py"

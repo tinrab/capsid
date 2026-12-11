@@ -8,8 +8,8 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb},
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection, KeptPart,
-        Part, PartRequest, ScaleRequest, StreamPage, StreamRequest, SubmitRequest, Submitted,
-        Summary,
+        Part, PartRequest, ScaleRequest, SendRequest, StreamPage, StreamRequest, SubmitRequest,
+        Submitted, Summary,
     },
 };
 use capsid_store::Readable;
@@ -284,6 +284,29 @@ impl Request for Cancel {
             &self.readable,
             context.wall,
         )?)
+    }
+}
+
+pub(crate) struct Send {
+    pub function: FunctionId,
+
+    pub request: SendRequest,
+
+    pub readable: Readable,
+}
+
+impl Request for Send {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        functions::send(
+            context.root,
+            context.store,
+            self.function,
+            self.request,
+            &self.readable,
+            context.wall,
+        )
     }
 }
 

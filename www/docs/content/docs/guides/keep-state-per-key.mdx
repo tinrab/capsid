@@ -192,6 +192,43 @@ If the worker of `kitchen` is lost, the leader starts it on another worker 20 se
 The sandbox can also set an alarm with `PUT /v1/alarm`; when it's due, Capsid starts the sandbox if it stopped and sends it `POST /__capsid/alarm`.
 With `serial = true`, the sandbox gets one request at a time.
 
+## Write the class in Python
+
+The [Python SDK](/docs/reference/python-sdk#appdurable) makes such a class from a Python class, with your code, your image, `storage_mib`, and `serial = true`:
+
+```python title="rooms.py"
+import capsid
+
+app = capsid.App("chat")
+
+
+@app.durable(storage_mib=16, idle=30)
+class Room:
+    def __init__(self):
+        self.storage.sql("CREATE TABLE IF NOT EXISTS messages (who TEXT, text TEXT)")
+
+    def post(self, who, text):
+        self.storage.sql("INSERT INTO messages VALUES (?, ?)", who, text)
+        return self.storage.sql("SELECT count(*) AS n FROM messages")[0]["n"]
+
+    def history(self):
+        return self.storage.sql("SELECT who, text FROM messages")
+
+
+if __name__ == "__main__":
+    app.deploy()
+    print(Room.get("room-42").post.remote("ana", "hi"))  # 1
+    print(Room.get("room-42").history.remote())  # [{'who': 'ana', 'text': 'hi'}]
+```
+
+```sh
+python3 rooms.py
+```
+
+The class is called `chat-room` in the cluster, so `capsid durable inspect chat-room/room-42` shows the room's sandbox.
+Each room gets a sandbox that takes one call at a time, and its messages are on three workers.
+The app's functions can call `Room.get(key)` too, and any program can use `capsid.Durable("chat-room", key)`.
+
 ## Clean up
 
 ```sh

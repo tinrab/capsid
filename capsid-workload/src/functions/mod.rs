@@ -1,4 +1,5 @@
 mod calls;
+mod steps;
 
 use std::collections::BTreeMap;
 
@@ -14,8 +15,9 @@ use capsid_model::{
 };
 use capsid_store::{ControllerStore, Interruption};
 
-pub use self::calls::{
-    Step, answers, follow, input_part, next, report, result_part, set_up_failed, submit,
+pub use self::{
+    calls::{Step, answers, follow, input_part, next, report, result_part, set_up_failed, submit},
+    steps::{receive, record_step, send, sleep, step},
 };
 use crate::updates;
 

@@ -40,13 +40,15 @@ const CHECKPOINT_WAL_BYTES: u64 = 4 * MIB;
 // name them.
 const HIDDEN_PREFIX: &str = "_capsid_";
 
-// `get`, `put`, `delete`, and `list` store JSON text in `_capsid_kv`;
+// `get`, `put`, `delete`, and `list` store JSON text in `_capsid_kv`, and
+// steps their results in `_capsid_steps`;
 // `_capsid_meta` holds the sequence and generation of the last commit, so a
 // database file says which commit it is, and the object's alarm, in
 // milliseconds since the Unix epoch, so an alarm is as durable as the write
 // that set it.
 const SCHEMA: &str = "
     CREATE TABLE _capsid_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TABLE _capsid_steps (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE _capsid_meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         sequence INTEGER NOT NULL,
@@ -288,6 +290,49 @@ impl Database {
             self.connection
                 .prepare_cached("DELETE FROM _capsid_kv WHERE key = ?1")?
                 .execute([key])?
+        };
+        if deleted > 0 {
+            self.wrote();
+        }
+        Ok(deleted > 0)
+    }
+
+    // The JSON result a step of this name recorded.
+    pub fn step(&self, name: &str) -> Result<Option<String>, StorageError> {
+        let _trusted = self.trust();
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT value FROM _capsid_steps WHERE name = ?1")?;
+        let mut rows = statement.query([name])?;
+        Ok(match rows.next()? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        })
+    }
+
+    // The first result of a name counts.
+    pub fn record_step(&mut self, name: &str, value: &str) -> Result<(), StorageError> {
+        let recorded = {
+            let _trusted = self.trust();
+            self.connection
+                .prepare_cached(
+                    "INSERT INTO _capsid_steps (name, value) VALUES (?1, ?2)
+                     ON CONFLICT (name) DO NOTHING",
+                )?
+                .execute([name, value])?
+        };
+        if recorded > 0 {
+            self.wrote();
+        }
+        Ok(())
+    }
+
+    pub fn delete_step(&mut self, name: &str) -> Result<bool, StorageError> {
+        let deleted = {
+            let _trusted = self.trust();
+            self.connection
+                .prepare_cached("DELETE FROM _capsid_steps WHERE name = ?1")?
+                .execute([name])?
         };
         if deleted > 0 {
             self.wrote();

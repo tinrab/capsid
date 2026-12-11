@@ -23,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use crate::{
     controller::{
         ControllerStore,
-        functions::{find, find_callable, retire, revision, runners, update},
+        functions::{find, find_callable, retire, revision, runners, steps, update},
         measures::{Counted, Counter},
         metering::{Ledger, Owner},
         projects::{quota, terms_for},
@@ -40,7 +40,7 @@ const RETRY: Backoff = Backoff {
     max_ms: 30_000,
 };
 
-const CALL: &str = concat!(
+pub(crate) const CALL: &str = concat!(
     "
     SELECT record FROM function_calls
     WHERE id = ?1
@@ -150,8 +150,19 @@ fn find_call(connection: &Connection, scope: Scope, id: CallId) -> Result<Call> 
     )
 }
 
+pub(crate) fn find_any(connection: &Connection, id: CallId) -> Result<Call> {
+    find_call(connection, Scope::All, id)
+}
+
+// The time an attempt at the call may take.
+pub(crate) fn timeout_ms(connection: &Connection, call: &Call) -> Result<u64> {
+    Ok(revision(connection, call.function, call.revision)?
+        .spec
+        .timeout_ms)
+}
+
 // The files that hold a value, with spaces between them.
-fn files(stored: &Stored) -> Option<String> {
+pub(crate) fn files(stored: &Stored) -> Option<String> {
     match &stored.content {
         Content::Inline(_) => None,
         Content::File(digest) => Some(digest.to_string()),
@@ -169,7 +180,7 @@ fn parts(stored: &Stored) -> usize {
     }
 }
 
-fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
+pub(crate) fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
     let (due, runner, result) = match &call.state {
         CallState::Queued { not_before } => (not_before.unwrap_or_default(), None, None),
         CallState::Running { started_at } => (
@@ -286,7 +297,7 @@ pub enum Readable {
 }
 
 impl Readable {
-    fn includes(&self, call: &Call) -> bool {
+    pub(crate) fn includes(&self, call: &Call) -> bool {
         match self {
             Self::All => true,
             Self::From(project) => call.from == *project,
@@ -327,6 +338,7 @@ pub(crate) fn insert(
         errors: 0,
         losses: 0,
         place: None,
+        waiting: None,
         input: Some(new.input.clone()),
     };
     records::execute(
@@ -716,6 +728,7 @@ impl ControllerStore {
                 call.function == function && readable.includes(&call) && !call.state.unfinished()
             }) {
                 records::execute(&tx, DELETE, [id])?;
+                steps::forget(&tx, id)?;
             }
         }
         tx.commit()
@@ -837,6 +850,7 @@ impl ControllerStore {
             return Ok(Next::Wait);
         };
         call.state = CallState::Running { started_at: now };
+        call.waiting = None;
         call.place = Some(Place {
             instance: instance.id,
             attempt: instance.attempt,
@@ -893,6 +907,13 @@ impl ControllerStore {
                 finish(&tx, call, Outcome::Returned { value: payload }, now)?;
             }
             Verdict::TimedOut => interrupt(&tx, call, &Interruption::TimedOut, now)?,
+            Verdict::Suspended => {
+                let due = steps::wakes_at(&tx, &call, now)?;
+                call.state = CallState::Queued {
+                    not_before: Some(due),
+                };
+                save(&tx, &call, 0)?;
+            }
             Verdict::HandedBack => {
                 let cause = Interruption::Lost("its sandbox was stopped".to_owned());
                 interrupt(&tx, call, &cause, now)?;
@@ -1018,6 +1039,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut changed = records::execute(&tx, DELETE_EXPIRED, [now])?;
         for mut call in records::list::<Call>(&tx, EXPIRED, [now])? {
+            steps::forget(&tx, call.id)?;
             call.state = CallState::Expired { expired_at: now };
             save(&tx, &call, 0)?;
             changed += 1;
@@ -1031,7 +1053,13 @@ impl ControllerStore {
 
     // The files that hold an input or a result.
     pub fn call_files(&self) -> Result<BTreeSet<ContentDigest>> {
-        Ok(records::values::<String>(&self.connection, FILES, [])?
+        let mut files = records::values::<String>(&self.connection, FILES, [])?;
+        files.extend(records::values::<String>(
+            &self.connection,
+            steps::FILES,
+            [],
+        )?);
+        Ok(files
             .iter()
             .flat_map(|files| files.split(' '))
             .filter_map(|digest| digest.parse().ok())

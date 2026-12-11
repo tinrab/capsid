@@ -62,6 +62,9 @@ named_enum! {
         FunctionTimeoutMs = "function_timeout_ms",
         FunctionSetupTimeoutMs = "function_setup_timeout_ms",
         FunctionIdleMs = "function_idle_ms",
+        // The steps, sleeps, and messages of one call.
+        FunctionSteps = "function_steps",
+        FunctionSleepMs = "function_sleep_ms",
         JobTimeoutMs = "job_timeout_ms",
         JobAttempts = "job_attempts",
         ScriptCpuMs = "script_cpu_ms",
@@ -90,6 +93,8 @@ impl Ceiling {
             Self::FunctionTimeoutMs => function::MAX_TIMEOUT_MS,
             Self::FunctionSetupTimeoutMs => function::MAX_SETUP_TIMEOUT_MS,
             Self::FunctionIdleMs => function::MAX_IDLE_MS,
+            Self::FunctionSteps => function::MAX_STEPS,
+            Self::FunctionSleepMs => function::MAX_SLEEP_MS,
             Self::JobTimeoutMs => job::MAX_TIMEOUT_MS,
             Self::JobAttempts => u64::from(job::MAX_ATTEMPTS),
             Self::ScriptCpuMs => script::MAX_CPU_MS,
@@ -114,13 +119,15 @@ impl Ceiling {
             | Self::FunctionWarm
             | Self::InstancePriority
             | Self::ScriptSubrequests
-            | Self::ScriptWaitUntilMs => 0,
+            | Self::ScriptWaitUntilMs
+            | Self::FunctionSleepMs => 0,
             Self::InstanceVcpus
             | Self::ImageMib
             | Self::DatasetMib
             | Self::WorkloadReplicas
             | Self::FunctionSandboxes
             | Self::FunctionValueMib
+            | Self::FunctionSteps
             | Self::JobAttempts
             | Self::ScriptCpuMs
             | Self::ScriptWallMs => 1,
@@ -909,6 +916,15 @@ impl Terms {
     // Small values have no parts and are always allowed.
     pub fn check_function_value(&self, parts: usize) -> Result<()> {
         self.check(Ceiling::FunctionValueMib, len_u64(parts))
+    }
+
+    // `steps` counts the one about to be recorded.
+    pub fn check_function_steps(&self, steps: u64) -> Result<()> {
+        self.check(Ceiling::FunctionSteps, steps)
+    }
+
+    pub fn check_function_sleep(&self, ms: u64) -> Result<()> {
+        self.check(Ceiling::FunctionSleepMs, ms)
     }
 
     pub fn check_function_scale(&self, warm: u16, max_sandboxes: u16) -> Result<()> {

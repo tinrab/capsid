@@ -217,12 +217,112 @@ That needs a function without `reuse`.
 
 `f.spawn()` returns one, and you can make one from an ID that you kept.
 
-| Method              | Does                                                                                 |
-| ------------------- | ------------------------------------------------------------------------------------ |
-| `get(timeout=None)` | Waits for the value, or raises the exception. `TimeoutError` after `timeout` seconds |
-| `done()`            | Whether it has ended                                                                 |
-| `cancel()`          | Stops it                                                                             |
-| `logs()`            | What it has printed. Not from inside a sandbox                                       |
+| Method              | Does                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `get(timeout=None)` | Waits for the value, or raises the exception. `TimeoutError` after `timeout` seconds       |
+| `done()`            | Whether it has ended                                                                       |
+| `cancel()`          | Stops it                                                                                   |
+| `logs()`            | What it has printed. Not from inside a sandbox                                             |
+| `send(name, value)` | Sends it a message, which its [`capsid.receive(name)`](#steps-sleeps-and-messages) returns |
+
+A call holds one message of each name, and refuses a different second one; sending the same one again changes nothing.
+The value is JSON when JSON keeps it, and pickled otherwise, at most 1 MiB.
+
+### Steps, sleeps, and messages
+
+A function call can survive a restart of its sandbox, sleep for days, and wait for a message, without holding a sandbox while it waits.
+The call runs again from the start each time, and each step that finished returns its recorded result instead of running.
+
+```python
+@app.function()
+def order(id):
+    charged = capsid.step("charge", charge_card, id)
+    capsid.sleep(3600)
+    if capsid.receive("approval", timeout=86400):
+        capsid.step("ship", ship, id)
+    return charged
+```
+
+| Function                             | Does                                                                                                                                    |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                     |
+| `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps |
+| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimeoutError` once `timeout` seconds passed without it          |
+
+The sleep's end and the wait's deadline are recorded the first time the call gets there, so a re-run doesn't start them again.
+A sleeping or waiting call keeps its retries: only errors and timeouts of attempts use them.
+Code outside steps runs on every attempt, so it has to take the same path each time; renaming a step runs it again.
+A step can run twice if its sandbox is lost after `fn` returned and before the result was recorded.
+
+These work in a call of a function or a class method, also an `async` one, but not in a batch, and a call sent as a stream can't sleep or wait.
+The limits are in the [function reference](/docs/reference/function#steps).
+The guide [Run steps that survive restarts](/docs/guides/run-steps-that-survive-restarts) shows them together.
+
+### `@app.durable(...)`
+
+A class whose objects are [durables](/docs/reference/durable-class): one object for each key, each in a sandbox of its own, with a SQLite database that outlives the sandbox and is kept on three workers.
+
+```python
+@app.durable(storage_mib=64)
+class Room:
+    def __init__(self):
+        self.storage.sql("CREATE TABLE IF NOT EXISTS messages (who TEXT, text TEXT)")
+
+    def post(self, who, text):
+        self.storage.sql("INSERT INTO messages VALUES (?, ?)", who, text)
+        return self.storage.sql("SELECT count(*) AS n FROM messages")[0]["n"]
+
+    def alarm(self):
+        self.storage.sql("DELETE FROM messages")
+
+
+Room.get("room-42").post.remote("ana", "hi")
+```
+
+| Argument        | Default         | Meaning                                                                         |
+| --------------- | --------------- | ------------------------------------------------------------------------------- |
+| `storage_mib`   | 64              | The most the database of one key holds, up to 10,240                            |
+| `idle`          | 60              | Seconds without a call after which a key's sandbox stops                        |
+| `name`          | `APP-CLASS`     | The class's name in the cluster, at most 50 characters                          |
+| `shards`        | 64              | How many shards the keys' storage spreads over, fixed when the class is created |
+| `ready_timeout` | 60              | Seconds a call waits for a sandbox to start                                     |
+| `image`         | the app's       | Another image                                                                   |
+| `cpus`          | 1               |                                                                                 |
+| `memory_mib`    | 512             |                                                                                 |
+| `writable_mib`  | 1,024           |                                                                                 |
+| `runtime`       | `"firecracker"` | Or `"gvisor"`                                                                   |
+| `egress`        | `"none"`        | `"public"` for internet access                                                  |
+| `env`           | none            | Environment variables                                                           |
+
+`app.deploy()` creates the class or updates it, and a key's sandbox that runs older code takes the new code when it next starts.
+`app.run()` removes the class, with every key's storage, when the block ends.
+
+`Class.get(key)` returns a `Durable`, and `.METHOD.remote(*args)` calls a public method of the key's object with JSON arguments and returns its JSON value.
+The first call starts the key's sandbox.
+A key takes one call at a time, as the class has [`serial = true`](/docs/reference/durable-class#requests), so a method doesn't need a lock.
+An exception in the method is raised as a `RemoteError` whose `kind` is the exception's type.
+`capsid.Durable(class_name, key)` reaches a key of any class by name, from a program or from a sandbox.
+The app's functions may call its durable classes, and the classes may call its functions.
+
+In the object:
+
+| Name                               | Is                                                                                                        |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `self.key`                         | The key                                                                                                   |
+| `self.storage.sql(query, *params)` | Runs one statement and returns its rows as dicts. Parameters and values are None, numbers, text, or bytes |
+| `self.storage.batch(statements)`   | Runs several `(query, params)` in one transaction and returns the rows of each                            |
+| `self.storage.get(key, default)`   | A JSON value stored under `key`                                                                           |
+| `self.storage.put(key, value)`     | Stores a JSON value                                                                                       |
+| `self.storage.delete(key)`         | Deletes it, and says whether it was there                                                                 |
+| `self.storage.list(prefix, limit)` | The values whose keys start with `prefix`, in order                                                       |
+| `capsid.alarm.set(time)`           | Calls the class's `alarm` method at `time`, a `datetime` or seconds since the epoch                       |
+| `capsid.alarm.get()`, `.delete()`  | The time it's set to, or `None`, and clearing it                                                          |
+
+Each storage call is one transaction, answered once a majority of the key's three replicas hold its writes.
+`__init__` gets no arguments and runs when the sandbox starts.
+A method can be `async`.
+A key has one alarm, and a sandbox that stopped starts for it.
+An `alarm` that raises is tried again after 2 seconds, then 4, and so on, 6 attempts in all.
 
 ### `@app.endpoint(...)`
 
@@ -319,6 +419,7 @@ These use the [guest API](/docs/reference/guest-api).
 | `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes  |
 | `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all |
 | `capsid.Ledger(name)`                  | A shared ledger                                                     |
+| `capsid.Durable(class_name, key)`      | A key of a durable class in the launch's `durables`                 |
 
 A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
 

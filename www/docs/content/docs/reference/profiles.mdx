@@ -82,6 +82,8 @@ Without a value, `--ceiling NAME` clears it.
 | `function_value_mib`        | 100                                |
 | `function_setup_timeout_ms` | 3,600,000, an hour                 |
 | `function_idle_ms`          | 86,400,000, a day                  |
+| `function_steps`            | 1,000 steps a call                 |
+| `function_sleep_ms`         | 2,592,000,000, 30 days             |
 | `job_timeout_ms`            | 86,400,000, a day                  |
 | `job_attempts`              | 16                                 |
 | `script_cpu_ms`             | 300,000                            |
@@ -91,6 +93,7 @@ Without a value, `--ceiling NAME` clears it.
 | `script_wait_until_ms`      | 600,000                            |
 
 A ceiling is checked when something is created or changed.
+`function_steps` and `function_sleep_ms` are checked when a call records a step or starts to sleep or wait.
 Lowering one doesn't stop what's there, with two exceptions: a job's timeout is cut to the ceiling when its next attempt runs, and scripts get the lower limits with their next request.
 
 ## Defaults

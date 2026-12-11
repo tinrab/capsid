@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use capsid_core::sync::lock;
-use capsid_model::{NodeId, api};
+use capsid_model::{NodeId, api, durable::METHOD_HEADER};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     Request, Response,
@@ -20,7 +20,8 @@ use crate::{
 const MAX_IDLE: usize = 16;
 
 // The headers of a request that reach the daemon; the client adds its own.
-const FORWARDED: [HeaderName; 1] = [CONTENT_TYPE];
+// The method header names the method of a durable that a fetch calls.
+const FORWARDED: [HeaderName; 2] = [CONTENT_TYPE, HeaderName::from_static(METHOD_HEADER)];
 
 // Passes requests on to the daemon with the client's credentials and project,
 // on connections that it uses again.

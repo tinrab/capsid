@@ -8,6 +8,8 @@ runs, and removes it. Last, classes hold state between calls, stream what
 they yield, and answer over a route. `--packages` also commits an image with pip
 packages installed, which needs public egress and so root; run it in the test VM.
 `--models` checks only the classes, and `--runtime` picks their runtime.
+A durable class of an app keeps a count per key in its storage, which survives
+its sandbox stopping, and a function calls it; `--durables` checks only that.
 
 `--cluster` starts three controllers and two workers instead, and maps over
 1,000 inputs while one worker and the leading controller are lost.
@@ -532,6 +534,88 @@ def cluster_commit(session, root, output, image, report):
     )
 
 
+KEEPER = """
+import json
+import os
+import sys
+
+import capsid
+
+app = capsid.App("keeper", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+IMAGE = os.environ.get("TEST_IMAGE", "")
+SMALL = {"image": IMAGE, "memory_mib": 256, "writable_mib": 256}
+
+
+@app.durable(**SMALL, storage_mib=16, idle=4)
+class Counter:
+    def __init__(self):
+        self.storage.sql("CREATE TABLE IF NOT EXISTS hits (n INTEGER)")
+
+    def hit(self):
+        self.storage.sql("INSERT INTO hits VALUES (1)")
+        [row] = self.storage.sql("SELECT count(*) AS n FROM hits")
+        return {"key": self.key, "count": row["n"], "attempt": capsid.identity()["attempt"]}
+
+
+@app.function(**SMALL)
+def visit(key):
+    return Counter.get(key).hit.remote()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["deploy"]:
+        app.deploy()
+        seen = {"name": Counter.deployed_name}
+        seen["a"] = [Counter.get("a").hit.remote() for _ in range(2)]
+        seen["b"] = Counter.get("b").hit.remote()
+        seen["visit"] = visit.remote("a")
+    else:
+        seen = capsid.Durable("keeper-counter", "a", cli=app.cli).hit.remote()
+    print(json.dumps(seen))
+"""
+
+
+def check_durables(report, session, args):
+    """A durable class of an app: a count per key that outlives its sandbox."""
+    (report.root / "project" / "keeper.py").write_text(KEEPER)
+    seen = run(report, session, args, "keeper.py", "deploy")
+    report["durables"] = seen
+    report.check(
+        "a durable class keeps a count per key in its storage",
+        [hit["count"] for hit in seen["a"]] == [1, 2]
+        and seen["b"]["count"] == 1
+        and {seen["a"][0]["key"], seen["b"]["key"]} == {"a", "b"},
+    )
+    report.check(
+        "a function calls the durable from its sandbox",
+        seen["visit"]["count"] == 3 and seen["visit"]["key"] == "a",
+    )
+    name = seen["name"]
+    session.wait(
+        lambda: (
+            session.json("durable", "inspect", f"{name}/a")["durable"]["state"]
+            == "stopped"
+        ),
+        timeout=120,
+    )
+    again = run(report, session, args, "keeper.py")
+    report.check(
+        "the count survives its sandbox stopping",
+        again["count"] == 4 and again["attempt"] != seen["a"][0]["attempt"],
+    )
+    for key in ("a", "b"):
+        session.command("durable", "rm", f"{name}/{key}")
+    session.wait(
+        lambda: (
+            session.execute("durable", "class", "rm", name, expected=None).returncode
+            == 0
+        ),
+        timeout=120,
+    )
+    session.command("function", "rm", "keeper-visit")
+    session.wait(lambda: session.json("function", "ls") == [], 120)
+
+
 def environment(session, args, **extra):
     return {
         **os.environ,
@@ -543,10 +627,10 @@ def environment(session, args, **extra):
     }
 
 
-def run(report, session, args, script, **extra):
+def run(report, session, args, script, *argv, **extra):
     """Run a script of the project, and return the JSON in the last line of its output."""
     result = subprocess.run(
-        [sys.executable, script],
+        [sys.executable, script, *argv],
         cwd=report.root / "project",
         env=environment(session, args, **extra),
         capture_output=True,
@@ -978,6 +1062,8 @@ def single(args, report):
     (project / "data.txt").write_text("one")
     if args.models:
         check_models(report, session, args, edge)
+    elif args.durables:
+        check_durables(report, session, args)
     elif args.packages:
         seen = run(report, session, args, "main.py", TEST_PACKAGES="1")
         report["seen"] = seen
@@ -996,6 +1082,7 @@ def single(args, report):
         report.check("the functions go when app.run() ends")
         check_deployed(report, session, args)
         check_models(report, session, args, edge)
+        check_durables(report, session, args)
     session.wait(lambda: session.json("ps") == [], 120)
     session.wait(lambda: terminal(root), 60)
     report.check("no sandbox outlives its function")
@@ -1209,6 +1296,9 @@ def main():
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--packages", action="store_true")
     parser.add_argument("--models", action="store_true", help="check only classes")
+    parser.add_argument(
+        "--durables", action="store_true", help="check only durable classes"
+    )
     parser.add_argument("--runtime", default="firecracker")
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()

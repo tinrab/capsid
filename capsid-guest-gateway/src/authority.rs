@@ -34,7 +34,9 @@ fn ends_call(operation: &GuestOperation) -> bool {
     matches!(
         operation,
         GuestOperation::Function(
-            FunctionOperation::Report(_) | FunctionOperation::KeepPart { function: None, .. }
+            FunctionOperation::Report(_)
+                | FunctionOperation::KeepPart { function: None, .. }
+                | FunctionOperation::RecordStep { .. }
         )
     )
 }
@@ -301,6 +303,39 @@ fn function(
             store.cancel_calls(
                 function,
                 &request.calls,
+                &Readable::From(instance.project),
+                now,
+            )?;
+            GuestReply::Done
+        }
+        FunctionOperation::Step { call, name } => {
+            GuestReply::Step(functions::step(root, store, instance, *call, name)?)
+        }
+        FunctionOperation::RecordStep { call, name, value } => {
+            functions::record_step(root, store, instance, *call, name, value.clone())?;
+            GuestReply::Done
+        }
+        FunctionOperation::Sleep {
+            call,
+            name,
+            request,
+        } => GuestReply::Slept(functions::sleep(
+            store, instance, *call, name, request, now,
+        )?),
+        FunctionOperation::Receive {
+            call,
+            name,
+            request,
+        } => GuestReply::Receipt(functions::receive(
+            root, store, instance, *call, name, request, now,
+        )?),
+        FunctionOperation::Send { function, request } => {
+            let function = callable(store, instance, *function)?;
+            functions::send(
+                root,
+                store,
+                function,
+                request.clone(),
                 &Readable::From(instance.project),
                 now,
             )?;

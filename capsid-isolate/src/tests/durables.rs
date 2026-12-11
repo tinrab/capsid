@@ -352,6 +352,7 @@ impl Host {
 
 const COUNTER: &str = r#"
     let constructed = 0;
+    let charges = 0;
     export class Room {
         constructor(ctx, env) {
             this.ctx = ctx;
@@ -402,6 +403,14 @@ const COUNTER: &str = r#"
 
         async relay(other, amount) {
             return await this.env.ROOMS.get(other).add(amount);
+        }
+
+        async charge(order) {
+            return await this.ctx.step(`charge-${order}`, async () => ({ charge: ++charges }));
+        }
+
+        forget(order) {
+            return this.ctx.step.delete(`charge-${order}`);
         }
     }
 
@@ -560,6 +569,41 @@ async fn test_objects_call_each_others_methods_through_env() -> Result {
             .await?,
     )?;
     assert_eq!(missing.status, 500);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_step_runs_once_per_name_until_it_is_deleted() -> Result {
+    let host = host(COUNTER)?;
+    let room = key("room", true)?;
+    let charge = |order: &str| serde_json::json!([order]);
+    assert_eq!(
+        host.call(&room, "charge", charge("a")).await?,
+        serde_json::json!({"charge": 1})
+    );
+    assert_eq!(
+        host.call(&room, "charge", charge("a")).await?,
+        serde_json::json!({"charge": 1})
+    );
+    assert_eq!(
+        host.call(&room, "charge", charge("b")).await?,
+        serde_json::json!({"charge": 2})
+    );
+
+    // The result is in storage, so a new instance finds it.
+    time::sleep(EVICTED).await;
+    assert_eq!(
+        host.call(&room, "charge", charge("a")).await?,
+        serde_json::json!({"charge": 1})
+    );
+    assert_eq!(
+        host.call(&room, "forget", charge("a")).await?,
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        host.call(&room, "charge", charge("a")).await?,
+        serde_json::json!({"charge": 3})
+    );
     Ok(())
 }
 

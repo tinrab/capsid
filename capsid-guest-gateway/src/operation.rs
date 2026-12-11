@@ -7,7 +7,8 @@ use capsid_egress::{
 use capsid_model::{
     AttemptId, CallId, FunctionId, InstanceId, LedgerId, Name, RequestId, event,
     function::{
-        AnswersRequest, CancelRequest, Part, PartRequest, Report, StreamRequest, SubmitRequest,
+        AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
+        SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
     ledger::LedgerOperation,
     logs::LogStream,
@@ -171,6 +172,45 @@ pub enum FunctionOperation {
         function: FunctionId,
 
         request: CancelRequest,
+    },
+
+    // A call that the sandbox runs reads and records its steps, and starts
+    // its sleeps and waits for messages.
+    Step {
+        call: CallId,
+
+        name: StepName,
+    },
+
+    RecordStep {
+        call: CallId,
+
+        name: StepName,
+
+        value: Payload,
+    },
+
+    Sleep {
+        call: CallId,
+
+        name: StepName,
+
+        request: SleepRequest,
+    },
+
+    Receive {
+        call: CallId,
+
+        name: StepName,
+
+        request: ReceiveRequest,
+    },
+
+    // A message for a call of a function that the guest may call.
+    Send {
+        function: FunctionId,
+
+        request: SendRequest,
     },
 }
 

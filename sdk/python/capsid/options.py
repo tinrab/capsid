@@ -17,6 +17,8 @@ RUNNER = ["python3", "-m", "capsid.runner"]
 ANSWER_INTERVAL = 0.2
 ANSWER_TIMEOUT = 30
 STOP_TIMEOUT = 60
+# How long a temporary durable class waits for its keys' sandboxes to stop.
+REMOVE_SECONDS = 120
 # How long a pull, or a step of an image, may take.
 BUILD_TIMEOUT = 1800
 PIP_INSTALL = [
@@ -38,6 +40,8 @@ LEASE_SECONDS = 120
 RENEW_SECONDS = 20
 
 MAX_NAME = 63
+# Matches `capsid_model::durable::MAX_CLASS_NAME_LEN`.
+MAX_CLASS_NAME = 50
 
 
 class Options(NamedTuple):
@@ -94,12 +98,16 @@ def _gpu(text):
     return request
 
 
-def _deployed_name(app, function, run=None):
-    """The cluster's name for a function or an endpoint, and for one of a temporary app."""
-    stem = re.sub(r"[^a-z0-9-]+", "-", f"{app}-{function}".lower()).strip("-")
+def _deployed_name(app, function, run=None, limit=MAX_NAME):
+    """The cluster's name for a function or an endpoint, and for one of a temporary app.
+
+    Without an `app`, the name is `function`'s alone.
+    """
+    whole = function if app is None else f"{app}-{function}"
+    stem = re.sub(r"[^a-z0-9-]+", "-", whole.lower()).strip("-")
     if run is None:
-        return stem[:MAX_NAME].rstrip("-")
-    return f"{stem[: MAX_NAME - 1 - len(run)].rstrip('-')}-{run}"
+        return stem[:limit].rstrip("-")
+    return f"{stem[: limit - 1 - len(run)].rstrip('-')}-{run}"
 
 
 class Serving(NamedTuple):

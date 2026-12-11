@@ -3,7 +3,7 @@ use capsid_model::{
     DurableClassId, FunctionId, NodeId,
     durable::SandboxCall,
     event,
-    function::{Answer, KeptPart, Next, Part, StreamPage, Submitted},
+    function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
     ledger::LedgerReply,
     private_network::ServiceView,
     script::{Claimed, HostView, LoadedVersion},
@@ -71,6 +71,12 @@ pub enum GuestReply {
 
     Durable(Reach),
 
+    Step(Option<Payload>),
+
+    Slept(Slept),
+
+    Receipt(Receipt),
+
     Done,
 }
 
@@ -135,6 +141,9 @@ replies! {
     Part(part) => Part = part;
     KeptPart(kept) => KeptPart = kept;
     Durable(reach) => Reach = reach;
+    Step(value) => Option<Payload> = value;
+    Slept(slept) => Slept = slept;
+    Receipt(receipt) => Receipt = receipt;
 }
 
 impl TryFrom<GuestReply> for Next {

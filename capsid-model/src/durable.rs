@@ -16,6 +16,7 @@ use crate::{
     InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
     Runtime, SELECTOR, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
+    bundle,
     error::{Error, Result},
     placement::Rules,
     private_network::{Endpoint, Fencing},
@@ -180,9 +181,21 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub environment: BTreeMap<String, String>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+
+    // Code bundles mounted into each sandbox, as the Python SDK mounts an
+    // app's code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<bundle::Mount>,
+
     // The durable classes of the project whose keys its sandboxes may call.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub durables: BTreeSet<Name>,
+
+    // The functions its sandboxes may call.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub functions: BTreeSet<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Probe>,
@@ -337,7 +350,10 @@ impl ClassSpec {
             ("port", self.port.is_some()),
             ("argv", !self.argv.is_empty()),
             ("environment", !self.environment.is_empty()),
+            ("working_directory", self.working_directory.is_some()),
+            ("bundles", !self.bundles.is_empty()),
             ("durables", !self.durables.is_empty()),
+            ("functions", !self.functions.is_empty()),
             ("readiness", self.readiness.is_some()),
             ("resources", !is_default(&self.resources)),
             ("runtime", !is_default(&self.runtime)),
@@ -382,7 +398,10 @@ impl ClassSpec {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
+                working_directory: self.working_directory.clone(),
+                bundles: self.bundles.clone(),
                 durables: self.durables.clone(),
+                functions: self.functions.clone(),
                 readiness: self.readiness.clone(),
                 egress: self.egress,
                 runtime: self.runtime,

@@ -1198,10 +1198,27 @@
     return socket;
   };
 
+  // Runs `fn` once for a name: its JSON result is kept with the turn's other
+  // writes, and later calls of the name return it instead of running `fn`.
+  const step = Object.assign(
+    async (name, fn) => {
+      if (typeof fn !== "function") throw new TypeError("a step runs a function");
+      const recorded = ops.stepGet(String(name));
+      if (recorded !== undefined) return JSON.parse(recorded);
+      const value = await fn();
+      const text = JSON.stringify(value === undefined ? null : value);
+      if (text === undefined) throw new TypeError("a step returns a value that JSON can encode");
+      ops.stepPut(String(name), text);
+      return JSON.parse(ops.stepGet(String(name)));
+    },
+    { delete: (name) => ops.stepDelete(String(name)) },
+  );
+
   const objectContext = (record, key, Exported) =>
     Object.freeze({
       key,
       storage,
+      step,
       alarm: Object.freeze({
         get: () => ops.alarmGet(),
         set(time) {

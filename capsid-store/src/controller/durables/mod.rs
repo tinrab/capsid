@@ -31,7 +31,7 @@ pub(crate) use shards::{
 
 use crate::{
     controller::{
-        ControllerStore, events,
+        ControllerStore, bundles, events,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
         runs::NewInstance,
@@ -233,6 +233,7 @@ fn admit_backing(
     spec: &ClassSpec,
     source: Option<&ClassSource>,
 ) -> Result<()> {
+    bundles::check(connection, project, &spec.bundles)?;
     match (spec.backing()?, source) {
         (Backing::Image { .. }, Some(source)) => {
             admit_source(connection, home, project, spec, source)

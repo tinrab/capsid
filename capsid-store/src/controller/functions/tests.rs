@@ -8,8 +8,9 @@ use capsid_model::{
     event::Kind,
     function::{
         Call, CallState, CallStateKind, Content, DEFAULT_KEEP_MS, DeployRequest, Format,
-        MAX_LOSSES, NewCall, Next, Outcome, PARAMETERS_VARIABLE, Parameters, Report, Runner,
-        RunnerState, ScaleRequest, Spec, Stored, StreamRequest, SubmitRequest, Verdict, Work,
+        MAX_LOSSES, MAX_STEPS, NewCall, Next, Outcome, PARAMETERS_VARIABLE, Parameters, Receipt,
+        Report, Runner, RunnerState, ScaleRequest, SendRequest, Spec, StepName, Stored,
+        StreamRequest, SubmitRequest, Verdict, Work,
     },
     gpu,
     placement::Class,
@@ -1050,5 +1051,180 @@ fn test_a_stream_starts_over_only_until_a_part_was_read() -> Result {
         fixture.outcome(call)?,
         Outcome::Failed { reason } if reason.contains("broke off")
     ));
+    Ok(())
+}
+
+fn step_name(name: &str) -> Result<StepName> {
+    Ok(StepName::create(name)?)
+}
+
+#[test]
+fn test_a_step_keeps_its_first_result_and_a_sleep_frees_the_sandbox() -> Result {
+    let mut fixture = Fixture::create(|spec| spec.retries = 1)?;
+    let id = fixture.submit(1)?[0];
+    let (runner, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    let charge = step_name("charge")?;
+    assert_eq!(fixture.store.call_step(&instance, id, &charge)?, None);
+    fixture
+        .store
+        .record_step(&instance, id, &charge, stored(b"1"))?;
+    // A second record, as from a request sent again, changes nothing.
+    fixture
+        .store
+        .record_step(&instance, id, &charge, stored(b"2"))?;
+    assert_eq!(
+        fixture.store.call_step(&instance, id, &charge)?,
+        Some(stored(b"1"))
+    );
+
+    let nap = step_name("nap")?;
+    let slept = fixture
+        .store
+        .sleep_step(&instance, id, &nap, 60_000, fixture.now)?;
+    assert!(!slept.done);
+    fixture.report(&instance, id, Verdict::Suspended)?;
+    let call = fixture.call(id)?;
+    assert_eq!(
+        call.state,
+        CallState::Queued {
+            not_before: Some(fixture.now.after(60_000))
+        }
+    );
+    assert_eq!((call.errors, call.losses), (0, 0));
+    assert_eq!(fixture.runner(&runner)?, RunnerState::Retiring);
+    // A sleeping call starts no sandbox.
+    assert_eq!(fixture.size()?, [] as [Runner; 0]);
+
+    fixture.now = fixture.now.after(60_000);
+    let (_, instance) = fixture.started()?;
+    assert_eq!(fixture.take(&instance, &[])?.attempt, 1);
+    assert_eq!(fixture.call(id)?.waiting, None);
+    assert_eq!(
+        fixture.store.call_step(&instance, id, &charge)?,
+        Some(stored(b"1"))
+    );
+    let again = fixture
+        .store
+        .sleep_step(&instance, id, &nap, 60_000, fixture.now)?;
+    assert!(again.done);
+    assert_eq!(again.until, slept.until);
+
+    fixture.report(&instance, id, Verdict::Returned)?;
+    fixture.now = fixture.now.after(DEFAULT_KEEP_MS);
+    fixture.store.expire_calls(fixture.now)?;
+    assert!(fixture.store.call_files()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_message_wakes_a_waiting_call_and_a_late_one_is_refused() -> Result {
+    let mut fixture = Fixture::create(|_| {})?;
+    let id = fixture.submit(1)?[0];
+    let (_, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    let approval = step_name("approval")?;
+    let waiting = fixture
+        .store
+        .receive_step(&instance, id, &approval, 3_600_000, fixture.now)?;
+    assert!(matches!(waiting, Receipt::Waiting { .. }));
+    fixture.report(&instance, id, Verdict::Suspended)?;
+    assert_eq!(
+        fixture.call(id)?.state,
+        CallState::Queued {
+            not_before: Some(fixture.now.after(3_600_000))
+        }
+    );
+
+    let function = fixture.function.id;
+    let send = |name: &StepName, value: &[u8]| SendRequest {
+        call: id,
+        name: name.clone(),
+        value: stored(value),
+    };
+    fixture.store.send_message(
+        function,
+        &send(&approval, b"true"),
+        &Readable::All,
+        fixture.now,
+    )?;
+    assert_eq!(
+        fixture.call(id)?.state,
+        CallState::Queued {
+            not_before: Some(fixture.now)
+        }
+    );
+    assert!(
+        fixture
+            .store
+            .send_message(
+                function,
+                &send(&approval, b"false"),
+                &Readable::All,
+                fixture.now
+            )
+            .is_err()
+    );
+
+    let (_, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    let received = fixture
+        .store
+        .receive_step(&instance, id, &approval, 3_600_000, fixture.now)?;
+    assert!(matches!(received, Receipt::Message { value } if value == stored(b"true")));
+
+    // A wait that ends without its message stays ended.
+    let other = step_name("other")?;
+    let timed_out = fixture
+        .store
+        .receive_step(&instance, id, &other, 0, fixture.now)?;
+    assert!(matches!(timed_out, Receipt::TimedOut));
+    assert!(
+        fixture
+            .store
+            .send_message(function, &send(&other, b"1"), &Readable::All, fixture.now)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_stream_may_not_wait_and_steps_are_bounded() -> Result {
+    let mut fixture = Fixture::create(|_| {})?;
+    let id = CallId::new();
+    let request = SubmitRequest {
+        calls: vec![NewCall {
+            stream: true,
+            parameters: Default::default(),
+            id,
+            input: stored(b"[]"),
+        }],
+        keep_ms: None,
+        batch: false,
+    };
+    fixture
+        .store
+        .submit_calls("square", &request, fixture.now)?;
+    let (_, instance) = fixture.started()?;
+    fixture.take(&instance, &[])?;
+    assert!(
+        fixture
+            .store
+            .sleep_step(&instance, id, &step_name("nap")?, 1_000, fixture.now)
+            .is_err()
+    );
+    for index in 0..MAX_STEPS {
+        let name = step_name(&format!("step-{index}"))?;
+        fixture
+            .store
+            .record_step(&instance, id, &name, stored(b"0"))?;
+    }
+    let past = step_name("one-too-many")?;
+    assert!(
+        fixture
+            .store
+            .record_step(&instance, id, &past, stored(b"0"))
+            .is_err()
+    );
     Ok(())
 }

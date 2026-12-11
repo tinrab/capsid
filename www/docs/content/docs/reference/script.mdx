@@ -123,13 +123,34 @@ If the commit fails, the object resets: its events in flight fail, its sockets c
 | `ctx.sockets.accept(request, {tags, attachment})` | Accepts a WebSocket upgrade, and returns `{socket, response}`; the handler returns `response`          |
 | `ctx.sockets.list(tag)`                           | The object's open sockets, those with `tag` if given                                                   |
 | `ctx.exclusive(callback)`                         | Holds the object's other events until `callback`'s promise settles, and returns it                     |
+| `ctx.step(name, fn)`                              | Runs `fn` once for `name` and returns its JSON result; later calls of the name return the recorded one |
+| `ctx.step.delete(name)`                           | Forgets the step's result, so the name runs again; returns whether it was there                        |
 
 `get`, `put`, `delete`, and `list` keep their values in a table of the same database, so `sql` and they share one transaction.
-SQL can't name tables that start with `_capsid_`, which hold those values, the alarm, and the commit's sequence.
+SQL can't name tables that start with `_capsid_`, which hold those values, steps, the alarm, and the commit's sequence.
 A string or blob in one value can be at most 2 MiB, a statement at most 100,000 bytes, and the database at most the class's `storage_mib`.
 
 `ctx.exclusive` nests, and the outermost one holds for at most 30 seconds.
 If its callback throws, or the time runs out, the object resets.
+
+### Steps
+
+`await ctx.step(name, fn)` keeps work that must not run twice, such as a charge, in the object's storage.
+The result is written with the rest of the turn after `fn`'s promise resolves, and a request that runs the same name later, also after the object reset or moved, gets the recorded result without calling `fn`.
+If `fn` throws, nothing is recorded.
+A step's name has 1 to 256 bytes, and its result at most 1 MiB of JSON.
+
+```js
+async fetch(request) {
+  const order = new URL(request.url).searchParams.get("order");
+  const charge = await this.ctx.step(`charge-${order}`, () => chargeCard(order));
+  return Response.json(charge);
+}
+```
+
+Names are the object's, not one request's, so put an ID in them, and delete them with `ctx.step.delete` when the work is done; they stay until then.
+A step runs twice if the object resets after `fn` returned and before the turn's commit.
+Objects have no sleep of their own: an alarm wakes an object at a time, and a [Python function call](/docs/reference/function#steps) can sleep and wait for messages.
 
 ### Alarms
 

@@ -1,0 +1,131 @@
+---
+title: Run steps that survive restarts
+description: Write a Python function call that charges once, sleeps without holding a sandbox, and waits for a message, and that picks up where it was after its sandbox or the daemon restarts.
+---
+
+In this guide, you write an order that's charged, waits 30 seconds, then waits for someone to approve it before it ships.
+The charge runs once even if the call runs again, and while the call waits it holds no sandbox.
+
+You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) and a daemon with a worker.
+
+## Write the function
+
+```python title="orders.py"
+import capsid
+
+app = capsid.App("shop")
+
+
+def charge(order):
+    print("charging", order)
+    return {"order": order, "amount": 42}
+
+
+@app.function(timeout=60)
+def fulfil(order):
+    receipt = capsid.step("charge", charge, order)
+    capsid.sleep(30)
+    if not capsid.receive("approval", timeout=3600):
+        return "cancelled"
+    capsid.step("ship", print, "shipping", order)
+    return receipt
+
+
+if __name__ == "__main__":
+    app.deploy()
+    call = fulfil.spawn("A-1001")
+    print(call.id)
+```
+
+`capsid.step("charge", ...)` runs `charge` and records what it returned under the call and the name `charge`.
+`capsid.sleep(30)` records when the sleep ends and ends the attempt.
+When the time is over, the call runs again from the top: the step returns the recorded receipt without charging, and the sleep is over.
+`capsid.receive("approval", ...)` does the same until a message named `approval` arrives, for at most an hour.
+
+## Start it
+
+```sh
+python3 orders.py
+```
+
+```txt
+b7d5f7b5-5060-475d-a864-f805d3c5584a
+```
+
+Keep the call's ID.
+During the sleep, the call is queued again, and no sandbox runs for it:
+
+```sh
+capsid function ls
+```
+
+```txt
+NAME         REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
+shop-fulfil  1         active  1       0        0          -
+```
+
+`capsid function inspect shop-fulfil` shows what each queued call waits for.
+After the sleep, the call ran again and now waits for the message:
+
+```txt
+    state:
+      kind: queued
+      not_before: 1796981610076
+    waiting:
+      kind: message
+      name: approval
+      until: 1796981610076
+```
+
+The times are milliseconds since the Unix epoch.
+They're kept on the controllers with the call, so the call waits the same way if the daemon or its worker restarts meanwhile.
+
+## Send the message
+
+```sh
+capsid function send CALL_ID approval true
+capsid function result CALL_ID
+```
+
+```txt
+{"amount":42,"order":"A-1001"}
+```
+
+The value is JSON, and `null` if you leave it out.
+From Python, `capsid.Call(CALL_ID, function="shop-fulfil").send("approval", True)` does the same.
+
+`capsid function logs CALL_ID` shows what the last attempt printed:
+
+```txt
+shipping A-1001
+```
+
+`charging A-1001` was printed once, by the first attempt.
+
+A message to a call that has ended is refused:
+
+```sh
+capsid function send CALL_ID approval false
+```
+
+```txt
+capsid: the call has ended
+```
+
+## Keep the code outside steps the same each time
+
+Every attempt runs the function from the top, so:
+
+- Put anything with an effect outside the call, such as a charge, an email, or a write to another service, in a step.
+- Keep the path through the code the same on each run: decide with the values that steps, sleeps, and `receive` return, not with the clock or random numbers outside a step.
+- Don't rename a step while calls are on their way: the new name has no result, so it runs again.
+- A step can still run twice if its sandbox is lost after the step finished and before its result was recorded, so make it safe to repeat where you can, for example with the order's ID as an idempotency key.
+
+Sleeps and waits don't use up the function's `retries`; only errors and timeouts do.
+A call can have 1,000 steps, sleeps, and waits, and each sleep or wait can last 30 days; the [function reference](/docs/reference/function#steps) has the rest.
+
+## Clean up
+
+```sh
+capsid function rm shop-fulfil
+```

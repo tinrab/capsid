@@ -21,6 +21,7 @@
     "schedule-cron-jobs",
     "run-a-batch-of-jobs",
     "deploy-python-functions",
+    "run-steps-that-survive-restarts",
     "serve-a-model",
     "run-javascript-handlers",
     "build-a-web-scraper",

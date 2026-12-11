@@ -87,20 +87,32 @@ A sandbox can call the [functions](/docs/reference/function) in its `functions` 
 | `POST /v1/functions/NAME/calls`   | Sends up to 256 `calls`, each with an `id` that you make up and an `input`. Sending one again is harmless |
 | `POST /v1/functions/NAME/answers` | Returns those of the `calls` that have ended. Takes `wait_ms`. Results of `received` calls are deleted    |
 | `POST /v1/functions/NAME/cancel`  | Cancels `calls`                                                                                           |
+| `POST /v1/functions/ID/messages`  | Sends `name` and a `value` to the call `call`, for its wait of that name                                  |
 
 An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
 With `json`, the data is an object with `args` and `kwargs`.
 
 The sandboxes of a function use these two:
 
-| Request                       | Does                                                                                                                                                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                |
-| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, or `handed_back` for another sandbox to run. The last two have no `payload` |
-| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                              |
-| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                 |
-| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                  |
-| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                             |
+| Request                       | Does                                                                                                                                                                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                                                       |
+| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, `handed_back` for another sandbox to run, or `suspended` after a sleep or a wait. The last three have no `payload` |
+| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                                                                     |
+| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                                                        |
+| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                                                         |
+| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                                                                    |
+
+A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under names, which go in the path with percent-encoding:
+
+| Request                           | Does                                                                                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/calls/ID/steps/NAME`     | Returns the step's recorded result, a value with `format` and `data`, or `null`                                                                       |
+| `PUT /v1/calls/ID/steps/NAME`     | Records a result of at most 1 MiB, without `parts`. The first one counts                                                                              |
+| `POST /v1/calls/ID/sleeps/NAME`   | Starts a sleep of `ms` the first time, and returns its end, `until`, and whether it's `done`                                                          |
+| `POST /v1/calls/ID/messages/NAME` | Waits for the message for up to `timeout_ms` from the first time; returns `{"kind": "message", "value": ...}`, `timed_out`, or `waiting` with `until` |
+
+When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
 
 ## Durables
 
