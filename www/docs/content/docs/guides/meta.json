@@ -24,6 +24,7 @@
     "run-steps-that-survive-restarts",
     "serve-a-model",
     "run-javascript-handlers",
+    "build-a-chat-room-with-durable-scripts",
     "build-a-web-scraper",
     "crawl-with-a-browser-swarm",
     "find-out-why-it-wont-start",

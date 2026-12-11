@@ -26,9 +26,9 @@ capsid route rm chat
 | `--sticky-header`     | none                 | Requests with the same value of this header go to the same replica while it has room        |
 | `--concurrency`       | 64                   | Requests that one replica gets at once, 1 to 1,024                                          |
 | `--waiting`           | 128                  | Requests that wait at each edge, up to 1,024. For a function, those that have no answer yet |
-| `--wait-timeout`      | `5m`                 | How long a request waits for a replica                                                      |
-| `--idle-timeout`      | `5m`                 | How long both sides may be silent                                                           |
-| `--request-timeout`   | none                 | How long the whole request may take                                                         |
+| `--wait-timeout`      | `5m`                 | How long a request waits for a replica, 1 second to an hour                                 |
+| `--idle-timeout`      | `5m`                 | How long both sides may be silent, 1 second to an hour                                      |
+| `--request-timeout`   | none                 | How long the whole request may take, 1 second to a day                                      |
 | `--body`              | 32                   | The largest request body in MiB, up to 1,024                                                |
 
 Without `--host`, the route's name goes in front of the project's domain, or of `localhost` if the project can use any name.
@@ -131,18 +131,21 @@ curl -H "Authorization: Bearer $KEY" https://rooms.acme.example/rooms/room-42/me
 
 A route with `--durable` leads to a [durable class](/docs/reference/durable-class) backed by a script, and sends each request to the object of its key.
 The key is the first path segment below the route's path, `room-42` above, or the value of `--key-header`.
-A key has 1 to 128 letters, digits, dots, hyphens, or underscores; a request without one gets a 400.
+A key has 1 to 128 letters, digits, dots, hyphens, or underscores; a request without one, or with the key header twice, gets a 400.
+`--key-header` takes lowercase letters, digits, and hyphens, up to 64 bytes, and can't start with `x-capsid-durable-`.
 The object sees the whole path, `/rooms/room-42/messages` above, and reaches its `fetch` handler.
 The edge removes headers that start with `x-capsid-`, so a client can't call the object's methods.
 
-Putting the route needs `durable.read` on the class, besides what other routes need.
+A route can't lead to a class backed by an image; putting one is refused.
+Putting the route needs `durable.read` on the class, or on the project while the class doesn't exist, besides what other routes need.
 The class can come after the route; until it exists, requests get a 503.
 
 The edge finds the key's shard and sends the request to the worker of the script host that owns it, without the controller.
 That worker checks that the host still owns the shard at the generation the edge named.
 While a shard moves to another host, or has no host, a request waits for the edge's next table, for at most 10 seconds or `--wait-timeout`, whichever is shorter, then gets a 503 with `Retry-After`.
 A request that reached a host as the shard left it also gets that 503; the edge doesn't send it again, because its body is gone.
-`--waiting` limits the requests that wait at each edge, and `--concurrency` doesn't apply: an object takes its requests one at a time, and 128 more wait at the host before it answers 503 itself.
+`--waiting` limits the requests that wait at each edge, and `--concurrency` doesn't apply: an object takes its requests one at a time, and 128 more, or fewer under the profile's `durable_waiting` ceiling, wait at the host before it answers 503 itself.
+`--sticky-header` has no effect on such a route.
 
 A WebSocket upgrade reaches the object's `fetch` like any request, and the object accepts it with [`ctx.sockets.accept`](/docs/reference/script#websockets).
 The edge then carries the socket to the owner's host until either side closes it.

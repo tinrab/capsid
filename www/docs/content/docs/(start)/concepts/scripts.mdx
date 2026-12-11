@@ -24,8 +24,10 @@ You don't build or start it: it comes with your first script and goes with the l
 
 It can call other services with `fetch`, read its settings and secrets from `env`, and run on a schedule.
 It has the usual Web APIs, but no files, no processes, and no Node.js modules.
+If you need those, use a [service](/docs/concepts/workloads) or a [function](/docs/concepts/functions).
 
-If you need those, use a [service](/docs/concepts/workloads) or a [durable sandbox](/docs/concepts/durable-sandboxes).
+A script can also export classes whose objects keep state per key, such as one object per chat room with its own SQLite database.
+Those are [durables](/docs/concepts/durables), and the same script hosts run them.
 
 ## Deploying
 

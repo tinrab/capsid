@@ -32,12 +32,13 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 
 ### `App(name="app", ...)`
 
-| Argument | Default               | Meaning                                                           |
-| -------- | --------------------- | ----------------------------------------------------------------- |
-| `image`  | `python:VERSION-slim` | The name of an image, or an [`Image`](#imagebase)                 |
-| `labels` | none                  | Labels the workers that run calls must have                       |
-| `calls`  | none                  | Functions of other apps that this one may call from its sandboxes |
-| `cli`    | `Cli()`               | How to reach Capsid                                               |
+| Argument   | Default               | Meaning                                                                                               |
+| ---------- | --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `image`    | `python:VERSION-slim` | The name of an image, or an [`Image`](#imagebase)                                                     |
+| `labels`   | none                  | Labels the workers that run calls must have                                                           |
+| `calls`    | none                  | Functions of other apps that this one may call from its sandboxes                                     |
+| `durables` | none                  | Names of durable classes besides the app's own, such as a script's, whose keys its sandboxes may call |
+| `cli`      | `Cli()`               | How to reach Capsid                                                                                   |
 
 | Method             | Does                                                                                            |
 | ------------------ | ----------------------------------------------------------------------------------------------- |
@@ -217,13 +218,13 @@ That needs a function without `reuse`.
 
 `f.spawn()` returns one, and you can make one from an ID that you kept.
 
-| Method              | Does                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------ |
-| `get(timeout=None)` | Waits for the value, or raises the exception. `TimeoutError` after `timeout` seconds       |
-| `done()`            | Whether it has ended                                                                       |
-| `cancel()`          | Stops it                                                                                   |
-| `logs()`            | What it has printed. Not from inside a sandbox                                             |
-| `send(name, value)` | Sends it a message, which its [`capsid.receive(name)`](#steps-sleeps-and-messages) returns |
+| Method                   | Does                                                                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `get(timeout=None)`      | Waits for the value, or raises the exception. `TimeoutError` after `timeout` seconds                                                   |
+| `done()`                 | Whether it has ended                                                                                                                   |
+| `cancel()`               | Stops it                                                                                                                               |
+| `logs()`                 | What it has printed. Not from inside a sandbox                                                                                         |
+| `send(name, value=None)` | Sends it a message, which its [`capsid.receive(name)`](#steps-sleeps-and-messages) returns. In a sandbox, the `Call` needs `function=` |
 
 A call holds one message of each name, and refuses a different second one; sending the same one again changes nothing.
 The value is JSON when JSON keeps it, and pickled otherwise, at most 1 MiB.
@@ -243,11 +244,11 @@ def order(id):
     return charged
 ```
 
-| Function                             | Does                                                                                                                                    |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                     |
-| `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps |
-| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimeoutError` once `timeout` seconds passed without it          |
+| Function                             | Does                                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                               |
+| `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps           |
+| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimeoutError` once `timeout` seconds passed without it; `None` is 30 days |
 
 The sleep's end and the wait's deadline are recorded the first time the call gets there, so a re-run doesn't start them again.
 A sleeping or waiting call keeps its retries: only errors and timeouts of attempts use them.
@@ -279,20 +280,20 @@ class Room:
 Room.get("room-42").post.remote("ana", "hi")
 ```
 
-| Argument        | Default         | Meaning                                                                         |
-| --------------- | --------------- | ------------------------------------------------------------------------------- |
-| `storage_mib`   | 64              | The most the database of one key holds, up to 10,240                            |
-| `idle`          | 60              | Seconds without a call after which a key's sandbox stops                        |
-| `name`          | `APP-CLASS`     | The class's name in the cluster, at most 50 characters                          |
-| `shards`        | 64              | How many shards the keys' storage spreads over, fixed when the class is created |
-| `ready_timeout` | 60              | Seconds a call waits for a sandbox to start                                     |
-| `image`         | the app's       | Another image                                                                   |
-| `cpus`          | 1               |                                                                                 |
-| `memory_mib`    | 512             |                                                                                 |
-| `writable_mib`  | 1,024           |                                                                                 |
-| `runtime`       | `"firecracker"` | Or `"gvisor"`                                                                   |
-| `egress`        | `"none"`        | `"public"` for internet access                                                  |
-| `env`           | none            | Environment variables                                                           |
+| Argument        | Default         | Meaning                                                                                                                        |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `storage_mib`   | 64              | The most the database of one key holds, up to 10,240 or the profile's `durable_storage_mib` ceiling                            |
+| `idle`          | 60              | Seconds without a call after which a key's sandbox stops, 1 to 86,400                                                          |
+| `name`          | `APP-CLASS`     | The class's name in the cluster, in lowercase, with other characters than letters, digits, and hyphens made hyphens, cut to 50 |
+| `shards`        | the profile's   | How many shards the keys' storage spreads over, fixed when the class is created; the profile's `durable_shards` default, or 64 |
+| `ready_timeout` | 60              | Seconds a call waits for a sandbox to start, 0.1 to 600                                                                        |
+| `image`         | the app's       | Another image                                                                                                                  |
+| `cpus`          | 1               |                                                                                                                                |
+| `memory_mib`    | 512             |                                                                                                                                |
+| `writable_mib`  | 1,024           |                                                                                                                                |
+| `runtime`       | `"firecracker"` | Or `"gvisor"`                                                                                                                  |
+| `egress`        | `"none"`        | `"public"` for internet access                                                                                                 |
+| `env`           | none            | Environment variables                                                                                                          |
 
 `app.deploy()` creates the class or updates it, and a key's sandbox that runs older code takes the new code when it next starts.
 `app.run()` removes the class, with every key's storage, when the block ends.
@@ -300,23 +301,24 @@ Room.get("room-42").post.remote("ana", "hi")
 `Class.get(key)` returns a `Durable`, and `.METHOD.remote(*args)` calls a public method of the key's object with JSON arguments and returns its JSON value.
 The first call starts the key's sandbox.
 A key takes one call at a time, as the class has [`serial = true`](/docs/reference/durable-class#requests), so a method doesn't need a lock.
-An exception in the method is raised as a `RemoteError` whose `kind` is the exception's type.
-`capsid.Durable(class_name, key)` reaches a key of any class by name, from a program or from a sandbox.
-The app's functions may call its durable classes, and the classes may call its functions.
+An exception in the method is raised as a `RemoteError` whose `kind` is the exception's type; an unknown method, or an answer that Capsid gave, is a `CapsidError`.
+`capsid.Durable(class_name, key)` reaches a key of a class by name: from a program, any class of the project, and from a sandbox, a class in its launch's `durables`.
+The app's functions, endpoints, and durable classes may call its durable classes and those in `App(durables=...)`, and the classes may call its functions.
+A script class's objects take the same calls, so `capsid.Durable("rooms", key).history.remote()` calls the `history` method of a JavaScript object.
 
 In the object:
 
-| Name                               | Is                                                                                                        |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `self.key`                         | The key                                                                                                   |
-| `self.storage.sql(query, *params)` | Runs one statement and returns its rows as dicts. Parameters and values are None, numbers, text, or bytes |
-| `self.storage.batch(statements)`   | Runs several `(query, params)` in one transaction and returns the rows of each                            |
-| `self.storage.get(key, default)`   | A JSON value stored under `key`                                                                           |
-| `self.storage.put(key, value)`     | Stores a JSON value                                                                                       |
-| `self.storage.delete(key)`         | Deletes it, and says whether it was there                                                                 |
-| `self.storage.list(prefix, limit)` | The values whose keys start with `prefix`, in order                                                       |
-| `capsid.alarm.set(time)`           | Calls the class's `alarm` method at `time`, a `datetime` or seconds since the epoch                       |
-| `capsid.alarm.get()`, `.delete()`  | The time it's set to, or `None`, and clearing it                                                          |
+| Name                                       | Is                                                                                                        |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `self.key`                                 | The key                                                                                                   |
+| `self.storage.sql(query, *params)`         | Runs one statement and returns its rows as dicts. Parameters and values are None, numbers, text, or bytes |
+| `self.storage.batch(statements)`           | Runs several `(query, params)` in one transaction and returns the rows of each                            |
+| `self.storage.get(key, default)`           | A JSON value stored under `key`                                                                           |
+| `self.storage.put(key, value)`             | Stores a JSON value                                                                                       |
+| `self.storage.delete(key)`                 | Deletes it, and says whether it was there                                                                 |
+| `self.storage.list(prefix="", limit=None)` | A dict of the keys that start with `prefix`, in order, and their values                                   |
+| `capsid.alarm.set(time)`                   | Calls the class's `alarm` method at `time`, a `datetime` or seconds since the epoch                       |
+| `capsid.alarm.get()`, `.delete()`          | The time it's set to, or `None`, and clearing it                                                          |
 
 Each storage call is one transaction, answered once a majority of the key's three replicas hold its writes.
 `__init__` gets no arguments and runs when the sandbox starts.
@@ -342,7 +344,7 @@ An edge has to run, such as with `capsid daemon --edge 127.0.0.1:8080`.
 
 It also takes the arguments of `@app.function` from `image` to `priority`, with 1,024 for `writable_mib`.
 After `app.run()` or `app.deploy()`, the address is in `f.url`.
-It can call the app's functions.
+It can call the app's functions and the keys of its durable classes.
 
 ## Sandboxes
 

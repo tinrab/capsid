@@ -1,0 +1,6 @@
+# One object per chat room, from the `Room` class of the `chat` script.
+name = "rooms"
+script = "chat"
+export = "Room"
+shards = 8
+storage_mib = 64

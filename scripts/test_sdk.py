@@ -281,7 +281,7 @@ def batched(items):
 ROOMS = """
 import capsid
 
-app = capsid.App("rooms")
+app = capsid.App("rooms", durables=["chat-rooms"])
 
 
 @app.durable(storage_mib=16, idle=30)
@@ -1326,7 +1326,9 @@ class Sdk(unittest.TestCase):
         self.assertEqual(spec["environment"]["CAPSID_FUNCTION"], "rooms:Room")
         self.assertEqual(spec["readiness"]["path"], "/__capsid/ready")
         self.assertEqual(spec["bundles"], function["bundles"])
-        self.assertEqual((function["durables"], spec["durables"]), ([name], [name]))
+        # The app's own classes, and those it names.
+        listed = ["chat-rooms", name]
+        self.assertEqual((function["durables"], spec["durables"]), (listed, listed))
         self.assertEqual(
             [removed["name"] for removed in self.daemon.removed_classes], [name]
         )

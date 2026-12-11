@@ -64,16 +64,20 @@ class App:
         image: "str | Image" = DEFAULT_IMAGE,
         labels: Mapping[str, str] | None = None,
         calls: Iterable[Function] = (),
+        durables: Iterable[str] = (),
         cli: "Cli | None" = None,
     ) -> None:
         """Its sandboxes run only on workers that carry `labels`.
 
-        They may call every function of the app, and of other apps those in `calls`.
+        They may call every function of the app, and of other apps those in `calls`;
+        and the keys of the app's durable classes, and of the classes named in
+        `durables`, such as a script's.
         """
         self.name = name
         self.image = image
         self.labels = dict(labels or {})
         self.calls = tuple(calls)
+        self.other_durables = tuple(durables)
         self.functions: dict[str, Function | Class] = {}
         self.endpoints: dict[str, Endpoint] = {}
         self.durables: dict[str, DurableClass] = {}
@@ -635,7 +639,10 @@ class App:
             environment["CAPSID_RUN"] = self._run
         callable_names = {self._name(function) for function in self.functions.values()}
         callable_names.update(function.deployed_name for function in self.calls)
-        durables = sorted(self._name(durable) for durable in self.durables.values())
+        durables = sorted(
+            {self._name(durable) for durable in self.durables.values()}
+            | set(self.other_durables)
+        )
         launch = {
             "image": self._images[options.source],
             "argv": RUNNER,

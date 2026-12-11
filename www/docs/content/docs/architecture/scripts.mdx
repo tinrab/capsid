@@ -44,7 +44,8 @@ Workers get the prepared image from the controller like any other.
 
 A replica takes requests on one port, which only Capsid reaches: from edges, from `capsid script fetch` through the guest agent, and from workers for durable objects.
 Each request names its script in the `x-capsid-script` header, which the edge sets from the route and removes from clients' requests.
-The edge treats the host as it does any service: it picks a ready replica and counts its requests, and the host's autoscaler adds replicas for them.
+The edge treats the host as it does any service: it picks a ready replica and counts its requests.
+With `capsid script host --max-replicas` above `--replicas`, the host gets an autoscaler that adds a replica for every 64 edge requests at once, or when its CPU is above 70%; without it, the host keeps `--replicas`, 1 by default.
 
 The control plane also refuses the host's guest API to any other instance: only the replicas of a project's host may read its scripts and their secrets, which the controller checks by the workload that created the instance.
 
@@ -80,8 +81,22 @@ Every replica knows the schedules, and at the right time each of them tries to c
 The controller lets one win.
 So a schedule fires once, however many replicas the host has.
 
+## Durable objects
+
+The host's replicas also run the objects of the project's script-backed [durable classes](/docs/reference/durable-class).
+The leader gives each shard of a class to one ready replica, and that replica runs every object of the shard, one event at a time.
+At the end of a turn, the replica sends the turn's writes to its worker as one commit and holds the turn's responses and socket messages until the worker says a majority of the shard's replicas have it.
+[Durable storage](/docs/architecture/durable-storage) describes the replicas, generations, and failover.
+
+The replica reads its shards' alarms from its worker's index, and looks again every second for shards it gained.
+It holds the objects' WebSockets itself, up to 65,536, so an object can leave memory while its sockets stay open.
+When it loses a shard, or stops, it closes that shard's sockets with 1012.
+
+The host's workload, `script-host`, always has `failover = "replace_unreachable"`: when its worker is unavailable, about 40 seconds after its last report, the leader starts a replacement replica elsewhere.
+`capsid workload` commands can't change it, and no other workload can take its name.
+
 ## Where the code is
 
-`capsid-isolate` is the host.
+`capsid-isolate` is the host; its objects are in `src/executor/durable.rs`, their alarms in `src/alarms.rs`, and their WebSockets in `src/sockets.rs`.
 Its Web APIs, such as `Request`, `fetch`, and `crypto`, are in `js/runtime.js`, with native parts in Rust.
 The controller's records are in `capsid-store`, and the reconciliation of each project's host is in its `scripts/hosts.rs`.

@@ -6,7 +6,7 @@ description: Give every chat room, user, or document its own Capsid sandbox with
 In this guide, you build a counter with a separate count for each chat room.
 Each room gets its own VM and its own disk, and the VM is on only while someone uses it.
 
-This is called a [durable sandbox](/docs/concepts/durable-sandboxes).
+This is called a [durable sandbox](/docs/concepts/durables).
 
 ## Write the class
 
@@ -227,7 +227,8 @@ python3 rooms.py
 
 The class is called `chat-room` in the cluster, so `capsid durable inspect chat-room/room-42` shows the room's sandbox.
 Each room gets a sandbox that takes one call at a time, and its messages are on three workers.
-The app's functions can call `Room.get(key)` too, and any program can use `capsid.Durable("chat-room", key)`.
+The app's functions can call `Room.get(key)` too, and any program on your machine can use `capsid.Durable("chat-room", key)`.
+A sandbox reaches only the classes its launch lists in `durables`, which for an app are its own classes and those in `App(durables=...)`.
 
 ## Clean up
 
@@ -235,9 +236,13 @@ The app's functions can call `Room.get(key)` too, and any program can use `capsi
 capsid durable rm counter/room-42
 capsid durable rm counter/room-7
 capsid durable class rm counter
+capsid durable rm notes/kitchen
+capsid durable class rm notes
+capsid durable rm chat-room/room-42
+capsid durable class rm chat-room
 ```
 
-This deletes the rooms' files too.
+This deletes the rooms' files and databases too.
 If the last command says that the class still holds sandboxes, wait a few seconds and try again.
 
 The [class reference](/docs/reference/durable-class) has all fields.

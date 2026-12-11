@@ -1,9 +1,9 @@
 ---
 title: Routes
-description: How clients on the internet reach your services and functions by name, with API keys and TLS.
+description: How clients on the internet reach your services, functions, scripts, and durables by name, with API keys and TLS.
 ---
 
-A **route** gives a service or a function a host name that clients can call.
+A **route** gives a service, a function, a script, or a durable class a host name that clients can call.
 
 ```sh
 capsid route put chat --service chat --port 8000 --host chat.acme.example
@@ -56,6 +56,25 @@ curl https://embed.acme.example -H "Authorization: Bearer csk_…" -d '{"text": 
 The fields of the JSON object are the function's arguments, and the answer is what it returns.
 It can also stream, or run while nobody waits.
 See the [reference](/docs/reference/route#functions).
+
+## To a script
+
+```sh
+capsid route put hello --script hello
+```
+
+The edge sends each request to a replica of the project's [script host](/docs/concepts/scripts), which runs the script's `fetch` handler.
+
+## To a durable
+
+```sh
+capsid route put chat --durable rooms
+curl https://chat.acme.example/lobby/history -H "Authorization: Bearer csk_…"
+```
+
+The first segment of the path names the key, `lobby` here, and the request goes to that key's [durable](/docs/concepts/durables) of the class `rooms`, wherever it runs.
+With `--key-header NAME`, a header names the key instead.
+A WebSocket through such a route stays open to the durable.
 
 ## Names
 

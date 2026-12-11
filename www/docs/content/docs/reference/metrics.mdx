@@ -65,7 +65,7 @@ Each has the labels `project` and `class`, and all but `capsid_durable_commit_se
 | `capsid_durable_failed_alarms_total` | Those that threw or timed out; each retry counts again                          |
 | `capsid_durable_stored_bytes`        | What its durables store, as the worker that keeps the shard last reported       |
 | `capsid_durable_sockets`             | WebSockets open to its script objects, as the owner last reported               |
-| `capsid_durable_shard_generation`    | The shard's generation, which rises with each new owner                         |
+| `capsid_durable_shard_generation`    | The shard's generation, which rises with each new owner or set of replicas      |
 
 Workers report requests, commits, and sizes about every 30 seconds, and script hosts report theirs once a minute.
 A shard of a sandbox class counts the requests that reach its sandboxes and the commits of their storage.

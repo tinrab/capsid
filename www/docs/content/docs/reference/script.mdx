@@ -26,19 +26,20 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field        | Meaning                                                            |
-| ------------ | ------------------------------------------------------------------ |
-| `name`       | Required                                                           |
-| `main`       | The module that exports the handlers. Required                     |
-| `crons`      | Up to 4 cron expressions, in UTC                                   |
-| `[vars]`     | Plain values for `env`, up to 5 KiB each                           |
-| `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision |
-| `[durables]` | [Durable classes](#durables) for `env`, by class name              |
-| `[limits]`   | See [Limits](#limits)                                              |
+| Field        | Meaning                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------- |
+| `name`       | Required                                                                                          |
+| `main`       | The module that exports the handlers, `index.js` by default                                       |
+| `modules`    | The module files to deploy, relative to `script.toml`; by default every module file in the folder |
+| `crons`      | Up to 4 cron expressions, in UTC                                                                  |
+| `[vars]`     | Plain values for `env`, up to 5 KiB each                                                          |
+| `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                |
+| `[durables]` | [Durable classes](#durables) for `env`, by class name                                             |
+| `[limits]`   | See [Limits](#limits)                                                                             |
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
-Variables, secrets, and durable bindings together can be at most 128, and their names can't start with `CAPSID_`.
+Variables, secrets, and durable bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
 A name can be bound only once.
 
 ## Durables
@@ -106,6 +107,12 @@ An object runs one event at a time, in **turns**: a turn is the handler and the 
 Everything a turn writes is one transaction, committed when the turn ends.
 The response, and any socket message the turn sent, leave the host only after that commit is acknowledged by the shard's replicas, as [durable storage](/docs/architecture/durable-storage) describes.
 If the commit fails, the object resets: its events in flight fail, its sockets close with 1011, and the next event builds it again from storage.
+It also resets when a storage read or commit takes over 30 seconds, when an `exclusive` section fails, and when its project holds its whole `durable_mib` quota and the turn would grow it, which answers 507.
+If the isolate breaks its CPU or memory limit, every object in it resets.
+One turn's commit writes at most 32 MiB of pages.
+
+An object takes one event at a time, and up to 128 more wait, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
+It leaves memory only when nothing waits for it and nothing it sent is held.
 
 ### `ctx`
 
@@ -115,7 +122,7 @@ If the commit fails, the object resets: its events in flight fail, its sockets c
 | `ctx.storage.sql(query, ...params)`               | Runs one SQL statement on the object's SQLite database and returns the rows as objects                 |
 | `ctx.storage.get(key)`                            | The value stored under `key`, or `undefined`                                                           |
 | `ctx.storage.put(key, value)`                     | Stores a value that JSON can encode                                                                    |
-| `ctx.storage.delete(key)`                         | Removes `key`                                                                                          |
+| `ctx.storage.delete(key)`                         | Removes `key`, and returns whether it was there                                                        |
 | `ctx.storage.list({prefix, limit})`               | A `Map` of the keys that start with `prefix`, in order, at most `limit`                                |
 | `ctx.alarm.set(time)`                             | Sets the object's one alarm to a `Date` or milliseconds since the Unix epoch, replacing the one before |
 | `ctx.alarm.get()`                                 | The alarm's time in milliseconds, or `null`                                                            |
@@ -123,11 +130,12 @@ If the commit fails, the object resets: its events in flight fail, its sockets c
 | `ctx.sockets.accept(request, {tags, attachment})` | Accepts a WebSocket upgrade, and returns `{socket, response}`; the handler returns `response`          |
 | `ctx.sockets.list(tag)`                           | The object's open sockets, those with `tag` if given                                                   |
 | `ctx.exclusive(callback)`                         | Holds the object's other events until `callback`'s promise settles, and returns it                     |
+| `ctx.waitUntil(promise)`                          | Lets work go on after the response                                                                     |
 | `ctx.step(name, fn)`                              | Runs `fn` once for `name` and returns its JSON result; later calls of the name return the recorded one |
 | `ctx.step.delete(name)`                           | Forgets the step's result, so the name runs again; returns whether it was there                        |
 
 `get`, `put`, `delete`, and `list` keep their values in a table of the same database, so `sql` and they share one transaction.
-SQL can't name tables that start with `_capsid_`, which hold those values, steps, the alarm, and the commit's sequence.
+SQL can't name tables that start with `_capsid_`, which hold those values, steps, the alarm, and the commit's sequence, and it can't attach databases, open transactions or savepoints, or change pragmas.
 A string or blob in one value can be at most 2 MiB, a statement at most 100,000 bytes, and the database at most the class's `storage_mib`.
 
 `ctx.exclusive` nests, and the outermost one holds for at most 30 seconds.
@@ -161,7 +169,7 @@ At its time, or right away if the time has passed, the host runs `alarm(info)` a
 
 The alarm is cleared by the turn that ran it, when that turn succeeds and commits, unless the handler set a new one.
 Inside the handler, `ctx.alarm.get()` gives `null` until the handler sets another.
-An alarm runs at least once: if the handler throws or runs over 15 minutes, it runs again after 2 seconds, doubling up to 64 seconds, 6 retries in all.
+An alarm runs at least once: if the handler throws or runs longer than 15 minutes, or the profile's `durable_alarm_ms` ceiling if it is lower, it runs again after 2 seconds, doubling up to 64 seconds, 6 retries in all.
 After the last retry the alarm is cleared.
 
 Alarms survive moves.
@@ -176,16 +184,16 @@ Each socket keeps its tags and its **attachment**, a JSON value that the host ke
 
 A socket has `id`, `tags`, `attachment`, `setAttachment(value)`, `send(data)`, and `close(code, reason)`.
 `send` takes a string, an `ArrayBuffer`, or a typed array, and does nothing once the socket is closed.
-`close` takes 1000, or a code from 3000 to 4999, and a reason of up to 123 bytes.
+`close` takes 1000, the default, or a code from 3000 to 4999, and a reason of up to 123 bytes.
 
-| Limit                            | Value                                         |
-| -------------------------------- | --------------------------------------------- |
-| Open sockets of one object       | 32,768                                        |
-| Open sockets of one host replica | 65,536                                        |
-| One message                      | 1 MiB                                         |
-| One attachment, as JSON          | 16 KiB                                        |
-| Tags of one socket               | 10, of up to 256 bytes each                   |
-| Messages waiting to be sent      | 1,024; past that, the socket closes with 1008 |
+| Limit                            | Value                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------- |
+| Open sockets of one object       | 32,768, or the profile's `durable_sockets` ceiling; past it, `accept` throws |
+| Open sockets of one host replica | 65,536                                                                       |
+| One message                      | 1 MiB                                                                        |
+| One attachment, as JSON          | 16 KiB                                                                       |
+| Tags of one socket               | 10, of up to 256 bytes each                                                  |
+| Messages waiting to be sent      | 1,024; past that, the socket closes with 1008                                |
 
 Messages reach the object one at a time, as turns, in the order the client sent them.
 A message the object sends waits for the commits of the turns before it.
@@ -202,7 +210,9 @@ The host closes sockets itself in these cases:
 ### Handles
 
 A binding in `env` gives a handle on any object of the class: `env.ROOMS.get(key)`.
-`handle.fetch(request)` sends a request to the object's `fetch`, and `await handle.count()` calls its `count` method with JSON arguments, returning its JSON result.
+`handle.fetch(request)` sends a request to the object's `fetch`, or `handle.fetch(url, init)` a new one, and `await handle.count()` calls its `count` method with JSON arguments, returning its JSON result.
+Only the class's own methods can be called; a method that throws rejects the call with an `Error` that carries its message.
+Each call counts as a subrequest.
 A call from a turn waits until that turn's own writes so far are acknowledged.
 
 ### Deleting a key
@@ -283,7 +293,7 @@ With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
 | `cpu_ms`        | 30,000  | 1 to 300,000 | CPU time for one request, without waiting     | 503            |
 | `memory_mib`    | 128     | 16 to 512    | Memory of the isolate, shared by its requests | 503            |
 | `wall_ms`       | 60,000  | 1 to 600,000 | Time until the response                       | 504            |
-| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch`                              | The call fails |
+| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch` and to durable handles       | The call fails |
 | `wait_until_ms` | 30,000  | 0 to 600,000 | Work after the response                       | It's stopped   |
 
 A project's profile can set other defaults, and ceilings.
@@ -300,7 +310,8 @@ A version takes over when a replica of the host has loaded it without an error.
 The host's replicas look for changes every second, so the old version can answer for a moment longer.
 
 Deploying the same files again reuses their version.
-`capsid script rollback` goes back to the previous one, and a script keeps its latest 16.
+`capsid script rollback` goes back to the previous one, `--version N` to another, and a script keeps its latest 16.
+`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--no-wait` returns at once.
 
 A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
 

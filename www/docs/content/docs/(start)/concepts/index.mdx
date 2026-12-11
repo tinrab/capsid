@@ -9,27 +9,27 @@ Everything else is about running instances in different ways, or about what they
 
 ## The words
 
-| Word                                                | Meaning                                                                           |
-| --------------------------------------------------- | --------------------------------------------------------------------------------- |
-| [Instance](/docs/concepts/instances)                | One running or stopped copy of an image. `capsid run` makes one                   |
-| Sandbox                                             | An instance that you use interactively: run commands in it, copy files, and so on |
-| Attempt                                             | One start of an instance. If it restarts, that's a new attempt                    |
-| [Image](/docs/concepts/images)                      | The files and settings an instance starts from, the same as for Docker            |
-| [Workload](/docs/concepts/workloads)                | A service or a job that you describe in a file                                    |
-| [Volume](/docs/concepts/storage)                    | A disk with a name, which stays when instances go                                 |
-| [Checkpoint](/docs/concepts/storage#checkpoints)    | A running VM saved to disk, memory included                                       |
-| [Egress policy](/docs/concepts/networking)          | The hosts an instance may reach                                                   |
-| [Route](/docs/concepts/routes)                      | A host name that leads clients to a service or a function                         |
-| [Durable sandbox](/docs/concepts/durable-sandboxes) | A sandbox with a key, started when someone calls it                               |
-| [Script](/docs/concepts/scripts)                    | A JavaScript handler that runs without a VM of its own                            |
-| [Project](/docs/concepts/projects)                  | A space for all of these, with its own limits and access                          |
+| Word                                             | Meaning                                                                             |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| [Instance](/docs/concepts/instances)             | One running or stopped copy of an image. `capsid run` makes one                     |
+| Sandbox                                          | An instance that you use interactively: run commands in it, copy files, and so on   |
+| Attempt                                          | One start of an instance. If it restarts, that's a new attempt                      |
+| [Image](/docs/concepts/images)                   | The files and settings an instance starts from, the same as for Docker              |
+| [Workload](/docs/concepts/workloads)             | A service or a job that you describe in a file                                      |
+| [Volume](/docs/concepts/storage)                 | A disk with a name, which stays when instances go                                   |
+| [Checkpoint](/docs/concepts/storage#checkpoints) | A running VM saved to disk, memory included                                         |
+| [Egress policy](/docs/concepts/networking)       | The hosts an instance may reach                                                     |
+| [Route](/docs/concepts/routes)                   | A host name that leads clients to a service or a function                           |
+| [Durable](/docs/concepts/durables)               | One copy of your code per key, with its own database, started when someone calls it |
+| [Script](/docs/concepts/scripts)                 | A JavaScript handler that runs without a VM of its own                              |
+| [Project](/docs/concepts/projects)               | A space for all of these, with its own limits and access                            |
 
 ## Which one do I need?
 
 - **Try something, or let an agent work:** a sandbox, with `capsid run`.
 - **Keep a server running:** a service.
 - **Run something until it's done, or every night:** a job.
-- **Keep state for each user or chat room:** durable sandboxes.
+- **Keep state for each user or chat room:** durables.
 - **Answer many small HTTP requests:** scripts.
 
 ## One host or many

@@ -47,7 +47,7 @@ pub(crate) enum Command {
         class: Selector,
     },
 
-    #[command(about = "List the shards of a script class, with the host that owns each")]
+    #[command(about = "List the shards of a class with storage, with their owners and replicas")]
     Shards {
         class: Selector,
     },

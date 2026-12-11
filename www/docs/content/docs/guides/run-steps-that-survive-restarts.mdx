@@ -64,21 +64,37 @@ NAME         REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
 shop-fulfil  1         active  1       0        0          -
 ```
 
-`capsid function inspect shop-fulfil` shows what each queued call waits for.
+Restart the daemon while the call sleeps, as a crash or an upgrade would:
+
+```sh
+sudo systemctl restart capsid
+capsid function inspect shop-fulfil
+```
+
+`capsid function inspect` shows what each queued call waits for:
+
+```txt
+    waiting:
+      kind: sleep
+      name: sleep-1
+      until: 1796984412778
+```
+
+The step's result and the sleep's end are kept on the controllers with the call, so the restart changes neither: the call still sleeps until the same time, and the charge doesn't run again.
 After the sleep, the call ran again and now waits for the message:
 
 ```txt
     state:
       kind: queued
-      not_before: 1796981610076
+      not_before: 1796988014119
     waiting:
       kind: message
       name: approval
-      until: 1796981610076
+      until: 1796988014119
 ```
 
 The times are milliseconds since the Unix epoch.
-They're kept on the controllers with the call, so the call waits the same way if the daemon or its worker restarts meanwhile.
+A restart of the worker, or of every worker, leaves the call waiting the same way.
 
 ## Send the message
 

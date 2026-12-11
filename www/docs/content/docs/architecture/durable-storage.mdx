@@ -9,7 +9,7 @@ This page explains how each commit of that database also reaches the disks of up
 ## Where the data is
 
 An object's database is a SQLite file in the guest of the host that owns its shard.
-After each transaction, the host sends the pages the transaction wrote to its worker, and holds every response the object gave in that turn until the worker answers.
+At the end of each turn, the host sends the pages that the turn's writes changed to its worker, as one commit, and holds every response the object gave in that turn until the worker answers.
 The worker never opens the database; it writes the pages into its own copy of the file.
 
 Each shard has up to three **replicas**: workers that keep a copy of every object of the shard.
@@ -50,6 +50,7 @@ The owner's worker then sends it the object's whole file, which counts as having
 It does this even after the host has its answer, so a slow replica catches up with the next file it gets.
 
 If fewer than a majority take a commit, because the others refuse it or don't answer within 10 seconds, the commit fails, and the object resets: its requests in flight fail, and the next one opens it again from the worker's copy.
+The host gives up on its own after 30 seconds without an answer to a commit or a read, and resets the object the same way.
 Whether a failed commit stays is decided later, as for any write whose answer was lost.
 
 ## Generations
@@ -88,7 +89,8 @@ It keeps the earliest time of each object in memory and runs the alarm then.
 An entry in the index only says when to look: before running the handler, the host opens the object and reads the alarm from its database, and skips the run if the object no longer has one.
 
 The turn that ran the alarm clears it in the same commit as its writes, unless the handler set a new one.
-If the turn fails, the alarm stays stored, and the host tries again with backoff.
+If the turn fails, the alarm stays stored, and the host tries again after 2, 4, 8, 16, 32, and 64 seconds, then clears it.
+An alarm the host couldn't deliver at all, because the object's storage wouldn't open, is tried again every 2 seconds without counting.
 So an alarm whose host is lost runs on the next owner, possibly a second time if the old owner ran it but couldn't commit.
 
 Nothing on the leader watches alarms.
@@ -226,6 +228,7 @@ Since the sizes are up to 30 seconds old, a project can pass its quota by what i
 | Crate                    | What it holds                                                                                                                                                                                                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, the requests and alarms of its sandboxes in `src/keys/`, and what it reports to the leader in `src/meters/` |
+| `capsid-isolate`         | The host's side: an object's turns, gates, and commits in `src/executor/durable.rs`, alarms in `src/alarms.rs`, and WebSockets in `src/sockets.rs`                                                                                                                |
 | `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                                                                  |
 | `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                                                                          |
 | `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                                                                                                                             |

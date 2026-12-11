@@ -276,7 +276,7 @@ build-crawler-image output:
 build-batch-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/batch
 
-# Run one of the examples, `chat`, `batch`, or `platform`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, or `durable`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"

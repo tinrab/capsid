@@ -114,6 +114,9 @@ A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under
 
 When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
 
+Names have 1 to 256 bytes without control characters, `ms` and `timeout_ms` are at most 30 days, and a call has at most 1,000 steps, sleeps, and waits; the [function reference](/docs/reference/function#steps) has the profile ceilings that lower them.
+These answer 409: a sleep or a wait in a call sent as a stream, a record from an attempt that isn't the call's current one, a message to a call that has ended, and a different message under a name already used.
+
 ## Durables
 
 A sandbox can call the keys of the [durable classes](/docs/reference/durable-class#requests) in its `durables` setting, by class name.
@@ -124,6 +127,9 @@ A sandbox can call the keys of the [durable classes](/docs/reference/durable-cla
 
 The request goes with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and the answer is the durable's.
 A sandbox that is starting is waited for up to 2 minutes, and a request to a key whose sandbox moves is sent again at its new place.
+For a script class, the request is tried again for up to 10 seconds while the key's shard has no owner or moves.
+With `x-capsid-durable-method: NAME` and a JSON array as the body, a request calls the object's method `NAME`, as a handle in a script does; other `x-capsid-durable-` headers are removed.
+A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
 A response that Capsid gave instead of the durable has an `x-capsid-durable-failure` header.
 
 ## Storage of a durable sandbox
@@ -155,11 +161,13 @@ Each result has `columns` and `rows`.
 A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
 If a statement fails, the transaction rolls back and the answer is 400.
 SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
-A request carries a `content-length` and at most 8 MiB, and a batch at most 1,024 statements; one transaction can write at most 32 MiB of pages.
-A write past `storage_mib` answers 507.
+A request carries a `content-length` and at most 8 MiB, and a batch 1 to 1,024 statements; one transaction can write at most 32 MiB of pages.
+A key of `/v1/storage/kv` has 1 to 2,048 bytes.
+`PUT` on a key and on `/v1/alarm`, and `DELETE /v1/alarm`, answer 204.
+A write past `storage_mib`, or one that grows the database while the project holds its whole `durable_mib` quota, answers 507.
 
-When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class port, in turn with the key's requests, and clears the alarm when the answer is a 2xx.
-Otherwise it tries again after 2 seconds, doubling the wait, 6 times in all, and then clears it.
+When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class port, in turn with the key's requests, and clears the alarm when the answer is a 2xx within 15 minutes, or the profile's `durable_alarm_ms` ceiling.
+Otherwise it tries again after 2, 4, 8, 16, and 32 seconds, 6 attempts in all, and then clears it.
 A sandbox that stopped is started for its alarm.
 
 ## Child sandboxes
@@ -186,12 +194,13 @@ They end when the parent ends.
 `/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
 So are these, which [durable objects](/docs/reference/durable-class) use:
 
-| Request                                            | Does                                                                                                          |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/storage/commits`                         | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
-| `GET /v1/storage/objects/CLASS/KEY`                | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
-| `GET /v1/storage/alarms?class=&shard=&generation=` | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]`      | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
+| Request                                                      | Does                                                                                                          |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/storage/commits`                                   | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
+| `GET /v1/storage/objects/CLASS/KEY`                          | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
+| `GET /v1/storage/alarms?class=&shard=&generation=`           | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
+| `GET /v1/storage/object-states/CLASS/KEY?shard=&generation=` | Returns what the worker's copy of an object holds, for `capsid durable inspect`                               |
+| Any method on `/v1/durables/CLASS/KEY[/PATH]`                | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
 
 A host commits and reads only the shards it owns at their current generation; the worker answers 409 otherwise.
 A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.

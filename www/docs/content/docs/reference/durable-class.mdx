@@ -36,13 +36,13 @@ A file names either `image` or `script`, never both, and each backing refuses th
 
 ## Fields of both backings
 
-| Field              | Default                                             | Meaning                                                          |
-| ------------------ | --------------------------------------------------- | ---------------------------------------------------------------- |
-| `name`             | required                                            | At most 50 characters                                            |
-| `idle_ms`          | 300,000 for an image class, 10,000 for a script one | How long a durable stays up without a request, 1 second to a day |
-| `ready_timeout_ms` | 60,000                                              | How long a request waits for the durable to start, up to 600,000 |
-| `storage_mib`      | 1,024 for a script class, none for an image one     | The most storage one durable can hold, 1 to 10,240               |
-| `shards`           | 64                                                  | How many shards the keys spread over, 1 to 1,024                 |
+| Field              | Default                                             | Meaning                                                           |
+| ------------------ | --------------------------------------------------- | ----------------------------------------------------------------- |
+| `name`             | required                                            | At most 50 characters                                             |
+| `idle_ms`          | 300,000 for an image class, 10,000 for a script one | How long a durable stays up without a request, 1 second to a day  |
+| `ready_timeout_ms` | 60,000                                              | How long a request waits for the durable to start, 100 to 600,000 |
+| `storage_mib`      | 1,024 for a script class, none for an image one     | The most storage one durable can hold, 1 to 10,240                |
+| `shards`           | 64                                                  | How many shards the keys spread over, 1 to 1,024                  |
 
 An image class with `storage_mib` gives each key a SQLite database that its replicas keep, as [Storage](#storage) describes; `shards` needs `storage_mib` in an image class.
 
@@ -77,10 +77,10 @@ A class that the Python SDK's [`@app.durable`](/docs/reference/python-sdk#appdur
 
 ## Fields of a script class
 
-| Field    | Default  | Meaning                                                                           |
-| -------- | -------- | --------------------------------------------------------------------------------- |
-| `script` | required | A script in the class's project, which must exist when you create the class       |
-| `export` | required | The name of the class that the script's main module exports, other than `default` |
+| Field    | Default  | Meaning                                                                                                                            |
+| -------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `script` | required | A script in the class's project; it can come after the class, and requests fail until it has a version                             |
+| `export` | required | The name of the class that the script's main module exports, other than `default`: a JavaScript identifier of up to 128 characters |
 
 A script class has no sandboxes, so `capsid durable ls`, `activate`, `restart`, and `forward` refuse its keys, `capsid durable inspect` [asks the key's host](#inspecting-a-key) instead, and `capsid durable rm` [deletes a key's storage](/docs/reference/script#deleting-a-key).
 To use the class from its script, bind it in the script's [`[durables]`](/docs/reference/script#durables).
@@ -91,6 +91,7 @@ Each class counts toward the project's `durable_classes` quota, and what its dur
 ## Shards
 
 A class with storage, a script class or an image class with `storage_mib`, splits its keys into a fixed number of shards.
+A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
 A key's shard is the first two bytes of the SHA-256 of the key, read as a big-endian number, modulo `shards`.
 The shards of an image class have replicas and no owner; [Storage](#storage) describes them.
 The rest of this section is about script classes.
@@ -183,15 +184,15 @@ For an image class, it shows the key's record and its sandbox's instance.
 
 For a script class, it asks the host that owns the key's shard, without waking the object:
 
-| Field        | Meaning                                                                                                    |
-| ------------ | ---------------------------------------------------------------------------------------------------------- |
-| `shard`      | The key's shard                                                                                            |
-| `generation` | The shard's generation at its owner                                                                        |
-| `awake`      | Whether the object is in its host's memory                                                                 |
-| `stored`     | The owner's worker's copy: `bytes`, and the `generation` and `sequence` of its last commit; none before it |
-| `alarm`      | When its alarm is due, in milliseconds since the Unix epoch                                                |
-| `sockets`    | The WebSockets open to it, which stay open while it sleeps                                                 |
-| `tags`       | How many of them have each tag                                                                             |
+| Field        | Meaning                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `shard`      | The key's shard                                                                                                         |
+| `generation` | The shard's generation at its owner                                                                                     |
+| `awake`      | Whether the object is in its host's memory                                                                              |
+| `stored`     | The owner's worker's copy: `bytes`, the `generation` and `sequence` of its last commit, and its `alarm`; none before it |
+| `alarm`      | When its alarm is due, in milliseconds since the Unix epoch                                                             |
+| `sockets`    | The WebSockets open to it, which stay open while it sleeps                                                              |
+| `tags`       | How many of them have each tag                                                                                          |
 
 It needs `durable.read` on the class.
 
@@ -230,7 +231,7 @@ To replace it sooner, use `capsid durable restart`.
 
 A script class can change its `script` and `export`.
 
-You can't change the backing, the shards, whether it has `storage_mib`, the volume, or the node.
+You can't change the name, the backing, the shards, whether it has `storage_mib`, or the volume.
 Make a new class for that.
 
 ## Removing
@@ -254,7 +255,10 @@ The old instance stops when its worker returns, and is removed then.
 
 ## Access
 
-Starting a sandbox needs `durable.write` on its class.
-`capsid durable fetch` needs `durable.act` on the class, for either backing, and the `caller` role has it.
-`capsid durable forward` connects to the sandbox's instance, so it needs `instance.exec`.
-Listing a class's shards needs `durable.read`, and so does putting a route to the class.
+| Verb on the class | Lets you                                                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `durable.read`    | `class ls`, `class inspect`, `ls`, `inspect`, and `shards`, and putting a route to the class |
+| `durable.write`   | `class create`, `class update`, and `class rm`, and `activate`, `restart`, and `rm` of a key |
+| `durable.act`     | `fetch`, which also starts an image class's sandbox; the `caller` role has it                |
+
+`capsid durable forward` reads the class, activates the key, and connects to the sandbox's instance, so it needs `durable.read`, `durable.write`, and `instance.exec`.
