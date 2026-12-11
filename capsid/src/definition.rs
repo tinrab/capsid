@@ -58,10 +58,12 @@ mod tests {
                     continue;
                 }
 
-                if directory.ends_with("durable") {
-                    read_definition::<ClassSpec>(&path)?;
-                } else {
+                // A manifest names its kind; a durable class file has none.
+                let table: toml::Table = toml::from_str(&fs::read_to_string(&path)?)?;
+                if table.contains_key("kind") {
                     read_definition::<Spec>(&path)?;
+                } else {
+                    read_definition::<ClassSpec>(&path)?;
                 }
                 checked += 1;
             }
