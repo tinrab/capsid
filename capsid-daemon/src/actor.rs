@@ -277,7 +277,10 @@ impl Actor {
         report("usage metering", meter(&mut context));
         report("issued credentials", issuers.poll(&mut context));
         if durables.due() {
-            report("durable sandboxes", advance_durables(&mut context));
+            report(
+                "durable sandboxes",
+                advance_durables(&mut context, contacts),
+            );
             report("durable shards", assign_shards(&mut context, contacts));
         }
 
@@ -321,9 +324,17 @@ fn assign_shards(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<(
         .assign_durable_shards(context.wall, &contacts)?)
 }
 
-fn advance_durables(context: &mut Context<'_>) -> Result<()> {
+// Starts, stops, and replaces durable sandboxes, and starts elsewhere those
+// whose worker is gone.
+fn advance_durables(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
     let candidates = placement_candidates(context.root, context.store)?;
-    Ok(context.store.advance_durables(context.wall, &candidates)?)
+    let observed = match worker_inventory(context.root, context.store)? {
+        Some((_, nodes)) => contacts.observe(&nodes, context.now),
+        None => Vec::new(),
+    };
+    Ok(context
+        .store
+        .advance_durables(context.wall, &candidates, &observed)?)
 }
 
 fn reconcile_controllers(

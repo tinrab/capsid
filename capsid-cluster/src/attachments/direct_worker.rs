@@ -8,6 +8,7 @@ use capsid_attachment::{
     direct::{Action, DirectGrant, DirectRequest, GRANT_TTL, Reply},
 };
 use capsid_client::Stream;
+use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::Streams;
 use capsid_host::{
@@ -43,6 +44,7 @@ pub struct Context {
     pub management: ManagementHandle,
     pub link: MemberLink,
     pub streams: Streams,
+    pub shards: Shards,
 }
 
 async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
@@ -166,6 +168,7 @@ where
             stream,
             context.management,
             context.streams,
+            &context.shards,
         )
         .await
         .map_err(|error| Error::failure(error.category(), "serving attachment").with_source(error))

@@ -265,7 +265,7 @@ fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
     let mut store = store()?;
     deploy(&mut store)?;
     class(&mut store)?;
-    assert!(store.has_script_durables()?);
+    assert!(store.has_durable_routes()?);
     let first = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
 
@@ -288,7 +288,7 @@ fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
     let routes = store.private_routes(first.worker)?;
     assert_eq!(routes.durables, Vec::new());
     assert_eq!(routes.removed_durables, vec![class.id]);
-    assert!(!store.has_script_durables()?);
+    assert!(!store.has_durable_routes()?);
     Ok(())
 }
 

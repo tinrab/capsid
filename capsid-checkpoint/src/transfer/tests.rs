@@ -39,6 +39,7 @@ fn spec() -> InstanceSpec {
         exposed_ports: Vec::new(),
         events: Default::default(),
         functions: Default::default(),
+        durables: Default::default(),
         name: valid_name("source"),
         image: ContentDigest::of(b"image"),
         argv: vec!["/app".to_owned()],

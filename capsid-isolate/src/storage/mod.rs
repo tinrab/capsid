@@ -1,19 +1,10 @@
-mod database;
-mod wal;
+use std::{future::Future, pin::Pin};
 
-use std::{
-    future::Future,
-    io,
-    path::{Path, PathBuf},
-    pin::Pin,
-};
-
+pub(crate) use capsid_durable_sqlite::{Database, Meta, Rows, StorageError, discard, files};
 use capsid_protocol::{
     DurableClassId,
-    durable::{Commit, MAX_COMMIT_BYTES, ObjectQuery},
+    durable::{Commit, ObjectQuery},
 };
-pub(crate) use database::{Database, Meta, Rows};
-use rusqlite::ErrorCode;
 
 use crate::error::Error;
 
@@ -55,67 +46,4 @@ pub(crate) enum CommitError {
 
     #[error("the worker acknowledged sequence {acknowledged} for commit {sent}")]
     Mismatch { sent: u64, acknowledged: u64 },
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StorageError {
-    #[error(transparent)]
-    Sqlite(#[from] rusqlite::Error),
-
-    #[error("the durable's database file could not be used")]
-    Io(#[from] io::Error),
-
-    #[error(transparent)]
-    Host(#[from] Error),
-
-    #[error(
-        "the transaction wrote {bytes} bytes of pages, more than the {MAX_COMMIT_BYTES} one commit carries"
-    )]
-    TooLarge { bytes: u64 },
-
-    #[error("the write-ahead log has a page size of {found}, not {expected}")]
-    PageSize { expected: u32, found: u32 },
-
-    #[error("the write-ahead log does not start with SQLite's header")]
-    LogHeader,
-
-    #[error("SQLite left journal mode {0}, not wal")]
-    JournalMode(String),
-
-    #[error("the durable's storage is not open")]
-    Closed,
-}
-
-impl StorageError {
-    // Errors after which the object's database can't be trusted: SQLite
-    // rolled the transaction back on its own (workerd treats SQLITE_FULL,
-    // SQLITE_IOERR, SQLITE_NOMEM, and SQLITE_INTERRUPT so), or the runtime's
-    // own bookkeeping failed.
-    pub(crate) fn is_critical(&self) -> bool {
-        match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => matches!(
-                failure.code,
-                ErrorCode::DiskFull
-                    | ErrorCode::SystemIoFailure
-                    | ErrorCode::OutOfMemory
-                    | ErrorCode::OperationInterrupted
-            ),
-            Self::Sqlite(_) | Self::Closed => false,
-            Self::Io(_)
-            | Self::Host(_)
-            | Self::TooLarge { .. }
-            | Self::PageSize { .. }
-            | Self::LogHeader
-            | Self::JournalMode(_) => true,
-        }
-    }
-}
-
-// The database file of an object and the files SQLite keeps beside it.
-pub(crate) fn files(path: &Path) -> [PathBuf; 3] {
-    let mut wal = path.as_os_str().to_owned();
-    wal.push("-wal");
-    let mut shared = path.as_os_str().to_owned();
-    shared.push("-shm");
-    [path.to_owned(), wal.into(), shared.into()]
 }

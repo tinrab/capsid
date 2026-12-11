@@ -48,6 +48,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         exposed_ports: Vec::new(),
         events: Default::default(),
         functions: Default::default(),
+        durables: Default::default(),
         name: run.name.clone(),
         image: testing::image_id('a'),
         argv: vec!["/app".to_owned()],

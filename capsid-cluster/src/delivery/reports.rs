@@ -39,6 +39,10 @@ const CALLS_HEARTBEAT: Duration = Duration::from_secs(2);
 // Requests through routes are counted this late.
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(10);
 
+// Requests to durable sandboxes are counted this late; a sandbox's idle time
+// is far longer.
+const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -57,6 +61,8 @@ pub(crate) struct Reports {
     // The private calls that it last heard of, and when.
     sent: Option<(Calls, Instant)>,
     metered: Instant,
+    // When it last told the leader of the requests to durable sandboxes.
+    counted: Instant,
 }
 
 impl Reports {
@@ -81,6 +87,7 @@ impl Reports {
             usage: UsageSampler::default(),
             sent: None,
             metered: Instant::now(),
+            counted: Instant::now(),
         }
     }
 
@@ -121,12 +128,20 @@ impl Reports {
             None
         };
         let settled = self.shards.settled();
+        let (durables, alarms) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
+            self.counted = Instant::now();
+            self.shards.keys().report()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         if observations.is_empty()
             && !volumes
             && calls.is_none()
             && usage.is_none()
             && traffic.is_none()
             && settled.is_empty()
+            && durables.is_empty()
+            && alarms.is_empty()
         {
             return Ok(false);
         }
@@ -140,8 +155,18 @@ impl Reports {
             usage,
             traffic,
             settled,
+            durables,
+            alarms,
         };
-        let reported = self.link.call(&request).await?;
+        let reported = match self.link.call(&request).await {
+            Ok(reported) => reported,
+            Err(error) => {
+                self.shards
+                    .keys()
+                    .restore(&request.durables, &request.alarms);
+                return Err(error);
+            }
+        };
         if reported.session != session {
             return Err(Error::invalid(
                 "report reply belongs to another worker session",

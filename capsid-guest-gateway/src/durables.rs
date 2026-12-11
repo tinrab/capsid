@@ -5,8 +5,8 @@ use capsid_client::Attachment;
 use capsid_error::{Error, Result};
 use capsid_host::net::hop;
 use capsid_model::{
-    DurableClassId,
-    durable::{CLASS_HEADER, HEADER_PREFIX, KEY_HEADER, METHOD_HEADER, ObjectCall},
+    DurableClassId, NodeId,
+    durable::{CLASS_HEADER, HEADER_PREFIX, KEY_HEADER, METHOD_HEADER, ObjectCall, SandboxCall},
     private_network::Endpoint,
 };
 use hyper::{body::Incoming, client::conn::http1};
@@ -21,6 +21,11 @@ pub trait Owners: Send + Sync + 'static {
     // which `owner` holds. It fails when the owner's worker no longer has the
     // shard at the call's generation, before anything is sent.
     fn open(&self, owner: Endpoint, call: ObjectCall) -> Opening<'_>;
+
+    // A stream that takes one HTTP/1 request for the sandbox of `call`'s
+    // key, which runs on `node`. It fails when the sandbox no longer runs
+    // there at the call's generation.
+    fn open_sandbox(&self, node: NodeId, call: SandboxCall) -> Opening<'_>;
 }
 
 // Who sends a request to an object, which decides the headers it may set.

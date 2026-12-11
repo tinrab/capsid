@@ -102,6 +102,54 @@ The sandboxes of a function use these two:
 | `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                  |
 | `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                             |
 
+## Durables
+
+A sandbox can call the keys of the [durable classes](/docs/reference/durable-class#requests) in its `durables` setting, by class name.
+
+| Request                                       | Does                                                                                     |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Any method on `/v1/durables/CLASS/KEY[/PATH]` | Sends the request to the key's sandbox or object, starting a sandbox that isn't up first |
+
+The request goes with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and the answer is the durable's.
+A sandbox that is starting is waited for up to 2 minutes, and a request to a key whose sandbox moves is sent again at its new place.
+A response that Capsid gave instead of the durable has an `x-capsid-durable-failure` header.
+
+## Storage of a durable sandbox
+
+A sandbox of an image class with [`storage_mib`](/docs/reference/durable-class#storage) has a SQLite database for its key, which its guest agent serves.
+Reads run in the sandbox.
+A write is answered once a majority of the key's replicas hold it, and if they don't take it, the answer is 503 and the next request loads the database again from the replicas.
+
+| Request                             | Does                                                                                                     |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `POST /v1/storage/sql`              | Runs `statements`, each `{"sql": ..., "params": [...]}`, in one transaction, and returns their `results` |
+| `GET /v1/storage/kv/KEY`            | Returns the JSON value stored under `KEY`, or 404                                                        |
+| `PUT /v1/storage/kv/KEY`            | Stores the JSON body under `KEY`                                                                         |
+| `DELETE /v1/storage/kv/KEY`         | Deletes `KEY`, and returns whether it was there as `deleted`                                             |
+| `GET /v1/storage/kv?prefix=&limit=` | Returns the `entries` whose keys start with `prefix`, in order, each with `key` and `value`              |
+| `GET /v1/alarm`                     | Returns the alarm's `time`, in milliseconds since the Unix epoch, or `null`                              |
+| `PUT /v1/alarm`                     | Sets the alarm to `time`                                                                                 |
+| `DELETE /v1/alarm`                  | Clears the alarm                                                                                         |
+
+```sh
+curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
+  {"sql": "CREATE TABLE IF NOT EXISTS notes (text TEXT)"},
+  {"sql": "INSERT INTO notes VALUES (?1)", "params": ["milk"]},
+  {"sql": "SELECT text FROM notes"}
+]}'
+```
+
+Each result has `columns` and `rows`.
+A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
+If a statement fails, the transaction rolls back and the answer is 400.
+SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
+A request carries a `content-length` and at most 8 MiB, and a batch at most 1,024 statements; one transaction can write at most 32 MiB of pages.
+A write past `storage_mib` answers 507.
+
+When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class port, in turn with the key's requests, and clears the alarm when the answer is a 2xx.
+Otherwise it tries again after 2 seconds, doubling the wait, 6 times in all, and then clears it.
+A sandbox that stopped is started for its alarm.
+
 ## Child sandboxes
 
 A sandbox with a `[children]` budget can start others.
@@ -137,3 +185,5 @@ A host commits and reads only the shards it owns at their current generation; th
 A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.
 The worker sends it to the host that owns the key's shard, on this worker or another, and tries again for up to 10 seconds while the shard has no owner or moves.
 A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
+
+The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too, and `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.

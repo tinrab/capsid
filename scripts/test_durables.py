@@ -10,32 +10,357 @@ one sandbox, and that removal takes the instance and the volume.
 A second class checkpoints idle sandboxes, and the suite checks that they
 resume with their memory and their volume, several at once, and that removal
 discards the checkpoint.
+The class `notes` from `examples/durable/notes.toml` keeps each key's rows in
+SQLite storage that the guest agent serves, without a volume: the suite checks
+that its rows come back after the sandbox stops, that a serial class takes one
+request at a time where another takes them side by side, that an alarm set
+before the sandbox stops starts it again when due and reaches it, and that a
+sandbox calls an object of a script class through `/v1/durables`.
+
+With `--cluster`, the daemon is a controller, drained, with three workers that
+keep the replicas, and the sandbox of a `notes` key runs on one of the two
+that the class's placement labels allow. That worker
+is killed; once its lease and the margin pass, the key starts on the other
+worker at a newer generation, with every row it had.
 """
 
 import concurrent.futures
+import signal
 import sys
 
 from acceptance_arguments import suite_parser
-from acceptance_process import terminal
+from acceptance_process import kill, process, terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
+from cluster_fixture import Cluster, free_endpoint
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 EXAMPLE = REPO / "examples/durable/counter.toml"
+NOTES = REPO / "examples/durable/notes.toml"
 IDLE_MS = 4000
+
+# Long enough that the sandbox stops before the alarm is due.
+ALARM_DELAY_MS = 20_000
+
+GREETINGS = """name = "greetings"
+script = "greeter"
+export = "Greeter"
+shards = 2
+"""
+
+GREETER_SETTINGS = """name = "greeter"
+main = "index.js"
+"""
+
+GREETER = """export class Greeter {
+    constructor(ctx) {
+        this.ctx = ctx;
+    }
+
+    async fetch(request) {
+        const count = (this.ctx.storage.get("count") ?? 0) + 1;
+        this.ctx.storage.put("count", count);
+        return new Response(`hello ${count}`);
+    }
+}
+
+export default {
+    async fetch() {
+        return new Response("ok");
+    },
+};
+"""
 
 
 def kind(value):
     return value.get("kind") if isinstance(value, dict) else value
 
 
+def notes(root, image, name, *, serial=False, idle_ms=IDLE_MS, labels=None):
+    """The notes example as class `name`, on the suite's image."""
+    text = NOTES.read_text()
+    text = text.replace('name = "notes"', f'name = "{name}"')
+    text = text.replace("idle_ms = 30000", f"idle_ms = {idle_ms}")
+    text = text.replace(
+        'image = "docker.io/library/python:3.13-slim"', f'image = "{image}"'
+    )
+    extra = 'ready_timeout_ms = 180000\ndurables = ["greetings"]\n'
+    if serial:
+        extra += "serial = true\n"
+    text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
+    if labels:
+        text += "\n[placement.labels]\n" + "".join(
+            f'{key} = "{value}"\n' for key, value in labels.items()
+        )
+    path = root / f"{name}.toml"
+    path.write_text(text)
+    return path
+
+
+def storage_checks(session, report, root, image, pool):
+    """Rows, serial requests, alarms, and calls of a class with storage."""
+
+    def fetch(target, path, *arguments):
+        result = session.execute(
+            "durable", "fetch", target, path, *arguments, expected=None, timeout=240
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def state(target):
+        return session.json("durable", "inspect", target)["durable"]["state"]
+
+    definition = root / "greetings.toml"
+    definition.write_text(GREETINGS)
+    session.json("durable", "class", "create", definition)
+    directory = root / "greeter"
+    directory.mkdir()
+    (directory / "script.toml").write_text(GREETER_SETTINGS)
+    (directory / "index.js").write_text(GREETER)
+    deployed = session.json(
+        "script", "deploy", directory, "--timeout", "300s", timeout=360
+    )
+    report.check("the script of the called class loads", deployed["state"] == "ready")
+
+    created = session.json("durable", "class", "create", notes(root, image, "notes"))
+    report.check(
+        "a class with storage gets its shards and keeps no volume",
+        created["spec"]["storage_mib"] == 16
+        and "volume" not in created["spec"]
+        and len(session.json("durable", "shards", "notes")) == 64,
+    )
+    counts = [fetch("notes/kitchen", "/notes?text=milk", "-X", "POST")]
+    counts.append(fetch("notes/kitchen", "/notes?text=eggs", "-X", "POST"))
+    report.check(
+        "a sandbox writes rows through the guest API",
+        counts == ["1", "2"] and fetch("notes/kitchen", "/notes") == "milk,eggs",
+    )
+    report.check(
+        "another key has its own database", fetch("notes/garage", "/notes") == ""
+    )
+    first = session.json("durable", "inspect", "notes/kitchen")
+    session.wait(lambda: state("notes/kitchen") == "stopped", timeout=120)
+    report.check(
+        "the rows come back after the sandbox stops",
+        fetch("notes/kitchen", "/notes") == "milk,eggs"
+        and session.json("durable", "inspect", "notes/kitchen")["instance"]["id"]
+        == first["instance"]["id"],
+    )
+
+    report.check(
+        "a sandbox calls an object of a script class its class lists",
+        fetch("notes/kitchen", "/call?target=greetings/k1&path=/hello") == "hello 1"
+        and fetch("notes/kitchen", "/call?target=greetings/k1&path=/hello")
+        == "hello 2",
+    )
+    report.check(
+        "a class the sandbox's class doesn't list is refused",
+        fetch("notes/kitchen", "/call?target=notes/garage&path=/notes") is None,
+    )
+
+    # Four requests at once: side by side, the peak of requests in the
+    # sandbox reaches more than one; a serial class's worker sends one at a
+    # time.
+    fetch("notes/busy", "/notes")
+    peaks = list(pool.map(lambda _: fetch("notes/busy", "/slow"), range(4)))
+    session.json("durable", "class", "create", notes(root, image, "queue", serial=True))
+    fetch("queue/busy", "/notes")
+    serial = list(pool.map(lambda _: fetch("queue/busy", "/slow"), range(4)))
+    report["peaks"] = {"notes": peaks, "queue": serial}
+    report.check(
+        "a serial class's sandbox takes one request at a time",
+        all(peak == "1" for peak in serial)
+        and max(int(peak or 0) for peak in peaks) > 1,
+    )
+
+    # The alarm is due after the sandbox stops; the controller starts it, and
+    # its guest agent delivers the alarm, without any request.
+    fetch("notes/alarm", "/alarm?in=" + str(ALARM_DELAY_MS), "-X", "POST")
+    session.wait(lambda: state("notes/alarm") == "stopped", timeout=120)
+    woke = session.wait(
+        lambda: state("notes/alarm") in ("starting", "running"),
+        timeout=ALARM_DELAY_MS / 1000 + 120,
+    )
+    report.check(
+        "an alarm starts its stopped sandbox and reaches it once",
+        woke
+        and session.wait(
+            lambda: (
+                session.json("durable", "inspect", "notes/alarm")["durable"].get(
+                    "alarm"
+                )
+                is None
+                and state("notes/alarm") == "stopped"
+            ),
+            timeout=120,
+        )
+        and fetch("notes/alarm", "/rang") == "1",
+    )
+
+    for target in ("notes/kitchen", "notes/garage", "notes/busy", "notes/alarm"):
+        session.json("durable", "rm", target)
+    session.json("durable", "rm", "queue/busy")
+    for name in ("notes", "queue"):
+        session.wait(
+            lambda name=name: session.json("durable", "ls", name) == [], timeout=180
+        )
+        session.json("durable", "class", "rm", name)
+    session.json("durable", "class", "rm", "greetings")
+    session.json("script", "rm", "greeter")
+
+
+def cluster_suite(args):
+    with suite(args, "cduc", image=args.image) as report:
+        root, output = report.root, report.directory
+        state = root / "state"
+        state.mkdir(mode=0o700)
+        session = CliSession(
+            args.capsid.resolve(),
+            state,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+        )
+        cluster = Cluster(report, session, 3, cpus=None)
+
+        @report.defer
+        def diagnose():
+            if report.passed or session.daemon is None or session.daemon.poll():
+                return
+            for key, argv in (
+                ("shards", ("durable", "shards", "notes")),
+                ("durables", ("durable", "ls", "notes")),
+                ("nodes", ("cluster", "nodes")),
+                ("instances", ("--all-projects", "ps")),
+            ):
+                result = session.execute(*argv, expected=None)
+                report[key] = result.stdout + result.stderr
+
+        def fetch(path, *arguments, timeout=240):
+            result = session.execute(
+                "durable",
+                "fetch",
+                "notes/kitchen",
+                path,
+                *arguments,
+                expected=None,
+                timeout=timeout,
+            )
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        def kill_worker(index):
+            """End the worker and everything it ran at once, as when its host is lost."""
+            daemon = cluster.workers[index].daemon
+            if daemon.poll() is None:
+                daemon.send_signal(signal.SIGKILL)
+                daemon.wait(timeout=15)
+            identities = cluster.observers[index + 1].identities
+            for identity in list(identities.values()):
+                kill(identity)
+            session.wait(
+                lambda: not any(process(identity) for identity in identities.values()),
+                timeout=30,
+            )
+
+        session.start()
+        session.command("pull", args.image, timeout=900)
+        session.wait(lambda: terminal(state, ["preparations"]), timeout=60)
+        session.command("cluster", "init", "--endpoint", free_endpoint())
+        nodes = [cluster.join(index) for index in range(3)]
+        for index in range(3):
+            cluster.start(index, ["pool=durables"] if index < 2 else [])
+        # The controller's own worker has no ingress that the others reach,
+        # so it drains, and keeps no replica.
+        controller = next(
+            node["id"]
+            for node in session.json("cluster", "nodes")
+            if node["id"] not in nodes
+        )
+        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
+
+        session.json(
+            "durable",
+            "class",
+            "create",
+            notes(
+                root,
+                args.image,
+                "notes",
+                idle_ms=600_000,
+                labels={"pool": "durables"},
+            ),
+        )
+
+        def replicated():
+            current = session.json("durable", "shards", "notes")
+            return (
+                current
+                if all(
+                    sorted(shard.get("replicas", [])) == sorted(nodes)
+                    and not shard.get("previous")
+                    for shard in current
+                )
+                else None
+            )
+
+        session.wait(replicated, timeout=120)
+        written = [
+            fetch(f"/notes?text=row{index}", "-X", "POST") for index in range(1, 4)
+        ]
+        before = session.json("durable", "inspect", "notes/kitchen")
+        worker = before["instance"]["worker"]
+        report.check(
+            "the key's sandbox writes its rows on one of the labelled workers",
+            written == ["1", "2", "3"] and worker in nodes[:2],
+        )
+
+        kill_worker(nodes.index(worker))
+
+        def moved():
+            current = session.json("durable", "inspect", "notes/kitchen")
+            instance = current.get("instance") or {}
+            return (
+                current
+                if instance.get("worker") not in (None, worker)
+                and current["durable"]["generation"] > before["durable"]["generation"]
+                and current["durable"]["state"] == "running"
+                else None
+            )
+
+        after = session.wait(moved, timeout=400)
+        report.check(
+            "the key starts on the other worker at a newer generation",
+            after["instance"]["worker"] in nodes[:2]
+            and after["instance"]["worker"] != worker,
+        )
+        rows = session.wait(lambda: fetch("/notes", timeout=60), timeout=300)
+        report["rows"] = rows
+        report.check(
+            "every row the old sandbox wrote is there",
+            rows == "row1,row2,row3",
+        )
+        report.check(
+            "the new sandbox writes on",
+            fetch("/notes?text=row4", "-X", "POST") == "4",
+        )
+        session.execute("durable", "rm", "notes/kitchen", expected=None)
+        report.succeed()
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser.add_argument(
+        "--cluster",
+        action="store_true",
+        help="run a controller and two workers, and lose the worker of a key with storage",
+    )
     args = parser.parse_args()
+    if args.cluster:
+        cluster_suite(args)
+        return
     with suite(args, "cdu", image=args.image) as report:
         root = report.root
         session = CliSession(
@@ -295,7 +620,9 @@ def main():
         session.json("durable", "rm", "resume/room-1")
         session.wait(lambda: session.json("durable", "ls", "resume") == [], timeout=180)
         session.json("durable", "class", "rm", "resume")
-        session.wait(lambda: session.json("ps") == [], timeout=120)
+
+        storage_checks(session, report, root, args.image, pool)
+        session.wait(lambda: session.json("ps") == [], timeout=180)
         session.wait(lambda: terminal(root), timeout=60)
         report.check("no instance or volume outlives its sandbox", volumes() == {})
         report.succeed()

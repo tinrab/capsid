@@ -149,6 +149,49 @@ backups = { schedule = "0 * * * *", keep = 24 }
 
 You can't change the volume of an existing class, so decide this at the beginning.
 
+## Keep the data on three workers
+
+A volume is on one host, and a backup is only as new as its schedule.
+For data that must survive the loss of a host without an operator, give the class `storage_mib` instead of a volume.
+Each room then gets a SQLite database that its sandbox reaches on the [guest API](/docs/reference/guest-api#storage-of-a-durable-sandbox), and each write is on a majority of three workers before the sandbox gets its answer.
+
+`examples/durable/notes.toml` in the repository is such a class.
+Its program keeps notes in a table:
+
+```python
+def sql(*statements):
+    batch = [{"sql": text, "params": params} for text, params in statements]
+    request = urllib.request.Request(
+        "http://127.0.0.1:7377/v1/storage/sql",
+        data=json.dumps({"statements": batch}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.loads(response.read())["results"]
+
+
+sql(
+    ("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)", []),
+    ("INSERT INTO notes (text) VALUES (?1)", ["milk"]),
+)
+```
+
+The class has no `[volume]`, and this line above the tables:
+
+```toml title="notes.toml"
+storage_mib = 16
+```
+
+```sh
+capsid durable class create notes.toml
+capsid durable fetch notes/kitchen '/notes?text=milk' -X POST   # 1
+capsid durable fetch notes/kitchen /notes                        # milk
+```
+
+If the worker of `kitchen` is lost, the leader starts it on another worker 20 seconds later, and the notes are there.
+The sandbox can also set an alarm with `PUT /v1/alarm`; when it's due, Capsid starts the sandbox if it stopped and sends it `POST /__capsid/alarm`.
+With `serial = true`, the sandbox gets one request at a time.
+
 ## Clean up
 
 ```sh

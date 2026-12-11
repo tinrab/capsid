@@ -41,6 +41,7 @@ HOST = [
     ("function-snapshots", "core", "test_function_snapshots.py", [UNJAILED]),
     ("snapshots", "core", "test_snapshots.py", [UNJAILED]),
     ("durables", "core", "test_durables.py", [UNJAILED]),
+    ("durables-cluster", "cluster", "test_durables.py", [UNJAILED, "--cluster"]),
     ("scripts", "core", "test_scripts.py", [UNJAILED]),
     ("durable-scripts", "core", "test_durable_scripts.py", [UNJAILED]),
     (

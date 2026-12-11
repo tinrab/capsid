@@ -598,8 +598,26 @@ pub struct ServeRoute {
     pub identities: BTreeMap<InstanceId, Identity>,
 }
 
-// One shard of a script durable class that a worker owns or keeps a replica
-// of: who may commit to it and read from it, and at which generation.
+// How the replicas of a shard fence writers that no longer hold what they
+// write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fencing {
+    // A script class: the shard's owner writes every object of the shard,
+    // and the shard's generation fences an old owner.
+    #[default]
+    Shard,
+
+    // An image class: the sandbox of each key writes its own object, and
+    // the key's generation fences an old sandbox of that key. The shard's
+    // generation changes only with its replicas, and its first replica
+    // copies it to new ones.
+    Key,
+}
+
+// One shard of a durable class with storage that a worker owns, keeps a
+// replica of, or writes to for a sandbox that runs there: who may commit to
+// it and read from it, and at which generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DurableRoute {
@@ -632,9 +650,55 @@ pub struct DurableRoute {
     pub storage_mib: u32,
 
     // The worker keeps none of the shard's storage, and has the route only
-    // to send its script hosts' calls to the shard's owner.
+    // to send its script hosts' calls to the shard's owner, or the commits
+    // of its sandboxes to the replicas.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub call_only: bool,
+
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub fencing: Fencing,
+}
+
+impl DurableRoute {
+    // The worker that claims the shard at a new generation and copies it to
+    // new replicas: the owner's, or for a key-fenced shard its first replica.
+    pub fn keeper(&self) -> Option<NodeId> {
+        match self.fencing {
+            Fencing::Shard => self.owner.map(|owner| owner.node),
+            Fencing::Key => self.replicas.first().copied(),
+        }
+    }
+}
+
+// The sandbox of a durable key that runs on the worker, at the key's
+// generation, which its storage and requests check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seat {
+    pub class: DurableClassId,
+
+    pub project: ProjectId,
+
+    pub key: String,
+
+    pub instance: InstanceId,
+
+    pub generation: u64,
+
+    // The key's first generation since it was last removed: what its
+    // storage holds from an older generation belongs to the removed key, and
+    // reads as nothing.
+    pub since: u64,
+
+    // The class port, which requests and alarms reach.
+    pub port: NonZeroU16,
+
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub serial: bool,
+
+    // The key's shard, when its class keeps storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shard: Option<u16>,
 }
 
 // One worker's share of the private service policy, which the controller
@@ -650,10 +714,13 @@ pub struct Routes {
 
     pub durables: Vec<DurableRoute>,
 
-    // Script durable classes that were removed; a worker deletes their
+    // Durable classes with storage that were removed; a worker deletes their
     // storage. A route that disappears is not enough, since a worker may miss
     // routes for a while.
     pub removed_durables: Vec<DurableClassId>,
+
+    // The durable sandboxes that run on the worker.
+    pub seats: Vec<Seat>,
 }
 
 impl Routes {

@@ -9,7 +9,7 @@ use std::{
 use capsid_core::IgnoreNotFound as _;
 use capsid_protocol::durable::Page;
 
-use crate::{conversion::to_usize, storage::StorageError};
+use crate::{StorageError, to_usize};
 
 // The layout of SQLite's write-ahead log (https://sqlite.org/fileformat.html,
 // "The WAL File Format"): a 32-byte header, then frames of a 24-byte header
@@ -22,15 +22,15 @@ const MAGIC: [u32; 2] = [0x377f_0682, 0x377f_0683];
 
 // The pages of the whole transactions in a log after an offset.
 #[derive(Debug, Default)]
-pub(crate) struct Frames {
+pub struct Frames {
     // Each page once, its last version, in page order.
-    pub(crate) pages: Vec<Page>,
+    pub pages: Vec<Page>,
 
     // The database's length in pages after the last transaction.
-    pub(crate) size_pages: u32,
+    pub size_pages: u32,
 
     // Where the next read starts: after the last commit frame read.
-    pub(crate) end: u64,
+    pub end: u64,
 }
 
 fn word(bytes: &[u8], at: usize) -> u32 {

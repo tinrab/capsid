@@ -1,0 +1,25 @@
+[package]
+name = "capsid-durable-sqlite"
+description = "The SQLite database of one Capsid durable in a guest: write-ahead log capture of each commit's pages, the runtime's hidden tables, and limits."
+version = "0.1.0-alpha.2"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-durable-sqlite"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "durable", "sqlite", "guest"]
+categories = ["database"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-protocol.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

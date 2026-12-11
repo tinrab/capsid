@@ -160,6 +160,9 @@ pub(crate) struct Activate {
     pub key: String,
 }
 
+// Starts the sandbox, or keeps it up; one that is up for a while yet is
+// left as it is, without a write, since its worker reports the requests
+// that reach it.
 impl Request for Activate {
     type Reply = Inspection;
 
@@ -168,7 +171,7 @@ impl Request for Activate {
         let candidates = placement_candidates(context.root, context.store)?;
         Ok(context
             .store
-            .activate_durable(&self.class, &self.key, context.wall, &candidates)?)
+            .reach_durable(&self.class, &self.key, context.wall, &candidates)?)
     }
 }
 

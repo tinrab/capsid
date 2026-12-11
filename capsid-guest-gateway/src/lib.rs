@@ -12,7 +12,7 @@ pub use operation::{
     Broker, ChildOperation, FunctionOperation, GuestCall, GuestOperation, MAX_DECISION_WAIT,
     ScriptOperation,
 };
-pub use reply::GuestReply;
+pub use reply::{GuestReply, Reach};
 pub use streams::Streams;
 
 #[cfg(test)]

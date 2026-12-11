@@ -50,6 +50,22 @@
 // - What is not fenced. A side effect outside storage, such as a `fetch`,
 //   can run twice. A failed commit resets the object; its outcome is
 //   unknown, and whether it stays is decided by the next claim or commit.
+// - Key-fenced shards. The keys of an image class run in sandboxes of their
+//   own, on any worker, so no one owner writes a shard. Each object is then
+//   fenced by its key's generation, which the leader raises whenever the
+//   key gets a new sandbox, and versions order by it. Before a sandbox
+//   reads its object, its worker claims the object at the key's generation
+//   at a majority of the replicas, which then refuse that object's commits
+//   at an older generation, and copies the newest version to a majority, as
+//   a shard's claim does for every object. Its commits go from its worker to
+//   every replica and are durable at a majority, its worker need not be one
+//   of them. The shard's generation still changes with its replicas and
+//   fences commits made under an older replica set; its first replica, the
+//   keeper, claims the whole shard at the new generation and copies it to
+//   the new replicas, as an owner does, before the leader drops `previous`
+//   and sandboxes commit again. The argument above holds per object: two
+//   majorities of one replica set meet, and a new sandbox's claim sees every
+//   commit its predecessor's majority acknowledged.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,24 +73,31 @@ use std::{
 };
 
 use capsid_error::{Error, Result};
-use capsid_model::{DurableClassId, NodeId};
+use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
 use capsid_protocol::durable::Commit;
 use serde::{Deserialize, Serialize};
 
-use crate::shard::{Applied, Fence, ObjectFile, ShardStore, Version};
+use crate::shard::{Applied, Fence, ObjectFile, ShardStore, Version, object_name};
 
-// One request from the owner's worker to a replica of one of its shards.
+// One request from the owner's worker to a replica of one of its shards,
+// or, for a key-fenced shard, from the worker of a key's sandbox or the
+// shard's keeper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    // Accept the generation, and answer with every object and its version.
+    // Accept the generation, and answer with every object and its version;
+    // or, with `object`, accept the key's generation for its object and
+    // answer with that object's version.
     Claim {
         class: DurableClassId,
         shard: u16,
         generation: u64,
+        object: Option<ObjectClaim>,
     },
 
-    // Apply a commit to the object whose version is `base`.
+    // Apply a commit, at the shard's `generation`, to the object whose
+    // version is `base`.
     Apply {
+        generation: u64,
         base: Option<Version>,
         commit: Arc<Commit>,
     },
@@ -110,11 +133,31 @@ impl Request {
     pub fn generation(&self) -> u64 {
         match self {
             Self::Claim { generation, .. }
+            | Self::Apply { generation, .. }
             | Self::Install { generation, .. }
             | Self::Fetch { generation, .. } => *generation,
-            Self::Apply { commit, .. } => commit.generation,
         }
     }
+}
+
+// The key whose object a key's sandbox claims, at the key's generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectClaim {
+    pub key: String,
+
+    pub generation: u64,
+}
+
+// What a replica's own routes say of a shard: its generation, the worker
+// that may claim the whole shard at it, and how its writers are fenced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Routed {
+    pub generation: u64,
+
+    pub keeper: Option<NodeId>,
+
+    pub fencing: Fencing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,39 +187,91 @@ pub fn majority(replicas: usize) -> usize {
 }
 
 // Answers a request from worker `from` for a shard that this worker keeps,
-// at `current`, the shard's generation in this worker's routes, whose owner
-// is on `owner`.
+// as this worker's routes describe it.
+//
+// A shard fenced by its owner takes every request at its current generation
+// only from the owner's worker. A key-fenced shard takes commits, copies,
+// and claims of one object from any worker, since each key's sandbox writes
+// from its own; each object then refuses a writer at an older generation of
+// its key than it accepted. Only the whole-shard claim that copies the
+// shard to new replicas is the keeper's.
 pub fn serve(
     store: &mut ShardStore,
-    current: u64,
-    owner: Option<NodeId>,
+    routed: Routed,
     from: NodeId,
     request: &Request,
     limit_bytes: u64,
 ) -> Result<Reply> {
     let generation = request.generation();
-    if generation == current && owner != Some(from) {
+    let whole = matches!(request, Request::Claim { object: None, .. });
+    let kept = routed.fencing == Fencing::Shard || whole;
+    if generation == routed.generation && kept && routed.keeper != Some(from) {
         return Err(Error::denied(format!(
             "worker {from} does not own the shard at generation {generation}"
         )));
     }
 
-    match store.fence(generation, current)? {
+    match store.fence(generation, routed.generation)? {
         Fence::Accepted => {}
         Fence::Refused { generation } => return Ok(Reply::Refused { generation }),
         Fence::Stale { generation } => return Ok(Reply::Stale { generation }),
     }
 
     Ok(match request {
-        Request::Claim { .. } => Reply::Claimed {
+        Request::Claim { object: None, .. } => Reply::Claimed {
             objects: store.inventory()?,
         },
-        Request::Apply { base, commit } => match store.apply(commit, *base, limit_bytes)? {
-            Applied::Applied => Reply::Applied,
-            Applied::Behind => Reply::Behind,
-        },
+        Request::Claim {
+            object: Some(object),
+            ..
+        } => {
+            if routed.fencing != Fencing::Key {
+                return Err(Error::invalid(
+                    "only a key-fenced shard takes a claim of one object",
+                ));
+            }
+
+            let name = object_name(&object.key);
+            if let Some(newer) = store.fence_key(&name, object.generation)? {
+                return Ok(Reply::Refused { generation: newer });
+            }
+
+            Reply::Claimed {
+                objects: store
+                    .version(&name)?
+                    .map(|version| (name, version))
+                    .into_iter()
+                    .collect(),
+            }
+        }
+        Request::Apply {
+            generation,
+            base,
+            commit,
+        } => {
+            match routed.fencing {
+                Fencing::Shard if commit.generation != *generation => {
+                    return Err(Error::invalid(format!(
+                        "a commit of generation {} came at the shard's generation {generation}",
+                        commit.generation
+                    )));
+                }
+                Fencing::Shard => {}
+                Fencing::Key => {
+                    let name = object_name(&commit.key);
+                    if let Some(newer) = store.fence_key(&name, commit.generation)? {
+                        return Ok(Reply::Refused { generation: newer });
+                    }
+                }
+            }
+
+            match store.apply(commit, *generation, *base, limit_bytes)? {
+                Applied::Applied => Reply::Applied,
+                Applied::Behind => Reply::Behind,
+            }
+        }
         Request::Install { name, copy, .. } => {
-            store.install(name, copy, limit_bytes)?;
+            store.install(name, copy, limit_bytes, routed.fencing)?;
             Reply::Installed
         }
         Request::Fetch { name, .. } => Reply::Fetched {
@@ -222,10 +317,11 @@ impl Outcome {
 }
 
 // One commit on its way to a shard's replicas: durable once a majority have
-// it, the owner's worker among them.
+// it, with `local`, the owner's worker, among them when there is one. A key's
+// sandbox commits from its own worker, which need not keep a replica.
 #[derive(Debug)]
 pub struct CommitRound {
-    local: NodeId,
+    local: Option<NodeId>,
 
     replicas: Vec<NodeId>,
 
@@ -239,7 +335,7 @@ pub struct CommitRound {
 }
 
 impl CommitRound {
-    pub fn new(local: NodeId, replicas: &[NodeId]) -> Self {
+    pub fn new(local: Option<NodeId>, replicas: &[NodeId]) -> Self {
         Self {
             local,
             replicas: replicas.to_vec(),
@@ -252,9 +348,18 @@ impl CommitRound {
 
     // The replicas to send the commit to, this worker's first.
     pub fn targets(&self) -> Vec<NodeId> {
-        let mut targets = vec![self.local];
-        targets.extend(self.replicas.iter().filter(|node| **node != self.local));
+        let mut targets: Vec<NodeId> = self.local.into_iter().collect();
+        targets.extend(
+            self.replicas
+                .iter()
+                .filter(|node| Some(**node) != self.local),
+        );
         targets
+    }
+
+    // A replica that holds the commit, to copy the object from.
+    pub fn holder(&self) -> Option<NodeId> {
+        self.holders.first().copied()
     }
 
     // Takes a replica's answer, or `None` when it could not be reached. A
@@ -269,7 +374,7 @@ impl CommitRound {
                 self.holders.insert(from);
                 self.pending.remove(&from);
             }
-            Some(Reply::Behind) if from != self.local => return Next::Copy(from),
+            Some(Reply::Behind) if Some(from) != self.local => return Next::Copy(from),
             Some(Reply::Refused { generation }) => {
                 self.refused = Some(self.refused.unwrap_or_default().max(*generation));
                 self.pending.remove(&from);
@@ -292,7 +397,8 @@ impl CommitRound {
 
     fn settle(&mut self) -> Next {
         let needed = majority(self.replicas.len());
-        let outcome = if self.holders.contains(&self.local) && self.holders.len() >= needed {
+        let anchored = self.local.is_none_or(|local| self.holders.contains(&local));
+        let outcome = if anchored && self.holders.len() >= needed {
             Outcome::Durable
         } else if !self.pending.is_empty() {
             return Next::Wait;
@@ -320,31 +426,40 @@ pub struct Transfer {
     // A replica that holds the version, this worker if it does.
     pub source: NodeId,
 
+    // Every replica that answered with the version.
+
     // The replicas that answered without the version, this worker first if
     // it is one.
     pub targets: Vec<NodeId>,
 
-    holders: BTreeSet<NodeId>,
+    pub holders: BTreeSet<NodeId>,
 }
 
 impl Transfer {
     // Whether a majority of the replicas hold the version, this worker
-    // among them, once the copies to `copied` were taken.
-    pub fn durable(&self, local: NodeId, replicas: &[NodeId], copied: &BTreeSet<NodeId>) -> bool {
+    // among them when it must be, once the copies to `copied` were taken.
+    pub fn durable(
+        &self,
+        local: Option<NodeId>,
+        replicas: &[NodeId],
+        copied: &BTreeSet<NodeId>,
+    ) -> bool {
         let holding: BTreeSet<NodeId> = self
             .holders
             .union(copied)
             .copied()
             .filter(|node| replicas.contains(node))
             .collect();
-        holding.contains(&local) && holding.len() >= majority(replicas.len())
+        local.is_none_or(|local| holding.contains(&local))
+            && holding.len() >= majority(replicas.len())
     }
 }
 
-// A new owner's claim of a shard at its generation.
+// A new owner's claim of a shard at its generation, or a key's sandbox's
+// claim of its object, which needs no copy on its own worker.
 #[derive(Debug)]
 pub struct ClaimRound {
-    local: NodeId,
+    local: Option<NodeId>,
 
     replicas: Vec<NodeId>,
 
@@ -358,7 +473,7 @@ pub struct ClaimRound {
 }
 
 impl ClaimRound {
-    pub fn new(local: NodeId, replicas: &[NodeId], previous: &[NodeId]) -> Self {
+    pub fn new(local: Option<NodeId>, replicas: &[NodeId], previous: &[NodeId]) -> Self {
         let pending = replicas.iter().chain(previous).copied().collect();
         Self {
             local,
@@ -376,9 +491,31 @@ impl ClaimRound {
 
     // Every replica and previous replica, this worker first.
     pub fn targets(&self) -> Vec<NodeId> {
-        let mut targets = vec![self.local];
-        targets.extend(self.pending.iter().filter(|node| **node != self.local));
+        let mut targets: Vec<NodeId> = self.local.into_iter().collect();
+        targets.extend(
+            self.pending
+                .iter()
+                .filter(|node| Some(**node) != self.local),
+        );
         targets
+    }
+
+    // The newest version of the object `name` among the answers, with the
+    // replicas that hold it.
+    pub fn newest(&self, name: &str) -> Option<(Version, BTreeSet<NodeId>)> {
+        let version = self
+            .answers
+            .values()
+            .filter_map(|objects| objects.get(name))
+            .max()
+            .copied()?;
+        let holders = self
+            .answers
+            .iter()
+            .filter(|(_, objects)| objects.get(name) == Some(&version))
+            .map(|(node, _)| *node)
+            .collect();
+        Some((version, holders))
     }
 
     pub fn receive(&mut self, from: NodeId, reply: Option<&Reply>) {
@@ -404,7 +541,7 @@ impl ClaimRound {
     // Once every replica answered or failed: each object whose newest
     // version a majority of the replicas don't hold yet, with where to copy
     // it from and to. Fails when too few replicas answered, or this worker
-    // is not one.
+    // must be one and is not.
     pub fn plan(&self) -> Result<Vec<Transfer>> {
         if let Some(generation) = self.refused {
             return Err(Error::conflict(format!(
@@ -427,7 +564,9 @@ impl ClaimRound {
             }
         }
 
-        if !self.replicas.contains(&self.local) || !self.answers.contains_key(&self.local) {
+        if let Some(local) = self.local
+            && (!self.replicas.contains(&local) || !self.answers.contains_key(&local))
+        {
             return Err(Error::conflict(
                 "the owner's worker is not one of the shard's replicas",
             ));
@@ -452,13 +591,14 @@ impl ClaimRound {
                 .copied()
                 .filter(|node| holds(node))
                 .collect();
-            let source = if holders.contains(&self.local) {
-                self.local
-            } else {
-                let Some(source) = holders.first() else {
-                    continue;
-                };
-                *source
+            let source = match self.local {
+                Some(local) if holders.contains(&local) => local,
+                _ => {
+                    let Some(source) = holders.first() else {
+                        continue;
+                    };
+                    *source
+                }
             };
             let mut targets: Vec<NodeId> = self
                 .replicas
@@ -466,7 +606,7 @@ impl ClaimRound {
                 .copied()
                 .filter(|node| self.answers.contains_key(node) && !holders.contains(node))
                 .collect();
-            targets.sort_by_key(|node| *node != self.local);
+            targets.sort_by_key(|node| Some(*node) != self.local);
             if targets.is_empty() {
                 continue;
             }
@@ -492,8 +632,11 @@ enum RequestHeader {
         class: DurableClassId,
         shard: u16,
         generation: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<ObjectClaim>,
     },
     Apply {
+        generation: u64,
         base: Option<Version>,
     },
     Install {
@@ -578,17 +721,27 @@ impl Request {
                 class,
                 shard,
                 generation,
+                object,
             } => join(
                 &RequestHeader::Claim {
                     class: *class,
                     shard: *shard,
                     generation: *generation,
+                    object: object.clone(),
                 },
                 &[],
             ),
-            Self::Apply { base, commit } => {
-                join(&RequestHeader::Apply { base: *base }, &commit.encode()?)
-            }
+            Self::Apply {
+                generation,
+                base,
+                commit,
+            } => join(
+                &RequestHeader::Apply {
+                    generation: *generation,
+                    base: *base,
+                },
+                &commit.encode()?,
+            ),
             Self::Install {
                 class,
                 shard,
@@ -629,12 +782,15 @@ impl Request {
                 class,
                 shard,
                 generation,
+                object,
             } => Self::Claim {
                 class,
                 shard,
                 generation,
+                object,
             },
-            RequestHeader::Apply { base } => Self::Apply {
+            RequestHeader::Apply { generation, base } => Self::Apply {
+                generation,
                 base,
                 commit: Arc::new(Commit::decode(body)?),
             },

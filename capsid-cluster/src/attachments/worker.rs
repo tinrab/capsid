@@ -15,6 +15,7 @@ use capsid_attachment::{
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::Claim;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated, len_u64};
+use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::Streams;
 use capsid_host::{
@@ -65,6 +66,7 @@ pub struct Attachments {
     poller: SessionPoller<WorkerSession>,
     link: MemberLink,
     streams: Streams,
+    shards: Shards,
 }
 
 impl Attachments {
@@ -73,12 +75,14 @@ impl Attachments {
         link: MemberLink,
         management: ManagementHandle,
         streams: Streams,
+        shards: Shards,
     ) -> Self {
         let work = Tickets {
             root,
             link: link.clone(),
             management,
             streams: streams.clone(),
+            shards: shards.clone(),
             channels: JoinSet::new(),
             active: BTreeMap::new(),
             poll_error: Repeated::default(),
@@ -87,6 +91,7 @@ impl Attachments {
             poller: SessionPoller::start("worker attachment poll", work),
             link,
             streams,
+            shards,
         }
     }
 
@@ -96,6 +101,7 @@ impl Attachments {
             management,
             link: self.link.clone(),
             streams: self.streams.clone(),
+            shards: self.shards.clone(),
         }
     }
 
@@ -113,6 +119,7 @@ struct Tickets {
     link: MemberLink,
     management: ManagementHandle,
     streams: Streams,
+    shards: Shards,
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
@@ -140,9 +147,10 @@ impl Tickets {
 
         let root = self.root.clone();
         let (management, streams) = (self.management.clone(), self.streams.clone());
+        let shards = self.shards.clone();
         self.channels.spawn(async move {
             let id = ticket.id;
-            if let Err(error) = serve(&root, session, ticket, management, streams).await {
+            if let Err(error) = serve(&root, session, ticket, management, streams, &shards).await {
                 diagnostic::error!("worker attachment {id}: {}", error.report());
             }
             id
@@ -489,6 +497,7 @@ async fn serve(
     ticket: Ticket,
     management: ManagementHandle,
     streams: Streams,
+    shards: &Shards,
 ) -> Result<()> {
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
@@ -503,7 +512,20 @@ async fn serve(
         },
     )
     .await?;
-    answer(root, session, ticket, channel, management, streams).await
+    answer(root, session, ticket, channel, management, streams, shards).await
+}
+
+// A connection to a durable sandbox's class port counts as its requests,
+// and for a serial class waits for the key's turn, which it holds while it
+// is open.
+async fn enter(shards: &Shards, ticket: &Ticket) -> Result<Option<Turn>> {
+    let Operation::Tcp { port } = ticket.operation else {
+        return Ok(None);
+    };
+    match shards.seat(ticket.target.instance) {
+        Some(seat) if seat.port == port => Ok(Some(shards.keys().enter(&seat).await?)),
+        _ => Ok(None),
+    }
 }
 
 pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
@@ -513,9 +535,18 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     mut channel: T,
     management: ManagementHandle,
     streams: Streams,
+    shards: &Shards,
 ) -> Result<()> {
-    let directory = root.to_owned();
-    let prepared = task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
+    let (turn, prepared) = match enter(shards, &ticket).await {
+        Ok(turn) => {
+            let directory = root.to_owned();
+            let prepared =
+                task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
+            (turn, prepared)
+        }
+        Err(error) => (None, Err(error)),
+    };
+    let _turn = turn;
     let failure = prepared.as_ref().err().map(|error| Failure {
         category: error.category(),
         message: reason::of(&error),

@@ -649,8 +649,13 @@ impl Services {
             &shards,
             matches!(reach, Reach::Controller),
         )?;
-        let attachments =
-            Attachments::start(root.clone(), link.clone(), worker.management(), streams);
+        let attachments = Attachments::start(
+            root.clone(),
+            link.clone(),
+            worker.management(),
+            streams,
+            shards.clone(),
+        );
         let private = if reach.ingress() {
             Some(private_services::Gateway::start(
                 root.clone(),

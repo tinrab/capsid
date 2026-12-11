@@ -24,7 +24,7 @@ use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, VolumeId,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
-    durable::Settled,
+    durable::{Activity, KeyAlarm, Settled},
     edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
@@ -141,6 +141,12 @@ pub(crate) struct WorkerReport {
     // Shards that the worker claimed and copied to their new replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settled: Vec<Settled>,
+    // The durable sandboxes here that requests reached since the last report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durables: Vec<Activity>,
+    // The alarms that the storage of durable sandboxes here now holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<KeyAlarm>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -668,9 +674,9 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             polled.private_networks = (!held).then_some(networks);
         }
 
-        // Every worker may own or keep durable shards, whether or not it
-        // serves private networks.
-        routed |= store.has_script_durables()?;
+        // Every worker may own or keep durable shards, or run durable
+        // sandboxes, whether or not it serves private networks.
+        routed |= store.has_durable_routes()?;
         let routes = RouteTable::compile(store, &nodes, node)?;
         match routes.digest() {
             Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
@@ -747,6 +753,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         }
 
         store.settle_durable_shards(node, &request.settled)?;
+        store.report_durable_activity(node, &request.durables, &request.alarms, now.wall)?;
 
         let (commits, now) = (store.commits(), Instant::now());
         if let Some(calls) = &request.calls {

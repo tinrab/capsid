@@ -21,6 +21,7 @@ capsid-attempt.workspace = true
 capsid-authority.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
+capsid-cluster-registry.workspace = true
 capsid-database.workspace = true
 capsid-durable-storage.workspace = true
 capsid-egress.workspace = true

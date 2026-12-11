@@ -1,7 +1,10 @@
 use std::{fs, io::Read as _};
 
 use capsid_core::{Category, testing::Result};
-use capsid_model::{NodeId, private_network::Endpoint};
+use capsid_model::{
+    NodeId,
+    private_network::{Endpoint, Fencing},
+};
 use capsid_protocol::durable::Page;
 
 use super::*;
@@ -169,6 +172,7 @@ fn fixture(count: usize) -> Result<Fixture> {
         previous: Vec::new(),
         storage_mib: 1,
         call_only: false,
+        fencing: Fencing::Shard,
     };
     let mut fixture = Fixture {
         _directory: directory,
@@ -617,6 +621,117 @@ async fn test_new_replicas_get_a_copy_before_the_owner_serves() -> Result {
             .root
             .durable_class(replaced.class)
             .exists()
+    );
+    Ok(())
+}
+
+fn seat(route: &DurableRoute, key: &str, generation: u64, since: u64) -> Seat {
+    Seat {
+        class: route.class,
+        project: route.project,
+        key: key.to_owned(),
+        instance: InstanceId::new(),
+        generation,
+        since,
+        port: std::num::NonZeroU16::MIN,
+        serial: false,
+        shard: Some(route.shard),
+    }
+}
+
+fn written(seat: &Seat, sequence: u64, byte: u8) -> Commit {
+    Commit {
+        class: seat.class,
+        shard: route_shard(seat),
+        generation: seat.generation,
+        key: seat.key.clone(),
+        sequence,
+        page_size: 4096,
+        size_pages: 1,
+        pages: vec![Page {
+            number: 1,
+            data: vec![byte; 4096],
+        }],
+        alarm: None,
+    }
+}
+
+fn route_shard(seat: &Seat) -> u16 {
+    seat.shard.unwrap_or_default()
+}
+
+// Workers 0 to 2 keep a key-fenced shard. The key's first sandbox runs on
+// worker 3, which keeps none of it, and its second on worker 2.
+#[tokio::test]
+async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before() -> Result {
+    let mut fixture = fixture(4)?;
+    let key = key_in(1)?;
+    let route = DurableRoute {
+        owner: None,
+        replicas: fixture.workers[..3]
+            .iter()
+            .map(|worker| worker.node)
+            .collect(),
+        fencing: Fencing::Key,
+        ..fixture.route.clone()
+    };
+    fixture.route(route.clone())?;
+    let (third, fourth) = (&fixture.workers[2].shards, &fixture.workers[3].shards);
+
+    let first = seat(&route, &key, 1, 1);
+    let loaded = fourth.object(&first).await?;
+    assert!(loaded.file.is_none());
+    assert_eq!(loaded.sequence, 0);
+    fourth.commit_object(&first, written(&first, 1, 1)).await?;
+    fourth.commit_object(&first, written(&first, 2, 2)).await?;
+    // A commit names its own key, at its sandbox's generation, in order.
+    let mut other = written(&first, 3, 3);
+    other.generation = 2;
+    assert_eq!(
+        fourth
+            .commit_object(&first, other)
+            .await
+            .err()
+            .ok_or("a commit at another generation was taken")?
+            .category(),
+        Category::PermissionDenied
+    );
+    assert!(conflict(
+        fourth.commit_object(&first, written(&first, 4, 4)).await
+    ));
+
+    // The second sandbox starts from the last acknowledged commit.
+    let second = seat(&route, &key, 2, 1);
+    let loaded = third.object(&second).await?;
+    let file = loaded.file.ok_or("the second sandbox found nothing")?;
+    assert_eq!(file.version.sequence, 2);
+    assert_eq!(file.data, vec![2; 4096]);
+    assert_eq!(loaded.sequence, 2);
+
+    // The first is fenced, whatever its worker believes.
+    assert!(conflict(
+        fourth.commit_object(&first, written(&first, 3, 9)).await
+    ));
+    third.commit_object(&second, written(&second, 3, 3)).await?;
+    let expected = Some(Version {
+        generation: 2,
+        sequence: 3,
+    });
+    for index in 0..3 {
+        fixture.settled(index, &key, expected).await?;
+    }
+
+    // A key made again after its removal starts empty, past what the
+    // removed one stored.
+    let again = seat(&route, &key, 3, 3);
+    let loaded = fourth.object(&again).await?;
+    assert!(loaded.file.is_none());
+    assert_eq!(loaded.sequence, 3);
+    fourth.commit_object(&again, written(&again, 4, 7)).await?;
+    let loaded = third.object(&seat(&route, &key, 4, 3)).await?;
+    assert_eq!(
+        loaded.file.ok_or("the new life's commit is gone")?.data,
+        vec![7; 4096]
     );
     Ok(())
 }

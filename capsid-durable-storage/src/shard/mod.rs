@@ -9,7 +9,7 @@ use std::{
 use capsid_core::{IgnoreNotFound as _, files};
 use capsid_error::{Error, Result};
 use capsid_host::{DurableShardDir, StateRoot};
-use capsid_model::DurableClassId;
+use capsid_model::{DurableClassId, private_network::Fencing};
 use capsid_protocol::{
     ContentDigest,
     durable::{Commit, StoredAlarm},
@@ -17,18 +17,24 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 // What a shard remembers across restarts: the newest generation it accepted,
-// below which it refuses every commit, claim, and copy.
+// below which it refuses every commit, claim, and copy, and, in a key-fenced
+// shard, the newest generation of each object's key that a claim brought,
+// below which that object refuses commits.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
     generation: u64,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    keys: BTreeMap<String, u64>,
 }
 
-// Which commit an object's file holds: the generation of the owner that
-// wrote it, and the object's sequence. Within a generation one owner's
-// worker writes an object, so a version names one content; a newer
-// generation's owner started from every acknowledged version before it, so
-// versions order by generation first.
+// Which commit an object's file holds: the generation of the writer that
+// wrote it (the shard's owner, or the key's sandbox in a key-fenced shard),
+// and the object's sequence. Within a generation one writer writes an
+// object, so a version names one content; a newer generation's writer
+// started from every acknowledged version before it, so versions order by
+// generation first.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -146,7 +152,7 @@ pub struct ShardStore {
 
     shard: u16,
 
-    generation: u64,
+    state: State,
 }
 
 impl ShardStore {
@@ -157,12 +163,12 @@ impl ShardStore {
             directory,
             class,
             shard,
-            generation: state.unwrap_or_default().generation,
+            state: state.unwrap_or_default(),
         })
     }
 
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.state.generation
     }
 
     // Takes a request at `generation` while `current` is the shard's
@@ -171,9 +177,9 @@ impl ShardStore {
     // write after its successor claimed it; a newer one is accepted from
     // then on.
     pub fn fence(&mut self, generation: u64, current: u64) -> Result<Fence> {
-        if generation < self.generation || generation < current {
+        if generation < self.state.generation || generation < current {
             return Ok(Fence::Refused {
-                generation: self.generation.max(current),
+                generation: self.state.generation.max(current),
             });
         }
 
@@ -183,12 +189,38 @@ impl ShardStore {
             });
         }
 
-        if generation > self.generation {
-            self.prepare()?;
-            capsid_host::atomic_json(&self.directory.state(), &State { generation })?;
-            self.generation = generation;
+        if generation > self.state.generation {
+            self.state.generation = generation;
+            self.save_state()?;
         }
         Ok(Fence::Accepted)
+    }
+
+    // Takes a writer of the object `name` of a key-fenced shard at its key's
+    // `generation`: answers the newer generation the object accepted, or
+    // records this one when it is newer. A version the object holds counts
+    // as accepted, so a copy carries its fence with it.
+    pub fn fence_key(&mut self, name: &str, generation: u64) -> Result<Option<u64>> {
+        let recorded = self.state.keys.get(name).copied().unwrap_or_default();
+        let held = self
+            .version(name)?
+            .map_or(0, |version| version.generation)
+            .max(recorded);
+        if generation < held {
+            return Ok(Some(held));
+        }
+
+        if generation > recorded {
+            self.state.keys.insert(name.to_owned(), generation);
+            self.save_state()?;
+        }
+        Ok(None)
+    }
+
+    fn save_state(&self) -> Result<()> {
+        self.prepare()?;
+        capsid_host::atomic_json(&self.directory.state(), &self.state)?;
+        Ok(())
     }
 
     // Like `fence`, for the owner's own requests, as an error.
@@ -216,12 +248,13 @@ impl ShardStore {
         Ok(self.alarm_index()?.into_values().collect())
     }
 
-    // Applies a commit at the shard's accepted generation to the object,
-    // whose version here must be `base`. `limit_bytes` is the most one
-    // object's database may hold.
+    // Applies a commit that came at the shard's accepted `generation` to the
+    // object, whose version here must be `base`. `limit_bytes` is the most
+    // one object's database may hold.
     pub fn apply(
         &mut self,
         commit: &Commit,
+        generation: u64,
         base: Option<Version>,
         limit_bytes: u64,
     ) -> Result<Applied> {
@@ -233,10 +266,10 @@ impl ShardStore {
         }
 
         commit.validate()?;
-        if commit.generation != self.generation {
+        if generation != self.state.generation {
             return Err(Error::conflict(format!(
-                "shard {} of durable class {} accepted generation {}, not {}",
-                self.shard, self.class, self.generation, commit.generation
+                "shard {} of durable class {} accepted generation {}, not {generation}",
+                self.shard, self.class, self.state.generation
             )));
         }
 
@@ -343,13 +376,21 @@ impl ShardStore {
     }
 
     // Takes a whole copy of the object `name` that is newer than the one
-    // here; an older or equal one changes nothing.
-    pub fn install(&mut self, name: &str, copy: &ObjectFile, limit_bytes: u64) -> Result<()> {
+    // here; an older or equal one changes nothing. In a shard fenced by its
+    // owner, no version is newer than the shard's generation; in a
+    // key-fenced one a version's generation is its key's.
+    pub fn install(
+        &mut self,
+        name: &str,
+        copy: &ObjectFile,
+        limit_bytes: u64,
+        fencing: Fencing,
+    ) -> Result<()> {
         check_name(name)?;
-        if copy.version.generation > self.generation {
+        if fencing == Fencing::Shard && copy.version.generation > self.state.generation {
             return Err(Error::conflict(format!(
                 "a copy of generation {} reached shard {} of durable class {} at generation {}",
-                copy.version.generation, self.shard, self.class, self.generation
+                copy.version.generation, self.shard, self.class, self.state.generation
             )));
         }
 

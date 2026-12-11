@@ -16,7 +16,7 @@ use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     cluster::Role,
-    private_network::{CallRoute, ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes},
+    private_network::{CallRoute, ConnectRequest, Endpoint, Fencing, HOLD_TIMEOUT, Routes},
     publication,
 };
 use capsid_placement::node::{Capability, Ingress};
@@ -106,7 +106,10 @@ impl RouteTable {
             .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
             .collect();
         for route in &routes.durables {
-            let owned = route.owner.is_some_and(|owner| owner.node == node);
+            // A key-fenced shard's keeper, and the worker of any of its
+            // keys' sandboxes, reach every replica.
+            let owned = route.fencing == Fencing::Key
+                || route.owner.is_some_and(|owner| owner.node == node);
             let peers = route.owner.map(|owner| owner.node).into_iter().chain(
                 owned
                     .then(|| route.replicas.iter().chain(&route.previous).copied())
@@ -118,6 +121,12 @@ impl RouteTable {
                     ingress.insert(peer, *address);
                 }
             }
+        }
+
+        // An instance here that calls durables reaches the sandbox of a key
+        // on any worker.
+        if store.calls_durables(node)? {
+            ingress.extend(workers);
         }
         Ok(Self { routes, ingress })
     }

@@ -5,7 +5,7 @@ use axum::{
     body::{self, Body},
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{any, get, post},
+    routing::{any, get, post, put},
 };
 use capsid_attempt::local_channel;
 use capsid_authority::MAX_READ_WAIT;
@@ -34,8 +34,9 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARMS_PATH,
-        STORAGE_COMMITS_PATH, STORAGE_OBJECTS_PATH,
+        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
+        STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH, STORAGE_OBJECTS_PATH,
+        STORAGE_SEAT_PATH,
     },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -151,6 +152,12 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/script-meters", post(script_meters))
         .route(STORAGE_COMMITS_PATH, post(storage::commit))
         .route(STORAGE_ALARMS_PATH, get(storage::alarms))
+        .route(STORAGE_SEAT_PATH, get(storage::seat))
+        .route(STORAGE_DATABASE_PATH, get(storage::database))
+        .route(
+            STORAGE_ALARM_PATH,
+            put(storage::note_alarm).post(storage::deliver_alarm),
+        )
         .route(
             &format!("{STORAGE_OBJECTS_PATH}/{{class}}/{{key}}"),
             get(storage::object),

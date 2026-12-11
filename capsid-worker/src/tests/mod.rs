@@ -133,6 +133,7 @@ fn uncreated_attempt(
             exposed_ports: Vec::new(),
             events: Default::default(),
             functions: Default::default(),
+            durables: Default::default(),
             name: valid_name("pre-spawn"),
             image: image_id('0'),
             argv: vec!["/app".into()],

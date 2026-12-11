@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, IgnoreNotFound as _, diagnostic, sync::lock};
+use capsid_core::{ErrorReport as _, diagnostic, sync::lock};
 use capsid_model::time::UnixMillis;
 use capsid_protocol::{
     ContentDigest,
@@ -29,7 +29,7 @@ use crate::{
         evict_event,
     },
     sockets::{CLOSE_ERROR, CLOSE_NORMAL},
-    storage::{CommitError, Database, Meta, StorageError, Stored, files},
+    storage::{CommitError, Database, Meta, StorageError, Stored, discard, files},
 };
 
 // How long a commit or a read of an object's database may take before the
@@ -78,13 +78,6 @@ fn local(path: &Path, storage_mib: u32, generation: u64) -> Option<(Database, Me
 
     let (database, meta) = Database::open(path, storage_mib).ok()?;
     (meta.generation == generation).then_some((database, meta))
-}
-
-fn discard(path: &Path) -> Result<(), StorageError> {
-    for file in files(path) {
-        fs::remove_file(&file).ignore_not_found()?;
-    }
-    Ok(())
 }
 
 // Tells the host's schedule the alarm an object's storage holds.

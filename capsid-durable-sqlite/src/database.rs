@@ -21,11 +21,8 @@ use rusqlite::{
 };
 
 use crate::{
-    conversion::to_i32,
-    storage::{
-        StorageError, files,
-        wal::{self, Frames},
-    },
+    StorageError, files, to_i32,
+    wal::{self, Frames},
 };
 
 const PAGE_SIZE: u32 = 4096;
@@ -72,21 +69,21 @@ const READ_PRAGMAS: [&str; 7] = [
 
 // The commit a database file holds last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Meta {
-    pub(crate) sequence: u64,
+pub struct Meta {
+    pub sequence: u64,
 
-    pub(crate) generation: u64,
+    pub generation: u64,
 }
 
-pub(crate) struct Rows {
-    pub(crate) columns: Vec<String>,
+pub struct Rows {
+    pub columns: Vec<String>,
 
-    pub(crate) rows: Vec<Vec<Value>>,
+    pub rows: Vec<Vec<Value>>,
 }
 
 // One object's SQLite database in write-ahead log mode, with automatic
 // checkpoints off, so each commit's pages can be read from the log.
-pub(crate) struct Database {
+pub struct Database {
     connection: Connection,
 
     wal: PathBuf,
@@ -116,7 +113,7 @@ impl Drop for Trusted {
 impl Database {
     // A new database, its schema written in a transaction that the caller
     // commits as the object's first commit.
-    pub(crate) fn create(path: &Path, storage_mib: u32) -> Result<Self, StorageError> {
+    pub fn create(path: &Path, storage_mib: u32) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -134,7 +131,7 @@ impl Database {
     }
 
     // The database already at `path`, with the commit it holds.
-    pub(crate) fn open(path: &Path, storage_mib: u32) -> Result<(Self, Meta), StorageError> {
+    pub fn open(path: &Path, storage_mib: u32) -> Result<(Self, Meta), StorageError> {
         let connection = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -206,13 +203,13 @@ impl Database {
         Trusted(Arc::clone(&self.trusted))
     }
 
-    pub(crate) fn page_size(&self) -> u32 {
+    pub fn page_size(&self) -> u32 {
         self.page_size
     }
 
     // Opens the transaction of the current turn; true when this call opened
     // it.
-    pub(crate) fn begin(&mut self) -> Result<bool, StorageError> {
+    pub fn begin(&mut self) -> Result<bool, StorageError> {
         if self.transaction.is_some() {
             return Ok(false);
         }
@@ -233,7 +230,7 @@ impl Database {
     }
 
     // Runs one statement of user SQL and returns every row it yields.
-    pub(crate) fn sql(&mut self, query: &str, params: &[Value]) -> Result<Rows, StorageError> {
+    pub fn sql(&mut self, query: &str, params: &[Value]) -> Result<Rows, StorageError> {
         let mut statement = self.connection.prepare(query)?;
         if !statement.readonly()
             && let Some(dirty) = &mut self.transaction
@@ -258,7 +255,7 @@ impl Database {
         Ok(Rows { columns, rows })
     }
 
-    pub(crate) fn get(&self, key: &str) -> Result<Option<String>, StorageError> {
+    pub fn get(&self, key: &str) -> Result<Option<String>, StorageError> {
         let _trusted = self.trust();
         let mut statement = self
             .connection
@@ -270,7 +267,7 @@ impl Database {
         })
     }
 
-    pub(crate) fn put(&mut self, key: &str, value: &str) -> Result<(), StorageError> {
+    pub fn put(&mut self, key: &str, value: &str) -> Result<(), StorageError> {
         {
             let _trusted = self.trust();
             self.connection
@@ -285,7 +282,7 @@ impl Database {
         Ok(())
     }
 
-    pub(crate) fn delete(&mut self, key: &str) -> Result<bool, StorageError> {
+    pub fn delete(&mut self, key: &str) -> Result<bool, StorageError> {
         let deleted = {
             let _trusted = self.trust();
             self.connection
@@ -299,7 +296,7 @@ impl Database {
     }
 
     // The keys that start with `prefix`, in order, with their JSON values.
-    pub(crate) fn list(
+    pub fn list(
         &self,
         prefix: &str,
         limit: Option<usize>,
@@ -326,7 +323,7 @@ impl Database {
     }
 
     // The object's alarm, as the open transaction sees it.
-    pub(crate) fn alarm(&self) -> Result<Option<u64>, StorageError> {
+    pub fn alarm(&self) -> Result<Option<u64>, StorageError> {
         let _trusted = self.trust();
         Ok(self
             .connection
@@ -336,7 +333,7 @@ impl Database {
     }
 
     // Sets or clears the object's alarm in the open transaction.
-    pub(crate) fn set_alarm(&mut self, alarm: Option<u64>) -> Result<(), StorageError> {
+    pub fn set_alarm(&mut self, alarm: Option<u64>) -> Result<(), StorageError> {
         {
             let _trusted = self.trust();
             self.connection
@@ -354,7 +351,7 @@ impl Database {
     // Ported in spirit from workerd's `ActorSqlite` implicit transaction
     // (`src/workerd/io/actor-sqlite.c++`, Apache-2.0): every write of one
     // turn of the event loop lands in one transaction, committed after it.
-    pub(crate) fn finish(&mut self, meta: Meta) -> Result<Option<Frames>, StorageError> {
+    pub fn finish(&mut self, meta: Meta) -> Result<Option<Frames>, StorageError> {
         let Some(dirty) = self.transaction.take() else {
             return Ok(None);
         };
@@ -382,7 +379,7 @@ impl Database {
         Ok(Some(frames))
     }
 
-    pub(crate) fn rollback(&mut self) -> Result<(), StorageError> {
+    pub fn rollback(&mut self) -> Result<(), StorageError> {
         if self.transaction.take().is_some() {
             let _trusted = self.trust();
             self.connection.execute_batch("ROLLBACK")?;
@@ -392,7 +389,7 @@ impl Database {
 
     // Moves the log into the database file once it is long; call it only
     // when the worker holds every commit in the log.
-    pub(crate) fn checkpoint(&mut self) -> Result<(), StorageError> {
+    pub fn checkpoint(&mut self) -> Result<(), StorageError> {
         let length = fs::metadata(&self.wal)
             .ignore_not_found()?
             .map_or(0, |metadata| metadata.len());

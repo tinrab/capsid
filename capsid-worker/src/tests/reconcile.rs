@@ -385,6 +385,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
             exposed_ports: Vec::new(),
             events: Default::default(),
             functions: Default::default(),
+            durables: Default::default(),
             name: valid_name("cleanup"),
             image: image_id('0'),
             argv: vec!["/app/hello".to_owned()],

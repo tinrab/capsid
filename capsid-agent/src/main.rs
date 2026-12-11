@@ -14,6 +14,7 @@ mod pause;
 mod platform;
 mod process;
 mod sessions;
+mod storage;
 mod volumes;
 mod workspaces;
 
@@ -70,9 +71,9 @@ fn run() -> Result<()> {
         root.ensure_machine_id(boot.attempt)?;
     }
 
-    guest::start(&transport)?;
+    let storage = guest::start(&transport)?;
 
-    let mut agent = Agent::create(&boot, root, transport.clone())?;
+    let mut agent = Agent::create(&boot, root, transport.clone(), storage)?;
     Control::start(&boot, &transport, &mut agent)?.serve()?;
     kill_all();
     sync();

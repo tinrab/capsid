@@ -254,6 +254,23 @@ pub struct StoredAlarm {
     pub at: u64,
 }
 
+// What the guest agent of a durable sandbox commits as: the key its sandbox
+// holds, the key's shard, and the key's generation, which every commit
+// carries and the replicas fence by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxSeat {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub shard: u16,
+
+    pub generation: u64,
+
+    pub storage_mib: u32,
+}
+
 // The guest API path that lists a shard's alarms, under the guest API's
 // prefix.
 pub fn alarms_path(query: AlarmQuery) -> String {

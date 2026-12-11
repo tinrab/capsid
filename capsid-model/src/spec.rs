@@ -163,6 +163,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub functions: BTreeSet<Name>,
 
+    // The durable classes of its project whose keys the guest may call.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub durables: BTreeSet<Name>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,
 
@@ -245,6 +249,7 @@ impl Launch {
             exposed_ports: Vec::new(),
             events: BTreeSet::new(),
             functions: BTreeSet::new(),
+            durables: BTreeSet::new(),
             private_network: None,
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
@@ -302,6 +307,12 @@ impl Validate for Launch {
 
         validate_secrets(&self.secrets, &self.environment)?;
         validate_lifetime(self.lifetime_ms)?;
+        if self.durables.len() > MAX_DURABLE_CLASSES {
+            return Err(Error::invalid(format!(
+                "a launch names at most {MAX_DURABLE_CLASSES} durable classes"
+            )));
+        }
+
         Binding::validate_all(&self.ledgers)?;
         if let Some(budget) = &self.children {
             budget.validate()?;
@@ -377,6 +388,9 @@ impl Validate for Launch {
     }
 }
 
+// The most durable classes one launch may call, as many as a cluster holds.
+const MAX_DURABLE_CLASSES: usize = 64;
+
 // An attempt runs at most this long; the supervisor stops it then.
 const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
@@ -429,6 +443,7 @@ impl RunSpec {
             exposed_ports: launch.exposed_ports.clone(),
             events: launch.events.clone(),
             functions: launch.functions.clone(),
+            durables: launch.durables.clone(),
             private_network: launch.private_network.clone(),
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
@@ -515,6 +530,10 @@ pub struct InstanceSpec {
     // The functions of its project that the guest may call.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub functions: BTreeSet<Name>,
+
+    // The durable classes of its project whose keys the guest may call.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub durables: BTreeSet<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<Attachment>,

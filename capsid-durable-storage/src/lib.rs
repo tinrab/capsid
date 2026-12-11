@@ -1,12 +1,15 @@
+mod keys;
 mod replica;
 mod shard;
 mod shards;
 
+pub use keys::{Keys, Turn};
 pub use replica::{
-    ClaimRound, CommitRound, Next, Outcome, Reply, Request, Transfer, majority, serve,
+    ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed, Transfer,
+    majority, serve,
 };
 pub use shard::{
     Applied, Fence, ObjectFile, ShardStore, Stored, Version, object_name, remove_class,
     remove_others,
 };
-pub use shards::{Caller, Peers, Sending, Shards};
+pub use shards::{Caller, Loaded, Peers, Sending, Shards};

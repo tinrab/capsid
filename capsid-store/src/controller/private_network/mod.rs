@@ -605,15 +605,9 @@ impl ControllerStore {
             }
         }
 
-        (routes.durables, routes.removed_durables) =
+        (routes.durables, routes.removed_durables, routes.seats) =
             durables::durable_routes(&self.connection, node)?;
         Ok(routes)
-    }
-
-    // Whether a worker's routes may come to name durable shards, so that a
-    // change to them answers its poll.
-    pub fn has_script_durables(&self) -> Result<bool> {
-        durables::script_class_exists(&self.connection)
     }
 
     pub fn find_private_network(&self, target: impl Into<Target<NetworkId>>) -> Result<Network> {

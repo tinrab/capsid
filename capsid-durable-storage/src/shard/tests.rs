@@ -91,7 +91,17 @@ fn fixture() -> Result<Fixture> {
 fn local(store: &mut ShardStore, commit: &Commit, limit: u64) -> Result<Applied, Error> {
     store.claim(commit.generation, commit.generation)?;
     let base = store.version(&object_name(&commit.key))?;
-    store.apply(commit, base, limit)
+    store.apply(commit, commit.generation, base, limit)
+}
+
+// Applies a commit that arrives at its own generation, as an owner sends it.
+fn apply(
+    store: &mut ShardStore,
+    commit: &Commit,
+    base: Option<Version>,
+    limit: u64,
+) -> Result<Applied, Error> {
+    store.apply(commit, commit.generation, base, limit)
 }
 
 fn version(generation: u64, sequence: u64) -> Version {
@@ -214,11 +224,14 @@ fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
     assert_eq!(fixture.store.fence(1, 2)?, Fence::Refused { generation: 2 });
     // A generation the routes don't name yet waits for them.
     assert_eq!(fixture.store.fence(3, 2)?, Fence::Stale { generation: 2 });
-    let error = fixture
-        .store
-        .apply(&filled(class, 2, 2, 2), Some(version(1, 1)), LIMIT)
-        .err()
-        .ok_or("an old generation was applied")?;
+    let error = apply(
+        &mut fixture.store,
+        &filled(class, 2, 2, 2),
+        Some(version(1, 1)),
+        LIMIT,
+    )
+    .err()
+    .ok_or("an old generation was applied")?;
     assert_eq!(error.category(), Category::Conflict);
 
     // The accepted generation lasts across a reopen, though routes lag.
@@ -230,7 +243,7 @@ fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
     let mut newer = filled(class, 2, 2, 2);
     newer.generation = 2;
     assert_eq!(
-        reopened.apply(&newer, Some(version(1, 1)), LIMIT)?,
+        apply(&mut reopened, &newer, Some(version(1, 1)), LIMIT)?,
         Applied::Applied
     );
     assert_eq!(bytes(reopened.read(KEY)?)?, (vec![2; 8192], 2));
@@ -247,12 +260,15 @@ fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
 
     // The same commit again, or an older one of the same generation, is
     // already there.
-    let again = fixture
-        .store
-        .apply(&filled(class, 2, 1, 9), Some(version(1, 1)), LIMIT)?;
+    let again = apply(
+        &mut fixture.store,
+        &filled(class, 2, 1, 9),
+        Some(version(1, 1)),
+        LIMIT,
+    )?;
     assert_eq!(again, Applied::Applied);
     assert_eq!(
-        fixture.store.apply(&filled(class, 1, 1, 9), None, LIMIT)?,
+        apply(&mut fixture.store, &filled(class, 1, 1, 9), None, LIMIT)?,
         Applied::Applied
     );
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 3 * 4096], 2));
@@ -260,27 +276,25 @@ fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
     // A commit over another version, such as one this replica missed, is
     // behind and changes nothing.
     assert_eq!(
-        fixture
-            .store
-            .apply(&filled(class, 4, 1, 4), Some(version(1, 3)), LIMIT)?,
+        apply(
+            &mut fixture.store,
+            &filled(class, 4, 1, 4),
+            Some(version(1, 3)),
+            LIMIT
+        )?,
         Applied::Behind
     );
     fixture.store.claim(2, 2)?;
     let mut diverged = filled(class, 3, 1, 5);
     diverged.generation = 2;
     assert_eq!(
-        fixture.store.apply(&diverged, Some(version(0, 2)), LIMIT)?,
+        apply(&mut fixture.store, &diverged, Some(version(0, 2)), LIMIT)?,
         Applied::Behind
     );
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 3 * 4096], 2));
 
     // A sequence that doesn't follow its base is a mistake of the sender.
-    assert!(
-        fixture
-            .store
-            .apply(&diverged, Some(version(1, 1)), LIMIT)
-            .is_err()
-    );
+    assert!(apply(&mut fixture.store, &diverged, Some(version(1, 1)), LIMIT).is_err());
     Ok(())
 }
 
@@ -347,34 +361,46 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
         alarm: None,
         data: vec![7; 4096],
     };
-    assert!(fixture.store.install(&name, &copy, LIMIT).is_err());
+    assert!(
+        fixture
+            .store
+            .install(&name, &copy, LIMIT, Fencing::Shard)
+            .is_err()
+    );
 
     // A newer generation's copy replaces a longer history of an older one.
     fixture.store.claim(2, 2)?;
-    fixture.store.install(&name, &copy, LIMIT)?;
+    fixture.store.install(&name, &copy, LIMIT, Fencing::Shard)?;
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![7; 4096], 1));
 
     // An older or equal copy changes nothing.
     copy.data = vec![8; 4096];
-    fixture.store.install(&name, &copy, LIMIT)?;
-    fixture.store.install(&name, &exported, LIMIT)?;
+    fixture.store.install(&name, &copy, LIMIT, Fencing::Shard)?;
+    fixture
+        .store
+        .install(&name, &exported, LIMIT, Fencing::Shard)?;
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![7; 4096], 1));
 
     // A commit then follows the copy.
     let mut next = filled(class, 2, 2, 9);
     next.generation = 2;
     assert_eq!(
-        fixture.store.apply(&next, Some(version(2, 1)), LIMIT)?,
+        apply(&mut fixture.store, &next, Some(version(2, 1)), LIMIT)?,
         Applied::Applied
     );
 
     // A name is a key's hash, and a copy is whole pages.
-    assert!(fixture.store.install("../x", &copy, LIMIT).is_err());
+    assert!(
+        fixture
+            .store
+            .install("../x", &copy, LIMIT, Fencing::Shard)
+            .is_err()
+    );
     copy.data.pop();
     assert!(
         fixture
             .store
-            .install(&object_name("other"), &copy, LIMIT)
+            .install(&object_name("other"), &copy, LIMIT, Fencing::Shard)
             .is_err()
     );
     assert_eq!(fixture.store.inventory()?.len(), 1);
@@ -461,7 +487,9 @@ fn test_the_alarm_index_follows_commits_copies_and_removals() -> Result {
     copy.version = version(2, 1);
     copy.alarm = Some(8_000);
     fixture.store.claim(2, 2)?;
-    fixture.store.install(&object_name("other"), &copy, LIMIT)?;
+    fixture
+        .store
+        .install(&object_name("other"), &copy, LIMIT, Fencing::Shard)?;
     assert_eq!(alarms(&fixture.store)?, vec![("other".to_owned(), 8_000)]);
 
     // A copy whose key is not the object's is refused.
@@ -470,7 +498,7 @@ fn test_the_alarm_index_follows_commits_copies_and_removals() -> Result {
     assert!(
         fixture
             .store
-            .install(&object_name("other"), &copy, LIMIT)
+            .install(&object_name("other"), &copy, LIMIT, Fencing::Shard)
             .is_err()
     );
 

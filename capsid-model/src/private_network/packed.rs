@@ -6,7 +6,7 @@ use crate::{
     DurableClassId, InstanceId, ServiceId, WorkloadId,
     error::{Error, Result},
     private_network::{
-        CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, Routes, ServeRoute,
+        CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, Routes, Seat, ServeRoute,
     },
 };
 
@@ -32,6 +32,9 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed_durables: Vec<DurableClassId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seats: Vec<Seat>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +150,7 @@ impl From<Routes> for Packed {
             serves,
             durables: routes.durables,
             removed_durables: routes.removed_durables,
+            seats: routes.seats,
         }
     }
 }
@@ -199,6 +203,7 @@ impl TryFrom<Packed> for Routes {
             serves,
             durables: packed.durables,
             removed_durables: packed.removed_durables,
+            seats: packed.seats,
         })
     }
 }
@@ -208,7 +213,7 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
-    use crate::{AttemptId, NodeId, ProjectId, workload::MAX_REPLICAS};
+    use crate::{AttemptId, NodeId, ProjectId, private_network::Fencing, workload::MAX_REPLICAS};
 
     fn endpoints(count: u16) -> Vec<Endpoint> {
         (0..count)
@@ -261,8 +266,20 @@ mod tests {
                 previous: Vec::new(),
                 storage_mib: 1024,
                 call_only: false,
+                fencing: Fencing::Key,
             }],
             removed_durables: vec![DurableClassId::new()],
+            seats: vec![Seat {
+                class: DurableClassId::new(),
+                project: ProjectId::DEFAULT,
+                key: "room-42".to_owned(),
+                instance: backends[0].instance,
+                generation: 4,
+                since: 2,
+                port: NonZeroU16::MIN,
+                serial: true,
+                shard: Some(3),
+            }],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);
@@ -290,6 +307,7 @@ mod tests {
             serves: Vec::new(),
             durables: Vec::new(),
             removed_durables: Vec::new(),
+            seats: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

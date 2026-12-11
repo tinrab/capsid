@@ -1,6 +1,8 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    FunctionId, event,
+    DurableClassId, FunctionId, NodeId,
+    durable::SandboxCall,
+    event,
     function::{Answer, KeptPart, Next, Part, StreamPage, Submitted},
     ledger::LedgerReply,
     private_network::ServiceView,
@@ -67,7 +69,23 @@ pub enum GuestReply {
 
     KeptPart(KeptPart),
 
+    Durable(Reach),
+
     Done,
+}
+
+// Where a guest's request to a durable goes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reach {
+    // To the owner of the key's shard, through the worker's routes.
+    Script { class: DurableClassId },
+
+    // To the key's sandbox, which runs on `node`.
+    Sandbox { node: NodeId, call: SandboxCall },
+
+    // Its sandbox is starting; ask again.
+    Starting { blocked: Option<String> },
 }
 
 pub(crate) fn unexpected() -> Error {
@@ -116,6 +134,7 @@ replies! {
     Stream(page) => StreamPage = page;
     Part(part) => Part = part;
     KeptPart(kept) => KeptPart = kept;
+    Durable(reach) => Reach = reach;
 }
 
 impl TryFrom<GuestReply> for Next {

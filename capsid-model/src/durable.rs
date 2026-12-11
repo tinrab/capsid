@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, num::NonZeroU16};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+};
 
 use capsid_core::{
     is_default, named_enum, range,
@@ -15,7 +18,7 @@ use crate::{
     access::Principal,
     error::{Error, Result},
     placement::Rules,
-    private_network::Endpoint,
+    private_network::{Endpoint, Fencing},
     time::UnixMillis,
     volume::Claim,
 };
@@ -56,6 +59,10 @@ pub const DEFAULT_SANDBOX_IDLE_MS: u64 = 300_000;
 // How long a script class's object stays in memory without an event, as
 // Cloudflare evicts an idle Durable Object.
 pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10_000;
+
+// How many requests wait for an object, or for a serial sandbox, before the
+// next ones get a 503.
+pub const MAX_WAITING: usize = 128;
 
 // A worker that has not reached its controller for this long refuses the
 // commits and reads of the shards it owns, so an owner cut off from the
@@ -128,8 +135,8 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<String>,
 
-    // How many shards a script class's keys spread over; fixed once the
-    // class exists.
+    // How many shards the keys of a class with storage spread over; fixed
+    // once the class exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shards: Option<u16>,
 
@@ -137,7 +144,7 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_mib: Option<u32>,
 
-    // A sandbox takes one request at a time.
+    // A sandbox takes one request at a time; its worker queues the rest.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub serial: bool,
 
@@ -172,6 +179,10 @@ pub struct ClassSpec {
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub environment: BTreeMap<String, String>,
+
+    // The durable classes of the project whose keys its sandboxes may call.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub durables: BTreeSet<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Probe>,
@@ -261,9 +272,25 @@ impl ClassSpec {
         self.idle_ms.unwrap_or(default)
     }
 
-    // The shards a script class's keys spread over.
+    // The shards the keys of a class with storage spread over.
     pub fn shard_count(&self) -> u16 {
         self.shards.unwrap_or(DEFAULT_SHARDS)
+    }
+
+    // Whether the class keeps its durables' storage in shards: a script
+    // class always, an image class when it has `storage_mib`.
+    pub fn has_shards(&self) -> bool {
+        self.storage_limit_mib().is_some()
+    }
+
+    // How the replicas of the class's shards fence writers: by the shard's
+    // owner for a script class, by each key's sandbox for an image class.
+    pub fn fencing(&self) -> Fencing {
+        if self.is_script() {
+            Fencing::Shard
+        } else {
+            Fencing::Key
+        }
     }
 
     // The most storage one durable may hold: a script durable always has
@@ -277,16 +304,19 @@ impl ClassSpec {
     }
 
     fn validate_image(&self) -> Result<()> {
-        for (field, set) in [
-            ("export", self.export.is_some()),
-            ("shards", self.shards.is_some()),
-        ] {
-            if set {
-                return Err(Error::invalid(format!(
-                    "{field} belongs to a durable class with a script"
-                )));
-            }
+        if self.export.is_some() {
+            return Err(Error::invalid(
+                "export belongs to a durable class with a script",
+            ));
         }
+
+        if self.shards.is_some() && self.storage_mib.is_none() {
+            return Err(Error::invalid(
+                "shards belongs to a durable class with storage_mib or a script",
+            ));
+        }
+
+        range::check("shards", self.shard_count(), 1..=MAX_SHARDS)?;
 
         if self.idle == Idle::Checkpoint && self.runtime != Runtime::Firecracker {
             return Err(Error::unsupported(format!(
@@ -307,6 +337,7 @@ impl ClassSpec {
             ("port", self.port.is_some()),
             ("argv", !self.argv.is_empty()),
             ("environment", !self.environment.is_empty()),
+            ("durables", !self.durables.is_empty()),
             ("readiness", self.readiness.is_some()),
             ("resources", !is_default(&self.resources)),
             ("runtime", !is_default(&self.runtime)),
@@ -351,6 +382,7 @@ impl ClassSpec {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
+                durables: self.durables.clone(),
                 readiness: self.readiness.clone(),
                 egress: self.egress,
                 runtime: self.runtime,
@@ -412,6 +444,13 @@ pub struct DurableClass {
     // sandbox on an older revision is replaced when it next starts.
     pub revision: u64,
 
+    // The newest generation any key of the class reached. A key made again
+    // after its removal starts past it, so that the replicas of a class
+    // with storage, which fence each key by its generation, take its
+    // sandbox's commits.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub generations: u64,
+
     pub spec: ClassSpec,
 
     // The manifest an image class's image was selected with.
@@ -462,7 +501,13 @@ pub struct Durable {
     pub revision: u64,
 
     // How many instances have served it; a move or a replacement adds one.
+    // A class with storage fences each key's commits by it.
     pub generation: u64,
+
+    // Its first generation: storage of an older one belongs to a removed
+    // key of the same name, and reads as nothing.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub since: u64,
 
     // How many times its instance has started again after a stop or a
     // crash; with the generation, it keys the request IDs of its operations.
@@ -473,6 +518,11 @@ pub struct Durable {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<InstanceId>,
+
+    // Instances it left on a gone worker when it started on another; each
+    // is removed once its worker reports it stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandoned: Vec<InstanceId>,
 
     // The idle checkpoint its instance resumes from, until it is restored or
     // discarded.
@@ -490,8 +540,14 @@ pub struct Durable {
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub replace: bool,
 
-    // The sandbox stays up until this time; each request moves it later.
+    // The sandbox stays up until this time; its worker's reports of
+    // requests move it later.
     pub active_until: UnixMillis,
+
+    // When the alarm its storage holds is due, as its worker last reported
+    // it; a stopped sandbox starts for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alarm: Option<UnixMillis>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
@@ -499,8 +555,9 @@ pub struct Durable {
     pub created_at: UnixMillis,
 }
 
-// One shard of a script class: the keys whose hash picks it, and the script
-// host attempt that serves them.
+// One shard of a class with storage: the keys whose hash picks it, the
+// workers that keep their storage, and, for a script class, the script host
+// attempt that serves them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shard {
@@ -508,13 +565,14 @@ pub struct Shard {
 
     pub index: u16,
 
-    // Rises each time the shard gets a new owner.
+    // Rises each time the shard gets a new owner or new replicas.
     pub generation: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Endpoint>,
 
-    // The workers that keep the shard's storage, the owner's first.
+    // The workers that keep the shard's storage, the owner's first; for an
+    // image class, the first copies the shard to new replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replicas: Vec<NodeId>,
 
@@ -559,7 +617,54 @@ pub struct ObjectCall {
     pub generation: u64,
 }
 
-// The shard of a script class that holds `key`: the first two bytes of the
+// A request to the sandbox of `key` of an image class, as a worker passes it
+// to the worker that runs the sandbox, which checks that the sandbox is still
+// the key's at `generation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxCall {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub generation: u64,
+}
+
+// What a worker saw of the sandboxes that run there since its last report:
+// the requests that reached each, and whether a connection to it is open,
+// so that the leader keeps it up without a commit for every request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Activity {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub generation: u64,
+
+    pub requests: u64,
+
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub open: bool,
+}
+
+// The alarm a sandbox's storage holds after a commit or a read, as its
+// worker saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyAlarm {
+    pub class: DurableClassId,
+
+    pub key: String,
+
+    pub generation: u64,
+
+    // Milliseconds since the Unix epoch; none once it is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+// The shard of a class with storage that holds `key`: the first two bytes of the
 // key's SHA-256, big-endian, modulo the class's shards.
 pub fn shard_of(key: &str, shards: u16) -> u16 {
     let digest = Sha256::digest(key.as_bytes());
@@ -680,6 +785,17 @@ mod tests {
         }))?;
         sized.validate()?;
         assert_eq!(sized.shard_count(), MAX_SHARDS);
+        assert_eq!(sized.fencing(), Fencing::Shard);
+
+        // An image class with storage keeps it in shards, which its
+        // sandboxes write, each fenced by its key's generation.
+        let stored = class(serde_json::json!({
+            "name":"chat","image":"python","port":8080,"storage_mib":16,"shards":8
+        }))?;
+        stored.validate()?;
+        assert!(stored.has_shards() && !image.has_shards());
+        assert_eq!(stored.shard_count(), 8);
+        assert_eq!(stored.fencing(), Fencing::Key);
         Ok(())
     }
 
@@ -692,6 +808,7 @@ mod tests {
             serde_json::json!({"name":"x","script":"chat"}),
             serde_json::json!({"name":"x","image":"python","port":8080,"export":"Room"}),
             serde_json::json!({"name":"x","image":"python","port":8080,"shards":4}),
+            serde_json::json!({"name":"x","image":"python","port":8080,"storage_mib":8,"shards":0}),
             serde_json::json!({"name":"x","script":"chat","export":"Room","port":8080}),
             serde_json::json!({"name":"x","script":"chat","export":"Room","argv":["/bin/sh"]}),
             serde_json::json!({"name":"x","script":"chat","export":"Room","serial":true}),

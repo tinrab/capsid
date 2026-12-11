@@ -1,9 +1,9 @@
 ---
 title: Durable storage
-description: How the storage of script durables is kept on three workers, how a commit is acknowledged, how generations fence an old owner, and how a shard moves on its own when its worker is lost.
+description: How the storage of durables is kept on three workers, how a commit is acknowledged, how generations fence an old owner or an old sandbox, and how a shard or a key moves on its own when its worker is lost.
 ---
 
-A [script durable](/docs/reference/durable-class#shards) keeps its data in a SQLite database inside its script host.
+A [script durable](/docs/reference/durable-class#shards) keeps its data in a SQLite database inside its script host, and a [durable sandbox with storage](/docs/reference/durable-class#storage) in one inside its sandbox.
 This page explains how each commit of that database also reaches the disks of up to three workers before the object answers, and how a shard comes back on another worker when its owner's worker is lost, without an operator and without losing a commit that an object was told had succeeded.
 
 ## Where the data is
@@ -94,6 +94,54 @@ So an alarm whose host is lost runs on the next owner, possibly a second time if
 Nothing on the leader watches alarms.
 A shard always has an owner while the project's script host has a ready replica, and that owner reads the index, so alarms need no wake-up from the controller.
 
+## Durable sandboxes with storage
+
+An image class with `storage_mib` uses the same shards, replicas, and messages, with one difference: no host owns a shard, and each key's sandbox writes its own object.
+The replicas fence by the key's generation instead of the shard's.
+
+```mermaid
+sequenceDiagram
+  participant Agent as Guest agent
+  participant Worker as Sandbox's worker
+  participant R as Replicas
+  Agent->>Worker: open the key's storage
+  Worker->>R: claim the object at the key's generation
+  R-->>Worker: its version, or refused for a newer generation
+  Worker->>R: copy the newest version to a majority
+  Worker-->>Agent: the database file
+  Agent->>Agent: run a transaction in SQLite
+  Agent->>Worker: commit: its pages, at the key's generation
+  Worker->>R: the commit
+  R-->>Worker: applied, at two of three
+  Worker-->>Agent: acknowledged
+```
+
+The leader gives the key's durable a new generation every time a new instance serves it, as after a failover or a class update.
+A replica records the highest generation it saw for each object, and refuses a claim or a commit at a lower one.
+So once the new sandbox's worker has claimed the key at a majority, the old sandbox, wherever it still runs, can't get a commit acknowledged.
+A generation never goes back for a key name: one removed and made again starts above the class's highest generation, and its database starts empty, past what the removed key left on the replicas.
+
+The sandbox's worker doesn't need to be a replica.
+It sends each commit to every replica and answers once a majority applied it.
+A replica that is behind gets the object's whole file from one that applied the commit.
+
+The first replica of a shard is its **keeper**.
+When the replicas change, the keeper claims the whole shard at the new generation, as an owner does for a script class, copies every object to the new replicas, and tells the leader, which drops `previous`.
+Until then, sandboxes of the shard's keys wait before they load or commit.
+
+The guest agent, PID 1 in the sandbox, holds the database file on the sandbox's own disk and answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` from it.
+After a failed commit it drops the file, and the next request loads it again through the worker.
+It also delivers the alarm: when it's due, it asks its worker, which sends `POST /__capsid/alarm` to the class port in turn with the key's other requests.
+
+The worker counts the requests that reach each of its sandboxes, and holds the turn of a serial one, without the controller.
+Every 2 seconds it reports which sandboxes had requests or open connections, and the alarm each one's storage now holds.
+The leader keeps those sandboxes up for their idle time from then, and starts a stopped one when its alarm is due.
+Only starting a stopped sandbox is a write on the controller.
+
+When the worker of a sandbox with storage and no volume has been silent for 20 seconds, the leader creates a new instance of the key on another worker, which raises its generation.
+It does that at once if a request keeps the key up; an idle key just stops, and starts elsewhere at its next request.
+The old instance is told to stop, and is removed once its worker says it stopped.
+
 ## The worker's lease
 
 A worker counts its lease from when it sent the last heartbeat its controller answered, which is before the controller saw it.
@@ -168,10 +216,12 @@ Three or more workers keep three copies and lose nothing acknowledged when any o
 
 ## Where the code is
 
-| Crate                    | What it holds                                                                                                                                        |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/` |
-| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                |
-| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                  |
-| `capsid-store`           | Owners, replicas, failover, and settling, in `src/controller/durables/shards/`                                                                       |
-| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                           |
+| Crate                    | What it holds                                                                                                                                                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, and the requests and alarms of its sandboxes in `src/keys/` |
+| `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                  |
+| `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                          |
+| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                                                                             |
+| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                                                                               |
+| `capsid-store`           | Owners, replicas, failover, and settling, in `src/controller/durables/shards/`, and the failover of sandboxes in `src/controller/durables/`                                                                       |
+| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                                                                                        |

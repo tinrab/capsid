@@ -155,6 +155,13 @@ pub(crate) struct RunArgs {
     )]
     functions: Vec<Name>,
 
+    #[arg(
+        long = "durable",
+        value_name = "CLASS",
+        help = "A durable class of the project whose durables the guest may call"
+    )]
+    durables: Vec<Name>,
+
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
 
@@ -352,6 +359,7 @@ struct Settings {
     exposed_ports: Vec<NonZeroU16>,
     events: BTreeSet<event::Kind>,
     functions: BTreeSet<Name>,
+    durables: BTreeSet<Name>,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
@@ -525,6 +533,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         exposed_ports: args.exposed_ports,
         events: args.events.into_iter().collect(),
         functions: args.functions.into_iter().collect(),
+        durables: args.durables.into_iter().collect(),
         private_network,
         egress,
         ledgers: args.ledgers,
@@ -590,6 +599,7 @@ fn run_spec(
             exposed_ports: settings.exposed_ports,
             events: settings.events,
             functions: settings.functions,
+            durables: settings.durables,
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
@@ -667,6 +677,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
         exposed_ports: settings.exposed_ports,
         events: settings.events,
         functions: settings.functions,
+        durables: settings.durables,
         name: settings.name,
         image,
         argv: if settings.argv.is_empty() {

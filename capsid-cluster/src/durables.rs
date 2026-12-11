@@ -10,7 +10,7 @@ use std::{
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::DURABLE_ALPN;
 use capsid_core::sync::lock;
-use capsid_durable_storage::Shards;
+use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::{self, Opening, Owners, Sender};
 use capsid_host::{
@@ -19,14 +19,15 @@ use capsid_host::{
 };
 use capsid_membership::{load_membership, p2p};
 use capsid_model::{
-    NodeId,
+    DurableClassId, NodeId,
     cluster::Role,
-    durable::{FAILURE_HEADER, ObjectCall},
+    durable::{FAILURE_HEADER, ObjectCall, SandboxCall},
     private_network::Endpoint,
     script::CONTROL_PORT,
 };
 use capsid_protocol::forwarding;
 use capsid_proxy::backend::Backend;
+use capsid_worker_journal::WorkerJournal;
 use http_body_util::{BodyExt as _, Full, combinators::BoxBody};
 use hyper::{
     HeaderMap, Request, Response, StatusCode,
@@ -56,6 +57,16 @@ const OWNER_TIMEOUT: Duration = Duration::from_secs(2);
 
 type Reply = Response<BoxBody<Bytes, hyper::Error>>;
 
+// What a worker asks another for one request to a durable: the owner of a
+// script class's shard, or the sandbox of an image class's key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Opened {
+    Object(ObjectCall),
+
+    Sandbox(SandboxCall),
+}
+
 // What the worker of a shard's owner answers before the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,19 +95,19 @@ impl ShardOwners {
         }
     }
 
-    async fn remote(&self, owner: Endpoint, call: &ObjectCall) -> Result<Attachment> {
+    async fn remote(&self, node: NodeId, call: &Opened) -> Result<Attachment> {
         let member = load_membership(&self.root, Role::Worker)?;
         let table = RouteTable::require(&self.root)?;
         let ingress = table
             .ingress
-            .get(&owner.node)
+            .get(&node)
             .copied()
-            .ok_or_else(|| Error::busy("the worker of the durable's owner can't be reached"))?;
+            .ok_or_else(|| Error::busy("the worker of the durable can't be reached"))?;
         let socket = p2p::connect_data(&self.root, ingress).await?;
         let mut stream = capsid_cluster_protocol::connect_worker(
             &member.cluster,
             member.credentials(),
-            owner.node,
+            node,
             DURABLE_ALPN,
             socket,
         )
@@ -104,43 +115,80 @@ impl ShardOwners {
         write_frame(&mut stream, call).await?;
         match read_frame(&mut stream).await? {
             Answer::Open => Ok(Box::new(stream)),
-            Answer::Moved => Err(Error::conflict(format!(
-                "the worker of the owner of shard {} of durable class {} no longer has it at generation {}",
-                call.shard, call.class, call.generation
-            ))),
+            Answer::Moved => Err(match call {
+                Opened::Object(call) => Error::conflict(format!(
+                    "the worker of the owner of shard {} of durable class {} no longer has it at generation {}",
+                    call.shard, call.class, call.generation
+                )),
+                Opened::Sandbox(call) => Error::busy(format!(
+                    "durable {}/{} no longer runs on worker {node} at generation {}",
+                    call.class, call.key, call.generation
+                )),
+            }),
         }
+    }
+
+    fn node(&self) -> Result<NodeId> {
+        Ok(load_membership(&self.root, Role::Worker)?
+            .certificate
+            .member
+            .node)
     }
 }
 
 impl Owners for ShardOwners {
     fn open(&self, owner: Endpoint, call: ObjectCall) -> Opening<'_> {
         Box::pin(async move {
-            let node = load_membership(&self.root, Role::Worker)?
-                .certificate
-                .member
-                .node;
+            let node = self.node()?;
             if owner.node == node {
                 let (guest, open) =
                     host(&self.root, &self.shards, &self.calls, node, &call).await?;
                 let guest = framed(guest);
-                return Ok(Box::new(Held { guest, _open: open }) as Attachment);
+                return Ok(Box::new(Held {
+                    guest,
+                    _call: Some(open),
+                    _turn: None,
+                }) as Attachment);
             }
 
             capsid_host::with_deadline(
                 OWNER_TIMEOUT,
                 "connection to a durable's owner",
-                self.remote(owner, &call),
+                self.remote(owner.node, &Opened::Object(call)),
+            )
+            .await?
+        })
+    }
+
+    fn open_sandbox(&self, node: NodeId, call: SandboxCall) -> Opening<'_> {
+        Box::pin(async move {
+            if node == self.node()? {
+                let (guest, turn) = sandbox(&self.root, &self.shards, node, &call).await?;
+                return Ok(Box::new(Held {
+                    guest: framed(guest),
+                    _call: None,
+                    _turn: Some(turn),
+                }) as Attachment);
+            }
+
+            // A serial sandbox's turn is taken on its worker, after this.
+            capsid_host::with_deadline(
+                OWNER_TIMEOUT,
+                "connection to a durable's worker",
+                self.remote(node, &Opened::Sandbox(call)),
             )
             .await?
         })
     }
 }
 
-// A stream to a script host's control port that counts as open on the host's
-// attempt, so that a drain waits for it.
+// A stream to a durable that holds, while it is open, a call on a script
+// host's attempt, so that a drain waits for it, or a sandbox's turn, which
+// counts as its request.
 struct Held {
     guest: Guest,
-    _open: OpenCall,
+    _call: Option<OpenCall>,
+    _turn: Option<Turn>,
 }
 
 impl AsyncRead for Held {
@@ -216,7 +264,42 @@ pub(crate) async fn host(
     Ok((UnixStream::from_std(guest)?, open))
 }
 
-// Takes a request for an object from a script host on another worker.
+// Opens the class port of the sandbox that holds `call`'s key on this
+// worker at the call's generation, in the key's turn.
+pub(crate) async fn sandbox(
+    root: &StateRoot,
+    shards: &Shards,
+    node: NodeId,
+    call: &SandboxCall,
+) -> Result<(UnixStream, Turn)> {
+    let seat = shards
+        .seat_of(call.class, &call.key)
+        .filter(|seat| seat.generation == call.generation)
+        .ok_or_else(|| {
+            Error::busy(format!(
+                "durable {}/{} does not run on this worker at generation {}",
+                call.class, call.key, call.generation
+            ))
+        })?;
+    let turn = shards.keys().enter(&seat).await?;
+    let root = root.clone();
+    let guest = task::spawn_blocking(move || {
+        let journal = WorkerJournal::open(&root.worker_db())?;
+        let attempt = journal.find_execution_instance(seat.instance)?.attempt;
+        let backend = Backend {
+            node,
+            instance: seat.instance,
+            attempt,
+            port: seat.port,
+        };
+        backend.open(&root, |_| Ok(()))
+    })
+    .await??;
+    Ok((UnixStream::from_std(guest)?, turn))
+}
+
+// Takes a request for a durable from a script host or a sandbox on another
+// worker.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
     shards: Shards,
@@ -234,19 +317,31 @@ where
         .and_then(|certificates| certificates.first())
         .ok_or_else(|| Error::denied("a call to a durable needs a worker certificate"))?;
     capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
-    let call: ObjectCall = capsid_host::with_deadline(
+    let opened: Opened = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "call to a durable",
         read_frame(&mut stream),
     )
     .await??;
     let node = member.certificate.member.node;
-    let Ok((guest, _open)) = host(&root, &shards, &calls, node, &call).await else {
-        write_frame(&mut stream, &Answer::Moved).await?;
-        return Ok(());
-    };
-    write_frame(&mut stream, &Answer::Open).await?;
-    proxy(stream, framed(guest), call, Sender::Cluster).await
+    match opened {
+        Opened::Object(call) => {
+            let Ok((guest, _open)) = host(&root, &shards, &calls, node, &call).await else {
+                write_frame(&mut stream, &Answer::Moved).await?;
+                return Ok(());
+            };
+            write_frame(&mut stream, &Answer::Open).await?;
+            proxy(stream, framed(guest), call.class, call.key, Sender::Cluster).await
+        }
+        Opened::Sandbox(call) => {
+            let Ok((guest, _turn)) = sandbox(&root, &shards, node, &call).await else {
+                write_frame(&mut stream, &Answer::Moved).await?;
+                return Ok(());
+            };
+            write_frame(&mut stream, &Answer::Open).await?;
+            proxy(stream, framed(guest), call.class, call.key, Sender::Cluster).await
+        }
+    }
 }
 
 fn refused(status: StatusCode, message: &str) -> Reply {
@@ -272,14 +367,15 @@ fn refused(status: StatusCode, message: &str) -> Reply {
 pub(crate) async fn proxy<S>(
     stream: S,
     guest: Guest,
-    call: ObjectCall,
+    class: DurableClassId,
+    key: String,
     sender: Sender,
 ) -> Result<()>
 where
     S: Stream + 'static,
 {
     let guest = Arc::new(Mutex::new(Some(guest)));
-    let call = Arc::new(call);
+    let call = Arc::new((class, key));
     let service = service_fn(move |request: Request<Incoming>| {
         let (guest, call) = (Arc::clone(&guest), Arc::clone(&call));
         async move {
@@ -305,14 +401,14 @@ where
 
 async fn forward(
     guest: Guest,
-    call: &ObjectCall,
+    (class, key): &(DurableClassId, String),
     sender: Sender,
     mut request: Request<Incoming>,
 ) -> Result<Reply> {
     let protocol = hop::take_upgrade(request.headers_mut());
     let client = protocol.is_some().then(|| upgrade::on(&mut request));
     let (mut parts, body) = request.into_parts();
-    durables::address(&mut parts.headers, call.class, &call.key, sender)?;
+    durables::address(&mut parts.headers, *class, key, sender)?;
     if let Some(protocol) = &protocol {
         announce(&mut parts.headers, protocol);
     }

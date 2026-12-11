@@ -4,7 +4,6 @@ use std::{
     num::NonZeroU16,
     path::PathBuf,
     process::ExitCode,
-    time::Duration,
 };
 
 use capsid_client::{Attachment, Client, forward::Forwarder};
@@ -26,7 +25,6 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     io,
     net::{TcpListener, TcpStream},
-    time::interval,
 };
 
 use crate::{
@@ -37,9 +35,6 @@ use crate::{
 };
 
 const MAX_CONNECTIONS: usize = 16;
-
-// The shortest wait between two activations that keep a forwarded sandbox up.
-const MIN_RENEWAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -294,18 +289,12 @@ async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
         "forwarding {} -> durable sandbox {target} port {port}",
         listener.local_addr()?
     );
-    let renewal = Duration::from_millis(class.spec.idle_ms() / 3).max(MIN_RENEWAL);
-    let mut renew = interval(renewal);
+    // An open connection keeps the sandbox up: its worker reports it.
     let mut connections = FuturesUnordered::new();
     loop {
         tokio::select! {
             () = shutdown.requested() => return Ok(()),
             Some(()) = connections.next(), if !connections.is_empty() => {}
-            _ = renew.tick(), if !connections.is_empty() => {
-                if let Err(error) = activate(client, target).await {
-                    eprintln!("durable sandbox {target} activation: {}", error.report());
-                }
-            }
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                 let (socket, _) = accepted?;
                 connections.push(relay(client, target, &class, socket));

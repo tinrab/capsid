@@ -452,7 +452,7 @@ where
             };
             write_frame(&mut stream, &Answer::Open).await?;
             let (stream, guest) = (durables::framed(stream), durables::framed(guest));
-            return durables::proxy(stream, guest, call, Sender::Edge).await;
+            return durables::proxy(stream, guest, call.class, call.key, Sender::Edge).await;
         }
     };
     // Before it reads the share, so that a drain cannot miss it.

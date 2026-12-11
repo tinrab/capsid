@@ -33,6 +33,7 @@ fn instance_spec() -> InstanceSpec {
         exposed_ports: Vec::new(),
         events: Default::default(),
         functions: Default::default(),
+        durables: Default::default(),
         name: valid_name("web"),
         image: testing::image_id('0'),
         argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
