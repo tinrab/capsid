@@ -445,14 +445,14 @@ where
                 return Err(Error::denied("the worker may not be an edge"));
             }
 
-            let Ok((guest, _open)) = durables::host(&root, &shards, &calls, node, &call).await
-            else {
+            let Ok(held) = durables::host(&root, &shards, &calls, node, &call).await else {
                 write_frame(&mut stream, &Answer::Moved).await?;
                 return Ok(());
             };
             write_frame(&mut stream, &Answer::Open).await?;
-            let (stream, guest) = (durables::framed(stream), durables::framed(guest));
-            return durables::proxy(stream, guest, call.class, call.key, Sender::Edge).await;
+            let stream = durables::framed(stream);
+            return durables::proxy(stream, Box::new(held), call.class, call.key, Sender::Edge)
+                .await;
         }
     };
     // Before it reads the share, so that a drain cannot miss it.

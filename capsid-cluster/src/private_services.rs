@@ -153,11 +153,35 @@ impl RouteTable {
         Ok(capsid_host::atomic_json(&root.private_routes(), self)?)
     }
 
-    pub(crate) fn require(root: &StateRoot) -> Result<Self> {
+    fn require(root: &StateRoot) -> Result<Self> {
         Self::load(root)?.ok_or_else(|| {
             Error::denied("this worker has no private routes yet; it gets them from its controller")
         })
     }
+}
+
+// Connects to worker `node` for `alpn`, over the ingress this worker's routes
+// name for it.
+pub(crate) async fn connect_peer(
+    root: &StateRoot,
+    node: NodeId,
+    alpn: &[u8],
+) -> Result<impl Stream + use<>> {
+    let member = load_membership(root, Role::Worker)?;
+    let ingress = RouteTable::require(root)?
+        .ingress
+        .get(&node)
+        .copied()
+        .ok_or_else(|| Error::busy(format!("this worker has no route to worker {node}")))?;
+    let socket = p2p::connect_data(root, ingress).await?;
+    capsid_cluster_protocol::connect_worker(
+        &member.cluster,
+        member.credentials(),
+        node,
+        alpn,
+        socket,
+    )
+    .await
 }
 
 // What a caller's worker asks of a backend's worker for one connection.

@@ -37,7 +37,12 @@ use crate::{
 
 // How long a shard stays with a new owner before it may move again to even
 // out the hosts' shares.
-const SETTLE: Duration = Duration::from_secs(30);
+const SETTLE_GRACE: Duration = Duration::from_secs(30);
+
+// How long a worker must have been silent before the leader moves the shards
+// its hosts own and replaces its replicas, or starts its durable sandboxes
+// elsewhere: past its lease, by a margin.
+const GONE_MS: u64 = OWNER_LEASE_MS + FAILOVER_MARGIN_MS;
 
 const INSERT_SHARD: &str =
     "INSERT INTO durable_shards (class, idx, generation, record) VALUES (?1, ?2, ?3, ?4)";
@@ -207,11 +212,6 @@ pub struct WorkerContact {
     pub silent_ms: u64,
 }
 
-// How long a worker must have been silent before the leader moves the shards
-// its hosts own and replaces its replicas, or starts its durable sandboxes
-// elsewhere: past its lease, by a margin.
-const GONE_MS: u64 = OWNER_LEASE_MS + FAILOVER_MARGIN_MS;
-
 // Whether a worker is lost, or has been out of contact past its lease and a
 // margin, so that what it ran may start on another.
 pub(crate) fn gone(
@@ -290,6 +290,12 @@ impl Workers {
 
     fn live(&self, node: NodeId) -> bool {
         self.reach(node) == Reach::Live
+    }
+
+    // Out of contact, but not yet past its lease and the margin.
+    fn within_lease(&self, node: NodeId) -> bool {
+        let reach = self.reach(node);
+        !reach.reachable() && !reach.gone()
     }
 
     // Whether a majority of `replicas` answer the leader, or there are none.
@@ -514,7 +520,7 @@ fn assign_keyed(
     workers: &mut Workers,
     now: UnixMillis,
 ) -> Result<()> {
-    for mut shard in records::list::<Shard>(connection, SHARDS, [class.id])? {
+    for mut shard in of_class(connection, class.id)? {
         let before = shard.clone();
         let replicas = workers.choose(None, &shard.replicas);
         if replicas.is_empty() || same_set(&replicas, &shard.replicas) {
@@ -555,7 +561,7 @@ fn assign(
         .map(|host| (host, 0))
         .collect();
     let leaving = leaving_hosts(connection, class.project)?;
-    let mut shards: Vec<Shard> = records::list(connection, SHARDS, [class.id])?;
+    let mut shards = of_class(connection, class.id)?;
     for owner in shards.iter().filter_map(|shard| shard.owner) {
         if let Some(held) = load.get_mut(&owner) {
             *held += 1;
@@ -567,16 +573,7 @@ fn assign(
         if let Some(owner) = shard.owner
             && load.contains_key(&owner)
         {
-            // The owner stays; a lost or draining replica is replaced.
-            let replicas = workers.choose(Some(owner.node), &shard.replicas);
-            if replicas != shard.replicas
-                && !same_set(&replicas, &shard.replicas)
-                && workers.quorum(&shard.replicas)
-            {
-                renew(shard, replicas, workers);
-            } else {
-                shard.waiting = None;
-            }
+            keep_replicas(shard, owner, workers);
         } else {
             let next = load
                 .iter()
@@ -597,9 +594,9 @@ fn assign(
                 }
                 // A worker out of contact may still serve its shards until
                 // its lease runs out; they stay its own until then.
-                None if shard.owner.is_some_and(|owner| {
-                    !workers.reach(owner.node).reachable() && !workers.reach(owner.node).gone()
-                }) =>
+                None if shard
+                    .owner
+                    .is_some_and(|owner| workers.within_lease(owner.node)) =>
                 {
                     shard.waiting = blocked(shard, workers);
                 }
@@ -615,7 +612,30 @@ fn assign(
         }
     }
 
-    while let Some((index, to)) = rebalancing(&shards, &load, workers, now) {
+    rebalance(connection, class, &mut shards, &mut load, workers, now)
+}
+
+// The owner stays; a lost or draining replica is replaced.
+fn keep_replicas(shard: &mut Shard, owner: Endpoint, workers: &mut Workers) {
+    let replicas = workers.choose(Some(owner.node), &shard.replicas);
+    if !same_set(&replicas, &shard.replicas) && workers.quorum(&shard.replicas) {
+        renew(shard, replicas, workers);
+    } else {
+        shard.waiting = None;
+    }
+}
+
+// Moves shards from the hosts with the most to those with the fewest until
+// their counts differ by at most one.
+fn rebalance(
+    connection: &Connection,
+    class: &DurableClass,
+    shards: &mut [Shard],
+    load: &mut BTreeMap<Endpoint, usize>,
+    workers: &mut Workers,
+    now: UnixMillis,
+) -> Result<()> {
+    while let Some((index, to)) = rebalancing(shards, load, workers, now) {
         let shard = &mut shards[index];
         if let Some(from) = shard.owner
             && let Some(held) = load.get_mut(&from)
@@ -648,7 +668,7 @@ fn assign(
 
 // The next shard to move from a host with more shards to one with at least
 // two fewer, by its position in `shards`, trying the hosts with the most and
-// the fewest first. A shard that moved within `SETTLE` stays, so that hosts
+// the fewest first. A shard that moved within `SETTLE_GRACE` stays, so that hosts
 // coming and going don't move shards back and forth, and an object that left
 // a host is out of its memory before the shard can come back. A shard still
 // being copied to new replicas, or without a majority of them reachable,
@@ -670,7 +690,7 @@ fn rebalancing(
 
             let movable = shards.iter().position(|shard| {
                 shard.owner == Some(*donor)
-                    && now.duration_since(shard.moved_at) >= SETTLE
+                    && now.duration_since(shard.moved_at) >= SETTLE_GRACE
                     && shard.previous.is_empty()
                     && workers.quorum(&shard.replicas)
             });
@@ -697,7 +717,7 @@ impl ControllerStore {
                 class.spec.name
             )));
         }
-        records::list(&self.connection, SHARDS, [class.id])
+        of_class(&self.connection, class.id)
     }
 
     // The live script class `target`, the shard of `key`, and the host
@@ -714,10 +734,8 @@ impl ControllerStore {
 
         DURABLE_KEY.validate(key)?;
         let index = shard_of(key, class.spec.shard_count());
-        let shard = records::list::<Shard>(&self.connection, SHARDS, [class.id])?
-            .into_iter()
-            .find(|shard| shard.index == index)
-            .ok_or_else(|| {
+        let shard =
+            records::get(&self.connection, SHARD, params![class.id, index])?.ok_or_else(|| {
                 StoreError::corrupt(format!(
                     "durable class {} lacks shard {index}",
                     class.spec.name
@@ -850,6 +868,11 @@ impl ControllerStore {
     // Whether the instance owns a shard, which it hands over before it stops.
     pub fn instance_owns_durable_shards(&self, instance: InstanceId) -> Result<bool> {
         records::exists(&self.connection, INSTANCE_OWNS, [instance])
+    }
+
+    // Whether a script host on `node` owns a shard, which edges then reach.
+    pub fn owns_durable_shards(&self, node: NodeId) -> Result<bool> {
+        records::exists(&self.connection, NODE_OWNS, [node])
     }
 }
 
@@ -1001,14 +1024,14 @@ pub(crate) fn durable_routes(
         .values()
         .filter(|class| class.spec.is_script() && projects.contains(&class.project))
     {
-        for shard in records::list::<Shard>(connection, SHARDS, [class.id])? {
+        for shard in of_class(connection, class.id)? {
             if let Some(route) = route(shard, true) {
                 routes.entry((route.class, route.shard)).or_insert(route);
             }
         }
     }
 
-    let seats = super::seats(connection, node)?;
+    let seats = durables::seats(connection, node)?;
     for seat in &seats {
         let Some(index) = seat.shard else {
             continue;
@@ -1030,20 +1053,13 @@ pub(crate) fn shard_routes(
     connection: &Connection,
     class: DurableClassId,
 ) -> Result<Vec<ShardRoute>> {
-    Ok(records::list::<Shard>(connection, SHARDS, [class])?
+    Ok(of_class(connection, class)?
         .into_iter()
         .map(|shard| ShardRoute {
             generation: shard.generation,
             owner: shard.owner,
         })
         .collect())
-}
-
-impl ControllerStore {
-    // Whether a script host on `node` owns a shard, which edges then reach.
-    pub fn owns_durable_shards(&self, node: NodeId) -> Result<bool> {
-        records::exists(&self.connection, NODE_OWNS, [node])
-    }
 }
 
 // What the durables of the projects in `scope` store, as the workers that
@@ -1073,7 +1089,7 @@ fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
 pub(crate) fn class_sizes(connection: &Connection) -> Result<Vec<(DurableClass, u64)>> {
     let mut sizes = Vec::new();
     for class in records::list::<DurableClass>(connection, STORAGE_CLASSES, [])? {
-        let bytes = records::list::<Shard>(connection, SHARDS, [class.id])?
+        let bytes = of_class(connection, class.id)?
             .iter()
             .map(|shard| shard.stored_bytes)
             .sum();

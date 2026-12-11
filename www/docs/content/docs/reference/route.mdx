@@ -18,7 +18,7 @@ capsid route rm chat
 | `--service`, `--port` |                      | Where requests go. The service has the port in `exposed_ports`                              |
 | `--function`          |                      | Calls a function instead                                                                    |
 | `--script`            |                      | Sends requests to a [script](#scripts) instead                                              |
-| `--durable`           |                      | Sends each request to an object of a [script durable class](#durables) instead              |
+| `--durable`           |                      | Sends each request to an object of a [script-backed durable class](#durables) instead       |
 | `--key-header`        | the path             | With `--durable`, takes the object's key from this header, such as `x-room`                 |
 | `--host`              | the project's domain | A full name in lowercase                                                                    |
 | `--path`              | `/`                  | Takes this path and those below it. The longest one that fits wins                          |
@@ -116,7 +116,7 @@ curl -H "Authorization: Bearer $KEY" https://hello.acme.example/?name=Ana
 
 A route with `--script` sends each request to the `fetch` handler of a [script](/docs/reference/script) of the project.
 The script sees the whole path.
-The edge chooses one of the replicas of the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), as it does for a service, and names the script in a header that it doesn't let clients set.
+The edge chooses one of the replicas of the project's [script host](/docs/reference/script#the-script-host), as it does for a service, and names the script in a header that it doesn't let clients set.
 `--concurrency` counts the requests of all scripts that a replica runs, and the host adds replicas for them up to its `--max-replicas`.
 
 The script can come after the route; until the project has it and a host replica is ready, requests get a 503.

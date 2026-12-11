@@ -16,6 +16,12 @@ use crate::{
     sockets::Described,
 };
 
+const DURABLE_FETCH: &str = "durable-fetch";
+
+const DURABLE_ALARM: &str = "durable-alarm";
+
+const DURABLE_SOCKET: &str = "durable-socket";
+
 pub(crate) struct HttpRequest {
     pub(crate) method: String,
 
@@ -107,6 +113,7 @@ pub(crate) enum Dispatch {
 
     Alarm {
         scheduled: u64,
+
         retry: u32,
     },
 
@@ -186,6 +193,40 @@ struct FetchMeta<'a> {
     url: &'a str,
 
     headers: &'a [(String, String)],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduledMeta<'a> {
+    cron: &'a str,
+
+    scheduled_time: u64,
+}
+
+impl Event {
+    // The event's kind, its fields as JSON, and its body, as the runtime
+    // layer takes them.
+    pub(crate) fn encode(self) -> (&'static str, String, Option<Vec<u8>>) {
+        match self {
+            Self::Fetch(request) => {
+                let meta = serde_json::to_string(&FetchMeta {
+                    method: &request.method,
+                    url: &request.url,
+                    headers: &request.headers,
+                })
+                .unwrap_or_default();
+                ("fetch", meta, Some(request.body))
+            }
+            Self::Scheduled { cron, slot } => {
+                let meta = serde_json::to_string(&ScheduledMeta {
+                    cron: &cron,
+                    scheduled_time: slot.as_ms(),
+                })
+                .unwrap_or_default();
+                ("scheduled", meta, None)
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -353,46 +394,6 @@ pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> (&'static str,
     })
     .unwrap_or_default();
     ("durable-evict", meta)
-}
-
-pub(crate) const DURABLE_FETCH: &str = "durable-fetch";
-
-pub(crate) const DURABLE_ALARM: &str = "durable-alarm";
-
-pub(crate) const DURABLE_SOCKET: &str = "durable-socket";
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ScheduledMeta<'a> {
-    cron: &'a str,
-
-    scheduled_time: u64,
-}
-
-impl Event {
-    // The event's kind, its fields as JSON, and its body, as the runtime
-    // layer takes them.
-    pub(crate) fn encode(self) -> (&'static str, String, Option<Vec<u8>>) {
-        match self {
-            Self::Fetch(request) => {
-                let meta = serde_json::to_string(&FetchMeta {
-                    method: &request.method,
-                    url: &request.url,
-                    headers: &request.headers,
-                })
-                .unwrap_or_default();
-                ("fetch", meta, Some(request.body))
-            }
-            Self::Scheduled { cron, slot } => {
-                let meta = serde_json::to_string(&ScheduledMeta {
-                    cron: &cron,
-                    scheduled_time: slot.as_ms(),
-                })
-                .unwrap_or_default();
-                ("scheduled", meta, None)
-            }
-        }
-    }
 }
 
 // How an invocation ended, for whoever waits on it.

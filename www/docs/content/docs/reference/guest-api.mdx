@@ -81,18 +81,19 @@ A ledger holds 100,000 entries and 64 MiB unless it was created with other limit
 ## Function calls
 
 A sandbox can call the [functions](/docs/reference/function) in its `functions` setting.
+It sends calls to a function by name, and the answer names the function's ID, which the other requests take.
 
 | Request                           | Does                                                                                                      |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `POST /v1/functions/NAME/calls`   | Sends up to 256 `calls`, each with an `id` that you make up and an `input`. Sending one again is harmless |
-| `POST /v1/functions/NAME/answers` | Returns those of the `calls` that have ended. Takes `wait_ms`. Results of `received` calls are deleted    |
-| `POST /v1/functions/NAME/cancel`  | Cancels `calls`                                                                                           |
-| `POST /v1/functions/ID/messages`  | Sends `name` and a `value` to the call `call`, for its wait of that name                                  |
+| `POST /v1/functions/ID/answers`   | Returns those of the `calls` that have ended. Takes `wait_ms`. Results of `received` calls are deleted    |
+| `POST /v1/functions/ID/cancel`    | Cancels `calls`                                                                                           |
+| `POST /v1/functions/ID/messages`  | Sends the message `name` with its `value` to the call `call`, whose wait of that name returns it          |
 
 An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
 With `json`, the data is an object with `args` and `kwargs`.
 
-The sandboxes of a function use these two:
+The sandboxes of a function use these:
 
 | Request                       | Does                                                                                                                                                                                                                                                |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -192,7 +193,7 @@ They end when the parent ends.
 ## For script hosts
 
 `/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
-So are these, which [durable objects](/docs/reference/durable-class) use:
+So are these, which [durable objects](/docs/reference/script#durable-objects) use:
 
 | Request                                                      | Does                                                                                                          |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |

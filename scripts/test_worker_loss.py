@@ -4,13 +4,11 @@
 import json
 import os
 import shutil
-import signal
 import subprocess
 import traceback
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -80,24 +78,6 @@ def main():
                 '[placement.labels]\npool = "compute"\n' + extra
             )
             return path
-
-        def kill_worker(index):
-            # Everything the worker ran ends at once, as when its host is lost.
-            agents_alive = cluster.workers[index].daemon
-            if agents_alive.poll() is None:
-                agents_alive.send_signal(signal.SIGKILL)
-                agents_alive.wait(timeout=15)
-            for identity in list(cluster.observers[index + 1].identities.values()):
-                kill(identity)
-            session.wait(
-                lambda: (
-                    not any(
-                        process(identity)
-                        for identity in cluster.observers[index + 1].identities.values()
-                    )
-                ),
-                timeout=30,
-            )
 
         session.start()
         session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
@@ -215,7 +195,7 @@ def main():
             name: session.json("volume", "inspect", name)["volume"]["id"]
             for name in ("data", "state")
         }
-        kill_worker(0)
+        cluster.kill(0)
         lost = session.json("cluster", "forget", nodes[0])
         assert lost["node"] == nodes[0]
         expected = [*originals.values(), durable["durable"]["volume"]]

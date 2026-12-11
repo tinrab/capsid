@@ -1,7 +1,7 @@
 use std::{num::NonZeroU16, time::Duration};
 
-use capsid_core::testing::Result;
-use capsid_model::{InstanceId, ProjectId, durable::Limits};
+use capsid_core::{Category, testing::Result};
+use capsid_model::{DurableClassId, InstanceId, ProjectId, durable::Limits};
 use tokio::time;
 
 use super::*;
@@ -53,7 +53,7 @@ async fn test_a_serial_sandbox_takes_one_request_at_a_time_and_refuses_past_the_
         .await
         .err()
         .ok_or("a full queue took a request")?;
-    assert_eq!(refused.category(), capsid_core::Category::Busy);
+    assert_eq!(refused.category(), Category::Busy);
 
     drop(first);
     waiting.await??;

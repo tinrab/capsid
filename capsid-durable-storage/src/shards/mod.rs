@@ -8,7 +8,7 @@ use std::{
 
 use capsid_core::{ErrorReport as _, len_u64, millis, sync::lock, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, poll_until_async};
 use capsid_model::{
     AttemptId, DurableClassId, InstanceId, NodeId, ProjectId,
     durable::{OWNER_LEASE_MS, ObjectCall, Settled, ShardReport, StoredState, shard_of},
@@ -21,9 +21,14 @@ use tokio::{
 };
 
 use crate::{
+    KeyName, ShardKey,
     keys::Keys,
-    replica::{self, ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed},
-    shard::{Applied, ObjectFile, ShardStore, Stored, Version, object_name, remove_others},
+    replica::{
+        self, ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed, Transfer,
+    },
+    shard::{
+        Applied, ObjectFile, ShardStore, Stored, Version, commit_bytes, object_name, remove_others,
+    },
 };
 
 const OWNER_LEASE: Duration = Duration::from_millis(OWNER_LEASE_MS);
@@ -67,21 +72,19 @@ enum Slot {
     Removed,
 }
 
-type Key = (DurableClassId, u16);
-
 // One lock for each shard, held while a request uses its files.
-type Slots = BTreeMap<Key, Arc<Mutex<Slot>>>;
+type Slots = BTreeMap<ShardKey, Arc<Mutex<Slot>>>;
 
 #[derive(Default)]
 struct Table {
-    routes: BTreeMap<Key, DurableRoute>,
+    routes: BTreeMap<ShardKey, DurableRoute>,
 
     seats: BTreeMap<InstanceId, Seat>,
 }
 
 impl Table {
     // The route of a shard that worker `node` keeps a replica of.
-    fn kept(&self, node: NodeId, key: Key) -> Option<&DurableRoute> {
+    fn kept(&self, node: NodeId, key: ShardKey) -> Option<&DurableRoute> {
         self.routes.get(&key).filter(|route| keeps(node, route))
     }
 }
@@ -108,14 +111,14 @@ struct Inner {
     slots: Mutex<Slots>,
 
     // The generation at which this worker claimed each shard it owns.
-    claimed: Mutex<BTreeMap<Key, u64>>,
+    claimed: Mutex<BTreeMap<ShardKey, u64>>,
 
     // One claim at a time for each shard.
-    claiming: Mutex<BTreeMap<Key, Arc<AsyncMutex<()>>>>,
+    claiming: Mutex<BTreeMap<ShardKey, Arc<AsyncMutex<()>>>>,
 
     // What this worker knows of the object of each key whose sandbox runs
     // here, since its last claim of it.
-    objects: Mutex<BTreeMap<(DurableClassId, String), Held>>,
+    objects: Mutex<BTreeMap<KeyName, Held>>,
 
     keys: Keys,
 }
@@ -175,7 +178,7 @@ impl Shards {
     // among them.
     pub fn route(&self, node: NodeId, routes: &Routes) -> Result<()> {
         *lock(&self.0.node) = Some(node);
-        let kept: BTreeSet<Key> = {
+        let kept: BTreeSet<ShardKey> = {
             let mut table = lock(&self.0.table);
             table.routes = routes
                 .durables
@@ -194,14 +197,14 @@ impl Shards {
                         && seat.generation == held.key_generation
                 })
             });
-            let kept: BTreeSet<Key> = table
+            let kept: BTreeSet<ShardKey> = table
                 .routes
                 .iter()
                 .filter(|(_, route)| keeps(node, route))
                 .map(|(key, _)| *key)
                 .collect();
             // A request in progress finishes before its shard is marked.
-            let slots: Vec<(Key, Arc<Mutex<Slot>>)> = lock(&self.0.slots)
+            let slots: Vec<(ShardKey, Arc<Mutex<Slot>>)> = lock(&self.0.slots)
                 .iter()
                 .map(|(key, slot)| (*key, Arc::clone(slot)))
                 .collect();
@@ -234,7 +237,7 @@ impl Shards {
 
     // Refuses while the worker has been out of touch with its controller
     // for the lease, after which the controller may move its shards.
-    pub fn lease(&self) -> Result<()> {
+    fn lease(&self) -> Result<()> {
         let contact = *lock(&self.0.contact);
         match contact {
             Some(at) if at.elapsed() < OWNER_LEASE => Ok(()),
@@ -250,7 +253,7 @@ impl Shards {
 
     // The route of a shard that `caller` owns at `generation`, where `key`
     // belongs, while the worker's lease holds.
-    pub fn owned(
+    fn owned(
         &self,
         caller: Caller,
         class: DurableClassId,
@@ -259,12 +262,7 @@ impl Shards {
         key: &str,
     ) -> Result<DurableRoute> {
         let route = self.owned_shard(caller, class, shard, generation)?;
-        let expected = shard_of(key, route.shards);
-        if expected != shard {
-            return Err(Error::conflict(format!(
-                "durable key {key:?} of class {class} belongs to shard {expected}, not {shard}"
-            )));
-        }
+        check_key_shard(&route, key, shard)?;
         Ok(route)
     }
 
@@ -278,15 +276,7 @@ impl Shards {
         generation: u64,
     ) -> Result<DurableRoute> {
         self.lease()?;
-        let route = lock(&self.0.table)
-            .routes
-            .get(&(class, shard))
-            .cloned()
-            .ok_or_else(|| {
-                Error::conflict(format!(
-                    "this worker has no route to shard {shard} of durable class {class}"
-                ))
-            })?;
+        let route = self.find_route(class, shard)?;
         let node = self.node()?;
         let owns = !route.call_only
             && route.fencing == Fencing::Shard
@@ -302,13 +292,20 @@ impl Shards {
             )));
         }
 
-        if route.generation != generation {
-            return Err(Error::conflict(format!(
-                "shard {shard} of durable class {class} is at generation {}, not {generation}",
-                route.generation
-            )));
-        }
+        check_generation(&route, generation)?;
         Ok(route)
+    }
+
+    fn find_route(&self, class: DurableClassId, shard: u16) -> Result<DurableRoute> {
+        lock(&self.0.table)
+            .routes
+            .get(&(class, shard))
+            .cloned()
+            .ok_or_else(|| {
+                Error::conflict(format!(
+                    "this worker has no route to shard {shard} of durable class {class}"
+                ))
+            })
     }
 
     // The route of the shard that holds `key` of `class`, for a script host
@@ -344,16 +341,7 @@ impl Shards {
     // worker's lease holds.
     pub fn serving(&self, node: NodeId, call: &ObjectCall) -> Result<Endpoint> {
         self.lease()?;
-        let route = lock(&self.0.table)
-            .routes
-            .get(&(call.class, call.shard))
-            .cloned()
-            .ok_or_else(|| {
-                Error::conflict(format!(
-                    "this worker has no route to shard {} of durable class {}",
-                    call.shard, call.class
-                ))
-            })?;
+        let route = self.find_route(call.class, call.shard)?;
         let owner = route
             .owner
             .filter(|owner| owner.node == node && !route.call_only)
@@ -363,20 +351,8 @@ impl Shards {
                     call.shard, call.class
                 ))
             })?;
-        if route.generation != call.generation {
-            return Err(Error::conflict(format!(
-                "shard {} of durable class {} is at generation {}, not {}",
-                call.shard, call.class, route.generation, call.generation
-            )));
-        }
-
-        let expected = shard_of(&call.key, route.shards);
-        if expected != call.shard {
-            return Err(Error::conflict(format!(
-                "durable key {:?} of class {} belongs to shard {expected}, not {}",
-                call.key, call.class, call.shard
-            )));
-        }
+        check_generation(&route, call.generation)?;
+        check_key_shard(&route, &call.key, call.shard)?;
         Ok(owner)
     }
 
@@ -395,36 +371,32 @@ impl Shards {
         let limit = limit_bytes(&route);
         let full = route.storage_full;
         let commit = Arc::new(commit);
-        let base = {
-            let (shards, commit) = (self.clone(), Arc::clone(&commit));
-            task::spawn_blocking(move || {
-                shards.with_store(commit.class, commit.shard, |store| {
-                    store.claim(commit.generation, route.generation)?;
-                    let name = object_name(&commit.key);
-                    if full {
-                        refuse_growth(&commit, store.object_bytes(&name)?)?;
-                    }
+        let applied = Arc::clone(&commit);
+        let base = self
+            .with_claimed(route.clone(), move |store| {
+                let name = object_name(&applied.key);
+                if full {
+                    refuse_growth(&applied, store.object_bytes(&name)?)?;
+                }
 
-                    let base = store.version(&name)?;
-                    let last = base.map_or(0, |base| base.sequence);
-                    if commit.sequence != last + 1 {
-                        return Err(Error::conflict(format!(
-                            "commit {} of durable {}/{} follows commit {last} here",
-                            commit.sequence, commit.class, commit.key
-                        )));
-                    }
+                let base = store.version(&name)?;
+                let last = base.map_or(0, |base| base.sequence);
+                if applied.sequence != last + 1 {
+                    return Err(Error::conflict(format!(
+                        "commit {} of durable {}/{} follows commit {last} here",
+                        applied.sequence, applied.class, applied.key
+                    )));
+                }
 
-                    match store.apply(&commit, commit.generation, base, limit)? {
-                        Applied::Applied => Ok(base),
-                        Applied::Behind => Err(Error::conflict(format!(
-                            "durable {}/{} changed during its commit",
-                            commit.class, commit.key
-                        ))),
-                    }
-                })
+                match store.apply(&applied, applied.generation, base, limit)? {
+                    Applied::Applied => Ok(base),
+                    Applied::Behind => Err(Error::conflict(format!(
+                        "durable {}/{} changed during its commit",
+                        applied.class, applied.key
+                    ))),
+                }
             })
-            .await??
-        };
+            .await?;
 
         let local = self.node()?;
         let mut round = CommitRound::new(Some(local), &route.replicas);
@@ -500,14 +472,9 @@ impl Shards {
     ) -> Result<Option<Stored>> {
         let route = self.owned(caller, class, shard, generation, key)?;
         self.ready(&route).await?;
-        let (shards, key) = (self.clone(), key.to_owned());
-        task::spawn_blocking(move || {
-            shards.with_store(class, shard, |store| {
-                store.claim(generation, route.generation)?;
-                store.read(&key)
-            })
-        })
-        .await?
+        let key = key.to_owned();
+        self.with_claimed(route, move |store| store.read(&key))
+            .await
     }
 
     // What this worker keeps of an object, for the shard's owner, once its
@@ -522,14 +489,9 @@ impl Shards {
     ) -> Result<Option<StoredState>> {
         let route = self.owned(caller, class, shard, generation, key)?;
         self.ready(&route).await?;
-        let (shards, key) = (self.clone(), key.to_owned());
-        task::spawn_blocking(move || {
-            shards.with_store(class, shard, |store| {
-                store.claim(generation, route.generation)?;
-                store.describe(&key)
-            })
-        })
-        .await?
+        let key = key.to_owned();
+        self.with_claimed(route, move |store| store.describe(&key))
+            .await
     }
 
     // What to tell the leader about durable shards: what was counted since
@@ -540,7 +502,7 @@ impl Shards {
             return Ok(None);
         };
 
-        let kept: Vec<Key> = lock(&self.0.table)
+        let kept: Vec<ShardKey> = lock(&self.0.table)
             .routes
             .iter()
             .filter(|(_, route)| keeps(node, route) && route.keeper() == Some(node))
@@ -575,14 +537,7 @@ impl Shards {
     ) -> Result<Vec<StoredAlarm>> {
         let route = self.owned_shard(caller, class, shard, generation)?;
         self.ready(&route).await?;
-        let shards = self.clone();
-        task::spawn_blocking(move || {
-            shards.with_store(class, shard, |store| {
-                store.claim(generation, route.generation)?;
-                store.alarms()
-            })
-        })
-        .await?
+        self.with_claimed(route, |store| store.alarms()).await
     }
 
     // The durable sandbox that runs on this worker as `instance`, if one does.
@@ -631,60 +586,14 @@ impl Shards {
         let round = self.ask(&route, round, Some(object)).await?;
         let mut file = None;
         for transfer in round.plan()? {
-            let copy = self
-                .fetch(&route, transfer.source, &transfer.name, transfer.version)
-                .await?;
-            let copy = Arc::new(copy);
-            let mut copied = BTreeSet::new();
-            for target in &transfer.targets {
-                let install = Request::Install {
-                    class: route.class,
-                    shard: route.shard,
-                    generation: route.generation,
-                    name: transfer.name.clone(),
-                    copy: Arc::clone(&copy),
-                };
-                if matches!(
-                    self.send(*target, install, COPY_TIMEOUT).await,
-                    Ok(Reply::Installed)
-                ) {
-                    copied.insert(*target);
-                }
-            }
-
-            if !transfer.durable(None, round.replicas(), &copied) {
-                return Err(Error::busy(format!(
-                    "durable {}/{} reached too few replicas",
-                    seat.class, seat.key
-                )));
-            }
-
-            file = Some(Arc::unwrap_or_clone(copy));
+            file = Some(self.spread(&route, &round, &transfer, None).await?);
         }
 
         let newest = round.newest(&name);
         if file.is_none()
             && let Some((version, holders)) = &newest
         {
-            let mut failure = None;
-            for holder in holders {
-                match self.fetch(&route, *holder, &name, *version).await {
-                    Ok(copy) => {
-                        file = Some(copy);
-                        break;
-                    }
-                    Err(error) => failure = Some(error),
-                }
-            }
-
-            if file.is_none() {
-                return Err(failure.unwrap_or_else(|| {
-                    Error::busy(format!(
-                        "no replica sent durable {}/{}",
-                        seat.class, seat.key
-                    ))
-                }));
-            }
+            file = Some(self.fetch_any(&route, holders, &name, *version).await?);
         }
 
         let version = newest.map(|(version, _)| version);
@@ -774,10 +683,7 @@ impl Shards {
             Ok(()) => {
                 let bytes = commit_bytes(&commit);
                 if let Some(held) = objects.get_mut(&name) {
-                    held.version = Some(Version {
-                        generation: commit.generation,
-                        sequence: commit.sequence,
-                    });
+                    held.version = Some(Version::of(&commit));
                     held.bytes = bytes;
                 }
 
@@ -806,38 +712,21 @@ impl Shards {
                 seat.class
             )));
         };
-        let started = Instant::now();
-        loop {
-            let route = lock(&self.0.table)
-                .routes
-                .get(&(seat.class, shard))
-                .cloned();
-            match route {
-                Some(route)
-                    if route.fencing == Fencing::Key
-                        && route.project == seat.project
-                        && route.previous.is_empty()
-                        && !route.replicas.is_empty() =>
-                {
-                    return Ok(route);
-                }
-                Some(_) if started.elapsed() < SETTLE_TIMEOUT => {
-                    time::sleep(SETTLE_INTERVAL).await;
-                }
-                Some(_) => {
-                    return Err(Error::busy(format!(
-                        "shard {shard} of durable class {} has no settled replicas",
-                        seat.class
-                    )));
-                }
-                None => {
-                    return Err(Error::conflict(format!(
-                        "this worker has no route to shard {shard} of durable class {}",
-                        seat.class
-                    )));
-                }
-            }
-        }
+        let settled = poll_until_async(SETTLE_TIMEOUT, SETTLE_INTERVAL, || async {
+            let route = self.find_route(seat.class, shard)?;
+            let settled = route.fencing == Fencing::Key
+                && route.project == seat.project
+                && route.previous.is_empty()
+                && !route.replicas.is_empty();
+            Ok::<_, Error>(settled.then_some(route))
+        })
+        .await?;
+        settled.ok_or_else(|| {
+            Error::busy(format!(
+                "shard {shard} of durable class {} has no settled replicas",
+                seat.class
+            ))
+        })
     }
 
     // Answers a request from worker `from` about a shard this worker keeps.
@@ -867,7 +756,7 @@ impl Shards {
     // and hasn't claimed yet, so that a shard that moved here is copied
     // before its first request; and the key-fenced shards whose keeper it
     // is while they have new replicas to copy to.
-    pub async fn claim_owned(&self) -> Vec<(Key, Error)> {
+    pub async fn claim_owned(&self) -> Vec<(ShardKey, Error)> {
         let (Ok(()), Ok(node)) = (self.lease(), self.node()) else {
             return Vec::new();
         };
@@ -924,29 +813,27 @@ impl Shards {
     // generation and the leader dropped the replicas before the change.
     async fn ready(&self, route: &DurableRoute) -> Result<()> {
         self.claimed(route).await?;
-        let key = (route.class, route.shard);
-        let started = Instant::now();
-        loop {
-            let current = lock(&self.0.table).routes.get(&key).cloned();
-            match current {
+        let copying = || {
+            Error::busy(format!(
+                "shard {} of durable class {} is still being copied to its new replicas",
+                route.shard, route.class
+            ))
+        };
+        let settled = poll_until_async(SETTLE_TIMEOUT, SETTLE_INTERVAL, || async {
+            let routes = &lock(&self.0.table).routes;
+            match routes.get(&(route.class, route.shard)) {
                 Some(current) if current.generation != route.generation => {
-                    return Err(Error::conflict(format!(
+                    Err(Error::conflict(format!(
                         "shard {} of durable class {} moved to generation {}",
                         route.shard, route.class, current.generation
-                    )));
+                    )))
                 }
-                Some(current) if current.previous.is_empty() => return Ok(()),
-                Some(_) if started.elapsed() < SETTLE_TIMEOUT => {
-                    time::sleep(SETTLE_INTERVAL).await;
-                }
-                _ => {
-                    return Err(Error::busy(format!(
-                        "shard {} of durable class {} is still being copied to its new replicas",
-                        route.shard, route.class
-                    )));
-                }
+                Some(current) => Ok(current.previous.is_empty().then_some(())),
+                None => Err(copying()),
             }
-        }
+        })
+        .await?;
+        settled.ok_or_else(copying)
     }
 
     // Claims the shard at the route's generation, once.
@@ -974,37 +861,50 @@ impl Shards {
         let local = self.node()?;
         let round = ClaimRound::new(Some(local), &route.replicas, &route.previous);
         let round = self.ask(route, round, None).await?;
-        let plan = round.plan()?;
-        for transfer in plan {
-            let copy = self
-                .fetch(route, transfer.source, &transfer.name, transfer.version)
-                .await?;
-            let copy = Arc::new(copy);
-            let mut copied = BTreeSet::new();
-            for target in &transfer.targets {
-                let install = Request::Install {
-                    class: route.class,
-                    shard: route.shard,
-                    generation: route.generation,
-                    name: transfer.name.clone(),
-                    copy: Arc::clone(&copy),
-                };
-                if matches!(
-                    self.send(*target, install, COPY_TIMEOUT).await,
-                    Ok(Reply::Installed)
-                ) {
-                    copied.insert(*target);
-                }
-            }
-
-            if !transfer.durable(Some(local), round.replicas(), &copied) {
-                return Err(Error::busy(format!(
-                    "durable object {} of shard {} of class {} reached too few replicas",
-                    transfer.name, route.shard, route.class
-                )));
-            }
+        for transfer in round.plan()? {
+            self.spread(route, &round, &transfer, Some(local)).await?;
         }
         Ok(())
+    }
+
+    // Copies the newest version of an object to the replicas that answered
+    // without it, and answers with it once a majority hold it, `local` among
+    // them when there is one.
+    async fn spread(
+        &self,
+        route: &DurableRoute,
+        round: &ClaimRound,
+        transfer: &Transfer,
+        local: Option<NodeId>,
+    ) -> Result<ObjectFile> {
+        let copy = self
+            .fetch(route, transfer.source, &transfer.name, transfer.version)
+            .await?;
+        let copy = Arc::new(copy);
+        let mut copied = BTreeSet::new();
+        for target in &transfer.targets {
+            let install = Request::Install {
+                class: route.class,
+                shard: route.shard,
+                generation: route.generation,
+                name: transfer.name.clone(),
+                copy: Arc::clone(&copy),
+            };
+            if matches!(
+                self.send(*target, install, COPY_TIMEOUT).await,
+                Ok(Reply::Installed)
+            ) {
+                copied.insert(*target);
+            }
+        }
+
+        if !transfer.durable(local, round.replicas(), &copied) {
+            return Err(Error::busy(format!(
+                "durable object {} of shard {} of class {} reached too few replicas",
+                transfer.name, route.shard, route.class
+            )));
+        }
+        Ok(Arc::unwrap_or_clone(copy))
     }
 
     // Sends a claim to every target of `round` and takes their answers; a
@@ -1058,25 +958,32 @@ impl Shards {
         name: &str,
         version: Version,
     ) -> Result<ObjectFile> {
-        let copy = if source == self.node()? && route.fencing == Fencing::Shard {
-            self.export_named(route, name).await?
-        } else {
-            let fetch = Request::Fetch {
-                class: route.class,
-                shard: route.shard,
-                generation: route.generation,
-                name: name.to_owned(),
-            };
-            match self.send(source, fetch, COPY_TIMEOUT).await? {
-                Reply::Fetched { copy } => copy,
-                _ => None,
-            }
-        };
+        let copy = self.export_from(route, source, name).await?;
         copy.filter(|copy| copy.version == version).ok_or_else(|| {
             Error::busy(format!(
                 "worker {source} no longer holds durable object {name} at {version:?}"
             ))
         })
+    }
+
+    // A whole copy of the object `name` at `version` from the first of
+    // `holders` that sends it.
+    async fn fetch_any(
+        &self,
+        route: &DurableRoute,
+        holders: &BTreeSet<NodeId>,
+        name: &str,
+        version: Version,
+    ) -> Result<ObjectFile> {
+        let mut failure = None;
+        for holder in holders {
+            match self.fetch(route, *holder, name, version).await {
+                Ok(copy) => return Ok(copy),
+                Err(error) => failure = Some(error),
+            }
+        }
+        Err(failure
+            .unwrap_or_else(|| Error::busy(format!("no replica sent durable object {name}"))))
     }
 
     // The request that copies the whole file of `key` from `source`: this
@@ -1088,20 +995,7 @@ impl Shards {
         key: &str,
     ) -> Result<Option<Request>> {
         let name = object_name(key);
-        let copy = if source == self.node()? && route.fencing == Fencing::Shard {
-            self.export_named(route, &name).await?
-        } else {
-            let fetch = Request::Fetch {
-                class: route.class,
-                shard: route.shard,
-                generation: route.generation,
-                name: name.clone(),
-            };
-            match self.send(source, fetch, COPY_TIMEOUT).await? {
-                Reply::Fetched { copy } => copy,
-                _ => None,
-            }
-        };
+        let copy = self.export_from(route, source, &name).await?;
         Ok(copy.map(|copy| Request::Install {
             class: route.class,
             shard: route.shard,
@@ -1111,11 +1005,33 @@ impl Shards {
         }))
     }
 
-    async fn export_named(&self, route: &DurableRoute, name: &str) -> Result<Option<ObjectFile>> {
-        let (shards, name) = (self.clone(), name.to_owned());
-        let (class, shard) = (route.class, route.shard);
-        task::spawn_blocking(move || shards.with_store(class, shard, |store| store.export(&name)))
-            .await?
+    // A whole copy of the object `name` from worker `source`; the owner's
+    // worker reads its own replica directly.
+    async fn export_from(
+        &self,
+        route: &DurableRoute,
+        source: NodeId,
+        name: &str,
+    ) -> Result<Option<ObjectFile>> {
+        if source == self.node()? && route.fencing == Fencing::Shard {
+            let (shards, name) = (self.clone(), name.to_owned());
+            let (class, shard) = (route.class, route.shard);
+            return task::spawn_blocking(move || {
+                shards.with_store(class, shard, |store| store.export(&name))
+            })
+            .await?;
+        }
+
+        let fetch = Request::Fetch {
+            class: route.class,
+            shard: route.shard,
+            generation: route.generation,
+            name: name.to_owned(),
+        };
+        match self.send(source, fetch, COPY_TIMEOUT).await? {
+            Reply::Fetched { copy } => Ok(copy),
+            _ => Ok(None),
+        }
     }
 
     // Sends a request to a replica, this worker's own included.
@@ -1139,7 +1055,7 @@ impl Shards {
         node: NodeId,
         request: Request,
         timeout: Duration,
-        replies: mpsc::UnboundedSender<(NodeId, Result<Reply>)>,
+        replies: mpsc::UnboundedSender<Answer>,
     ) {
         let shards = self.clone();
         task::spawn(async move {
@@ -1182,9 +1098,27 @@ impl Shards {
         };
         use_store(store)
     }
+
+    // Runs `use_store` on the store of a shard whose route this worker's
+    // host owns, at the route's generation.
+    async fn with_claimed<T: Send + 'static>(
+        &self,
+        route: DurableRoute,
+        use_store: impl FnOnce(&mut ShardStore) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let shards = self.clone();
+        task::spawn_blocking(move || {
+            shards.with_store(route.class, route.shard, |store| {
+                store.claim(route.generation, route.generation)?;
+                use_store(store)
+            })
+        })
+        .await?
+    }
 }
 
-type Replies = (NodeId, Result<Reply>);
+// A replica's answer to one request, or why none came.
+type Answer = (NodeId, Result<Reply>);
 
 // One commit's answers from the replicas. It tells the waiting guest as
 // soon as the commit is durable or can't be, and goes on in the background
@@ -1195,8 +1129,8 @@ struct Follow {
     route: DurableRoute,
     key: String,
     round: CommitRound,
-    sent: mpsc::UnboundedSender<Replies>,
-    replies: mpsc::UnboundedReceiver<Replies>,
+    sent: mpsc::UnboundedSender<Answer>,
+    replies: mpsc::UnboundedReceiver<Answer>,
     outstanding: usize,
     behind: Vec<NodeId>,
 }
@@ -1270,9 +1204,25 @@ fn limit_bytes(route: &DurableRoute) -> u64 {
     u64::from(route.storage_mib) * MIB
 }
 
-// What an object's database holds after the commit.
-fn commit_bytes(commit: &Commit) -> u64 {
-    u64::from(commit.size_pages) * u64::from(commit.page_size)
+fn check_generation(route: &DurableRoute, generation: u64) -> Result<()> {
+    if route.generation != generation {
+        return Err(Error::conflict(format!(
+            "shard {} of durable class {} is at generation {}, not {generation}",
+            route.shard, route.class, route.generation
+        )));
+    }
+    Ok(())
+}
+
+fn check_key_shard(route: &DurableRoute, key: &str, shard: u16) -> Result<()> {
+    let expected = shard_of(key, route.shards);
+    if expected != shard {
+        return Err(Error::conflict(format!(
+            "durable key {key:?} of class {} belongs to shard {expected}, not {shard}",
+            route.class
+        )));
+    }
+    Ok(())
 }
 
 // Refuses a commit that would make an object hold more than its `held`

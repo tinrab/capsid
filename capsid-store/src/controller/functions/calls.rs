@@ -40,7 +40,7 @@ const RETRY: Backoff = Backoff {
     max_ms: 30_000,
 };
 
-pub(crate) const CALL: &str = concat!(
+const CALL: &str = concat!(
     "
     SELECT record FROM function_calls
     WHERE id = ?1

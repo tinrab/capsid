@@ -51,6 +51,12 @@ const ROOM: &str = r#"
                 socket.send(names.sort().join(","));
             } else if (data === "bye") {
                 socket.close(4000, "bye");
+            } else if (data.startsWith("close ")) {
+                try {
+                    socket.close(Number(data.slice("close ".length)));
+                } catch (error) {
+                    socket.send(error.message);
+                }
             } else if (data === "write") {
                 this.ctx.storage.put("written", true);
                 socket.send("written");
@@ -202,6 +208,24 @@ async fn test_a_stopping_host_and_a_deletion_close_their_sockets() -> Result {
         (1012, "the script host is stopping".to_owned())
     );
     assert_eq!(host.catalog.sockets.count(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_close_code_out_of_range_throws() -> Result {
+    let host = host(ROOM)?;
+    let port = serve(&host).await?;
+    let room = key("room", true)?;
+    let mut ana = connect(&host, port, &room, "ana").await?;
+    assert_eq!(text(&mut ana).await?, "welcome ana");
+    for code in ["1001", "70000"] {
+        ana.send(Message::text(format!("close {code}"))).await?;
+        assert_eq!(
+            text(&mut ana).await?,
+            "a close code is 1000 or from 3000 to 4999",
+            "code {code}"
+        );
+    }
     Ok(())
 }
 

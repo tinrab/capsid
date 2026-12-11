@@ -121,3 +121,13 @@ class Serving(NamedTuple):
     max: int
     concurrency: int
     setup_timeout: float
+
+
+class Keeping(NamedTuple):
+    """How the sandboxes of a durable class run."""
+
+    storage_mib: int
+    idle: float
+    ready_timeout: float
+    shards: int | None
+    name: str | None

@@ -10,7 +10,10 @@ use capsid_protocol::{
     durable::{Acknowledged, Commit, ObjectQuery, SEQUENCE_HEADER, object_path},
     guest::{DURABLES_PATH, LOOPBACK, PATH_PREFIX, STORAGE_COMMITS_PATH},
 };
-use reqwest::{Method, StatusCode, header::HOST};
+use reqwest::{
+    Method, StatusCode,
+    header::{CONTENT_TYPE, HOST},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::runtime::Handle;
 use url::Url;
@@ -86,9 +89,7 @@ impl Guest {
         accepted(response).await?;
         Ok(())
     }
-}
 
-impl Guest {
     // Sends a request through the worker to the object `key` of `class`,
     // whose shard another host owns. A response that Capsid gave instead of
     // the object is a failure, as it is for an object on this host.
@@ -191,7 +192,7 @@ async fn send_commit(
 ) -> Result<u64, CommitError> {
     let response = client
         .post(url)
-        .header("content-type", "application/octet-stream")
+        .header(CONTENT_TYPE, "application/octet-stream")
         .body(body)
         .send()
         .await

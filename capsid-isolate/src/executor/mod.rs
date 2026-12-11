@@ -220,7 +220,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
             return;
         }
     };
-    let (completions, finished) = mpsc::unbounded_channel();
+    let (wakes, woken) = mpsc::unbounded_channel();
     let Shared {
         watchdog,
         heap,
@@ -237,7 +237,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         heap,
         meters,
         clients,
-        completions,
+        wakes,
         isolates: HashMap::new(),
         objects: Arc::new(Mutex::new(Objects::new(root, committer, sockets, alarms))),
         calls,
@@ -245,7 +245,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         forgotten: Vec::new(),
         attending: false,
     };
-    LocalSet::new().block_on(&runtime, executor.serve(jobs, finished));
+    LocalSet::new().block_on(&runtime, executor.serve(jobs, woken));
 }
 
 // An object's instance that its version's runtime layer drops, unless a
@@ -269,7 +269,7 @@ struct Executor {
 
     clients: Clients,
 
-    completions: mpsc::UnboundedSender<Wake>,
+    wakes: mpsc::UnboundedSender<Wake>,
 
     isolates: HashMap<ContentDigest, ScriptIsolate>,
 
@@ -292,7 +292,7 @@ impl Executor {
     async fn serve(
         mut self,
         mut jobs: mpsc::UnboundedReceiver<Job>,
-        mut finished: mpsc::UnboundedReceiver<Wake>,
+        mut woken: mpsc::UnboundedReceiver<Wake>,
     ) {
         let mut sweep = time::interval(SWEEP_INTERVAL);
         loop {
@@ -301,7 +301,7 @@ impl Executor {
                     Some(job) => self.job(job),
                     None => break,
                 },
-                Some(wake) = finished.recv() => self.wake(wake),
+                Some(wake) = woken.recv() => self.wake(wake),
                 _ = sweep.tick() => self.sweep(),
             }
             self.drain();
@@ -382,7 +382,7 @@ impl Executor {
                 let state = State::new(
                     version,
                     Links {
-                        completions: self.completions.clone(),
+                        wakes: self.wakes.clone(),
                         clients: self.clients.clone(),
                         meters: Arc::clone(&self.meters),
                         objects: Arc::clone(&self.objects),

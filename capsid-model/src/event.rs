@@ -321,12 +321,10 @@ impl fmt::Display for Detail {
                 }
                 write!(formatter, "to={to} generation={before}->{generation}")
             }
-            Self::FailedOver { worker, instance } => {
-                write!(
-                    formatter,
-                    "failover from worker={worker} instance={instance}"
-                )
-            }
+            Self::FailedOver { worker, instance } => write!(
+                formatter,
+                "failover from worker={worker} instance={instance}"
+            ),
         }
     }
 }

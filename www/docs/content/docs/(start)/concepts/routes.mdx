@@ -74,7 +74,7 @@ curl https://chat.acme.example/lobby/history -H "Authorization: Bearer csk_…"
 
 The first segment of the path names the key, `lobby` here, and the request goes to that key's [durable](/docs/concepts/durables) of the class `rooms`, wherever it runs.
 With `--key-header NAME`, a header names the key instead.
-A WebSocket through such a route stays open to the durable.
+The class has to be backed by a script, and a WebSocket through such a route stays open to the key's object.
 
 ## Names
 

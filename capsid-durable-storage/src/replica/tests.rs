@@ -22,7 +22,7 @@ use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
 use capsid_protocol::durable::Page;
 
 use super::*;
-use crate::shard::{Applied, object_name};
+use crate::shard::{Applied, object_name, remove_others};
 
 const SHARD: u16 = 0;
 
@@ -497,7 +497,7 @@ impl World {
         match &mut **phase {
             Phase::Asking => {
                 round.receive(from, reply.as_ref());
-                if !round.finished() {
+                if !round.pending.is_empty() {
                     return Ok(());
                 }
                 if let Ok(plan) = round.plan() {
@@ -761,8 +761,7 @@ impl World {
         });
         // A worker that keeps no replica of the shard deletes it.
         if !route.replicas.contains(&id) && !route.previous.contains(&id) {
-            let store = mem::replace(&mut node.store, ShardStore::open(&node.root, class, SHARD)?);
-            store.remove_shard()?;
+            remove_others(&node.root, |_, _| false)?;
             node.store = ShardStore::open(&node.root, class, SHARD)?;
         }
         node.route = route;

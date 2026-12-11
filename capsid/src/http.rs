@@ -47,6 +47,11 @@ pub(crate) async fn exchange(
         .read_to_end(&mut response)
         .await?;
     let (status, body) = parse_response(&response)?;
+    print_response(status, body)
+}
+
+// Prints the body of a response, and its status when it is no success.
+pub(crate) fn print_response(status: u16, body: &[u8]) -> Result<ExitCode> {
     io::stdout().write_all(body)?;
     if (200..400).contains(&status) {
         Ok(ExitCode::SUCCESS)

@@ -284,7 +284,7 @@ Room.get("room-42").post.remote("ana", "hi")
 | --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `storage_mib`   | 64              | The most the database of one key holds, up to 10,240 or the profile's `durable_storage_mib` ceiling                            |
 | `idle`          | 60              | Seconds without a call after which a key's sandbox stops, 1 to 86,400                                                          |
-| `name`          | `APP-CLASS`     | The class's name in the cluster, in lowercase, with other characters than letters, digits, and hyphens made hyphens, cut to 50 |
+| `name`          | `APP-CLASS`     | The class's name in the cluster, in lowercase, with characters other than letters, digits, and hyphens made hyphens, cut to 50 |
 | `shards`        | the profile's   | How many shards the keys' storage spreads over, fixed when the class is created; the profile's `durable_shards` default, or 64 |
 | `ready_timeout` | 60              | Seconds a call waits for a sandbox to start, 0.1 to 600                                                                        |
 | `image`         | the app's       | Another image                                                                                                                  |

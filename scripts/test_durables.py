@@ -19,17 +19,16 @@ sandbox calls an object of a script class through `/v1/durables`.
 
 With `--cluster`, the daemon is a controller, drained, with three workers that
 keep the replicas, and the sandbox of a `notes` key runs on one of the two
-that the class's placement labels allow. That worker
-is killed; once its lease and the margin pass, the key starts on the other
-worker at a newer generation, with every row it had.
+that the class's placement labels allow. That worker is killed; once its lease
+and the margin pass, the key starts on the other worker at a newer generation,
+with every row it had.
 """
 
 import concurrent.futures
-import signal
 import sys
 
 from acceptance_arguments import suite_parser
-from acceptance_process import kill, process, terminal
+from acceptance_process import terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster, free_endpoint
@@ -250,20 +249,6 @@ def cluster_suite(args):
             )
             return result.stdout.strip() if result.returncode == 0 else None
 
-        def kill_worker(index):
-            """End the worker and everything it ran at once, as when its host is lost."""
-            daemon = cluster.workers[index].daemon
-            if daemon.poll() is None:
-                daemon.send_signal(signal.SIGKILL)
-                daemon.wait(timeout=15)
-            identities = cluster.observers[index + 1].identities
-            for identity in list(identities.values()):
-                kill(identity)
-            session.wait(
-                lambda: not any(process(identity) for identity in identities.values()),
-                timeout=30,
-            )
-
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(state, ["preparations"]), timeout=60)
@@ -316,7 +301,7 @@ def cluster_suite(args):
             written == ["1", "2", "3"] and worker in nodes[:2],
         )
 
-        kill_worker(nodes.index(worker))
+        cluster.kill(nodes.index(worker))
 
         def moved():
             current = session.json("durable", "inspect", "notes/kitchen")
@@ -355,7 +340,7 @@ def main():
     parser.add_argument(
         "--cluster",
         action="store_true",
-        help="run a controller and two workers, and lose the worker of a key with storage",
+        help="run a controller and three workers, and lose the worker of a key with storage",
     )
     args = parser.parse_args()
     if args.cluster:

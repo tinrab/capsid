@@ -17,7 +17,7 @@ use capsid_host::{
     StateRoot,
     net::{self, Framed, hop, read_frame, write_frame},
 };
-use capsid_membership::{load_membership, p2p};
+use capsid_membership::load_membership;
 use capsid_model::{
     DurableClassId, NodeId,
     cluster::Role,
@@ -48,7 +48,7 @@ use tokio_rustls::server;
 
 use crate::{
     private_calls::{CallCounter, OpenCall},
-    private_services::RouteTable,
+    private_services,
 };
 
 // How long the owner's worker may take to answer before the call is tried
@@ -70,7 +70,7 @@ enum Opened {
 // What the worker of a shard's owner answers before the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Answer {
+enum Answer {
     Open,
 
     // It no longer has an owner of the shard at that generation, or its lease
@@ -96,22 +96,7 @@ impl ShardOwners {
     }
 
     async fn remote(&self, node: NodeId, call: &Opened) -> Result<Attachment> {
-        let member = load_membership(&self.root, Role::Worker)?;
-        let table = RouteTable::require(&self.root)?;
-        let ingress = table
-            .ingress
-            .get(&node)
-            .copied()
-            .ok_or_else(|| Error::busy("the worker of the durable can't be reached"))?;
-        let socket = p2p::connect_data(&self.root, ingress).await?;
-        let mut stream = capsid_cluster_protocol::connect_worker(
-            &member.cluster,
-            member.credentials(),
-            node,
-            DURABLE_ALPN,
-            socket,
-        )
-        .await?;
+        let mut stream = private_services::connect_peer(&self.root, node, DURABLE_ALPN).await?;
         write_frame(&mut stream, call).await?;
         match read_frame(&mut stream).await? {
             Answer::Open => Ok(Box::new(stream)),
@@ -141,14 +126,8 @@ impl Owners for ShardOwners {
         Box::pin(async move {
             let node = self.node()?;
             if owner.node == node {
-                let (guest, open) =
-                    host(&self.root, &self.shards, &self.calls, node, &call).await?;
-                let guest = framed(guest);
-                return Ok(Box::new(Held {
-                    guest,
-                    _call: Some(open),
-                    _turn: None,
-                }) as Attachment);
+                let held = host(&self.root, &self.shards, &self.calls, node, &call).await?;
+                return Ok(Box::new(held) as Attachment);
             }
 
             capsid_host::with_deadline(
@@ -163,12 +142,8 @@ impl Owners for ShardOwners {
     fn open_sandbox(&self, node: NodeId, call: SandboxCall) -> Opening<'_> {
         Box::pin(async move {
             if node == self.node()? {
-                let (guest, turn) = sandbox(&self.root, &self.shards, node, &call).await?;
-                return Ok(Box::new(Held {
-                    guest: framed(guest),
-                    _call: None,
-                    _turn: Some(turn),
-                }) as Attachment);
+                let held = sandbox(&self.root, &self.shards, node, &call).await?;
+                return Ok(Box::new(held) as Attachment);
             }
 
             // A serial sandbox's turn is taken on its worker, after this.
@@ -182,11 +157,11 @@ impl Owners for ShardOwners {
     }
 }
 
-// A stream to a durable that holds, while it is open, a call on a script
-// host's attempt, so that a drain waits for it, or a sandbox's turn, which
-// counts as its request.
-struct Held {
-    guest: Guest,
+// A stream to a durable on this worker that holds, while it is open, a call
+// on a script host's attempt, so that a drain waits for it, or a sandbox's
+// turn, which counts as its request.
+pub(crate) struct Held {
+    guest: Framing<UnixStream>,
     _call: Option<OpenCall>,
     _turn: Option<Turn>,
 }
@@ -226,8 +201,6 @@ impl AsyncWrite for Held {
 // stream from an edge.
 type Framing<S> = Framed<ReadHalf<S>, WriteHalf<S>>;
 
-type Guest = Framing<UnixStream>;
-
 pub(crate) fn framed<S: AsyncRead + AsyncWrite>(stream: S) -> Framing<S> {
     let (reader, writer) = tokio_io::split(stream);
     Framed::new(reader, writer)
@@ -242,7 +215,7 @@ pub(crate) async fn host(
     calls: &CallCounter,
     node: NodeId,
     call: &ObjectCall,
-) -> Result<(UnixStream, OpenCall)> {
+) -> Result<Held> {
     let owner = shards.serving(node, call)?;
     let open = calls.open(owner.attempt);
     let root = root.clone();
@@ -261,17 +234,21 @@ pub(crate) async fn host(
         })
     })
     .await??;
-    Ok((UnixStream::from_std(guest)?, open))
+    Ok(Held {
+        guest: framed(UnixStream::from_std(guest)?),
+        _call: Some(open),
+        _turn: None,
+    })
 }
 
 // Opens the class port of the sandbox that holds `call`'s key on this
 // worker at the call's generation, in the key's turn.
-pub(crate) async fn sandbox(
+async fn sandbox(
     root: &StateRoot,
     shards: &Shards,
     node: NodeId,
     call: &SandboxCall,
-) -> Result<(UnixStream, Turn)> {
+) -> Result<Held> {
     let seat = shards
         .seat_of(call.class, &call.key)
         .filter(|seat| seat.generation == call.generation)
@@ -295,7 +272,11 @@ pub(crate) async fn sandbox(
         backend.open(&root, |_| Ok(()))
     })
     .await??;
-    Ok((UnixStream::from_std(guest)?, turn))
+    Ok(Held {
+        guest: framed(UnixStream::from_std(guest)?),
+        _call: None,
+        _turn: Some(turn),
+    })
 }
 
 // Takes a request for a durable from a script host or a sandbox on another
@@ -324,24 +305,24 @@ where
     )
     .await??;
     let node = member.certificate.member.node;
-    match opened {
-        Opened::Object(call) => {
-            let Ok((guest, _open)) = host(&root, &shards, &calls, node, &call).await else {
-                write_frame(&mut stream, &Answer::Moved).await?;
-                return Ok(());
-            };
-            write_frame(&mut stream, &Answer::Open).await?;
-            proxy(stream, framed(guest), call.class, call.key, Sender::Cluster).await
-        }
-        Opened::Sandbox(call) => {
-            let Ok((guest, _turn)) = sandbox(&root, &shards, node, &call).await else {
-                write_frame(&mut stream, &Answer::Moved).await?;
-                return Ok(());
-            };
-            write_frame(&mut stream, &Answer::Open).await?;
-            proxy(stream, framed(guest), call.class, call.key, Sender::Cluster).await
-        }
-    }
+    let (held, class, key) = match opened {
+        Opened::Object(call) => (
+            host(&root, &shards, &calls, node, &call).await,
+            call.class,
+            call.key,
+        ),
+        Opened::Sandbox(call) => (
+            sandbox(&root, &shards, node, &call).await,
+            call.class,
+            call.key,
+        ),
+    };
+    let Ok(held) = held else {
+        write_frame(&mut stream, &Answer::Moved).await?;
+        return Ok(());
+    };
+    write_frame(&mut stream, &Answer::Open).await?;
+    proxy(stream, Box::new(held), class, key, Sender::Cluster).await
 }
 
 fn refused(status: StatusCode, message: &str) -> Reply {
@@ -366,7 +347,7 @@ fn refused(status: StatusCode, message: &str) -> Reply {
 // wait for it, and the host closes it when it stops.
 pub(crate) async fn proxy<S>(
     stream: S,
-    guest: Guest,
+    guest: Attachment,
     class: DurableClassId,
     key: String,
     sender: Sender,
@@ -400,7 +381,7 @@ where
 }
 
 async fn forward(
-    guest: Guest,
+    guest: Attachment,
     (class, key): &(DurableClassId, String),
     sender: Sender,
     mut request: Request<Incoming>,
@@ -413,7 +394,7 @@ async fn forward(
         announce(&mut parts.headers, protocol);
     }
 
-    let mut response = durables::send(Box::new(guest), Request::from_parts(parts, body)).await?;
+    let mut response = durables::send(guest, Request::from_parts(parts, body)).await?;
     if response.status() == StatusCode::SWITCHING_PROTOCOLS
         && let (Some(protocol), Some(client)) = (protocol, client)
     {

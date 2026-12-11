@@ -17,8 +17,9 @@ use crate::{
 
 const SHARD_WAIT: Duration = Duration::from_millis(SHARD_WAIT_MS);
 
-// The key of the durable a request reaches through `route`: the first path
-// segment below the route's path, or the value of the route's key header.
+// The key of the durable a request to `path` reaches through a route at
+// `route_path`: the first path segment below it, or the value of the header
+// that `source` names.
 pub(crate) fn key(
     source: &KeySource,
     route_path: &str,

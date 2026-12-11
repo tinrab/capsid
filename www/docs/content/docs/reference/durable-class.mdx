@@ -4,7 +4,7 @@ description: Every field of a durable class file, its two backings, how a class 
 ---
 
 A class describes a kind of durable: one live copy per key, addressed as `CLASS/KEY`.
-A class is backed by an image, and then each key gets a [durable sandbox](/docs/guides/keep-state-per-key), or by a [script](/docs/reference/script) that exports a JavaScript class, and then the project's script hosts run its keys.
+A class is backed either by an image, and then each key gets a [durable sandbox](/docs/guides/keep-state-per-key), or by a [script](/docs/reference/script) that exports a JavaScript class, and then each key is an [object](/docs/reference/script#durable-objects) that the project's script host runs.
 Create it with `capsid durable class create FILE`, and change it with `capsid durable class update NAME FILE`.
 
 ```toml title="counter.toml"
@@ -90,13 +90,13 @@ Each class counts toward the project's `durable_classes` quota, and what its dur
 
 ## Shards
 
-A class with storage, a script class or an image class with `storage_mib`, splits its keys into a fixed number of shards.
+A class with storage, which is a script class or an image class with `storage_mib`, splits its keys into a fixed number of shards.
 A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
 A key's shard is the first two bytes of the SHA-256 of the key, read as a big-endian number, modulo `shards`.
 The shards of an image class have replicas and no owner; [Storage](#storage) describes them.
 The rest of this section is about script classes.
 
-The leader gives each shard to one of the replicas of the project's [script host](/docs/reference/script#the-script-host) that runs and is ready; below, each of them is a host.
+The leader gives each shard to one ready replica of the project's [script host](/docs/reference/script#the-script-host); in this section, such a replica is a host.
 A shard without an owner, whose owner's attempt has ended, or whose owner's worker has been silent for 20 seconds, goes to the host with the fewest shards of the class on a live worker.
 When a host joins, shards move from the hosts with the most to those with the fewest, until their counts differ by at most one.
 Such a move waits until the shard has stayed with its owner for 30 seconds.

@@ -206,7 +206,7 @@ With `cost`, that means nothing starts, and if requests or their bytes have a pr
 
 With `:stop`, the project is also suspended until the next period begins or the budget is raised.
 For the script meters, the script hosts answer 429 until the next period, and for the route meters, the edges do.
-For the durable meters, the script hosts answer 429 to requests for objects, and the controller refuses to start or reach sandbox durables.
+For the durable meters, the script hosts answer 429 to requests for objects, and the controller refuses to start or reach durable sandboxes.
 
 Days and months are in UTC.
 Usage is added up once a minute, so a project can go over by about that much.

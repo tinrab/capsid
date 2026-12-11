@@ -1,5 +1,5 @@
 use std::{
-    io::{Write, stdout},
+    io::Write,
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     path::PathBuf,
@@ -347,11 +347,5 @@ async fn fetch(
         Ok(collected) => collected.to_bytes(),
         Err(never) => match never {},
     };
-    stdout().write_all(&body)?;
-    if status.is_success() || status.is_redirection() {
-        Ok(ExitCode::SUCCESS)
-    } else {
-        eprintln!("HTTP status {}", status.as_u16());
-        Ok(ExitCode::FAILURE)
-    }
+    http::print_response(status.as_u16(), &body)
 }

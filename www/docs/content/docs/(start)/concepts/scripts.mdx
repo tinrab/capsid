@@ -18,7 +18,7 @@ If you've used Cloudflare Workers, this looks familiar.
 Scripts are for small things: a webhook, a redirect, a cron job that calls an API.
 They start in milliseconds and use little memory, because they don't each have a VM.
 Many scripts share a **script host**, a service that Capsid runs in your project, which runs them in V8, the engine from Chrome.
-You don't build or start it: it comes with your first script and goes with the last one, and you only choose its size and how far it scales.
+You don't build or start it: it comes with your first script or script-backed durable class and goes with the last one, and you only choose its size and how far it scales.
 
 ## What a script can do
 

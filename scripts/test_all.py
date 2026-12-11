@@ -97,7 +97,7 @@ HOST = [
     ("example-chat", "images", "test_examples.py", ["chat"]),
     ("example-batch", "images", "test_examples.py", ["batch"]),
     ("example-platform", "images", "test_examples.py", ["platform"]),
-    ("example-durable", "images", "test_examples.py", ["durable"]),
+    ("example-rooms", "images", "test_examples.py", ["rooms"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",

@@ -2,6 +2,7 @@ mod shards;
 
 use std::mem;
 
+use capsid_core::units::SECOND_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, Name, NodeId, ObservedState,
@@ -26,13 +27,13 @@ use capsid_protocol::{
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-pub use shards::WorkerContact;
-use shards::gone;
-pub(crate) use shards::{
-    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
-    report_objects, shard_routes, storage_class_exists, stored_mib,
-};
 
+pub use self::shards::WorkerContact;
+pub(crate) use self::shards::{
+    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
+    report_objects, shard_routes, stored_mib,
+};
+use self::shards::{gone, storage_class_exists};
 use crate::{
     controller::{
         ControllerStore, bundles, events, measures,
@@ -99,7 +100,7 @@ const PENDING: &str = "
 
 // A sandbox that stays up at least this much longer is reached without a
 // write; its worker's reports of the requests keep it up from there.
-const REACH_MARGIN_MS: u64 = 5_000;
+const REACH_MARGIN_MS: u64 = 5 * SECOND_MS;
 
 // The sandboxes whose current instance runs on a worker.
 const ON_NODE: &str = "
@@ -308,6 +309,15 @@ fn cycle_step(durable: &Durable, action: &str) -> RequestId {
 // The run that makes the sandbox's next instance.
 fn run_request(durable: &Durable) -> RequestId {
     step(durable, &format!("run/{}", durable.generation + 1))
+}
+
+// What one pass over the sandboxes knows of the workers.
+struct Pass<'a> {
+    now: UnixMillis,
+
+    candidates: &'a [Candidate],
+
+    contacts: &'a [WorkerContact],
 }
 
 impl ControllerStore {
@@ -633,12 +643,12 @@ impl ControllerStore {
         tx.commit()?;
         // A gone worker is left to the periodic pass, which knows the
         // contacts.
-        let steps = Steps {
+        let pass = Pass {
             now,
             candidates,
             contacts: &[],
         };
-        self.advance_durable(durable.id, &steps)?;
+        self.advance_durable(durable.id, &pass)?;
         self.inspection(find(&self.connection, durable.id)?)
     }
 
@@ -703,7 +713,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let scope = self.scope;
         let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
-        let steps = Steps {
+        let pass = Pass {
             now,
             candidates,
             contacts,
@@ -711,18 +721,18 @@ impl ControllerStore {
         for id in pending {
             let durable = find(&self.connection, id)?;
             self.set_scope(Scope::Project(durable.project));
-            let advanced = self.advance_durable(id, &steps);
+            let advanced = self.advance_durable(id, &pass);
             self.set_scope(scope);
             advanced?;
         }
         Ok(())
     }
 
-    fn advance_durable(&mut self, id: DurableId, steps: &Steps<'_>) -> Result<()> {
+    fn advance_durable(&mut self, id: DurableId, pass: &Pass<'_>) -> Result<()> {
         let before = find(&self.connection, id)?;
         let class: DurableClass = named::find_id(&self.connection, &before.class)?;
         let mut durable = before.clone();
-        let blocked = match self.advance(&mut durable, &class, steps) {
+        let blocked = match self.advance(&mut durable, &class, pass) {
             Ok(waiting) => waiting,
             Err(error) => Some(error.to_string()),
         };
@@ -760,11 +770,11 @@ impl ControllerStore {
         &mut self,
         durable: &mut Durable,
         class: &DurableClass,
-        steps: &Steps<'_>,
+        pass: &Pass<'_>,
     ) -> Result<Option<String>> {
-        let Steps {
+        let Pass {
             now, candidates, ..
-        } = *steps;
+        } = *pass;
         // A move or a drain replaces the instance under the same name; the
         // sandbox follows once it is done.
         if let Some(moving) = durable.instance
@@ -799,7 +809,7 @@ impl ControllerStore {
 
         let idle = now >= durable.active_until;
         if let Some(current) = &instance
-            && let Some(waiting) = self.fail_over(durable, class, current, idle, steps)?
+            && let Some(waiting) = self.fail_over(durable, class, current, idle, pass)?
         {
             return Ok(Some(waiting));
         }
@@ -1177,18 +1187,7 @@ impl ControllerStore {
         durable.state = State::Removed;
         Ok(None)
     }
-}
 
-// What one pass over the sandboxes knows of the workers.
-struct Steps<'a> {
-    now: UnixMillis,
-
-    candidates: &'a [Candidate],
-
-    contacts: &'a [WorkerContact],
-}
-
-impl ControllerStore {
     // The run and the instance spec of the sandbox's next instance: the
     // class's sandbox under the key's name, with its volume, and the class
     // and key in its environment.
@@ -1223,7 +1222,7 @@ impl ControllerStore {
         class: &DurableClass,
         instance: &Instance,
         idle: bool,
-        steps: &Steps<'_>,
+        pass: &Pass<'_>,
     ) -> Result<Option<String>> {
         if !class.spec.has_shards()
             || class.spec.volume.is_some()
@@ -1232,7 +1231,7 @@ impl ControllerStore {
                 State::Creating | State::Removing | State::Removed
             )
             || instance.replaced_by.is_some()
-            || !gone(&self.connection, steps.contacts, instance.worker)?
+            || !gone(&self.connection, pass.contacts, instance.worker)?
         {
             return Ok(None);
         }
@@ -1264,7 +1263,7 @@ impl ControllerStore {
         let (_, spec) = self.sandbox_spec(durable, class)?;
         let new = NewInstance::new(generation_step(durable, "failover"), spec)
             .replaces(instance.id)
-            .scheduled(steps.candidates);
+            .scheduled(pass.candidates);
         self.create_instance(new)?;
         let tx = self.connection.write()?;
         events::noted(
@@ -1274,7 +1273,7 @@ impl ControllerStore {
                 worker: instance.worker,
                 instance: instance.id,
             },
-            steps.now,
+            pass.now,
         )?;
         tx.commit()?;
         durable.revision = class.revision;
@@ -1495,8 +1494,8 @@ fn admit_source(
     policy::check(connection, home, project, &source.sandbox)
 }
 
-// The class of the project, named in a script's `[durables]`, that the
-// script backs.
+// The class of the project, named in a script's `[durables]`, which a script
+// must back.
 pub(crate) fn bound_class(
     connection: &Connection,
     project: ProjectId,
@@ -1506,7 +1505,7 @@ pub(crate) fn bound_class(
     let target = Target::Name(class.as_str().to_owned());
     let found: DurableClass = named::get_named(connection, Scope::Project(project), &target)?
         .ok_or_else(|| StoreError::missing(Resource::Durable, class))?;
-    if found.spec.script.is_none() {
+    if !found.spec.is_script() {
         return Err(StoreError::invalid(format!(
             "durable class {class} runs sandboxes; script {script} can bind only classes backed by scripts"
         )));

@@ -41,7 +41,7 @@ pub(crate) struct State {
     // gets their CPU budget.
     pub(crate) limits: Limits,
 
-    pub(crate) completions: mpsc::UnboundedSender<Wake>,
+    pub(crate) wakes: mpsc::UnboundedSender<Wake>,
 
     pub(crate) clients: Clients,
 
@@ -73,7 +73,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new(version: &LoadedVersion, links: Links) -> Self {
         let Links {
-            completions,
+            wakes,
             clients,
             meters,
             objects,
@@ -83,7 +83,7 @@ impl State {
             version: version.id.clone(),
             script: version.script.to_string(),
             limits: version.limits,
-            completions,
+            wakes,
             clients,
             meters,
             objects,
@@ -106,7 +106,7 @@ impl State {
 
 // What every isolate of one executor gets.
 pub(crate) struct Links {
-    pub(crate) completions: mpsc::UnboundedSender<Wake>,
+    pub(crate) wakes: mpsc::UnboundedSender<Wake>,
 
     pub(crate) clients: Clients,
 
@@ -200,6 +200,21 @@ impl Invocation {
             let _ = reply.send(answer);
         }
     }
+
+    // The end of an alarm handler, taking its reply, which the executor
+    // gives once the alarm is settled.
+    pub(crate) fn ended_alarm(&mut self, ok: bool) -> Option<EndedAlarm> {
+        let mark = self.alarm?;
+        let name = self.object.clone()?;
+        let reply = self.reply.take()?;
+        Some(EndedAlarm {
+            name,
+            at: mark.at,
+            last: mark.last,
+            ok,
+            reply,
+        })
+    }
 }
 
 // The stored time an alarm handler runs for, and whether it is the last try.
@@ -224,23 +239,6 @@ pub(crate) struct EndedAlarm {
     pub(crate) ok: bool,
 
     pub(crate) reply: oneshot::Sender<Answer>,
-}
-
-impl Invocation {
-    // The end of an alarm handler, taking its reply, which the executor
-    // gives once the alarm is settled.
-    pub(crate) fn ended_alarm(&mut self, ok: bool) -> Option<EndedAlarm> {
-        let mark = self.alarm?;
-        let name = self.object.clone()?;
-        let reply = self.reply.take()?;
-        Some(EndedAlarm {
-            name,
-            at: mark.at,
-            last: mark.last,
-            ok,
-            reply,
-        })
-    }
 }
 
 pub(crate) enum Signal {

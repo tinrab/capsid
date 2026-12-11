@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from capsid.call import in_sandbox, request
 from capsid.cls import Class
 from capsid.dataset import Dataset, mounts
-from capsid.durable import DurableClass, Keeping
+from capsid.durable import DurableClass
 from capsid.endpoint import Endpoint
 from capsid.function import Function
 from capsid.image import Image, build
@@ -43,6 +43,7 @@ from capsid.options import (
     RENEW_SECONDS,
     RUNNER,
     STOP_GRACE,
+    Keeping,
     Options,
     Running,
     Serving,
@@ -328,7 +329,7 @@ class App:
         `storage_mib` that outlives the sandbox and survives the loss of its
         worker. `capsid.alarm.set(time)` has Capsid call the class's `alarm`
         method then. `name` replaces the class's name in the cluster,
-        `app-class` by default.
+        `app-class` by default. The other options are those of `function`.
         """
         options = self._options(
             image,
@@ -536,11 +537,10 @@ class App:
         return self._stem(function, self._run)
 
     def _stem(self, item, run):
-        keeping = getattr(item, "keeping", None)
-        if keeping is None:
+        if not isinstance(item, DurableClass):
             return _deployed_name(self.name, item.__name__, run)
-        if keeping.name is not None:
-            return _deployed_name(None, keeping.name, run, MAX_CLASS_NAME)
+        if item.keeping.name is not None:
+            return _deployed_name(None, item.keeping.name, run, MAX_CLASS_NAME)
         return _deployed_name(self.name, item.__name__, run, MAX_CLASS_NAME)
 
     def _deployed(self, function):
@@ -621,7 +621,7 @@ class App:
             return self.cli.json("bundle", "push", directory)["id"]
 
     def _launch(self, declared, environment):
-        """What a sandbox of a function or an endpoint runs, as the API and manifests have it."""
+        """What a sandbox of a function, an endpoint, or a durable class runs, as the API has it."""
         from capsid import bundle
 
         options = declared.options
@@ -679,8 +679,7 @@ class App:
         """Create the class, or update it to run this code."""
         from capsid.guest import CapsidError
 
-        launch = self._launch(durable, {"CAPSID_DURABLE": "1"})
-        spec = durable._spec(launch, launch["durables"])
+        spec = durable._spec(self._launch(durable, {"CAPSID_DURABLE": "1"}))
         client = self.cli.client()
         body = {"request_id": str(uuid.uuid4()), "spec": spec}
         try:

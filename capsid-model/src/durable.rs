@@ -56,11 +56,11 @@ const MIN_READY_TIMEOUT_MS: u64 = 100;
 pub const MAX_READY_TIMEOUT_MS: u64 = 600_000;
 
 // How long an image class's sandbox stays up without a request.
-pub const DEFAULT_SANDBOX_IDLE_MS: u64 = 300_000;
+const DEFAULT_SANDBOX_IDLE_MS: u64 = 5 * MINUTE_MS;
 
 // How long a script class's object stays in memory without an event, as
 // Cloudflare evicts an idle Durable Object.
-pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10_000;
+pub const DEFAULT_OBJECT_IDLE_MS: u64 = 10 * SECOND_MS;
 
 // How many requests wait for an object, or for a serial sandbox, before the
 // next ones get a 503.
@@ -74,28 +74,6 @@ pub const MIN_ALARM_MS: u64 = SECOND_MS;
 
 // The most WebSockets one script durable holds.
 pub const MAX_OBJECT_SOCKETS: usize = 32_768;
-
-// What one durable may do at a time under its project's ceilings; the
-// script host and the worker enforce them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    pub waiting: u64,
-
-    pub alarm_ms: u64,
-
-    pub sockets: u64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            waiting: len_u64(MAX_WAITING),
-            alarm_ms: MAX_ALARM_MS,
-            sockets: len_u64(MAX_OBJECT_SOCKETS),
-        }
-    }
-}
 
 // A worker that has not reached its controller for this long refuses the
 // commits and reads of the shards it owns, so an owner cut off from the
@@ -145,6 +123,28 @@ pub const SHARD_WAIT_MS: u64 = 10 * SECOND_MS;
 
 fn default_ready_timeout_ms() -> u64 {
     60_000
+}
+
+// What one durable may do at a time under its project's ceilings; the
+// script host and the worker enforce them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub waiting: u64,
+
+    pub alarm_ms: u64,
+
+    pub sockets: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            waiting: len_u64(MAX_WAITING),
+            alarm_ms: MAX_ALARM_MS,
+            sockets: len_u64(MAX_OBJECT_SOCKETS),
+        }
+    }
 }
 
 // A class of durables, backed either by an image, whose sandboxes serve one
@@ -889,6 +889,14 @@ pub struct Inspection {
     pub instance: Option<Instance>,
 }
 
+impl Inspection {
+    // Running and ready for requests on the class port.
+    pub fn ready(&self) -> bool {
+        self.durable.state == State::Running
+            && self.instance.as_ref().is_some_and(Instance::serves_traffic)
+    }
+}
+
 // One object of a script class, as the host that owns its shard sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -942,14 +950,6 @@ pub enum Inspected {
     Sandbox(Box<Inspection>),
 
     Object(ObjectState),
-}
-
-impl Inspection {
-    // Running and ready for requests on the class port.
-    pub fn ready(&self) -> bool {
-        self.durable.state == State::Running
-            && self.instance.as_ref().is_some_and(Instance::serves_traffic)
-    }
 }
 
 #[cfg(test)]

@@ -58,18 +58,28 @@ fn object(scope: &mut v8::PinScope<'_, '_>) -> Option<(Arc<Mutex<Objects>>, Obje
     Some((Arc::clone(&state.objects), name))
 }
 
+// The object of the running invocation, or a thrown error that names
+// `what` when there is none.
+fn running(
+    scope: &mut v8::PinScope<'_, '_>,
+    what: &str,
+) -> Option<(Arc<Mutex<Objects>>, ObjectName)> {
+    let found = object(scope);
+    if found.is_none() {
+        throw_error(
+            scope,
+            &format!("{what} is used only while an event of its durable runs"),
+        );
+    }
+    found
+}
+
 // Runs `f` on the database of the running invocation's object, or throws.
 fn with_database<R>(
     scope: &mut v8::PinScope<'_, '_>,
     f: impl FnOnce(&mut Database) -> Result<R, StorageError>,
 ) -> Option<R> {
-    let Some((objects, name)) = object(scope) else {
-        throw_error(
-            scope,
-            "ctx.storage is used only while a request to its durable runs",
-        );
-        return None;
-    };
+    let (objects, name) = running(scope, "ctx.storage")?;
     let result = lock(&objects).with_database(&name, f);
     match result {
         Ok(value) => Some(value),
@@ -224,6 +234,36 @@ fn kv_delete(
     }
 }
 
+fn kv_list(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let prefix = text(scope, args.get(0));
+    let limit = args.get(1);
+    let limit = if limit.is_null_or_undefined() {
+        None
+    } else {
+        match limit
+            .uint32_value(scope)
+            .and_then(|limit| to_usize(limit, "list limit").ok())
+        {
+            Some(limit) => Some(limit),
+            None => return throw(scope, "a list limit is a count"),
+        }
+    };
+    let Some(pairs) = with_database(scope, |database| database.list(&prefix, limit)) else {
+        return;
+    };
+    let mut entries = Vec::with_capacity(pairs.len());
+    for (key, value) in pairs {
+        let (Some(key), Some(value)) =
+            (v8::String::new(scope, &key), v8::String::new(scope, &value))
+        else {
+            return;
+        };
+        entries.push(v8::Array::new_with_elements(scope, &[key.into(), value.into()]).into());
+    }
+
+    rv.set(v8::Array::new_with_elements(scope, &entries).into());
+}
+
 // A step's name as a call's steps have it, or a thrown TypeError.
 fn step_name(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Option<String> {
     let name = text(scope, value);
@@ -277,36 +317,6 @@ fn step_delete(
     }
 }
 
-fn kv_list(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let prefix = text(scope, args.get(0));
-    let limit = args.get(1);
-    let limit = if limit.is_null_or_undefined() {
-        None
-    } else {
-        match limit
-            .uint32_value(scope)
-            .and_then(|limit| to_usize(limit, "list limit").ok())
-        {
-            Some(limit) => Some(limit),
-            None => return throw(scope, "a list limit is a count"),
-        }
-    };
-    let Some(pairs) = with_database(scope, |database| database.list(&prefix, limit)) else {
-        return;
-    };
-    let mut entries = Vec::with_capacity(pairs.len());
-    for (key, value) in pairs {
-        let (Some(key), Some(value)) =
-            (v8::String::new(scope, &key), v8::String::new(scope, &value))
-        else {
-            return;
-        };
-        entries.push(v8::Array::new_with_elements(scope, &[key.into(), value.into()]).into());
-    }
-
-    rv.set(v8::Array::new_with_elements(scope, &entries).into());
-}
-
 // `exclusive(true)` closes the object's input gate, and `exclusive(false,
 // failed)` opens it again.
 fn exclusive(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
@@ -322,22 +332,6 @@ fn exclusive(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v
         return;
     };
     lock(&objects).exclusive(&name, begin, failed);
-}
-
-// The object of the running invocation, or a thrown error that names
-// `what` when there is none.
-fn running(
-    scope: &mut v8::PinScope<'_, '_>,
-    what: &str,
-) -> Option<(Arc<Mutex<Objects>>, ObjectName)> {
-    let found = object(scope);
-    if found.is_none() {
-        throw_error(
-            scope,
-            &format!("{what} is used only while an event of its durable runs"),
-        );
-    }
-    found
 }
 
 fn alarm_get(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
@@ -482,10 +476,10 @@ fn socket_close(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
         .get(1)
         .uint32_value(scope)
         .and_then(|code| u16::try_from(code).ok())
-        .unwrap_or(CLOSE_NORMAL);
-    if code != CLOSE_NORMAL && !(3000..=4999).contains(&code) {
+        .filter(|code| *code == CLOSE_NORMAL || (3000..=4999).contains(code));
+    let Some(code) = code else {
         return throw(scope, "a close code is 1000 or from 3000 to 4999");
-    }
+    };
 
     let reason = text(scope, args.get(2));
     if reason.len() > MAX_CLOSE_REASON_BYTES {

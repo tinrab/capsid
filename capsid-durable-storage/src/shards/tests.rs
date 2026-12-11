@@ -123,20 +123,17 @@ impl Fixture {
     // A commit returns at a majority, so the last replica may still be
     // applying it, or catching up from a whole copy.
     async fn settled(&self, index: usize, key: &str, expected: Option<Version>) -> Result {
-        let deadline = time::Instant::now() + SETTLE_WAIT;
-        while self.version(index, key)? != expected {
-            if time::Instant::now() >= deadline {
-                return Err(format!("replica {index} did not reach {expected:?}").into());
-            }
-            time::sleep(SETTLE_POLL).await;
-        }
-        Ok(())
+        let reached = poll_until_async(CATCH_UP_TIMEOUT, CATCH_UP_INTERVAL, || async {
+            Result::<_>::Ok((self.version(index, key)? == expected).then_some(()))
+        })
+        .await?;
+        reached.ok_or_else(|| format!("replica {index} did not reach {expected:?}").into())
     }
 }
 
-const SETTLE_WAIT: Duration = Duration::from_secs(5);
+const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(5);
 
-const SETTLE_POLL: Duration = Duration::from_millis(10);
+const CATCH_UP_INTERVAL: Duration = Duration::from_millis(10);
 
 fn key_in(shard: u16) -> Result<String> {
     (0..1000)

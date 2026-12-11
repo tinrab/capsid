@@ -39,7 +39,7 @@ pub(crate) struct Head {
 
     method: String,
 
-    pub(crate) path: String,
+    path: String,
 
     content_length: Option<usize>,
 

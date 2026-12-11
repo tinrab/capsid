@@ -88,7 +88,7 @@ struct Header {
 }
 
 impl Commit {
-    pub fn page_bytes(&self) -> u64 {
+    fn page_bytes(&self) -> u64 {
         len_u64(self.pages.len()).saturating_mul(u64::from(self.page_size))
     }
 

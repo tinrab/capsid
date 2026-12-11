@@ -188,8 +188,7 @@ fn prune(connection: &Connection, script: &Script) -> Result<()> {
     Ok(())
 }
 
-// The durable classes a version binds in `env`, each of which its script
-// backs.
+// The durable classes a version binds in `env`, each backed by a script.
 fn bound_classes(
     connection: &Connection,
     project: ProjectId,

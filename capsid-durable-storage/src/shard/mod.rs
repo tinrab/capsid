@@ -62,6 +62,15 @@ struct Record {
     alarm: Option<u64>,
 }
 
+impl Version {
+    pub(crate) fn of(commit: &Commit) -> Self {
+        Self {
+            generation: commit.generation,
+            sequence: commit.sequence,
+        }
+    }
+}
+
 impl Record {
     fn version(&self) -> Version {
         Version {
@@ -100,7 +109,7 @@ type AlarmIndex = BTreeMap<String, StoredAlarm>;
 
 // How a commit's generation compares with the shard's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fence {
+pub(crate) enum Fence {
     Accepted,
 
     // The shard accepted or is routed at a newer generation.
@@ -113,7 +122,7 @@ pub enum Fence {
 
 // What applying a commit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Applied {
+pub(crate) enum Applied {
     Applied,
 
     // The object here is not the version the commit follows; the sender
@@ -121,7 +130,7 @@ pub enum Applied {
     Behind,
 }
 
-// One shard of a script durable class on this worker: the objects' database
+// One shard of a durable class on this worker: the objects' database
 // files, written from the pages of each commit, and the generation the shard
 // accepted last. The worker never opens these files with SQLite.
 //
@@ -145,7 +154,7 @@ pub enum Applied {
 // it may name an alarm the object no longer has, which its owner skips when
 // it fires, but never misses one the object has.
 #[derive(Debug)]
-pub struct ShardStore {
+pub(crate) struct ShardStore {
     directory: DurableShardDir,
 
     class: DurableClassId,
@@ -156,7 +165,7 @@ pub struct ShardStore {
 }
 
 impl ShardStore {
-    pub fn open(root: &StateRoot, class: DurableClassId, shard: u16) -> Result<Self> {
+    pub(crate) fn open(root: &StateRoot, class: DurableClassId, shard: u16) -> Result<Self> {
         let directory = root.durable_shard(class, shard);
         let state: Option<State> = capsid_host::read_json_optional(&directory.state())?;
         Ok(Self {
@@ -167,16 +176,12 @@ impl ShardStore {
         })
     }
 
-    pub fn generation(&self) -> u64 {
-        self.state.generation
-    }
-
     // Takes a request at `generation` while `current` is the shard's
     // generation in the worker's routes. An older generation than the one
     // the shard accepted is refused, so an owner that lost the shard can't
     // write after its successor claimed it; a newer one is accepted from
     // then on.
-    pub fn fence(&mut self, generation: u64, current: u64) -> Result<Fence> {
+    pub(crate) fn fence(&mut self, generation: u64, current: u64) -> Result<Fence> {
         if generation < self.state.generation || generation < current {
             return Ok(Fence::Refused {
                 generation: self.state.generation.max(current),
@@ -200,7 +205,7 @@ impl ShardStore {
     // `generation`: answers the newer generation the object accepted, or
     // records this one when it is newer. A version the object holds counts
     // as accepted, so a copy carries its fence with it.
-    pub fn fence_key(&mut self, name: &str, generation: u64) -> Result<Option<u64>> {
+    pub(crate) fn fence_key(&mut self, name: &str, generation: u64) -> Result<Option<u64>> {
         let recorded = self.state.keys.get(name).copied().unwrap_or_default();
         let held = self
             .version(name)?
@@ -224,7 +229,7 @@ impl ShardStore {
     }
 
     // Like `fence`, for the owner's own requests, as an error.
-    pub fn claim(&mut self, generation: u64, current: u64) -> Result<()> {
+    pub(crate) fn claim(&mut self, generation: u64, current: u64) -> Result<()> {
         match self.fence(generation, current)? {
             Fence::Accepted => Ok(()),
             Fence::Refused { generation: newer } => Err(Error::conflict(format!(
@@ -239,20 +244,20 @@ impl ShardStore {
     }
 
     // The version of the object `name` holds, if it holds one.
-    pub fn version(&self, name: &str) -> Result<Option<Version>> {
+    pub(crate) fn version(&self, name: &str) -> Result<Option<Version>> {
         Ok(self.recover(name)?.as_ref().map(Record::version))
     }
 
     // The objects whose alarm is set, with their keys.
-    pub fn alarms(&self) -> Result<Vec<StoredAlarm>> {
+    pub(crate) fn alarms(&self) -> Result<Vec<StoredAlarm>> {
         Ok(self.alarm_index()?.into_values().collect())
     }
 
     // Applies a commit that came at the shard's accepted `generation` to the
     // object, whose version here must be `base`. `limit_bytes` is the most
     // one object's database may hold.
-    pub fn apply(
-        &mut self,
+    pub(crate) fn apply(
+        &self,
         commit: &Commit,
         generation: u64,
         base: Option<Version>,
@@ -282,10 +287,7 @@ impl ShardStore {
 
         let name = object_name(&commit.key);
         let held = self.recover(&name)?;
-        let version = Version {
-            generation: commit.generation,
-            sequence: commit.sequence,
-        };
+        let version = Version::of(commit);
         // A commit that arrived again, or after a newer one of its owner.
         if let Some(record) = &held
             && record.generation == version.generation
@@ -307,7 +309,7 @@ impl ShardStore {
             )));
         }
 
-        let size = u64::from(commit.size_pages) * u64::from(commit.page_size);
+        let size = commit_bytes(commit);
         if size > limit_bytes {
             return Err(Error::storage_full(format!(
                 "durable {}/{} would hold {size} bytes, more than its class's {limit_bytes}",
@@ -325,7 +327,7 @@ impl ShardStore {
     }
 
     // The version of every object the shard holds, by object name.
-    pub fn inventory(&self) -> Result<BTreeMap<String, Version>> {
+    pub(crate) fn inventory(&self) -> Result<BTreeMap<String, Version>> {
         let mut names = Vec::new();
         let Some(entries) = fs::read_dir(self.directory.objects()).ignore_not_found()? else {
             return Ok(BTreeMap::new());
@@ -353,7 +355,7 @@ impl ShardStore {
     }
 
     // A whole copy of the object `name`, if the shard holds it.
-    pub fn export(&self, name: &str) -> Result<Option<ObjectFile>> {
+    pub(crate) fn export(&self, name: &str) -> Result<Option<ObjectFile>> {
         check_name(name)?;
         let Some(record) = self.recover(name)? else {
             return Ok(None);
@@ -379,8 +381,8 @@ impl ShardStore {
     // here; an older or equal one changes nothing. In a shard fenced by its
     // owner, no version is newer than the shard's generation; in a
     // key-fenced one a version's generation is its key's.
-    pub fn install(
-        &mut self,
+    pub(crate) fn install(
+        &self,
         name: &str,
         copy: &ObjectFile,
         limit_bytes: u64,
@@ -449,7 +451,7 @@ impl ShardStore {
 
     // The object's database file and the sequence of the commit it holds, or
     // none when the object has stored nothing.
-    pub fn read(&self, key: &str) -> Result<Option<Stored>> {
+    pub(crate) fn read(&self, key: &str) -> Result<Option<Stored>> {
         let name = object_name(key);
         let Some(record) = self.recover(&name)? else {
             return Ok(None);
@@ -473,7 +475,7 @@ impl ShardStore {
     // What the shard keeps of the object `key`: the size of its database,
     // the version of its last commit, and its alarm; none before its first
     // commit.
-    pub fn describe(&self, key: &str) -> Result<Option<StoredState>> {
+    pub(crate) fn describe(&self, key: &str) -> Result<Option<StoredState>> {
         let name = object_name(key);
         let Some(record) = self.recover(&name)? else {
             return Ok(None);
@@ -488,47 +490,19 @@ impl ShardStore {
 
     // What the database of the object `name` holds now; nothing when it has
     // no file.
-    pub fn object_bytes(&self, name: &str) -> Result<u64> {
+    pub(crate) fn object_bytes(&self, name: &str) -> Result<u64> {
         Ok(fs::metadata(self.directory.object(name))
             .ignore_not_found()?
             .map_or(0, |metadata| metadata.len()))
     }
 
     // What every object of the shard holds together.
-    pub fn stored_bytes(&self) -> Result<u64> {
+    pub(crate) fn stored_bytes(&self) -> Result<u64> {
         let mut total = 0;
         for name in self.inventory()?.into_keys() {
             total += self.object_bytes(&name)?;
         }
         Ok(total)
-    }
-
-    // The record goes first: an object without one is empty, whatever is
-    // left of its file.
-    pub fn remove_object(&mut self, key: &str) -> Result<()> {
-        let name = object_name(key);
-        for path in [
-            self.directory.object_record(&name),
-            self.directory.object_pending(&name),
-            self.directory.object(&name),
-        ] {
-            fs::remove_file(&path).ignore_not_found()?;
-        }
-
-        if self.directory.objects().exists() {
-            capsid_host::sync_directory(self.directory.objects())?;
-        }
-
-        // After the record: a crash in between leaves an alarm that fires
-        // for an empty object, never an object whose alarm is lost.
-        if self.alarm_index()?.contains_key(&name) {
-            self.index_alarm(&name, key, None)?;
-        }
-        Ok(())
-    }
-
-    pub fn remove_shard(self) -> Result<()> {
-        remove_tree(&self.directory)
     }
 
     // The objects directory and its parents, each synced into the one above
@@ -600,7 +574,7 @@ impl ShardStore {
             file.write_all_at(&page.data, u64::from(page.number - 1) * page_size)?;
         }
 
-        file.set_len(u64::from(commit.size_pages) * page_size)?;
+        file.set_len(commit_bytes(commit))?;
         file.sync_all()?;
         if created {
             capsid_host::sync_directory(self.directory.objects())?;
@@ -645,14 +619,12 @@ impl ShardStore {
     }
 }
 
-// Removes every shard of a class on this worker.
-pub fn remove_class(root: &StateRoot, class: DurableClassId) -> Result<()> {
-    remove_tree(&root.durable_class(class))
-}
-
 // Removes the shards on this worker that `keep` does not name, and the
 // classes left without any.
-pub fn remove_others(root: &StateRoot, keep: impl Fn(DurableClassId, u16) -> bool) -> Result<()> {
+pub(crate) fn remove_others(
+    root: &StateRoot,
+    keep: impl Fn(DurableClassId, u16) -> bool,
+) -> Result<()> {
     let Some(classes) = fs::read_dir(root.durables()).ignore_not_found()? else {
         return Ok(());
     };
@@ -695,15 +667,17 @@ fn remove_tree(path: &Path) -> Result<()> {
 }
 
 // Keys may hold any character, so files are named by the key's hash.
-pub fn object_name(key: &str) -> String {
+pub(crate) fn object_name(key: &str) -> String {
     ContentDigest::of(key.as_bytes()).hex().to_owned()
 }
 
 fn valid_name(name: &str) -> bool {
-    name.len() == 64
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    ContentDigest::from_hex(name).is_ok()
+}
+
+// What an object's database holds after the commit.
+pub(crate) fn commit_bytes(commit: &Commit) -> u64 {
+    u64::from(commit.size_pages) * u64::from(commit.page_size)
 }
 
 // Another worker names objects; a name is only ever a key's hash.

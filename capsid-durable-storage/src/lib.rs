@@ -4,14 +4,14 @@ mod replica;
 mod shard;
 mod shards;
 
+use capsid_model::DurableClassId;
 pub use keys::{Keys, Turn};
-pub use meters::Meters;
-pub use replica::{
-    ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed, Transfer,
-    majority, serve,
-};
-pub use shard::{
-    Applied, Fence, ObjectFile, ShardStore, Stored, Version, object_name, remove_class,
-    remove_others,
-};
+pub use replica::{ObjectClaim, Reply, Request};
+pub use shard::{ObjectFile, Stored, Version};
 pub use shards::{Caller, Loaded, Peers, Sending, Shards};
+
+// A shard of a durable class: the class and the shard's index.
+type ShardKey = (DurableClassId, u16);
+
+// A durable's key within its class.
+type KeyName = (DurableClassId, String);

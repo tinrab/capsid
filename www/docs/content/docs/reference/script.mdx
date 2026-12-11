@@ -1,6 +1,6 @@
 ---
 title: Script
-description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, and its limits.
+description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, and the API of the durable objects it exports.
 ---
 
 A script is a folder with a `script.toml` and some JavaScript modules.
@@ -41,6 +41,108 @@ A script has no routes of its own: a [route](/docs/reference/route#scripts) with
 
 Variables, secrets, and durable bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
 A name can be bound only once.
+
+## The script host
+
+Capsid runs one service for each project that has a script or a durable class backed by one, and removes it with the last of them.
+Its replicas run `capsid-isolate` from an image that comes with Capsid, and each one runs all of the project's scripts.
+`capsid script host` shows and changes how it runs:
+
+| Option            | Default       | Meaning                                                                              |
+| ----------------- | ------------- | ------------------------------------------------------------------------------------ |
+| `--replicas`      | 1             | The replicas it keeps, 1 to 256                                                      |
+| `--max-replicas`  | `replicas`    | Up to how many it adds for edge requests, 64 at once on each replica, and at 70% CPU |
+| `--cpus`          | 1             | vCPUs of each replica, 1 to 64                                                       |
+| `--memory-mib`    | 512           | Memory of each replica, 256 to 65,536, which its isolates share                      |
+| `--egress`        | `none`        | Where `fetch` may go: `none` or `public`                                             |
+| `--egress-policy` |               | An [egress policy](/docs/guides/restrict-outbound-traffic) of the project instead    |
+| `--runtime`       | `firecracker` | `firecracker` or `gvisor`                                                            |
+
+Without options, it shows the settings and the host's replicas.
+The host is a workload named `script-host`, which `capsid workload` commands show but don't change, and no workload of yours can take that name.
+
+## Modules
+
+A script can import only its own files, by relative path.
+Files ending in `.js` or `.mjs` are modules, `.json` files are parsed, and `.txt`, `.html`, `.css`, `.md`, and `.svg` are imported as text.
+There can be at most 256 files, with 1 MiB in total.
+
+To use packages from npm, bundle them into your files first.
+
+## Handlers
+
+```js title="index.js"
+export default {
+  async fetch(request, env, ctx) {
+    ctx.waitUntil(report(env));
+    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
+  },
+
+  async scheduled(event, env, ctx) {
+    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
+  },
+};
+```
+
+`fetch` gets each request and must return a `Response`.
+`scheduled` runs for each cron, once, on one of the host's replicas.
+If no replica was up for a while, only the latest missed time runs.
+
+`ctx.waitUntil(promise)` lets work go on after the response is sent.
+
+## JavaScript APIs
+
+Besides the language itself, a script has:
+
+- `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`
+- `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `structuredClone`
+- `crypto.getRandomValues`, `crypto.randomUUID`, and `crypto.subtle.digest`
+- `setTimeout`, `setInterval`, `queueMicrotask`, `performance.now`
+- `Event`, `EventTarget`, `CustomEvent`, `AbortController`, `AbortSignal`, `DOMException`
+- `console`
+
+There's no file system, no `eval`, and no WebAssembly.
+Request and response bodies are read into memory, and can have up to 32 MiB.
+
+`fetch` uses the script host's network, so the host's egress setting applies to all scripts of the project.
+With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
+
+## Limits
+
+| Field           | Default | Range        | Limits                                        | Over the limit |
+| --------------- | ------- | ------------ | --------------------------------------------- | -------------- |
+| `cpu_ms`        | 30,000  | 1 to 300,000 | CPU time for one request, without waiting     | 503            |
+| `memory_mib`    | 128     | 16 to 512    | Memory of the isolate, shared by its requests | 503            |
+| `wall_ms`       | 60,000  | 1 to 600,000 | Time until the response                       | 504            |
+| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch` and to durable handles       | The call fails |
+| `wait_until_ms` | 30,000  | 0 to 600,000 | Work after the response                       | It's stopped   |
+
+A project's profile can set other defaults, and ceilings.
+A deploy that asks for more than the ceiling is refused, and lowering a ceiling affects versions that are already running.
+A script that takes more than a second of CPU to load fails to deploy.
+
+A replica gives isolates at most three quarters of its memory.
+It drops idle ones to make room.
+
+## Versions
+
+Each deploy makes a version, named by a hash of its files.
+A version takes over when a replica of the host has loaded it without an error.
+The host's replicas look for changes every second, so the old version can answer for a moment longer.
+
+Deploying the same files again reuses their version.
+`capsid script rollback` goes back to the previous one, `--version N` to another, and a script keeps its latest 16.
+`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--no-wait` returns at once.
+
+A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
+
+## Logs
+
+Each request writes one line of JSON to its host's output.
+`capsid script logs NAME` collects them from all of the host's replicas.
+A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
+A request, alarm, or WebSocket event of a [durable object](#durable-objects) also has `durable`, its class and key as `CLASS/KEY`.
+`capsid script logs NAME --durable CLASS/KEY` prints only that object's lines.
 
 ## Durables
 
@@ -90,7 +192,7 @@ export class Room {
 The constructor gets `ctx` and the script's `env`.
 An object leaves memory after the class's `idle_ms` without an event, and the next event builds a new instance from storage.
 
-### Handlers
+### Object handlers
 
 | Method                                        | Called for                                                     |
 | --------------------------------------------- | -------------------------------------------------------------- |
@@ -111,8 +213,8 @@ It also resets when a storage read or commit takes over 30 seconds, when an `exc
 If the isolate breaks its CPU or memory limit, every object in it resets.
 One turn's commit writes at most 32 MiB of pages.
 
-An object takes one event at a time, and up to 128 more wait, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
-It leaves memory only when nothing waits for it and nothing it sent is held.
+Up to 128 events wait for an object, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
+An object leaves memory only when nothing waits for it and nothing it sent is held.
 
 ### `ctx`
 
@@ -220,105 +322,3 @@ A call from a turn waits until that turn's own writes so far are acknowledged.
 `capsid durable rm CLASS/KEY` deletes the storage of one object.
 The host that owns its shard commits an empty database in its place, fenced by the shard's generation like any write, clears its alarm, and closes its sockets with 1000.
 The next event for the key starts from an empty database.
-
-## The script host
-
-Capsid runs one service for each project that has a script or a durable class backed by one, and removes it with the last of them.
-Its replicas run `capsid-isolate` from an image that comes with Capsid, and each one runs all of the project's scripts.
-`capsid script host` shows and changes how it runs:
-
-| Option            | Default       | Meaning                                                                              |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------ |
-| `--replicas`      | 1             | The replicas it keeps, 1 to 256                                                      |
-| `--max-replicas`  | `replicas`    | Up to how many it adds for edge requests, 64 at once on each replica, and at 70% CPU |
-| `--cpus`          | 1             | vCPUs of each replica, 1 to 64                                                       |
-| `--memory-mib`    | 512           | Memory of each replica, 256 to 65,536, which its isolates share                      |
-| `--egress`        | `none`        | Where `fetch` may go: `none` or `public`                                             |
-| `--egress-policy` |               | An [egress policy](/docs/guides/restrict-outbound-traffic) of the project instead    |
-| `--runtime`       | `firecracker` | `firecracker` or `gvisor`                                                            |
-
-Without options, it shows the settings and the host's replicas.
-The host is a workload named `script-host`, which `capsid workload` commands show but don't change, and no workload of yours can take that name.
-
-## Modules
-
-A script can import only its own files, by relative path.
-Files ending in `.js` or `.mjs` are modules, `.json` files are parsed, and `.txt`, `.html`, `.css`, `.md`, and `.svg` are imported as text.
-There can be at most 256 files, with 1 MiB in total.
-
-To use packages from npm, bundle them into your files first.
-
-## Handlers
-
-```js title="index.js"
-export default {
-  async fetch(request, env, ctx) {
-    ctx.waitUntil(report(env));
-    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
-  },
-
-  async scheduled(event, env, ctx) {
-    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
-  },
-};
-```
-
-`fetch` gets each request and must return a `Response`.
-`scheduled` runs for each cron, once, on one of the host's replicas.
-If no replica was up for a while, only the latest missed time runs.
-
-`ctx.waitUntil(promise)` lets work go on after the response is sent.
-
-## JavaScript APIs
-
-Besides the language itself, a script has:
-
-- `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`
-- `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `structuredClone`
-- `crypto.getRandomValues`, `crypto.randomUUID`, and `crypto.subtle.digest`
-- `setTimeout`, `setInterval`, `queueMicrotask`, `performance.now`
-- `Event`, `EventTarget`, `CustomEvent`, `AbortController`, `AbortSignal`, `DOMException`
-- `console`
-
-There's no file system, no `eval`, and no WebAssembly.
-Request and response bodies are read into memory, and can have up to 32 MiB.
-
-`fetch` uses the script host's network, so the host's egress setting applies to all scripts of the project.
-With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
-
-## Limits
-
-| Field           | Default | Range        | Limits                                        | Over the limit |
-| --------------- | ------- | ------------ | --------------------------------------------- | -------------- |
-| `cpu_ms`        | 30,000  | 1 to 300,000 | CPU time for one request, without waiting     | 503            |
-| `memory_mib`    | 128     | 16 to 512    | Memory of the isolate, shared by its requests | 503            |
-| `wall_ms`       | 60,000  | 1 to 600,000 | Time until the response                       | 504            |
-| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch` and to durable handles       | The call fails |
-| `wait_until_ms` | 30,000  | 0 to 600,000 | Work after the response                       | It's stopped   |
-
-A project's profile can set other defaults, and ceilings.
-A deploy that asks for more than the ceiling is refused, and lowering a ceiling affects versions that are already running.
-A script that takes more than a second of CPU to load fails to deploy.
-
-A replica gives isolates at most three quarters of its memory.
-It drops idle ones to make room.
-
-## Versions
-
-Each deploy makes a version, named by a hash of its files.
-A version takes over when a replica of the host has loaded it without an error.
-The host's replicas look for changes every second, so the old version can answer for a moment longer.
-
-Deploying the same files again reuses their version.
-`capsid script rollback` goes back to the previous one, `--version N` to another, and a script keeps its latest 16.
-`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--no-wait` returns at once.
-
-A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
-
-## Logs
-
-Each request writes one line of JSON to its host's output.
-`capsid script logs NAME` collects them from all of the host's replicas.
-A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
-A request, alarm, or WebSocket event of a [durable](#durables) object also has `durable`, its class and key as `CLASS/KEY`.
-`capsid script logs NAME --durable CLASS/KEY` prints only that object's lines.

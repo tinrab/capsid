@@ -10,7 +10,7 @@ use axum::{
 use capsid_attempt::local_channel;
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_host::net::Framed;
 use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat};
 use capsid_protocol::{
     durable::{
@@ -32,8 +32,6 @@ use crate::{
         routes::{Parameters, parameters},
     },
 };
-
-const ALARM_BUFFER_BYTES: usize = 64 * 1024;
 
 // As much of an alarm's answer as the worker reads before it lets go.
 const ALARM_BODY_BYTES: usize = 64 * 1024;
@@ -151,13 +149,9 @@ pub(crate) async fn deliver_alarm(State(context): State<Arc<Context>>) -> Result
         Ok(socket)
     })
     .await??;
-    // The guest's port speaks forwarding frames; the request goes in as
-    // bytes at the other end of a pipe.
-    let (raw, mut relay) = io::duplex(ALARM_BUFFER_BYTES);
-    let mut guest = UnixStream::from_std(guest)?;
-    tokio::spawn(async move {
-        let _ = net::relay_framed(&mut relay, &mut guest).await;
-    });
+    // The guest's port speaks forwarding frames.
+    let (reader, writer) = io::split(UnixStream::from_std(guest)?);
+    let guest = Framed::new(reader, writer);
     let request = http::Request::builder()
         .method(Method::POST)
         .uri(ALARM_DELIVERY_PATH)
@@ -168,12 +162,12 @@ pub(crate) async fn deliver_alarm(State(context): State<Arc<Context>>) -> Result
     // A run longer than the project's ceiling counts as failed, and the
     // alarm is tried again.
     let run = async {
-        let response = durables::send(Box::new(raw), request).await?;
+        let response = durables::send(Box::new(guest), request).await?;
         let status = response.status();
         // The answer is read to its end, so the application sees the
         // request done.
         let _ = body::to_bytes(Body::new(response.into_body()), ALARM_BODY_BYTES).await;
-        Ok::<_, Error>(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY))
+        Ok::<_, Error>(status)
     };
     match time::timeout(Duration::from_millis(seat.limits.alarm_ms), run).await {
         Ok(status) => status,

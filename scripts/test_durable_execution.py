@@ -2,12 +2,15 @@
 """Steps, sleeps, and messages of Python function calls in real sandboxes.
 
 A project script deploys an app with a durable class `tally`, which counts
-side effects by key, and two functions. `order` charges in a step, sleeps
-45 seconds, and ships in a step; while it sleeps the suite checks that it holds no
-sandbox, then restarts the daemon, the only worker. The call finishes after
-the restart, and the tally shows that the charge ran once. `approve` waits
-for a message that `capsid function send` delivers, and runs again from the
-start once it came, as the tally of its code outside steps shows.
+side effects by key, and two functions.
+`order` charges in a step, sleeps 45 seconds, and ships in a step; while it
+sleeps the suite checks that it holds no sandbox, then restarts the daemon,
+the only worker.
+The call finishes after the restart, and the tally shows that the charge ran
+once.
+`approve` waits for a message that `capsid function send` delivers, and runs
+again from the start once it came, as the tally of its code outside steps
+shows.
 """
 
 import json

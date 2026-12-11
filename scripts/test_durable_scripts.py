@@ -43,13 +43,11 @@ generation.
 import hashlib
 import http.client
 import json
-import signal
 import threading
 import time
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_process import kill, process
 from acceptance_suite import suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
@@ -168,13 +166,19 @@ def shard_of(key, shards):
     return int.from_bytes(digest[:2], "big") % shards
 
 
+def object_files(root, class_id, key):
+    """The files of an object on the worker in `root`: its shard's state, the
+    record of its last commit, and its database."""
+    directory = root / "durables" / class_id / str(shard_of(key, SHARDS))
+    name = hashlib.sha256(key.encode()).hexdigest()
+    objects = directory / "objects"
+    return directory / "state.json", objects / f"{name}.json", objects / f"{name}.db"
+
+
 def stored_version(root, class_id, key):
     """The generation the worker in `root` accepted for the key's shard, and
     the record of the key's last commit there, or None for each it lacks."""
-    directory = root / "durables" / class_id / str(shard_of(key, SHARDS))
-    name = hashlib.sha256(key.encode()).hexdigest()
-    state = directory / "state.json"
-    record = directory / "objects" / f"{name}.json"
+    state, record, _ = object_files(root, class_id, key)
     return (
         json.loads(state.read_text())["generation"] if state.exists() else None,
         json.loads(record.read_text()) if record.exists() else None,
@@ -218,20 +222,6 @@ def cluster_suite(args):
             )
             text = result.stdout.strip()
             return int(text) if result.returncode == 0 and text.isdigit() else None
-
-        def kill_worker(index):
-            """End the worker and everything it ran at once, as when its host is lost."""
-            daemon = cluster.workers[index].daemon
-            if daemon.poll() is None:
-                daemon.send_signal(signal.SIGKILL)
-                daemon.wait(timeout=15)
-            identities = cluster.observers[index + 1].identities
-            for identity in list(identities.values()):
-                kill(identity)
-            session.wait(
-                lambda: not any(process(identity) for identity in identities.values()),
-                timeout=30,
-            )
 
         session.start()
         session.command("cluster", "init", "--endpoint", free_endpoint())
@@ -313,7 +303,7 @@ def cluster_suite(args):
         session.wait(lambda: len(seen) >= len(counts) + 3, timeout=60)
         lost = nodes.index(owner)
         killed = time.monotonic()
-        kill_worker(lost)
+        cluster.kill(lost)
         acknowledged_before = len(seen)
 
         def moved():
@@ -500,11 +490,7 @@ def main():
         def stored(class_id, key):
             """The worker's copy of an object: its shard's state, the record of its
             last commit, and its database file."""
-            directory = root / "durables" / class_id / str(shard_of(key, SHARDS))
-            name = hashlib.sha256(key.encode()).hexdigest()
-            state = directory / "state.json"
-            record = directory / "objects" / f"{name}.json"
-            database = directory / "objects" / f"{name}.db"
+            state, record, database = object_files(root, class_id, key)
             if not (state.exists() and record.exists() and database.exists()):
                 return None
             return (

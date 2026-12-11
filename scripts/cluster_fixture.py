@@ -276,6 +276,20 @@ class Cluster:
             child.terminate()
             child.wait(timeout=timeout)
 
+    def kill(self, index):
+        """End worker `index` and everything it ran at once, as when its host is lost."""
+        child = self.workers[index].daemon
+        if child.poll() is None:
+            child.send_signal(signal.SIGKILL)
+            child.wait(timeout=15)
+        identities = self.observers[index + 1].identities
+        for identity in list(identities.values()):
+            kill(identity)
+        self.session.wait(
+            lambda: not any(process(identity) for identity in identities.values()),
+            timeout=30,
+        )
+
     def restart(self, index, labels=(), **options):
         self.stop(index)
         return self.start(index, labels, **options)

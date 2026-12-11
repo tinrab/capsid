@@ -107,13 +107,9 @@ impl Storage {
         })
     }
 
-    // Opens the storage as the sandbox starts, without waiting for a
-    // request, so that its alarm is delivered.
-    pub(crate) fn preload(self: &Arc<Self>) {
-        self.start_alarms();
-    }
-
-    fn start_alarms(self: &Arc<Self>) {
+    // Starts the thread that opens the storage and delivers its alarm when it
+    // is due; once is enough.
+    pub(crate) fn start_alarms(self: &Arc<Self>) {
         if self.alarms_started.swap(true, Ordering::AcqRel) {
             return;
         }

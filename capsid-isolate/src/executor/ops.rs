@@ -239,7 +239,7 @@ pub(crate) fn pending<'s>(
             version: state.version.clone(),
             promise: id,
             invocation,
-            completions: state.completions.clone(),
+            wakes: state.wakes.clone(),
         },
     ))
 }
@@ -252,12 +252,12 @@ pub(crate) struct Reporter {
 
     invocation: Option<u32>,
 
-    completions: mpsc::UnboundedSender<Wake>,
+    wakes: mpsc::UnboundedSender<Wake>,
 }
 
 impl Reporter {
     pub(crate) fn complete(self, result: Result<Settled, FetchError>) {
-        let _ = self.completions.send(Wake::Settled(Completion {
+        let _ = self.wakes.send(Wake::Settled(Completion {
             version: self.version,
             promise: self.promise,
             invocation: self.invocation,

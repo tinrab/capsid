@@ -9,7 +9,7 @@ use std::{
 use capsid_core::IgnoreNotFound as _;
 use capsid_protocol::durable::Page;
 
-use crate::{StorageError, to_usize};
+use crate::{StorageError, conversion::to_usize, error::Result};
 
 // The layout of SQLite's write-ahead log (https://sqlite.org/fileformat.html,
 // "The WAL File Format"): a 32-byte header, then frames of a 24-byte header
@@ -42,7 +42,7 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 // The frames of the transactions committed after offset `from` of the log at
 // `path`. A frame of a transaction not yet committed, or one left from
 // before the log restarted, which carries other salts, ends the read.
-pub(crate) fn read(path: &Path, from: u64, page_size: u32) -> Result<Frames, StorageError> {
+pub(crate) fn read(path: &Path, from: u64, page_size: u32) -> Result<Frames> {
     let unchanged = Frames {
         end: from,
         ..Frames::default()

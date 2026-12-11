@@ -96,7 +96,7 @@ fn local(store: &mut ShardStore, commit: &Commit, limit: u64) -> Result<Applied,
 
 // Applies a commit that arrives at its own generation, as an owner sends it.
 fn apply(
-    store: &mut ShardStore,
+    store: &ShardStore,
     commit: &Commit,
     base: Option<Version>,
     limit: u64,
@@ -208,7 +208,7 @@ fn test_the_pages_of_each_commit_rebuild_the_database_in_the_shard() -> Result {
 
     // A store opened again keeps the generation and the objects.
     let reopened = ShardStore::open(&fixture.root, fixture.class, 3)?;
-    assert_eq!(reopened.generation(), 1);
+    assert_eq!(reopened.state.generation, 1);
     assert_eq!(bytes(reopened.read(KEY)?)?.1, sequence);
     assert!(reopened.read("other")?.is_none());
     Ok(())
@@ -225,7 +225,7 @@ fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
     // A generation the routes don't name yet waits for them.
     assert_eq!(fixture.store.fence(3, 2)?, Fence::Stale { generation: 2 });
     let error = apply(
-        &mut fixture.store,
+        &fixture.store,
         &filled(class, 2, 2, 2),
         Some(version(1, 1)),
         LIMIT,
@@ -236,14 +236,14 @@ fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
 
     // The accepted generation lasts across a reopen, though routes lag.
     let mut reopened = ShardStore::open(&fixture.root, class, 3)?;
-    assert_eq!(reopened.generation(), 2);
+    assert_eq!(reopened.state.generation, 2);
     assert_eq!(reopened.fence(1, 1)?, Fence::Refused { generation: 2 });
     assert!(reopened.claim(1, 1).is_err());
 
     let mut newer = filled(class, 2, 2, 2);
     newer.generation = 2;
     assert_eq!(
-        apply(&mut reopened, &newer, Some(version(1, 1)), LIMIT)?,
+        apply(&reopened, &newer, Some(version(1, 1)), LIMIT)?,
         Applied::Applied
     );
     assert_eq!(bytes(reopened.read(KEY)?)?, (vec![2; 8192], 2));
@@ -261,14 +261,14 @@ fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
     // The same commit again, or an older one of the same generation, is
     // already there.
     let again = apply(
-        &mut fixture.store,
+        &fixture.store,
         &filled(class, 2, 1, 9),
         Some(version(1, 1)),
         LIMIT,
     )?;
     assert_eq!(again, Applied::Applied);
     assert_eq!(
-        apply(&mut fixture.store, &filled(class, 1, 1, 9), None, LIMIT)?,
+        apply(&fixture.store, &filled(class, 1, 1, 9), None, LIMIT)?,
         Applied::Applied
     );
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 3 * 4096], 2));
@@ -277,7 +277,7 @@ fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
     // behind and changes nothing.
     assert_eq!(
         apply(
-            &mut fixture.store,
+            &fixture.store,
             &filled(class, 4, 1, 4),
             Some(version(1, 3)),
             LIMIT
@@ -288,13 +288,13 @@ fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
     let mut diverged = filled(class, 3, 1, 5);
     diverged.generation = 2;
     assert_eq!(
-        apply(&mut fixture.store, &diverged, Some(version(0, 2)), LIMIT)?,
+        apply(&fixture.store, &diverged, Some(version(0, 2)), LIMIT)?,
         Applied::Behind
     );
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 3 * 4096], 2));
 
     // A sequence that doesn't follow its base is a mistake of the sender.
-    assert!(apply(&mut fixture.store, &diverged, Some(version(1, 1)), LIMIT).is_err());
+    assert!(apply(&fixture.store, &diverged, Some(version(1, 1)), LIMIT).is_err());
     Ok(())
 }
 
@@ -385,7 +385,7 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
     let mut next = filled(class, 2, 2, 9);
     next.generation = 2;
     assert_eq!(
-        apply(&mut fixture.store, &next, Some(version(2, 1)), LIMIT)?,
+        apply(&fixture.store, &next, Some(version(2, 1)), LIMIT)?,
         Applied::Applied
     );
 
@@ -408,36 +408,27 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
 }
 
 #[test]
-fn test_removed_objects_shards_and_classes_leave_nothing() -> Result {
+fn test_shards_the_worker_does_not_keep_are_removed_with_empty_classes() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
     local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
-    fixture.store.remove_object(KEY)?;
-    assert!(fixture.store.read(KEY)?.is_none());
-
-    // A removed object starts again from its first commit.
-    local(&mut fixture.store, &filled(class, 1, 1, 4), LIMIT)?;
-    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![4; 4096], 1));
-
     let mut other = ShardStore::open(&fixture.root, class, 5)?;
     let mut fifth = filled(class, 1, 1, 5);
     fifth.shard = 5;
     local(&mut other, &fifth, LIMIT)?;
+
     remove_others(&fixture.root, |_, shard| shard == 3)?;
     assert!(fixture.root.durable_shard(class, 3).exists());
     assert!(!fixture.root.durable_shard(class, 5).exists());
+    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![1; 8192], 1));
 
-    fixture.store.remove_shard()?;
-    assert!(!fixture.root.durable_shard(class, 3).exists());
-    assert!(fixture.root.durable_class(class).exists());
-    remove_others(&fixture.root, |_, _| true)?;
+    remove_others(&fixture.root, |_, _| false)?;
     assert!(!fixture.root.durable_class(class).exists());
-    remove_class(&fixture.root, class)?;
     Ok(())
 }
 
 #[test]
-fn test_the_alarm_index_follows_commits_copies_and_removals() -> Result {
+fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
     let alarms = |store: &ShardStore| -> Result<Vec<(String, u64)>> {
@@ -502,10 +493,6 @@ fn test_the_alarm_index_follows_commits_copies_and_removals() -> Result {
             .is_err()
     );
 
-    // A removed object leaves the index.
-    fixture.store.remove_object("other")?;
-    assert_eq!(alarms(&fixture.store)?, Vec::new());
-
     // A commit whose record a crash left unwritten is applied again on the
     // next read, alarm and all.
     let mut fourth = filled(class, 5, 1, 6);
@@ -515,6 +502,10 @@ fn test_the_alarm_index_follows_commits_copies_and_removals() -> Result {
     let directory = fixture.root.durable_shard(class, 3);
     fs::write(directory.object_pending(&name), fourth.encode()?)?;
     assert_eq!(fixture.store.version(&name)?, Some(version(2, 5)));
-    assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 11_000)]);
+    let mut expected = vec![(KEY.to_owned(), 11_000), ("other".to_owned(), 8_000)];
+    let mut found = alarms(&fixture.store)?;
+    expected.sort();
+    found.sort();
+    assert_eq!(found, expected);
     Ok(())
 }
