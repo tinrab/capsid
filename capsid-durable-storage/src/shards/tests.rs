@@ -103,7 +103,24 @@ impl Fixture {
         let store = ShardStore::open(&self.workers[index].root, self.route.class, 1)?;
         Ok(store.version(&object_name(key))?)
     }
+
+    // A commit returns at a majority, so the last replica may still be
+    // applying it, or catching up from a whole copy.
+    async fn settled(&self, index: usize, key: &str, expected: Option<Version>) -> Result {
+        let deadline = time::Instant::now() + SETTLE_WAIT;
+        while self.version(index, key)? != expected {
+            if time::Instant::now() >= deadline {
+                return Err(format!("replica {index} did not reach {expected:?}").into());
+            }
+            time::sleep(SETTLE_POLL).await;
+        }
+        Ok(())
+    }
 }
+
+const SETTLE_WAIT: Duration = Duration::from_secs(5);
+
+const SETTLE_POLL: Duration = Duration::from_millis(10);
 
 fn key_in(shard: u16) -> Result<String> {
     (0..1000)
@@ -415,7 +432,7 @@ async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
         sequence: 1,
     });
     for index in 0..3 {
-        assert_eq!(fixture.version(index, &key)?, first);
+        fixture.settled(index, &key, first).await?;
     }
 
     // With one replica down, two still acknowledge.
@@ -439,14 +456,12 @@ async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
     fixture.down(1, false);
     fixture.down(2, false);
     shards.commit(caller, commit(route, &key, 5)).await?;
-    // The third replica may still be on its way.
-    time::sleep(Duration::from_millis(200)).await;
     let last = Some(Version {
         generation: 2,
         sequence: 5,
     });
     for index in 0..3 {
-        assert_eq!(fixture.version(index, &key)?, last, "replica {index}");
+        fixture.settled(index, &key, last).await?;
     }
     assert_eq!(read(shards, caller, route, &key).await?, vec![5; 4096]);
     Ok(())
@@ -520,13 +535,12 @@ async fn test_a_new_owner_claims_the_newest_copies_and_fences_the_old() -> Resul
     fixture.route(new.clone())?;
     shards.commit(host, commit(&new, &key, 4)).await?;
     assert_eq!(read(&shards, host, &new, &key).await?, vec![4; 4096]);
-    time::sleep(Duration::from_millis(200)).await;
     let last = Some(Version {
         generation: 3,
         sequence: 4,
     });
     for index in 0..3 {
-        assert_eq!(fixture.version(index, &key)?, last, "replica {index}");
+        fixture.settled(index, &key, last).await?;
     }
     Ok(())
 }
