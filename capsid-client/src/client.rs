@@ -515,7 +515,11 @@ impl Client {
         let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path);
         let commit = method == Method::POST
             && (route::within(route::INSTANCES, path) && path.ends_with("/commit")
-                || path == route::IMAGE_PUSHES);
+                || path == route::IMAGE_PUSHES
+                || path == route::BUNDLE_PUSHES
+                || path == route::BUNDLE_PULLS
+                || path == route::SCRIPT_PUSHES
+                || path == route::SCRIPT_PULLS);
         let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
         let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
         let ledger_snapshot = route::within(route::LEDGERS, path) && path.contains("/snapshots/");

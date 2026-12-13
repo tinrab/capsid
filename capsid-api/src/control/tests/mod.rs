@@ -119,7 +119,19 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         route::BUNDLE,
-        "a push carries the bytes, which capsid-bundle checks against the digest",
+        "an import carries the bytes, which capsid-bundle checks against the digest",
+    ),
+    (
+        route::BUILD_IMAGES,
+        "names no record; it prepares the build image in the caller's own project",
+    ),
+    (
+        route::SCRIPT_PULLS,
+        "names no record; it deploys into the caller's own project, as a deploy does",
+    ),
+    (
+        route::BUNDLE_PULLS,
+        "names no record; it pulls into the caller's own project with that project's login",
     ),
 ];
 

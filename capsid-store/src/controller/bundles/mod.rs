@@ -38,12 +38,14 @@ const LIST_BUNDLES: &str = concat!(
 // between projects, but references are not.
 pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount]) -> Result<()> {
     for mount in mounts {
-        if !records::exists(connection, HELD, params![project, mount.bundle])? {
-            return Err(StoreError::missing(
-                Resource::Bundle,
-                mount.bundle.to_string(),
-            ));
-        }
+        held(connection, project, &mount.bundle)?;
+    }
+    Ok(())
+}
+
+fn held(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<()> {
+    if !records::exists(connection, HELD, params![project, id])? {
+        return Err(StoreError::missing(Resource::Bundle, id.to_string()));
     }
     Ok(())
 }
@@ -55,6 +57,15 @@ impl ControllerStore {
         match self.scope {
             Scope::Project(project) | Scope::Subtree(project) => {
                 check(&self.connection, project, mounts)
+            }
+            Scope::All => Ok(()),
+        }
+    }
+
+    pub fn check_bundle(&self, id: &ContentDigest) -> Result<()> {
+        match self.scope {
+            Scope::Project(project) | Scope::Subtree(project) => {
+                held(&self.connection, project, id)
             }
             Scope::All => Ok(()),
         }

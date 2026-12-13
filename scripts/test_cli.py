@@ -134,34 +134,44 @@ def main():
         )
         report.check("log_follower_disconnect_preserves_execution")
 
-        # Drop a creation response, confirm the original request reached durable
-        # state, and retry it through the CLI using the same request identity.
+        # Drop a creation response by killing the CLI once the instance exists,
+        # then retry it through the CLI using the same request identity.
         lost_request = str(uuid.uuid4())
-        spec = dict(first["spec"], name="lost")
-        connection = session.send(
-            "/v1/instances", {"request_id": lost_request, "spec": spec}
-        )
-        lost = wait(
-            lambda: next(
-                (i for i in session.json("ps") if i["spec"]["name"] == "lost"),
-                None,
-            )
-        )
-        connection.close()
-        command(
+        lost_run = [
             "run",
             "-d",
             "--name",
             "lost",
             "fixture",
             "--memory-mib",
-            128,
+            "128",
             "--writable-mib",
-            64,
+            "64",
             "--request-id",
             lost_request,
             *readiness,
+        ]
+        dropped = subprocess.Popen(
+            [str(session.capsid), "--socket", str(socket_path), *lost_run],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=session.environment,
         )
+        try:
+            lost = wait(
+                lambda: next(
+                    (
+                        i
+                        for i in session.json("ps")
+                        if i["spec"]["name"] == "lost" and i.get("attempt")
+                    ),
+                    None,
+                )
+            )
+        finally:
+            dropped.kill()
+            dropped.wait(timeout=5)
+        command(*lost_run)
         assert inspect("lost")["attempt"] == lost["attempt"]
         assert len(session.json("ps")) == 2
         report.check("lost_create_response_deduplication")

@@ -17,6 +17,8 @@ const MAX_ASSET_BYTES: u64 = 512 * MIB;
 
 const SCRIPT_HOST_ARCHIVE: &str = "capsid-isolate.oci.tar";
 
+const BUILD_ARCHIVE: &str = "buildkit.oci.tar";
+
 pub fn guest_assets(path: &Path) -> Result<GuestAssets> {
     let assets = Assets::load(path)?;
     Ok(GuestAssets {
@@ -40,6 +42,10 @@ pub(crate) struct Assets {
     // An OCI archive whose one layer holds `capsid-isolate`, the image that
     // script hosts run.
     pub script_host: Artifact,
+
+    // An OCI archive of BuildKit, runc, and the `capsid-build` wrapper, the
+    // image that `capsid build` runs.
+    pub build: Artifact,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +102,7 @@ impl Assets {
             runtime: asset("runtime.ext4")?,
             agent: asset("capsid-agent")?,
             script_host: asset(SCRIPT_HOST_ARCHIVE)?,
+            build: asset(BUILD_ARCHIVE)?,
         })
     }
 
@@ -104,12 +111,13 @@ impl Assets {
     pub(crate) fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
-                "{}:{}:{}:{}:{}:builder-v1:guest-v{}",
+                "{}:{}:{}:{}:{}:{}:builder-v1:guest-v{}",
                 self.kernel.digest.hex(),
                 self.builder.digest.hex(),
                 self.runtime.digest.hex(),
                 self.agent.digest.hex(),
                 self.script_host.digest.hex(),
+                self.build.digest.hex(),
                 capsid_protocol::VERSION,
             )
             .as_bytes(),

@@ -38,6 +38,7 @@ pub(crate) fn guest_assets(root: &Path) -> io::Result<PathBuf> {
         "runtime.ext4",
         "capsid-agent",
         "capsid-isolate.oci.tar",
+        "buildkit.oci.tar",
     ] {
         let bytes = format!("placeholder {name}");
         fs::write(directory.join(name), &bytes)?;

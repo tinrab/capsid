@@ -94,6 +94,15 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
+    cases.hidden(
+        &[route::BUNDLE_PUSHES],
+        dispatch(
+            bundles::Held {
+                id: world.bundle.id.clone(),
+            },
+            &mut world.core,
+        ),
+    );
     Ok(())
 }
 

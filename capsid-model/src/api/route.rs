@@ -49,7 +49,12 @@ routes! {
         IMAGE_IMPORTS = "/v1/image-imports";
         IMAGE_ARCHIVE = "/v1/image-archives/{*name}";
         IMAGE_PUSHES = "/v1/image-pushes";
+        BUILD_IMAGES = "/v1/build-images";
         BUNDLES = "/v1/bundles";
+        BUNDLE_PUSHES = "/v1/bundle-pushes";
+        BUNDLE_PULLS = "/v1/bundle-pulls";
+        SCRIPT_PUSHES = "/v1/script-pushes";
+        SCRIPT_PULLS = "/v1/script-pulls";
         CACHE = "/v1/cache";
         CACHE_PRUNES = "/v1/cache/prunes";
         CHECKPOINTS = "/v1/checkpoints";

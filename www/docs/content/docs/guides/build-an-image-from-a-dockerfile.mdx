@@ -1,0 +1,55 @@
+---
+title: Build an image from a Dockerfile
+description: Build a Dockerfile with BuildKit in a microVM of your project, without Docker on your machine, and run or push the result.
+---
+
+`capsid build` runs BuildKit in a Firecracker sandbox of your project.
+The steps of the Dockerfile run there, under your project's quota and egress policy, and the result becomes an image of the project.
+You don't need Docker on your machine.
+
+## Build and run
+
+Put a Dockerfile in a folder with the files it copies:
+
+```dockerfile title="app/Dockerfile"
+FROM docker.io/library/python:3.13-slim
+COPY main.py /app/main.py
+CMD ["python3", "/app/main.py"]
+```
+
+Build it, and give the build access to the registry its base image comes from:
+
+```sh
+capsid build app -t hello --egress public
+capsid run --rm hello
+```
+
+BuildKit's output streams to your terminal while it builds.
+When it's done, Capsid imports the image under the name you gave with `-t`, and `capsid run` starts it like any other image.
+
+`-f` names another Dockerfile in the folder, `--target` a stage, and `--build-arg NAME=VALUE` sets an `ARG`.
+
+## Push it
+
+`--push` also pushes the image, with the project's [registry login](/docs/concepts/images#private-registries):
+
+```sh
+capsid build app -t hello --egress public --push registry.example.com/team/hello:v1
+```
+
+## What runs where
+
+The folder goes to the sandbox as a [code bundle](/docs/concepts/images#code-bundles), so it holds at most 64 MiB, `.git` included; a `.dockerignore` in it leaves files out of the build, but not out of the upload.
+BuildKit, runc, and the wrapper that runs them come from the guest assets on the host, as the guest agent does, so a project can't change the program that builds.
+
+The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk; `--cpus`, `--memory-mib`, and `--disk-mib` change them.
+Its egress is `none` unless you pass `--egress` or `--egress-policy`, so a Dockerfile that starts `FROM scratch` needs none, and one that pulls a base image or installs packages needs a policy that reaches them.
+
+The sandbox goes when the build ends, whether it passed or not.
+If the client goes away first, the sandbox stops after an hour.
+
+## Limits
+
+The built image comes back through `capsid cp`, so it can be at most 256 MiB.
+A build has no cache that lasts past it: each build pulls its base image and runs every step again.
+Base images from a private registry don't work yet, because the build has no registry login.

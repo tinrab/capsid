@@ -14,7 +14,8 @@ that CPU and memory limits stop an invocation and the next one runs, that
 fetch follows the host's egress policy, that a cron slot runs on one host
 only, that logs carry one record per invocation, that a request in flight
 keeps its version, and that a secret stays out of logs and inspection.
-A second project gets a host of its own that serves only its scripts, and
+A second project gets a host of its own that serves only its scripts, deploys
+a script that the first pushed to a registry under the same version ID, and
 purging the project removes them.
 Draining the controller moves the hosts to the worker, where a host loads a
 version larger than 32 KiB with a secret and runs its cron, through guest
@@ -29,11 +30,12 @@ import time
 import urllib.error
 import urllib.request
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll
+from registry_fixture import RegistryFixture
 
 EXAMPLE = REPO / "examples/scripts/hello"
 
@@ -47,13 +49,22 @@ def main():
         root.mkdir(mode=0o700)
         key = base / "seal.key"
         edge = unused_port()
+        registry = RegistryFixture(LAYOUT)
+        report.defer(registry.close)
         session = CliSession(
             args.capsid.resolve(),
             root,
             output,
             args.diagnostic_unjailed,
             args.assets.resolve(),
-            daemon_args=["--seal-file", key, "--edge", f"127.0.0.1:{edge}"],
+            daemon_args=[
+                "--seal-file",
+                key,
+                "--edge",
+                f"127.0.0.1:{edge}",
+                "--registry-http-loopback",
+                registry.authority,
+            ],
         )
         report.defer(session.stop_daemon)
         worker = None
@@ -269,9 +280,17 @@ def main():
             "an edge route with --script reaches the script",
             json.loads(body)["message"] == "Živjo, capsid!",
         )
+        # The CLI asks the first host, which may not have read the scripts yet.
+        named = session.wait(
+            lambda: (
+                (reply := fetch("hello", "/?name=you", expected=None)).returncode == 0
+                and reply
+            ),
+            timeout=60,
+        )
         report.check(
             "fetch by name reaches the script and its vars",
-            json.loads(fetch("hello", "/?name=you").stdout)["message"] == "Hello, you!",
+            json.loads(named.stdout)["message"] == "Hello, you!",
         )
         report.check("a secret reaches env", fetch("hello", "/token").stdout == "true")
         exposed = [
@@ -515,6 +534,29 @@ def main():
             & {instance["id"] for instance in host()["instances"]},
         )
 
+        packaged = script(
+            "packaged",
+            'import { greeting } from "./lib/text.js";\n'
+            'import data from "./data.json";\n'
+            "export default { fetch() { return new Response(greeting + data.n); } };",
+        )
+        (packaged / "lib").mkdir()
+        (packaged / "lib/text.js").write_text('export const greeting = "packaged ";\n')
+        (packaged / "data.json").write_text('{"n": 7}\n')
+        pushed_version = json.loads(deploy(packaged).stdout)
+        reference = f"{registry.authority}/scripts/packaged:v1"
+        pushed = session.json("script", "push", "packaged", reference, timeout=120)
+        manifest = json.loads(registry.blobs[pushed["manifest"]])
+        report["script_manifest"] = manifest
+        pulled_version = json.loads(deploy(reference, project="other").stdout)
+        known("packaged", project="other")
+        report.check(
+            "a script pushed to a registry deploys into another project as the same version",
+            manifest["artifactType"] == "application/vnd.capsid.script.v1"
+            and pulled_version["id"] == pushed_version["id"]
+            and fetch("packaged", project="other").stdout == "packaged 7",
+        )
+
         versions = session.json("--project", "other", "script", "inspect", "hello")[
             "versions"
         ]
@@ -627,7 +669,7 @@ def main():
         )
         session.command("cluster", "resume", controller)
 
-        for name in ("hello", "early", "slow", "limited", "large"):
+        for name in ("hello", "early", "slow", "limited", "large", "packaged"):
             session.json("script", "rm", name)
         session.command("route", "rm", "hello")
         session.wait(lambda: session.json("ps") == [], timeout=180)

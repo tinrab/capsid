@@ -131,6 +131,14 @@ capsid script rollback hello --version 1
 
 `inspect` lists the versions, with a `*` at the active one.
 
+To promote a version from one cluster or project to another, push it to a registry and deploy it from there.
+It keeps its version hash:
+
+```sh
+capsid script push hello registry.example.com/team/hello:v2
+capsid --project production script deploy registry.example.com/team/hello:v2
+```
+
 ## Use a secret
 
 ```sh

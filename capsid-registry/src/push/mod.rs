@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use capsid_core::len_u64;
 use capsid_image::Limit;
 use capsid_oci_spec::image::MediaType;
 use capsid_protocol::ContentDigest;
@@ -20,6 +21,20 @@ impl RegistrySession {
         path: &Path,
         size: u64,
     ) -> Result<()> {
+        self.upload(digest, Payload::File(path, size), size).await
+    }
+
+    pub async fn push_blob_bytes(&mut self, digest: &ContentDigest, bytes: &[u8]) -> Result<()> {
+        let payload = Payload::Bytes(bytes, "application/octet-stream");
+        self.upload(digest, payload, len_u64(bytes.len())).await
+    }
+
+    async fn upload(
+        &mut self,
+        digest: &ContentDigest,
+        payload: Payload<'_>,
+        size: u64,
+    ) -> Result<()> {
         self.begin(size);
         let blob = self.url(Endpoint::Blobs, &digest.to_string())?;
         let found = self.write(Method::HEAD, blob, None).await?;
@@ -36,9 +51,7 @@ impl RegistrySession {
         upload
             .query_pairs_mut()
             .append_pair("digest", &digest.to_string());
-        let finished = self
-            .write(Method::PUT, upload, Some(Payload::File(path, size)))
-            .await?;
+        let finished = self.write(Method::PUT, upload, Some(payload)).await?;
         expect(&finished, StatusCode::CREATED)
     }
 

@@ -94,5 +94,8 @@
     CAPSID_GUEST_UMOCI = guest.umoci;
     CAPSID_GUEST_MKE2FS = guest.mke2fs;
     CAPSID_GUEST_SSHFS = guest.sshfs;
+    CAPSID_GUEST_BUILDKIT = guest.buildkit;
+    CAPSID_GUEST_RUNC = guest.runc;
+    CAPSID_GUEST_CACERT = guest.cacert;
   };
 }

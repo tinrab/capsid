@@ -1,6 +1,6 @@
 ---
 title: Images
-description: How Capsid turns an OCI image into a disk a VM can boot, why that happens inside a VM, what it caches, and how capsid commit works.
+description: How Capsid turns an OCI image into a disk a VM can boot, why that happens inside a VM, what it caches, how capsid commit works, and how capsid build runs BuildKit in a sandbox.
 ---
 
 A container image is a stack of archives.
@@ -95,6 +95,17 @@ The daemon adds the layer to the original image's archive and prepares the resul
 
 That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned.
 The other controllers keep copies of the archives of named images, so commit also works after another controller takes over.
+
+## How build works
+
+`capsid build` runs from the CLI, through the same calls as `run`, `exec`, `cp`, and `image import`.
+The guest assets carry a second image besides the script host's: BuildKit, runc, CA certificates, BusyBox, and `capsid-build`, a wrapper that starts `buildkitd`, runs one `buildctl build`, and stops it.
+The first build in a project imports that image as `capsid-buildkit`, and a build after the host's guest assets change points the name at the new image.
+`capsid-buildkit` and `capsid-isolate` are reserved: an import or a commit can't take either name.
+
+The CLI imports the context folder as a bundle, starts a Firecracker sandbox of `capsid-buildkit` with the bundle at `/context`, and runs `capsid-build` in it through exec, so BuildKit's output streams back as the build goes.
+BuildKit writes the result as an OCI archive to `/out/image.tar`; the CLI copies it out, imports it like any other archive, and stops the sandbox, which removes itself.
+Each step of the Dockerfile runs in a runc container inside the VM, and BuildKit copies layers rather than stacking overlays, since the VM's root is an overlay already.
 
 ## Limits
 

@@ -19,6 +19,7 @@ pub fn guest_assets(directory: &Path) -> Result<PathBuf> {
         "runtime.ext4",
         "capsid-agent",
         "capsid-isolate.oci.tar",
+        "buildkit.oci.tar",
     ] {
         let bytes = name.as_bytes();
         fs::write(directory.join(name), bytes)?;

@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     Error, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES, Result,
-    error::Limit, limits::MAX_LAYERS, platform,
+    artifact::ArtifactKind, error::Limit, limits::MAX_LAYERS, platform,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,10 +117,14 @@ pub fn check_manifest(manifest: &ImageManifest, descriptor: &Descriptor) -> Resu
         return Err(Error::Limit(Limit::Layers));
     }
 
-    if manifest.artifact_type.is_some() {
-        return Err(Error::invalid(
-            "artifact manifests are not application images",
-        ));
+    if let Some(artifact) = &manifest.artifact_type {
+        return Err(Error::invalid(match ArtifactKind::of(artifact) {
+            Some(kind) => format!(
+                "the reference is a Capsid artifact, not an image; use {}",
+                kind.command()
+            ),
+            None => "artifact manifests are not application images".to_owned(),
+        }));
     }
 
     if !is_configuration(&manifest.config.media_type) {

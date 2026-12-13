@@ -263,7 +263,7 @@ fn pull_stage(state: &pull::State) -> String {
     }
 }
 
-async fn push(
+pub(crate) async fn push(
     client: &Client,
     name: String,
     reference: RegistryReference,
@@ -396,7 +396,7 @@ pub(crate) async fn import(client: &Client, import: Import, output: Output) -> R
     Ok(())
 }
 
-async fn wait_preparation(
+pub(crate) async fn wait_preparation(
     client: &Client,
     preparation: Preparation,
     output: Output,

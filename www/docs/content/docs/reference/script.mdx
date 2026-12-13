@@ -136,6 +136,21 @@ Deploying the same files again reuses their version.
 
 A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
 
+## Registries
+
+`capsid script push NAME REF` pushes the active version to a registry, and `--version N` another one.
+The registry gets an OCI artifact of type `application/vnd.capsid.script.v1`: the spec from `script.toml` as its config, and the modules as one tar layer.
+`capsid script deploy REF` deploys it, in this project or another, and the version has the same hash it had when it was pushed:
+
+```sh
+capsid script push hello registry.example.com/team/hello:v3
+capsid --project staging script deploy registry.example.com/team/hello:v3
+```
+
+`deploy` reads its argument as a registry reference when no file or folder has that name.
+Both log in with the project's [registry login](/docs/concepts/images#private-registries).
+Secrets and durable classes the spec names must exist in the project that deploys it.
+
 ## Logs
 
 Each request writes one line of JSON to its host's output.

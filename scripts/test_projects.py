@@ -510,8 +510,13 @@ def main():
             "--secret",
             "registry",
         )
+        # Alpha shares its imported fixture image with the cluster, so only the
+        # preparation the pull added counts.
+        before = {entry["preparation"]["id"] for entry in alpha.json("image", "ls")}
         alpha.command("pull", image, timeout=600)
-        pulled = {entry["preparation"]["id"] for entry in alpha.json("image", "ls")}
+        pulled = {
+            entry["preparation"]["id"] for entry in alpha.json("image", "ls")
+        } - before
         assert pulled, "alpha has no image after its pull"
         anonymous = beta.execute("pull", image, expected=None, timeout=120)
         assert anonymous.returncode != 0, anonymous
@@ -772,9 +777,7 @@ def main():
             return beta.json("inspect", "web")["observed"]["kind"] == kind
 
         session.wait(lambda: observed("stopped"), 120)
-        beta.refused(
-            "run", "-d", "--name", "late", "fixture", contains="suspended"
-        )
+        beta.refused("run", "-d", "--name", "late", "fixture", contains="suspended")
         assert beta.json("ps"), "a suspended project's records are unreadable"
         resumed = session.json("project", "resume", "beta")
         assert resumed["changed"] == ["web"], resumed
@@ -802,7 +805,8 @@ def main():
         alpha_id = record_id(alpha.json("project", "inspect", "alpha")["project"])
         totals = alpha_member.json("usage")
         assert totals and all(t["project"] == alpha_id for t in totals), totals
-        alpha_member.refused("usage", "export", contains="may not")
+        exported = alpha_member.json("usage", "export")["buckets"]
+        assert all(b["project"] == alpha_id for b in exported), exported
         session.command("profile", "set", "beta-plan", "--token-requests-per-minute", 5)
         for _ in range(10):
             limited = beta.execute("ps", expected=None)

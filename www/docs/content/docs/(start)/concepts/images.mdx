@@ -1,6 +1,6 @@
 ---
 title: Images
-description: Where Capsid gets images from, why the first run of an image is slow, and how to make an image from a running sandbox.
+description: Where Capsid gets images from, why the first run of an image is slow, how to make an image from a running sandbox, and how code bundles travel through registries.
 ---
 
 Capsid uses the same images as Docker.
@@ -49,6 +49,8 @@ docker buildx build --output type=oci,dest=app.tar .
 capsid image import --name app app.tar
 ```
 
+Without Docker, `capsid build` builds the Dockerfile in a sandbox of your project and imports the result; [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile) shows how.
+
 ## Images from a sandbox
 
 Set up a sandbox by hand, then save it:
@@ -66,6 +68,23 @@ The image is prepared for the same runtime, unless you name another with `--runt
 
 Secrets that Capsid put in `/run/capsid` stay out of the image.
 If your program copied one to another file, it's in there.
+
+## Code bundles
+
+A bundle is a folder of code that Capsid copies into a sandbox before its process starts, without building an image:
+
+```sh
+capsid bundle import ./app
+capsid run --bundle sha256:BUNDLE_ID:/app docker.io/library/python:3.13-slim -- python3 /app/main.py
+```
+
+`capsid bundle import` prints the bundle's ID, the SHA-256 of the folder written as a tar with sorted names, owner 0, and modification time 0.
+So the same files give the same ID on every machine.
+A bundle holds at most 64 MiB in 4,096 entries; data belongs in a [volume](/docs/concepts/storage).
+
+`capsid bundle push ID REF` pushes a bundle to a registry as an OCI artifact of type `application/vnd.capsid.bundle.v1`, whose one layer is that tar.
+`capsid bundle pull REF` brings it into a project, under the same ID.
+Any OCI tool can copy the artifact between registries; Capsid takes back only a layer it would have written itself.
 
 ## Sharing with other projects
 

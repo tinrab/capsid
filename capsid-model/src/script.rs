@@ -5,8 +5,8 @@ use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange}
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DurableClassId, EgressPolicy, Instance, Name, ProjectId, RequestId, Resources, Runtime,
-    ScriptId, SecretBindings, Validate, WorkloadId,
+    DurableClassId, EgressPolicy, Instance, Name, ProjectId, RegistryReference, RequestId,
+    Resources, Runtime, ScriptId, SecretBindings, Validate, WorkloadId,
     access::Principal,
     autoscale::{Policy, Source},
     conversion::to_u32,
@@ -539,6 +539,26 @@ pub struct DeployRequest {
     pub spec: Spec,
 
     pub modules: Vec<Module>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushRequest {
+    pub name: String,
+
+    pub reference: RegistryReference,
+
+    // The version number to push; without one, the active version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequest {
+    pub request_id: RequestId,
+
+    pub reference: RegistryReference,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

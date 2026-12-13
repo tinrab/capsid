@@ -3,7 +3,10 @@ use std::str::FromStr;
 use capsid_protocol::{ContentDigest, copy, path};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    RegistryReference,
+    error::{Error, Result},
+};
 
 pub const MAX_BUNDLES: usize = 4;
 
@@ -20,6 +23,20 @@ pub struct Bundle {
     pub id: ContentDigest,
 
     pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushRequest {
+    pub bundle: ContentDigest,
+
+    pub reference: RegistryReference,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequest {
+    pub reference: RegistryReference,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

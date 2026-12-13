@@ -5,10 +5,10 @@ use capsid_controller::{Context, Request};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    PreparationId, ProjectId, RegistryReference, RequestId, TransferId,
+    PreparationId, ProjectId, RegistryReference, RequestId, Runtime, TransferId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
-        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
+        AssetImage, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
@@ -233,6 +233,29 @@ impl Request for Archive {
 
 // An image's source archive with the registry client and the project's
 // login that upload it.
+// The image `capsid build` runs, prepared in the caller's project from the
+// daemon's assets on first use.
+pub(crate) struct BuildImage {
+    pub request_id: RequestId,
+}
+
+impl Request for BuildImage {
+    type Reply = Preparation;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Preparation> {
+        Ok(context.images.asset_image(
+            AssetImage::Build,
+            context.store.project(),
+            Runtime::Firecracker,
+            self.request_id,
+        )?)
+    }
+}
+
 pub(crate) struct Push {
     pub name: String,
 

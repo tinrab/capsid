@@ -1,4 +1,5 @@
 mod archive;
+pub mod artifact;
 mod commit;
 mod conversion;
 mod decode;

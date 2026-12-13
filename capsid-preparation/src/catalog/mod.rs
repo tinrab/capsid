@@ -12,10 +12,10 @@ use capsid_model::{
     AttemptId, IMAGE_ALIAS, PreparationId, ProjectId, RegistryReference, RequestId, Runtime,
     RuntimeMode, TransferId,
     image::{
-        Availability, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
+        AssetImage, Availability, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec,
+        Preparation, State,
     },
     project::{Lineage, Share},
-    script::HOST_IMAGE,
     time::BootId,
     versions,
     worker::CleanupState,
@@ -93,26 +93,27 @@ impl Controller {
         self.import_inner(request, Some(project), project)
     }
 
-    // The preparation of the image that script hosts run under `runtime`,
-    // made from the daemon's assets. One preparation for each runtime serves
-    // every project, and it has no name, so no project can replace it or run
-    // it by name.
-    pub fn script_host_image(
+    // The preparation of an image in the daemon's assets, imported into
+    // `project` on first use. The build image is named in the project, since
+    // `capsid build` launches it by name; the name follows the host's current
+    // assets.
+    pub fn asset_image(
         &mut self,
+        image: AssetImage,
         project: ProjectId,
         runtime: Runtime,
         request_id: RequestId,
     ) -> Result<Preparation> {
-        let archive = self
-            .assets
-            .as_ref()
-            .ok_or_else(|| {
-                Error::internal(
-                    "script hosts need a guest asset bundle; configure the daemon with --guest-assets",
-                )
-            })?
-            .script_host
-            .clone();
+        let assets = self.assets.as_ref().ok_or_else(|| {
+            Error::internal(format!(
+                "{} needs a guest asset bundle; configure the daemon with --guest-assets",
+                image.user()
+            ))
+        })?;
+        let archive = match image {
+            AssetImage::ScriptHost => assets.script_host.clone(),
+            AssetImage::Build => assets.build.clone(),
+        };
         let object = ObjectSpec {
             digest: archive.digest.clone(),
             bytes: archive.size_bytes,
@@ -130,12 +131,17 @@ impl Controller {
         let request = ImportRequest {
             request_id,
             archive: object.digest,
-            name: HOST_IMAGE.to_owned(),
+            name: image.name().to_owned(),
             reference: None,
             manifest: None,
             runtime,
         };
-        self.import_inner(request, None, project)
+        let job = self.import_inner(request, None, project)?;
+        if image == AssetImage::Build {
+            self.catalog
+                .put_name(project, image.name(), runtime, job.id)?;
+        }
+        Ok(job)
     }
 
     // `project` is the project whose pull asked for the preparation.
@@ -486,6 +492,13 @@ impl Controller {
 }
 
 fn validate_local(request: &ImportRequest) -> Result<()> {
+    if AssetImage::reserves(&request.name) {
+        return Err(Error::invalid(format!(
+            "image name {} is reserved for Capsid's own image",
+            request.name
+        )));
+    }
+
     if IMAGE_ALIAS.validate(&request.name).is_err()
         || request.reference.as_ref().is_some_and(|value| {
             value.is_empty() || value.len() > MAX_REFERENCE_BYTES || value.contains(['\0', '\n'])

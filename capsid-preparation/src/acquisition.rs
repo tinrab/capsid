@@ -6,7 +6,7 @@ use capsid_image_catalog::PullJournal;
 use capsid_model::{
     PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
     image::{
-        Availability, Preparation, PreparedRecord, State,
+        AssetImage, Availability, Preparation, PreparedRecord, State,
         pull::{PullOperation, PullRequest, State as PullState},
     },
     project::Lineage,
@@ -79,7 +79,7 @@ pub fn script_host(
     runtime: Runtime,
     request: RequestId,
 ) -> Result<Selection> {
-    let preparation = images.script_host_image(project, runtime, request)?;
+    let preparation = images.asset_image(AssetImage::ScriptHost, project, runtime, request)?;
     let id = preparation.id;
     Ok(match prepared(preparation)? {
         Progress::Ready(image) => Selection::Ready {

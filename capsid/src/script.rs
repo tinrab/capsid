@@ -11,14 +11,15 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, EgressPolicy, Instance, InstanceId, Name, RequestId, Runtime, SecretBindings,
-    Selector, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId, Runtime,
+    SecretBindings, Selector, Validate,
     api::route,
     durable::parse_target,
+    image::PushReceipt,
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
-        MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, RollbackRequest, SCRIPT_HEADER, Script,
-        Spec, Version, VersionState,
+        MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, PullRequest, PushRequest,
+        RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState,
     },
 };
 use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};
@@ -50,6 +51,18 @@ pub(crate) enum Command {
         about = "Deploy the script in a directory, or the one a script.toml describes, and wait until a script host has loaded it"
     )]
     Deploy(DeployArgs),
+
+    #[command(
+        about = "Push a version to a registry as an OCI artifact: the active one, or the numbered one"
+    )]
+    Push {
+        name: String,
+
+        reference: RegistryReference,
+
+        #[arg(long)]
+        version: Option<u64>,
+    },
 
     Ls,
 
@@ -189,7 +202,10 @@ impl HostArgs {
 
 #[derive(Args)]
 pub(crate) struct DeployArgs {
-    path: PathBuf,
+    #[arg(
+        help = "A directory, a script.toml, or a registry reference that capsid script push wrote"
+    )]
+    source: String,
 
     #[arg(
         long,
@@ -246,6 +262,25 @@ fn main_default() -> String {
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Deploy(args) => return deploy(client, args, output).await,
+        Command::Push {
+            name,
+            reference,
+            version,
+        } => {
+            let receipt: PushReceipt = client
+                .post(
+                    route::SCRIPT_PUSHES,
+                    &PushRequest {
+                        name,
+                        reference,
+                        version,
+                    },
+                )
+                .await?;
+            output.show(&receipt, |out| {
+                writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
+            })?;
+        }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
             let inspection: Inspection = client.get(&route::script(&args.target)).await?;
@@ -296,10 +331,32 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     Ok(ExitCode::SUCCESS)
 }
 
+// A source that is not a file or directory is a registry reference.
 async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<ExitCode> {
-    let deploy = read(&args.path, args.request.announce("script", output))?;
-    let name = deploy.spec.name.clone();
-    let mut version: Version = client.post(route::SCRIPTS, &deploy).await?;
+    let request_id = args.request.announce("script", output);
+    let path = Path::new(&args.source);
+    let mut version: Version = if path.exists() {
+        client
+            .post(route::SCRIPTS, &read(path, request_id)?)
+            .await?
+    } else {
+        let reference: RegistryReference = args.source.parse().map_err(|_| {
+            Error::invalid(format!(
+                "{} is neither a file, a directory, nor a registry reference",
+                args.source
+            ))
+        })?;
+        client
+            .post(
+                route::SCRIPT_PULLS,
+                &PullRequest {
+                    request_id,
+                    reference,
+                },
+            )
+            .await?
+    };
+    let name = version.spec.name.clone();
     if !args.no_wait {
         version = settled(client, &name, &version, args.timeout).await?;
     }

@@ -168,7 +168,7 @@ impl RegistrySession {
         .try_into()
     }
 
-    async fn fetch_root(&mut self) -> Result<Metadata> {
+    pub(crate) async fn fetch_root(&mut self) -> Result<Metadata> {
         let selector = self.reference.selector().to_owned();
         let response = self.get(Endpoint::Manifests, &selector, 0).await?;
         let header = |name: &str| {
@@ -268,7 +268,11 @@ impl RegistrySession {
         Ok(())
     }
 
-    async fn metadata(&mut self, endpoint: Endpoint, descriptor: &Descriptor) -> Result<Metadata> {
+    pub(crate) async fn metadata(
+        &mut self,
+        endpoint: Endpoint,
+        descriptor: &Descriptor,
+    ) -> Result<Metadata> {
         selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
         let response = self.get(endpoint, descriptor.digest.as_ref(), 0).await?;
         let bytes = self.bytes(response, descriptor.size.get()).await?;

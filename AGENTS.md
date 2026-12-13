@@ -74,9 +74,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
-- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls, and the OCI data models.
+- `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
-- `capsid-file`: file snapshots and publication for `capsid cp`.
+- `capsid-file`: file snapshots and publication for `capsid cp`, and in `archive` the canonical tar whose digest is a bundle's ID.
 - `capsid-raft`: the replicated command log behind several controllers.
 - `capsid-p2p`: peer networking between hosts over libp2p.
 - `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
@@ -98,7 +98,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
-- `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
+- `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
@@ -124,7 +124,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 - `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it.
-- `capsid-bundle`: code bundles staged into guests before launch.
+- `capsid-bundle`: code bundles, stored as canonical tars and staged into guests before launch.
 - `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, what a worker removes to make room, and the new versions that sandboxes wrote.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
 - `capsid-durable-storage`: the storage of durables on a worker: the database files of each shard's objects under `durables/<class>/<shard>/`, which it writes without SQLite, the replica protocol with its commit and claim rounds and a deterministic simulation of them, the worker's shard routes and lease, the requests, serial turns, and alarms of its durable sandboxes, and the meters it reports to the leader.
@@ -137,7 +137,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and in `snapshot` captures and restores snapshots of booted guests and of functions after their setup.
-- `capsid-preparation`: registry pulls, the builder VM that turns pulled layers into disks, and cache pruning.
+- `capsid-preparation`: the guest asset bundle, registry pulls, the builder VM that turns pulled layers into disks, the images that come from the assets (the script host's and the build image), and cache pruning.
 
 ### Cluster
 
@@ -172,6 +172,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 - `capsid-daemon`: the host service's wiring: the control actor's periodic work, the daemon, the internal task dispatcher, helper processes, and `capsid doctor`.
 - `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
+  `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
 
 ### Other directories
 

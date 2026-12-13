@@ -2,7 +2,12 @@ use std::{fs, path::PathBuf};
 
 use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
-use capsid_model::{RequestId, image::PreparedRecord, project::queue_share};
+use capsid_model::{
+    RequestId,
+    image::{BUILD_IMAGE, PreparedRecord},
+    project::queue_share,
+    script::HOST_IMAGE,
+};
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::testing;
 use capsid_store::testing::store;
@@ -330,5 +335,51 @@ fn test_image_names_follow_the_lead() -> Result {
     first.lookup(&own, "late", None)?;
     first.reconcile_names(&mut store)?;
     assert_eq!(store.named_images()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn test_the_build_image_is_named_in_its_project_and_its_name_is_reserved() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let (root, assets) = catalog_root(&temporary)?;
+    // The archives are already in the cache, as after a first use.
+    for name in ["buildkit.oci.tar", "capsid-isolate.oci.tar"] {
+        fs::write(root.artifact(&ContentDigest::of(name.as_bytes())), name)?;
+    }
+    let mut store = open(&root, &assets)?;
+    let own = Lineage::top(ProjectId::DEFAULT);
+    let build = store.asset_image(
+        AssetImage::Build,
+        ProjectId::DEFAULT,
+        Runtime::Firecracker,
+        RequestId::new(),
+    )?;
+    assert!(store.holds(&own, build.id)?);
+    assert!(store.lookup(&own, BUILD_IMAGE, None).is_ok());
+
+    let host = store.asset_image(
+        AssetImage::ScriptHost,
+        ProjectId::DEFAULT,
+        Runtime::Firecracker,
+        RequestId::new(),
+    )?;
+    assert!(!store.holds(&own, host.id)?);
+
+    let archive = ContentDigest::read(&b"opaque archive"[..])?;
+    fs::write(root.artifact(&archive), b"opaque archive")?;
+    for name in [BUILD_IMAGE, HOST_IMAGE] {
+        let refused = store.import(
+            ProjectId::DEFAULT,
+            ImportRequest {
+                request_id: RequestId::new(),
+                archive: archive.clone(),
+                name: name.to_owned(),
+                reference: None,
+                manifest: None,
+                runtime: Runtime::Firecracker,
+            },
+        );
+        assert!(refused.is_err(), "{name} was taken");
+    }
     Ok(())
 }

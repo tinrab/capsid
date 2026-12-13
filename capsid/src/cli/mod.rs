@@ -9,11 +9,11 @@ use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rule
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, bundle, checkpoint, cluster, context, daemon, dataset, doctor, durable,
-    egress, events, function, hook, identity, image, instance, issuer, job_group, keyring, ledger,
-    limits, log_sink, node, output::Output, peer, pending, pool, price, private_network, profile,
-    project, proxy, recovery, registry, route, script, secret, service, session, ssh, token, top,
-    usage, volume, workload, workspace,
+    access, activity, api, build, bundle, checkpoint, cluster, context, daemon, dataset, doctor,
+    durable, egress, events, function, hook, identity, image, instance, issuer, job_group, keyring,
+    ledger, limits, log_sink, node, output::Output, peer, pending, pool, price, private_network,
+    profile, project, proxy, recovery, registry, route, script, secret, service, session, ssh,
+    token, top, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -21,7 +21,7 @@ Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp forward start stop
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
-  Images               image pull commit pool bundle
+  Images               image pull commit build pool bundle
   Resources            volume dataset network route key secret issuer keyring identity
                        egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
@@ -147,6 +147,11 @@ pub(crate) enum DaemonCommands {
 
     #[command(subcommand)]
     Bundle(bundle::Command),
+
+    #[command(
+        about = "Build a Dockerfile with BuildKit in a sandbox of the project and import the result as an image"
+    )]
+    Build(build::BuildArgs),
 
     #[command(
         subcommand,
@@ -278,6 +283,7 @@ impl DaemonCommands {
             Self::Image(command) => image::run(command, client, output).await,
             Self::Volume(command) => volume::run(command, client, output).await,
             Self::Bundle(command) => bundle::run(command, client, output).await,
+            Self::Build(args) => build::run(args, client, output).await,
             Self::Network(command) => private_network::run(command, client, output).await,
             Self::Dataset(command) => dataset::run(command, client, output).await,
             Self::Ledger(command) => ledger::run(command, client, output).await,
@@ -468,6 +474,34 @@ mod tests {
     #[test]
     fn test_command_tree_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    // Clap doesn't refuse a subcommand argument with a global one's ID; the
+    // two then share one value and fail to downcast when a command runs.
+    #[test]
+    fn test_no_argument_reuses_a_global_id() {
+        fn walk(command: &clap::Command, globals: &[String], path: &str, clashes: &mut Vec<String>) {
+            for argument in command.get_arguments() {
+                if globals.iter().any(|id| id == argument.get_id().as_str()) {
+                    clashes.push(format!("{path} {}", argument.get_id()));
+                }
+            }
+            for sub in command.get_subcommands() {
+                walk(sub, globals, &format!("{path} {}", sub.get_name()), clashes);
+            }
+        }
+
+        let root = Cli::command();
+        let globals: Vec<String> = root
+            .get_arguments()
+            .filter(|argument| argument.is_global_set())
+            .map(|argument| argument.get_id().to_string())
+            .collect();
+        let mut clashes = Vec::new();
+        for sub in root.get_subcommands() {
+            walk(sub, &globals, sub.get_name(), &mut clashes);
+        }
+        assert!(clashes.is_empty(), "{clashes:?}");
     }
 
     // Clap checks argument types only when it builds the values.

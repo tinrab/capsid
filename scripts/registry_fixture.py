@@ -1,13 +1,15 @@
 """Deterministic OCI registry with token, redirect, and failure controls.
 
-It serves `test/app` from a layout and takes pushes to that repository, which
-need a token scoped for push.
+It serves `test/app` from a layout and takes pushes to any repository, which
+need a token scoped for push; tags pushed to other repositories are kept apart
+from `test/app`'s.
 """
 
 import base64
 import copy
 import hashlib
 import json
+import re
 import ssl
 import threading
 import time
@@ -16,6 +18,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 TOKEN = "fixture-transient-token-must-not-be-persisted"
+
+
+APP = "test/app"
+
+SCOPE = re.compile(r"repository:[a-z0-9][a-z0-9._/-]*:(pull|pull,push)")
+
+MANIFEST = re.compile(r"/v2/([a-z0-9][a-z0-9._/-]*)/manifests/([^/]+)")
+
+UPLOADS = re.compile(r"/v2/([a-z0-9][a-z0-9._/-]*)/blobs/uploads/")
 
 
 def encode(value):
@@ -127,12 +138,10 @@ class RegistryFixture:
                 if path.path == "/token":
                     state.tokens += 1
                     query = parse_qs(path.query)
+                    scopes = query.get("scope", [])
                     if (
-                        query.get("scope")
-                        not in (
-                            ["repository:test/app:pull"],
-                            ["repository:test/app:pull,push"],
-                        )
+                        len(scopes) != 1
+                        or not SCOPE.fullmatch(scopes[0])
                         or self.headers.get("Accept") != "application/json"
                     ):
                         self.reply(400, b"incorrect token scope or accept")
@@ -163,14 +172,22 @@ class RegistryFixture:
                     gate = state.manifest_gate
                     if gate is not None:
                         gate.wait(timeout=20)
-                    selector = path.path.rsplit("/", 1)[1]
-                    digest = {
-                        "latest": state.selected,
-                        "index": state.index,
-                        "ambiguous": state.ambiguous,
-                        "docker": state.docker,
-                        **state.tags,
-                    }.get(selector, selector)
+                    repository, selector = MANIFEST.fullmatch(path.path).groups()
+                    digest = (
+                        {
+                            "latest": state.selected,
+                            "index": state.index,
+                            "ambiguous": state.ambiguous,
+                            "docker": state.docker,
+                            **state.tags,
+                        }
+                        if repository == APP
+                        else {
+                            tag.removeprefix(f"{repository}:"): value
+                            for tag, value in state.tags.items()
+                            if tag.startswith(f"{repository}:")
+                        }
+                    ).get(selector, selector)
                     data = state.blobs.get(digest)
                     if data is None:
                         self.reply(404)
@@ -249,13 +266,13 @@ class RegistryFixture:
                 path = urlsplit(self.path).path
                 if not self.authorized():
                     return
-                if path != "/v2/test/app/blobs/uploads/":
+                found = UPLOADS.fullmatch(path)
+                if found is None:
                     self.reply(404)
                     return
                 state.uploads += 1
-                self.reply(
-                    202, headers={"Location": f"/uploads/{state.uploads}?state=fixture"}
-                )
+                location = f"/uploads/{state.uploads}?state=fixture&repository={found[1]}"
+                self.reply(202, headers={"Location": location})
 
             def do_PUT(self):
                 path = urlsplit(self.path)
@@ -269,14 +286,16 @@ class RegistryFixture:
                         self.reply(400, b"digest mismatch")
                         return
                     state.blobs[digest] = data
+                    [repository] = query["repository"]
                     self.reply(
-                        201, headers={"Location": f"/v2/test/app/blobs/{digest}"}
+                        201, headers={"Location": f"/v2/{repository}/blobs/{digest}"}
                     )
                     return
-                prefix = "/v2/test/app/manifests/"
-                if not path.path.startswith(prefix):
+                found = MANIFEST.fullmatch(path.path)
+                if found is None:
                     self.reply(404)
                     return
+                repository, tag = found.groups()
                 manifest = json.loads(data)
                 named = [manifest["config"], *manifest["layers"]]
                 if any(blob["digest"] not in state.blobs for blob in named):
@@ -285,7 +304,7 @@ class RegistryFixture:
                 digest = identity(data)
                 state.blobs[digest] = data
                 state.manifests[digest] = self.headers.get("Content-Type")
-                state.tags[path.path.removeprefix(prefix)] = digest
+                state.tags[tag if repository == APP else f"{repository}:{tag}"] = digest
                 self.reply(201, headers={"Docker-Content-Digest": digest})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

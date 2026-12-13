@@ -133,6 +133,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::SCRIPT_REMOVE],
         dispatch(scripts::Remove { target: hello() }, &mut world.core),
     );
+    cases.hidden(
+        &[route::SCRIPT_PUSHES],
+        dispatch(
+            scripts::Source {
+                target: hello(),
+                version: None,
+            },
+            &mut world.core,
+        ),
+    );
     let tasks = || world.ledger.id.to_string();
     // The data routes find the ledger before they reach its sequencer.
     cases.hidden(

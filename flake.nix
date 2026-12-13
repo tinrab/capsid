@@ -258,6 +258,9 @@
           LIBCLANG_PATH = "${lib.getLib llvmPkgs.libclang}/lib";
           CAPSID_GUEST_KERNEL = "${guestKernel}/vmlinux";
           CAPSID_GUEST_SSHFS = "${pkgs.sshfs}";
+          CAPSID_GUEST_BUILDKIT = "${pkgs.buildkit}";
+          CAPSID_GUEST_RUNC = "${pkgs.runc}";
+          CAPSID_GUEST_CACERT = "${pkgs.cacert}";
           CAPSID_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
@@ -296,6 +299,9 @@
           guest = with self.packages.x86_64-linux; {
             kernel = "${guest-kernel}/vmlinux";
             sshfs = "${workspace-sshfs}";
+            buildkit = "${nixpkgs.legacyPackages.x86_64-linux.buildkit}";
+            runc = "${nixpkgs.legacyPackages.x86_64-linux.runc}";
+            cacert = "${nixpkgs.legacyPackages.x86_64-linux.cacert}";
             busybox = "${guest-busybox}/bin/busybox";
             umoci = "${guest-umoci}/bin/umoci";
             mke2fs = "${guest-e2fsprogs}/bin/mke2fs";

@@ -51,3 +51,16 @@ impl Request for Remove {
         Ok(context.store.remove_bundle(&self.id)?)
     }
 }
+
+// Fails unless the project holds the bundle, which a push needs.
+pub(crate) struct Held {
+    pub id: ContentDigest,
+}
+
+impl Request for Held {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context.store.check_bundle(&self.id)?)
+    }
+}

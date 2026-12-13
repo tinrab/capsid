@@ -3,7 +3,8 @@ use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
     script::{
-        DeployRequest, HostSettings, HostStatus, Inspection, RollbackRequest, Script, Version,
+        DeployRequest, HostSettings, HostStatus, Inspection, Module, RollbackRequest, Script, Spec,
+        Version,
     },
 };
 
@@ -112,5 +113,20 @@ impl Request for SetHost {
     fn run(self, context: Context<'_>) -> Result<HostStatus> {
         let settings = Valid::create(self.settings)?;
         Ok(context.store.set_script_host(settings)?)
+    }
+}
+
+// The spec and modules of a version a push sends to a registry.
+pub(crate) struct Source {
+    pub target: String,
+
+    pub version: Option<u64>,
+}
+
+impl Request for Source {
+    type Reply = (Spec, Vec<Module>);
+
+    fn run(self, context: Context<'_>) -> Result<(Spec, Vec<Module>)> {
+        Ok(context.store.script_source(&self.target, self.version)?)
     }
 }

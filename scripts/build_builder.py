@@ -34,27 +34,141 @@ ISOLATE_ARCHIVE = "capsid-isolate.oci.tar"
 ISOLATE_PROGRAM = "capsid-isolate"
 ISOLATE_DIRECTORIES = ("dev", "proc", "sys", "run", "etc", "var", "var/lib")
 
+# The image that builds run: BuildKit, runc, and CA certificates from Nix, with
+# busybox for the wrapper's shell. The daemon imports it into no project.
+BUILDKIT_ARCHIVE = "buildkit.oci.tar"
+BUILDKIT_DIRECTORIES = (
+    "bin",
+    "dev",
+    "proc",
+    "sys",
+    "run",
+    "etc",
+    "var",
+    "var/lib",
+    "var/lib/buildkit",
+    "context",
+    "out",
+)
+BUSYBOX_APPLETS = ("sh", "cat", "kill", "mkdir", "sleep", "ls", "mount", "rm")
+
+# Starts buildkitd, runs one `buildctl build` with the wrapper's arguments, and
+# stops the daemon; the overlay snapshotter can't stack on the guest's overlay
+# root, so BuildKit copies layers instead.
+BUILD_WRAPPER = """#!/bin/sh
+set -eu
+socket=unix:///run/buildkit/buildkitd.sock
+mkdir -p /run/buildkit
+# runc puts each step in a cgroup.
+if [ ! -e /sys/fs/cgroup/cgroup.controllers ]; then
+  mount -t cgroup2 cgroup2 /sys/fs/cgroup
+fi
+buildkitd --addr "$socket" --root /var/lib/buildkit \\
+  --oci-worker-snapshotter=native >/tmp/buildkitd.log 2>&1 &
+daemon=$!
+tries=0
+until buildctl --addr "$socket" debug workers >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 300 ] || ! kill -0 "$daemon" 2>/dev/null; then
+    cat /tmp/buildkitd.log >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+status=0
+buildctl --addr "$socket" build "$@" || status=$?
+kill "$daemon"
+wait "$daemon" || true
+exit "$status"
+"""
+
 
 def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def directories(layer, names, mode=0o755):
+    for name in names:
+        entry = tarfile.TarInfo(name)
+        entry.type, entry.mode, entry.mtime = tarfile.DIRTYPE, mode, 0
+        layer.addfile(entry)
+
+
+def file_entry(layer, name, data, mode=0o755):
+    entry = tarfile.TarInfo(name)
+    entry.size, entry.mode, entry.mtime = len(data), mode, 0
+    layer.addfile(entry, io.BytesIO(data))
 
 
 def isolate_archive(program, destination):
     """Pack `program` as a one-layer OCI archive with stable bytes."""
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as layer:
-        for name in ISOLATE_DIRECTORIES:
-            entry = tarfile.TarInfo(name)
-            entry.type, entry.mode, entry.mtime = tarfile.DIRTYPE, 0o755, 0
+        directories(layer, ISOLATE_DIRECTORIES)
+        directories(layer, ["tmp"], 0o1777)
+        file_entry(layer, ISOLATE_PROGRAM, program.read_bytes())
+    oci_archive(
+        stream.getvalue(),
+        {
+            "Cmd": [f"/{ISOLATE_PROGRAM}", "serve"],
+            "Env": ["PATH=/"],
+            "WorkingDir": "/",
+            "User": "0",
+            "StopSignal": "SIGTERM",
+        },
+        destination,
+    )
+
+
+def normalized(entry):
+    """A Nix store entry with fixed owners and times, for stable bytes."""
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = ""
+    entry.mtime = 0
+    return entry
+
+
+def buildkit_archive(busybox, buildkit, runc, cacert, destination):
+    """Pack BuildKit, runc, and their Nix closures with busybox and the
+    `capsid-build` wrapper as a one-layer OCI archive with stable bytes."""
+    closure = subprocess.run(
+        ["nix-store", "--query", "--requisites", str(buildkit), str(runc), str(cacert)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.split()
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as layer:
+        directories(layer, [*BUILDKIT_DIRECTORIES, "nix", "nix/store"])
+        directories(layer, ["tmp"], 0o1777)
+        file_entry(layer, "bin/busybox", busybox.read_bytes())
+        for applet in BUSYBOX_APPLETS:
+            entry = tarfile.TarInfo(f"bin/{applet}")
+            entry.type, entry.linkname, entry.mtime = tarfile.SYMTYPE, "busybox", 0
             layer.addfile(entry)
-        entry = tarfile.TarInfo("tmp")
-        entry.type, entry.mode, entry.mtime = tarfile.DIRTYPE, 0o1777, 0
-        layer.addfile(entry)
-        data = program.read_bytes()
-        entry = tarfile.TarInfo(ISOLATE_PROGRAM)
-        entry.size, entry.mode, entry.mtime = len(data), 0o755, 0
-        layer.addfile(entry, io.BytesIO(data))
-    raw = stream.getvalue()
+        file_entry(layer, "bin/capsid-build", BUILD_WRAPPER.encode())
+        for path in sorted(closure):
+            layer.add(path, arcname=path.lstrip("/"), filter=normalized)
+    oci_archive(
+        stream.getvalue(),
+        {
+            "Cmd": ["/bin/sleep", "infinity"],
+            "Env": [
+                f"PATH=/bin:{buildkit}/bin:{runc}/bin",
+                f"SSL_CERT_FILE={cacert}/etc/ssl/certs/ca-bundle.crt",
+            ],
+            "WorkingDir": "/",
+            "User": "0",
+            "StopSignal": "SIGTERM",
+        },
+        destination,
+    )
+
+
+def oci_archive(raw, process, destination):
+    """Write the layer `raw` with the process settings `process` as an OCI
+    archive with stable bytes."""
     blobs = {}
 
     def blob(data, media):
@@ -70,13 +184,7 @@ def isolate_archive(program, destination):
             {
                 "architecture": "amd64",
                 "os": "linux",
-                "config": {
-                    "Cmd": [f"/{ISOLATE_PROGRAM}", "serve"],
-                    "Env": ["PATH=/"],
-                    "WorkingDir": "/",
-                    "User": "0",
-                    "StopSignal": "SIGTERM",
-                },
+                "config": process,
                 "rootfs": {
                     "type": "layers",
                     "diff_ids": [f"sha256:{hashlib.sha256(raw).hexdigest()}"],
@@ -131,6 +239,9 @@ def main():
         "CAPSID_GUEST_UMOCI",
         "CAPSID_GUEST_MKE2FS",
         "CAPSID_GUEST_SSHFS",
+        "CAPSID_GUEST_BUILDKIT",
+        "CAPSID_GUEST_RUNC",
+        "CAPSID_GUEST_CACERT",
     )
     if not all(os.environ.get(key) for key in keys):
         parser.error("enter nix develop to select the pinned guest tools")
@@ -144,6 +255,8 @@ def main():
         "umoci": Path(os.environ["CAPSID_GUEST_UMOCI"]),
         "mke2fs": Path(os.environ["CAPSID_GUEST_MKE2FS"]),
         "sshfs": sshfs / "bin/sshfs",
+        "buildkitd": Path(os.environ["CAPSID_GUEST_BUILDKIT"]) / "bin/buildkitd",
+        "runc": Path(os.environ["CAPSID_GUEST_RUNC"]) / "bin/runc",
         "builder": binaries / "capsid-builder",
         "init": REPO / "guest/builder-init",
         "recipe": Path(__file__),
@@ -227,6 +340,13 @@ def main():
         shutil.copyfile(sources["isolate"], program)
         subprocess.run(["strip", str(program)], check=True)
         isolate_archive(program, staging / ISOLATE_ARCHIVE)
+        buildkit_archive(
+            sources["busybox"],
+            Path(os.environ["CAPSID_GUEST_BUILDKIT"]),
+            Path(os.environ["CAPSID_GUEST_RUNC"]),
+            Path(os.environ["CAPSID_GUEST_CACERT"]),
+            staging / BUILDKIT_ARCHIVE,
+        )
         shutil.copyfile(sources["kernel"], staging / "vmlinux")
         shutil.copyfile(sources["agent"], staging / "capsid-agent")
         (staging / "capsid-agent").chmod(0o755)
@@ -237,6 +357,7 @@ def main():
             "runtime.ext4",
             "capsid-agent",
             ISOLATE_ARCHIVE,
+            BUILDKIT_ARCHIVE,
         ):
             path = staging / name
             checksum = digest(path)

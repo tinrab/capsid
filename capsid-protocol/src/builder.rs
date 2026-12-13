@@ -9,7 +9,7 @@ pub const VERSION: u32 = 3;
 
 pub const KERNEL_ARGUMENT: &str = "capsid.builder";
 
-pub const BUNDLE_SCHEMA_VERSION: u32 = 11;
+pub const BUNDLE_SCHEMA_VERSION: u32 = 12;
 
 pub const PREPARER: &str = "capsid-builder-0.1.0/umoci-0.6.0/ext4-10";
 

@@ -11,8 +11,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime,
-    project::Share, worker::CleanupState,
+    project::Share, script::HOST_IMAGE, worker::CleanupState,
 };
+
+// The image `capsid build` runs, imported into the building project.
+pub const BUILD_IMAGE: &str = "capsid-buildkit";
+
+// An image that comes from the daemon's guest assets, imported into a project
+// on first use. Its name is reserved: no import or commit may take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetImage {
+    ScriptHost,
+
+    Build,
+}
+
+impl AssetImage {
+    pub const ALL: [Self; 2] = [Self::ScriptHost, Self::Build];
+
+    pub fn reserves(name: &str) -> bool {
+        Self::ALL.iter().any(|image| image.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ScriptHost => HOST_IMAGE,
+            Self::Build => BUILD_IMAGE,
+        }
+    }
+
+    // What needs the image, for an error that names it.
+    pub fn user(self) -> &'static str {
+        match self {
+            Self::ScriptHost => "script hosts",
+            Self::Build => "capsid build",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectSpec {
@@ -68,6 +103,12 @@ pub struct PushRequest {
     pub name: String,
 
     pub reference: RegistryReference,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildImageRequest {
+    pub request_id: RequestId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

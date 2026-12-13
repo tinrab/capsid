@@ -248,6 +248,31 @@ impl ControllerStore {
         Ok(Inspection { script, versions })
     }
 
+    // The spec and modules of a version, the numbered one or else the active
+    // one, as a deploy carried them.
+    pub fn script_source(&self, target: &str, number: Option<u64>) -> Result<(Spec, Vec<Module>)> {
+        let tx = self.connection.snapshot()?;
+        let script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        let version = versions(&tx, script.id)?
+            .into_iter()
+            .find(|candidate| match number {
+                Some(number) => candidate.number == number,
+                None => script.active.as_ref() == Some(&candidate.id),
+            })
+            .ok_or_else(|| {
+                StoreError::missing(
+                    Resource::Script,
+                    match number {
+                        Some(number) => format!("{target} version {number}"),
+                        None => format!("{target} active version"),
+                    },
+                )
+            })?;
+        let encoded: String = records::value(&tx, VERSION_MODULES, params![script.id, version.id])?
+            .ok_or_else(|| StoreError::missing(Resource::Script, version.id.to_string()))?;
+        Ok((version.spec, records::decode(&encoded)?))
+    }
+
     // A new version of the script named in `spec`, which a script host loads
     // before requests reach it; the script is made on its first deploy. A
     // deploy of a version the script already has returns that version, and

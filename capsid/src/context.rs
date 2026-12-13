@@ -101,7 +101,7 @@ pub(crate) enum Command {
             conflicts_with = "credentials",
             help = "The project requests through this context use unless `--project` names another; a credentials file already fixes its own"
         )]
-        project: Option<String>,
+        default_project: Option<String>,
     },
 
     Use {
@@ -310,7 +310,7 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
             remote_socket,
             remote_capsid,
             ssh_config,
-            project,
+            default_project: project,
         } => {
             let endpoint = match (endpoint, credentials) {
                 (_, Some(credentials)) => {

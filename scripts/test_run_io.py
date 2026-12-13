@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Import code bundles into runs and read the results runs post back."""
+"""Import code bundles into runs, move them through a registry, and read the
+results runs post back."""
+
+import json
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import CliSession
+from registry_fixture import RegistryFixture
 
 RESOURCES = ["--memory-mib", "128", "--writable-mib", "64", "--egress", "none"]
 SHELL = ["--entrypoint", "/bin/busybox", "hello", "--", "sh", "-c"]
@@ -21,12 +25,15 @@ def main():
     args = parser.parse_args()
     with suite(args, "cbu") as report:
         root = report.root
+        registry = RegistryFixture(args.layout)
+        report.defer(registry.close)
         session = CliSession(
             args.capsid.resolve(),
             root,
             report.directory,
             args.diagnostic_unjailed,
             args.assets.resolve(),
+            daemon_args=["--registry-http-loopback", registry.authority],
         )
         report.defer(session.stop_daemon)
 
@@ -81,6 +88,31 @@ def main():
         report.check(
             "a target whose parent is missing fails the run and names the bundle",
             result.returncode != 0 and second["id"] in result.stdout + result.stderr,
+        )
+
+        reference = f"{registry.authority}/team/code:v1"
+        pushed = session.json("bundle", "push", first["id"], reference, timeout=120)
+        manifest = json.loads(registry.blobs[pushed["manifest"]])
+        report["pushed_manifest"] = manifest
+        report.check(
+            "a bundle pushes as an artifact whose one layer is the bundle",
+            registry.tags["team/code:v1"] == pushed["manifest"]
+            and manifest["artifactType"] == "application/vnd.capsid.bundle.v1"
+            and [layer["digest"] for layer in manifest["layers"]] == [first["id"]],
+        )
+        session.command("bundle", "rm", first["id"])
+        pulled = session.json("bundle", "pull", reference, timeout=120)
+        result = run("--bundle", f"{pulled['id']}:/app", *SHELL, "sh /app/run.sh")
+        report.check(
+            "a bundle pulled back after removal keeps its ID and content",
+            pulled["id"] == first["id"] and "first" in result.stdout,
+        )
+        image = session.execute("pull", reference, expected=None, timeout=120)
+        report["image_pull_of_bundle"] = image.stdout + image.stderr
+        report.check(
+            "an image pull of a bundle names the command that takes it",
+            image.returncode != 0
+            and "capsid bundle pull" in image.stdout + image.stderr,
         )
 
         session.command("bundle", "rm", first["id"])

@@ -18,6 +18,7 @@ pub(crate) enum Command {
     )]
     Set {
         #[arg(
+            id = "for",
             long = "for",
             value_name = "PROJECT",
             help = "The project that pays them, with the projects below it; the whole cluster without one"
@@ -39,7 +40,7 @@ pub(crate) enum Command {
         about = "The prices that apply to a project: its own first, then those above it, then the cluster's"
     )]
     Ls {
-        #[arg(long = "for", value_name = "PROJECT")]
+        #[arg(id = "for", long = "for", value_name = "PROJECT")]
         project: Option<String>,
     },
 }

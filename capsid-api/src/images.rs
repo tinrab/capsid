@@ -16,8 +16,8 @@ use capsid_model::{
     access::ObjectKind,
     api::{ARCHIVE_DIGEST_HEADER, ShareRequest, route},
     image::{
-        CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, PushReceipt,
-        PushRequest,
+        BuildImageRequest, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
+        PushReceipt, PushRequest,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
@@ -199,6 +199,17 @@ async fn push_image(
     }))
 }
 
+async fn build_image(
+    state: ApiState,
+    Json(request): Json<BuildImageRequest>,
+) -> Result<Json<Preparation>> {
+    state
+        .reply(control::BuildImage {
+            request_id: request.request_id,
+        })
+        .await
+}
+
 async fn share_image(
     state: ApiState,
     Json(request): Json<ShareRequest>,
@@ -276,6 +287,11 @@ pub(crate) fn routes() -> Routes {
             route::IMAGE_PUSHES,
             collection(ObjectKind::Image).on_leader(),
             post(push_image),
+        )
+        .route(
+            route::BUILD_IMAGES,
+            collection(ObjectKind::Image).on_leader(),
+            post(build_image),
         )
         .route(
             route::IMAGE_CATALOG,

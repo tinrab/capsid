@@ -340,3 +340,28 @@ pub(crate) async fn finish(
         }
     }
 }
+
+// Runs `argv` in an instance's current attempt with its output streamed to
+// this terminal, as `capsid exec` does without options, and returns its exit
+// code.
+pub(crate) async fn streamed(
+    client: &Client,
+    instance: &Instance,
+    argv: Vec<String>,
+    output: Output,
+) -> Result<ExitCode> {
+    let selected = Selected {
+        instance: instance.id,
+        attempt: instance.attempt,
+        request: RequestId::new(),
+    };
+    let exec = Session {
+        terminal: Terminal::prepare(false, false)?.events(output.json),
+        options: session::Options {
+            stdin: false,
+            tty: false,
+        },
+        offset: 0,
+    };
+    attach(client, selected, exec, argv, ExecOverrides::default()).await
+}
