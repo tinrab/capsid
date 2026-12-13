@@ -9,8 +9,8 @@ use std::{
 };
 
 use capsid_attachment::{
-    self as attachment, AttachmentPoll, Failure, MAX_DATA_STREAMS_PER_NODE, MAX_LOG_WAIT,
-    Operation, Ticket, direct::Handshake,
+    self as attachment, AttachmentPoll, Destination, Failure, MAX_DATA_STREAMS_PER_NODE,
+    MAX_LOG_WAIT, Operation, Target, Ticket, direct::Handshake,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::Claim;
@@ -18,13 +18,15 @@ use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated,
 use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::Streams;
+use capsid_ledger_storage::Ledgers;
 use capsid_host::{
     AttemptDir, StateRoot,
     net::{self, write_frame},
 };
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    AttemptId, CallId, DesiredState, Instance, ObservedState, RequestId, TicketId, Validate,
+    AttemptId, CallId, DesiredState, Instance, LedgerId, NodeId, ObservedState, ProjectId,
+    RequestId, TicketId, Validate,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,
@@ -62,11 +64,18 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+// What a worker serves attachments from besides its attempts.
+#[derive(Clone)]
+pub struct Handles {
+    pub streams: Streams,
+    pub shards: Shards,
+    pub ledgers: Ledgers,
+}
+
 pub struct Attachments {
     poller: SessionPoller<WorkerSession>,
     link: MemberLink,
-    streams: Streams,
-    shards: Shards,
+    handles: Handles,
 }
 
 impl Attachments {
@@ -74,15 +83,13 @@ impl Attachments {
         root: StateRoot,
         link: MemberLink,
         management: ManagementHandle,
-        streams: Streams,
-        shards: Shards,
+        handles: Handles,
     ) -> Self {
         let work = Tickets {
             root,
             link: link.clone(),
             management,
-            streams: streams.clone(),
-            shards: shards.clone(),
+            handles: handles.clone(),
             channels: JoinSet::new(),
             active: BTreeMap::new(),
             poll_error: Repeated::default(),
@@ -90,8 +97,7 @@ impl Attachments {
         Self {
             poller: SessionPoller::start("worker attachment poll", work),
             link,
-            streams,
-            shards,
+            handles,
         }
     }
 
@@ -100,8 +106,7 @@ impl Attachments {
             current: self.poller.subscribe(),
             management,
             link: self.link.clone(),
-            streams: self.streams.clone(),
-            shards: self.shards.clone(),
+            handles: self.handles.clone(),
         }
     }
 
@@ -118,8 +123,7 @@ struct Tickets {
     root: StateRoot,
     link: MemberLink,
     management: ManagementHandle,
-    streams: Streams,
-    shards: Shards,
+    handles: Handles,
     channels: JoinSet<TicketId>,
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
@@ -146,11 +150,10 @@ impl Tickets {
         }
 
         let root = self.root.clone();
-        let (management, streams) = (self.management.clone(), self.streams.clone());
-        let shards = self.shards.clone();
+        let (management, handles) = (self.management.clone(), self.handles.clone());
         self.channels.spawn(async move {
             let id = ticket.id;
-            if let Err(error) = serve(&root, session, ticket, management, streams, &shards).await {
+            if let Err(error) = serve(&root, session, ticket, management, handles).await {
                 diagnostic::error!("worker attachment {id}: {}", error.report());
             }
             id
@@ -199,6 +202,11 @@ pub enum Prepared {
         wait: Duration,
     },
     Guest(UnixStream),
+    Ledger {
+        project: ProjectId,
+        node: NodeId,
+        ledger: LedgerId,
+    },
 }
 
 fn ended(directory: &AttemptDir) -> Result<bool> {
@@ -235,26 +243,46 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
     }
 
     let journal = WorkerJournal::open(&root.worker_db())?;
-    if journal.node_id()? != ticket.target.node || ticket.target.node != session.node {
+    let node = ticket.target.node();
+    if journal.node_id()? != node || node != session.node {
         return Err(Error::denied("attachment belongs to another node"));
     }
 
-    let instance = journal.find_execution_instance(ticket.target.instance)?;
+    let target = match (&ticket.target, &ticket.operation) {
+        (Destination::Worker { project, node }, Operation::Ledger { ledger }) => {
+            return Ok(Prepared::Ledger {
+                project: *project,
+                node: *node,
+                ledger: *ledger,
+            });
+        }
+        (Destination::Attempt(target), operation)
+            if !matches!(operation, Operation::Ledger { .. }) =>
+        {
+            target
+        }
+        _ => {
+            return Err(Error::denied(
+                "the attachment's operation does not fit its destination",
+            ));
+        }
+    };
+    let instance = journal.find_execution_instance(target.instance)?;
     if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
-        return prepare_managed(root, &journal, &instance, ticket, *request_id, action);
+        return prepare_managed(root, &journal, &instance, target, *request_id, action);
     }
 
     if !journal
         .list_execution_attempts(instance.id)?
         .iter()
-        .any(|a| a.id == ticket.target.attempt)
+        .any(|a| a.id == target.attempt)
     {
         return Err(Error::denied(
             "attachment attempt is not in accepted worker intent",
         ));
     }
 
-    let directory = root.attempt(ticket.target.attempt);
+    let directory = root.attempt(target.attempt);
     if let Operation::Logs {
         offset,
         stream,
@@ -293,20 +321,20 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
     } = ticket.operation
     {
         return Ok(Prepared::Stream {
-            key: (ticket.target.attempt, call),
+            key: (target.attempt, call),
             offset,
             wait: Duration::from_millis(wait_ms).min(MAX_LOG_WAIT),
         });
     }
 
-    if instance.attempt != ticket.target.attempt || instance.desired != DesiredState::Running {
+    if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(Error::denied(
             "attachment attempt is no longer current and running",
         ));
     }
 
     let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-    if snapshot.attempt != ticket.target.attempt
+    if snapshot.attempt != target.attempt
         || snapshot.host_boot_id != capsid_host::boot_id()?
         || !capsid_host::process_is_live(&snapshot.supervisor)?
     {
@@ -317,6 +345,7 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
     let running = Running {
         root,
         ticket,
+        target,
         instance: &instance,
         snapshot: &snapshot,
         config: &config,
@@ -329,13 +358,13 @@ fn prepare_managed(
     root: &StateRoot,
     journal: &WorkerJournal,
     instance: &Instance,
-    ticket: &Ticket,
+    target: &Target,
     request_id: RequestId,
     action: &copy::Action,
 ) -> Result<Prepared> {
     action.validate()?;
     let intent = journal
-        .get_management_intent(ticket.target.attempt)?
+        .get_management_intent(target.attempt)?
         .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
     if intent.instance != instance.id
         || intent.request != request_id
@@ -361,6 +390,7 @@ fn prepare_managed(
 struct Running<'a> {
     root: &'a StateRoot,
     ticket: &'a Ticket,
+    target: &'a Target,
     instance: &'a Instance,
     snapshot: &'a Snapshot,
     config: &'a SupervisorConfig,
@@ -369,7 +399,7 @@ struct Running<'a> {
 
 impl Running<'_> {
     fn prepare(&self) -> Result<Prepared> {
-        let attempt = self.ticket.target.attempt;
+        let attempt = self.target.attempt;
         match &self.ticket.operation {
             Operation::WorkspaceClient { request_id, action } => {
                 let (channel, _) = storage::execution_endpoint(self.root, self.instance)?;
@@ -446,14 +476,15 @@ impl Running<'_> {
             Operation::ManagedCopy { .. }
             | Operation::Logs { .. }
             | Operation::Result { .. }
-            | Operation::Stream { .. } => Err(Error::internal(
+            | Operation::Stream { .. }
+            | Operation::Ledger { .. } => Err(Error::internal(
                 "attachment operation reached application execution",
             )),
         }
     }
 
     fn tcp(&self, port: NonZeroU16) -> Result<Prepared> {
-        let attempt = self.ticket.target.attempt;
+        let attempt = self.target.attempt;
         let instance = self.instance;
         if !instance.spec.declares_port(port)
             || !self
@@ -496,8 +527,7 @@ async fn serve(
     session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
-    streams: Streams,
-    shards: &Shards,
+    handles: Handles,
 ) -> Result<()> {
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
@@ -512,17 +542,19 @@ async fn serve(
         },
     )
     .await?;
-    answer(root, session, ticket, channel, management, streams, shards).await
+    answer(root, session, ticket, channel, management, &handles).await
 }
 
 // A connection to a durable sandbox's class port counts as its requests,
 // and for a serial class waits for the key's turn, which it holds while it
 // is open.
 async fn enter(shards: &Shards, ticket: &Ticket) -> Result<Option<Turn>> {
-    let Operation::Tcp { port } = ticket.operation else {
+    let (Operation::Tcp { port }, Destination::Attempt(target)) = (&ticket.operation, &ticket.target)
+    else {
         return Ok(None);
     };
-    match shards.seat(ticket.target.instance) {
+    let port = *port;
+    match shards.seat(target.instance) {
         Some(seat) if seat.port == port => Ok(Some(shards.keys().enter(&seat).await?)),
         _ => Ok(None),
     }
@@ -534,10 +566,9 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     ticket: Ticket,
     mut channel: T,
     management: ManagementHandle,
-    streams: Streams,
-    shards: &Shards,
+    handles: &Handles,
 ) -> Result<()> {
-    let (_turn, prepared) = match enter(shards, &ticket).await {
+    let (_turn, prepared) = match enter(&handles.shards, &ticket).await {
         Ok(turn) => {
             let directory = root.to_owned();
             let prepared =
@@ -557,7 +588,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             Error::failure(error.category(), "sending attachment handshake").with_source(error)
         })?;
     match prepared {
-        Ok(prepared) => transfer(root, prepared, channel, management, &streams).await,
+        Ok(prepared) => transfer(root, prepared, channel, management, handles).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
             let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
@@ -571,9 +602,28 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
-    streams: &Streams,
+    handles: &Handles,
 ) -> Result<()> {
     match prepared {
+        Prepared::Ledger {
+            project,
+            node,
+            ledger,
+        } => {
+            let (call, bodies) = attachment::ledger::read_call(&mut channel).await?;
+            let ledgers = &handles.ledgers;
+            let answered = if ledgers
+                .route_of(ledger)
+                .is_some_and(|route| route.project == project)
+            {
+                ledgers.call(node, ledger, call, bodies).await
+            } else {
+                Err(Error::not_found(format!(
+                    "worker {node} has no route for ledger {ledger}"
+                )))
+            };
+            attachment::ledger::answer(&mut channel, answered).await?;
+        }
         Prepared::WorkspaceData(socket) => {
             let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_until_eof(&mut channel, &mut guest).await?;
@@ -593,7 +643,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         }
         Prepared::Stream { key, offset, wait } => {
             let deadline = time::Instant::now() + wait;
-            match streams.read(key, offset, deadline).await {
+            match handles.streams.read(key, offset, deadline).await {
                 Ok(bytes) => {
                     let mut offset = offset;
                     // An empty frame is the last one.
@@ -710,9 +760,8 @@ fn wait_management_image(
 
 #[cfg(test)]
 mod tests {
-    use capsid_attachment::Target;
     use capsid_core::{Category, testing::Result as TestResult};
-    use capsid_model::{NodeId, execution::Delivery, logs::LogStream};
+    use capsid_model::{execution::Delivery, logs::LogStream};
     use capsid_store::{testing, testing::new_instance};
 
     use super::*;
@@ -741,7 +790,7 @@ mod tests {
         }
         let ticket = |target: Target| Ticket {
             id: TicketId::new(),
-            target,
+            target: Destination::Attempt(target),
             operation: Operation::Logs {
                 offset: 0,
                 stream: LogStream::Application,
@@ -749,7 +798,7 @@ mod tests {
             },
         };
         let crossed = ticket(Target {
-            project: capsid_model::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             node: session.node,
             instance: accepted[0].id,
             attempt: accepted[1].attempt,
@@ -764,7 +813,7 @@ mod tests {
             "{refused}"
         );
         let elsewhere = ticket(Target {
-            project: capsid_model::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             node: NodeId::new(),
             instance: accepted[0].id,
             attempt: accepted[0].attempt,
@@ -777,12 +826,29 @@ mod tests {
             root,
             session,
             &ticket(Target {
-                project: capsid_model::ProjectId::DEFAULT,
+                project: ProjectId::DEFAULT,
                 node: session.node,
                 instance: accepted[0].id,
                 attempt: accepted[0].attempt,
             }),
         )?;
+        let worker = |operation| Ticket {
+            id: TicketId::new(),
+            target: Destination::Worker {
+                project: ProjectId::DEFAULT,
+                node: session.node,
+            },
+            operation,
+        };
+        let ledger = LedgerId::new();
+        assert!(matches!(
+            prepare(root, session, &worker(Operation::Ledger { ledger }))?,
+            Prepared::Ledger { ledger: prepared, .. } if prepared == ledger
+        ));
+        let refused = prepare(root, session, &worker(Operation::Result { offset: 0 }))
+            .err()
+            .ok_or("a worker ticket reached an attempt")?;
+        assert!(refused.to_string().contains("does not fit"), "{refused}");
         Ok(())
     }
 

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{Broker, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*};
+use capsid_attachment::{Broker, Destination, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*};
 use capsid_cluster_protocol::{Binding, relay::Plan};
 use capsid_core::{Category, testing::Result};
 use capsid_host::net::{read_frame, write_frame};
@@ -197,11 +197,14 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         "cluster", "node", "instance", "attempt", "ticket", "action", "proxy",
     ] {
         let mut changed: Delegation = serde_json::from_slice(&bytes)?;
+        let Destination::Attempt(target) = &mut changed.ticket.target else {
+            return Err("a delegation names an attempt".into());
+        };
         match field {
             "cluster" => changed.cluster.id = ClusterId::new(),
-            "node" => changed.ticket.target.node = NodeId::new(),
-            "instance" => changed.ticket.target.instance = InstanceId::new(),
-            "attempt" => changed.ticket.target.attempt = AttemptId::new(),
+            "node" => target.node = NodeId::new(),
+            "instance" => target.instance = InstanceId::new(),
+            "attempt" => target.attempt = AttemptId::new(),
             "ticket" => changed.ticket.id = TicketId::new(),
             "action" => {
                 changed.ticket.operation = Operation::Attach {

@@ -5,6 +5,7 @@ use axum::{
     body::{self, Body},
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
+    response::Response,
     routing::{any, get, post, put},
 };
 use capsid_attempt::local_channel;
@@ -21,11 +22,7 @@ use capsid_model::{
         ReceiveRequest, Report, SendRequest, SleepRequest, Slept, StepName, StreamPage, StreamPart,
         StreamRequest, SubmitRequest, Submitted, Verdict, Written,
     },
-    ledger::{
-        Access, AppendRequest, Binding, Lease, LeaseRequest, LedgerOperation, LedgerReply,
-        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Page, Query as LedgerQuery,
-        SnapshotRequest,
-    },
+    ledger::{Access, Binding, Writer},
     logs::LogStream,
     private_network::ServiceView,
     run::MAX_RESULT_BYTES,
@@ -35,7 +32,7 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        DURABLES_PATH, LEASE_HEADER, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
+        DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
         STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
         STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
     },
@@ -61,10 +58,11 @@ use crate::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
         authority, durables, storage,
     },
-    reply::unexpected,
+    ledgers::{
+        AppendQuery, ClaimQuery, EpochQuery, Ledger, MAX_APPEND_BODY, ReadQuery, TailQuery,
+        TrimQuery, snapshot_index,
+    },
 };
-
-const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
 
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -97,30 +95,6 @@ struct CommandParameters {
     #[serde(default)]
     replica: u16,
     attempt: Option<AttemptId>,
-    wait_ms: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct AppendParameters {
-    expect_next: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct SnapshotParameters {
-    index: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct LeaseParameters {
-    ttl_ms: Option<u64>,
-    #[serde(default)]
-    release: bool,
-}
-
-#[derive(Deserialize)]
-struct ReadParameters {
-    from: Option<u64>,
-    limit: Option<usize>,
     wait_ms: Option<u64>,
 }
 
@@ -202,8 +176,14 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/functions/{function}/messages", post(send_message))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
-        .route("/ledgers/{name}/snapshot", post(snapshot))
-        .route("/ledgers/{name}/lease", post(lease))
+        .route("/ledgers/{name}/tail", get(tail))
+        .route("/ledgers/{name}/claim", post(claim))
+        .route("/ledgers/{name}/release", post(release))
+        .route("/ledgers/{name}/trim", post(trim))
+        .route(
+            "/ledgers/{name}/snapshots/{index}",
+            put(put_snapshot).get(get_snapshot),
+        )
         .route("/children", get(list_children).post(spawn_child))
         .route("/children/{name}", get(inspect_child).delete(remove_child))
         .route("/children/{name}/logs", get(child_logs))
@@ -931,105 +911,122 @@ async fn exec_status(
     command_result(&context, &name, query.replica, request, status, deadline).await
 }
 
+// The ledger a sandbox binds as `name`, as it writes to it; a write needs
+// append access.
+fn ledger(context: &Context, name: &str, writes: bool) -> Result<Ledger> {
+    let binding = binding(context, name)?;
+    if writes && binding.access != Access::Append {
+        return Err(Error::denied("this sandbox binds the ledger read-only"));
+    }
+
+    let instance = &context.attempt.instance;
+    Ok(Ledger {
+        calls: Arc::clone(&context.gateway.ledgers),
+        ledger: binding
+            .ledger
+            .ok_or_else(|| Error::internal("ledger binding was not pinned"))?,
+        writer: Writer::Attempt {
+            instance: instance.id,
+            attempt: instance.attempt,
+        },
+    })
+}
+
 async fn append(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    query: Parameters<AppendParameters>,
+    query: Parameters<AppendQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Reply<Index> {
-    let binding = binding(&context, &name)?;
-    let append = AppendRequest {
-        request_id: request_id(&headers)?,
-        lease: net::header(&headers, LEASE_HEADER, "lease token")?,
-        expected_next: parameters(query)?.expect_next,
-        data: json_body(body, MAX_ENTRY_BYTES, "body is not JSON").await?,
-    };
-    append.encoded()?;
-    match ledger_reply(&context, binding, LedgerOperation::Append(append)).await? {
-        LedgerReply::Appended(appended) => Ok(Json(Index {
-            index: appended.index,
-        })),
-        _ => Err(unexpected()),
-    }
-}
-
-async fn snapshot(
-    State(context): State<Arc<Context>>,
-    Path(name): Path<String>,
-    query: Parameters<SnapshotParameters>,
-    headers: HeaderMap,
-    body: Body,
-) -> Reply<Index> {
-    let binding = binding(&context, &name)?;
-    let snapshot = SnapshotRequest {
-        request_id: request_id(&headers)?,
-        lease: net::header(&headers, LEASE_HEADER, "lease token")?,
-        index: parameters(query)?
-            .index
-            .ok_or_else(|| Error::invalid("snapshot requires ?index=N"))?,
-        data: json_body(body, MAX_SNAPSHOT_BYTES, "body is not JSON").await?,
-    };
-    snapshot.encoded()?;
-    match ledger_reply(&context, binding, LedgerOperation::Snapshot(snapshot)).await? {
-        LedgerReply::Snapshot(snapshot) => Ok(Json(Index {
-            index: snapshot.index,
-        })),
-        _ => Err(unexpected()),
-    }
-}
-
-async fn lease(
-    State(context): State<Arc<Context>>,
-    Path(name): Path<String>,
-    query: Parameters<LeaseParameters>,
-) -> Reply<Option<Lease>> {
-    let binding = binding(&context, &name)?;
-    let query = parameters(query)?;
-    let operation = LeaseRequest {
-        ttl_ms: query.ttl_ms.unwrap_or(DEFAULT_LEASE_TTL_MS),
-        release: query.release,
-    };
-    match ledger_reply(&context, binding, LedgerOperation::Lease(operation)).await? {
-        LedgerReply::Lease(lease) => Ok(Json(lease)),
-        _ => Err(unexpected()),
-    }
+) -> Result<Response> {
+    let ledger = ledger(&context, &name, true)?;
+    let request = request_id(&headers)?;
+    let body = body::to_bytes(body, MAX_APPEND_BODY)
+        .await
+        .map_err(|error| Error::invalid("an append exceeds 1 MiB").with_source(error))?;
+    Ok(ledger
+        .append(request, parameters(query)?, &headers, body)
+        .await)
 }
 
 async fn read(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    query: Parameters<ReadParameters>,
-) -> Reply<Page> {
-    let binding = binding(&context, &name)?;
-    let query = parameters(query)?;
-    let range = LedgerQuery {
-        from: query.from.unwrap_or(1),
-        limit: query.limit.unwrap_or(MAX_READ_ENTRIES),
-    };
-    // Each decision waits for an append where the ledger lives, so an
-    // idle reader costs one call per `MAX_DECISION_WAIT`, not a poll.
-    let deadline = deadline(query.wait_ms, Duration::ZERO);
-    let context = &*context;
-    let page = long_poll(
-        deadline,
-        Duration::ZERO,
-        |wait_ms| async move {
-            let read = LedgerOperation::Read {
-                query: range,
-                wait_ms,
-            };
-            match ledger_reply(context, binding, read).await? {
-                LedgerReply::Page(page) => Ok(page),
-                _ => Err(unexpected()),
-            }
-        },
-        |page| !page.entries.is_empty() || page.snapshot.is_some(),
-    )
-    .await?;
-    Ok(Json(page))
+    query: Parameters<ReadQuery>,
+) -> Result<Response> {
+    Ok(ledger(&context, &name, false)?
+        .read(parameters(query)?)
+        .await)
 }
 
+async fn tail(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<TailQuery>,
+) -> Result<Response> {
+    Ok(ledger(&context, &name, false)?
+        .tail(parameters(query)?)
+        .await)
+}
+
+async fn claim(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<ClaimQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ledger = ledger(&context, &name, true)?;
+    Ok(ledger
+        .claim(request_id(&headers)?, parameters(query)?)
+        .await)
+}
+
+async fn release(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<EpochQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ledger = ledger(&context, &name, true)?;
+    Ok(ledger
+        .release(request_id(&headers)?, parameters(query)?)
+        .await)
+}
+
+async fn trim(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<TrimQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ledger = ledger(&context, &name, true)?;
+    Ok(ledger
+        .trim(request_id(&headers)?, parameters(query)?)
+        .await)
+}
+
+async fn put_snapshot(
+    State(context): State<Arc<Context>>,
+    Path((name, index)): Path<(String, u64)>,
+    query: Parameters<EpochQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    let ledger = ledger(&context, &name, true)?;
+    Ok(ledger
+        .put_snapshot(request_id(&headers)?, index, parameters(query)?, body)
+        .await)
+}
+
+async fn get_snapshot(
+    State(context): State<Arc<Context>>,
+    Path((name, index)): Path<(String, String)>,
+) -> Result<Response> {
+    let index = snapshot_index(&index)?;
+    Ok(ledger(&context, &name, false)?
+        .get_snapshot(index)
+        .await)
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {
@@ -1149,11 +1146,6 @@ async fn command_state(context: &Context, operation: ChildOperation) -> Result<C
     child(context, operation).await
 }
 
-#[derive(Serialize)]
-struct Index {
-    index: u64,
-}
-
 fn request_id(headers: &HeaderMap) -> Result<RequestId> {
     Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
@@ -1175,15 +1167,4 @@ fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {
         .iter()
         .find(|binding| binding.name == name)
         .ok_or_else(|| Error::not_found("this sandbox binds no such ledger"))
-}
-
-async fn ledger_reply(
-    context: &Context,
-    binding: &Binding,
-    operation: LedgerOperation,
-) -> Result<LedgerReply> {
-    let ledger = binding
-        .ledger
-        .ok_or_else(|| Error::internal("ledger binding was not pinned"))?;
-    ask(context, GuestOperation::Ledger { ledger, operation }).await
 }

@@ -3,6 +3,7 @@ pub mod calls;
 pub mod children;
 pub mod durables;
 pub mod gateway;
+pub mod ledgers;
 mod operation;
 mod reply;
 mod streams;

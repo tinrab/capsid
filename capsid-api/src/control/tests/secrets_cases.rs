@@ -134,8 +134,17 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(scripts::Remove { target: hello() }, &mut world.core),
     );
     let tasks = || world.ledger.id.to_string();
+    // The data routes find the ledger before they reach its sequencer.
     cases.hidden(
-        &[route::LEDGER],
+        &[
+            route::LEDGER,
+            route::LEDGER_ENTRIES,
+            route::LEDGER_TAIL,
+            route::LEDGER_CLAIM,
+            route::LEDGER_RELEASE,
+            route::LEDGER_TRIM,
+            route::LEDGER_SNAPSHOT,
+        ],
         dispatch(ledgers::Get { target: tasks() }, &mut world.core),
     );
     cases.hidden(
@@ -144,46 +153,6 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             ledgers::Remove {
                 target: tasks(),
                 request_id: RequestId::new(),
-            },
-            &mut world.core,
-        ),
-    );
-    cases.hidden(
-        &[route::LEDGER_ENTRIES],
-        dispatch(
-            ledgers::Append {
-                target: tasks(),
-                request: AppendRequest {
-                    request_id: RequestId::new(),
-                    data: json!({}),
-                    expected_next: None,
-                    lease: None,
-                },
-            },
-            &mut world.core,
-        ),
-    );
-    cases.hidden(
-        &[route::LEDGER_ENTRIES],
-        dispatch(
-            ledgers::Read {
-                target: tasks(),
-                query: Default::default(),
-            },
-            &mut world.core,
-        ),
-    );
-    cases.hidden(
-        &[route::LEDGER_SNAPSHOT],
-        dispatch(
-            ledgers::Snapshot {
-                target: tasks(),
-                request: SnapshotRequest {
-                    request_id: RequestId::new(),
-                    index: 0,
-                    data: json!({}),
-                    lease: None,
-                },
             },
             &mut world.core,
         ),

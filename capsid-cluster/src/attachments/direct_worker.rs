@@ -8,9 +8,7 @@ use capsid_attachment::{
     direct::{Action, DirectGrant, DirectRequest, GRANT_TTL, Reply},
 };
 use capsid_client::Stream;
-use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::Streams;
 use capsid_host::{
     StateRoot,
     net::{self, read_frame},
@@ -24,7 +22,10 @@ use capsid_model::{
 use tokio::{sync::watch, time};
 use tokio_rustls::server;
 
-use crate::{attachments::worker::answer, enrolled::ManagementHandle};
+use crate::{
+    attachments::worker::{Handles, answer},
+    enrolled::ManagementHandle,
+};
 
 const TICKET_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -43,8 +44,7 @@ pub struct Context {
     pub current: watch::Receiver<Option<WorkerSession>>,
     pub management: ManagementHandle,
     pub link: MemberLink,
-    pub streams: Streams,
-    pub shards: Shards,
+    pub handles: Handles,
 }
 
 async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
@@ -167,8 +167,7 @@ where
             ticket,
             stream,
             context.management,
-            context.streams,
-            &context.shards,
+            &context.handles,
         )
         .await
         .map_err(|error| Error::failure(error.category(), "serving attachment").with_source(error))

@@ -7,6 +7,7 @@ mod conversion;
 mod delivery;
 mod dispatch;
 mod durables;
+mod ledgers;
 mod edge;
 pub mod egress_authority;
 pub mod enrolled;

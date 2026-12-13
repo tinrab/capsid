@@ -5,6 +5,7 @@ use std::{
 
 use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
 use capsid_durable_storage::Shards;
+use capsid_ledger_storage::Ledgers;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
@@ -48,6 +49,10 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 // once a minute.
 const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
 
+// Where the ledgers sequenced here stand, and their appends, are told this
+// often; the holder of a claim reaches routes through it.
+const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
+
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -60,6 +65,7 @@ pub(crate) struct Reports {
     calls: CallCounter,
     shares: Shares,
     shards: Shards,
+    ledgers: Ledgers,
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
     usage: UsageSampler,
@@ -70,6 +76,8 @@ pub(crate) struct Reports {
     counted: Instant,
     // When it last told the leader what its durable shards hold.
     measured: Instant,
+    // When it last told the leader where its ledgers stand.
+    ledgered: Instant,
 }
 
 impl Reports {
@@ -80,6 +88,7 @@ impl Reports {
         calls: CallCounter,
         shares: Shares,
         shards: Shards,
+        ledgers: Ledgers,
         status: Status,
     ) -> Self {
         Self {
@@ -90,12 +99,14 @@ impl Reports {
             calls,
             shares,
             shards,
+            ledgers,
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
             metered: Instant::now(),
             counted: Instant::now(),
             measured: Instant::now(),
+            ledgered: Instant::now(),
         }
     }
 
@@ -141,6 +152,12 @@ impl Reports {
         } else {
             None
         };
+        let ledgers_settled = self.ledgers.settled();
+        let ledgers = if self.ledgered.elapsed() >= LEDGERS_INTERVAL {
+            self.ledgers.report()
+        } else {
+            None
+        };
         let (durables, alarms) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
             self.counted = Instant::now();
             self.shards.keys().report()
@@ -156,6 +173,8 @@ impl Reports {
             && durables.is_empty()
             && alarms.is_empty()
             && shards.is_none()
+            && ledgers_settled.is_empty()
+            && ledgers.is_none()
         {
             return Ok(false);
         }
@@ -172,6 +191,8 @@ impl Reports {
             durables,
             alarms,
             shards,
+            ledgers_settled,
+            ledgers,
         };
         let reported = match self.link.call(&request).await {
             Ok(reported) => reported,
@@ -196,6 +217,11 @@ impl Reports {
         if let Some(shards) = &request.shards {
             self.shards.reported(shards.sequence);
             self.measured = Instant::now();
+        }
+
+        if let Some(ledgers) = &request.ledgers {
+            self.ledgers.reported(ledgers.sequence);
+            self.ledgered = Instant::now();
         }
 
         if volumes {

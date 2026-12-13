@@ -4,7 +4,6 @@ use capsid_model::{
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
-    ledger::LedgerReply,
     private_network::ServiceView,
     script::{Claimed, HostView, LoadedVersion},
 };
@@ -23,8 +22,6 @@ use crate::{
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestReply {
-    Ledger(LedgerReply),
-
     Brokers(Vec<Broker>),
 
     Children(Vec<Child>),
@@ -118,7 +115,6 @@ macro_rules! replies {
 }
 
 replies! {
-    Ledger(reply) => LedgerReply = reply;
     Brokers(brokers) => Vec<Broker> = brokers;
     Children(children) => Vec<Child> = children;
     Child(child) => Child = *child;

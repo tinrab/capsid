@@ -29,8 +29,8 @@ use tokio::time;
 use tokio_rustls::client::TlsStream;
 
 use crate::{
-    Access, Broker, ClaimState, Delegated, Entry, Failure, MAX_TICKET_BYTES, Operation, Target,
-    Ticket, at_capacity,
+    Access, Broker, ClaimState, Delegated, Destination, Entry, Failure, MAX_TICKET_BYTES, Operation,
+    Target, Ticket, at_capacity,
 };
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";
@@ -82,11 +82,12 @@ pub struct DirectGrant {
 
 impl DirectGrant {
     pub fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> Result<Self> {
+        let target = ticket.target.attempt()?;
         Ok(Self {
             cluster,
-            node: ticket.target.node,
-            instance: ticket.target.instance,
-            attempt: ticket.target.attempt,
+            node: target.node,
+            instance: target.instance,
+            attempt: target.attempt,
             ticket: ticket.id,
             operation: ContentDigest::of(&serde_json::to_vec(&ticket.operation)?)
                 .hex()
@@ -239,7 +240,7 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
         .ok_or_else(|| Error::denied("ticket does not authorize direct attachment"))?;
     let grant = &state.grant;
     if entry.deadline <= Instant::now()
-        || entry.ticket.target.node != request.session.node
+        || entry.ticket.target.node() != request.session.node
         || grant.fingerprint != request.certificate_sha256
         || entry
             .session
@@ -280,7 +281,7 @@ impl Broker {
 
         let ticket = Ticket {
             id: TicketId::new(),
-            target,
+            target: Destination::Attempt(target),
             operation,
         };
         let current = UnixMillis::now();
@@ -377,7 +378,7 @@ impl Broker {
         false
     }
 
-    pub fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
+    pub fn direct_target(&self, request: &DirectRequest) -> Result<(Destination, Access, Plan)> {
         let entries = sync::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
@@ -456,7 +457,7 @@ pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsS
         capsid_cluster_protocol::connect_worker(
             &delegation.cluster,
             delegation.credentials(),
-            delegation.ticket.target.node,
+            delegation.ticket.target.node(),
             ALPN,
             socket,
         ),

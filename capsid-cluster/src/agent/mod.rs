@@ -9,6 +9,7 @@ use std::{
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_durable_storage::Shards;
+use capsid_ledger_storage::Ledgers;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{Streams, gateway as guest};
@@ -42,9 +43,10 @@ use tokio::{sync::watch, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    attachments::worker::Attachments,
+    attachments::worker::{Attachments, Handles},
     delivery::Delivery,
     durables::ShardOwners,
+    ledgers::{LedgerClient, SegmentPeers},
     edge::{Replicas, Shares},
     enrolled::Enrolled,
     ingress_server, log_export,
@@ -606,6 +608,7 @@ impl Services {
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
+        let ledgers = Ledgers::new(root.clone(), Arc::new(SegmentPeers::new(root.clone())));
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
         if let Some(table) = private_services::RouteTable::load(&root)? {
@@ -614,6 +617,7 @@ impl Services {
                 .member
                 .node;
             shards.route(node, &table.routes)?;
+            ledgers.route(node, &table.routes)?;
         }
 
         let calls = CallCounter::default();
@@ -628,6 +632,7 @@ impl Services {
                 shards.clone(),
                 calls.clone(),
             )),
+            Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
         );
         let worker = Worker::open(WorkerConfig {
             workspace_gateway: Some(workspace_gateway.handle()),
@@ -647,14 +652,18 @@ impl Services {
             &calls,
             &shares,
             &shards,
+            &ledgers,
             matches!(reach, Reach::Controller),
         )?;
         let attachments = Attachments::start(
             root.clone(),
             link.clone(),
             worker.management(),
-            streams,
-            shards.clone(),
+            Handles {
+                streams,
+                shards: shards.clone(),
+                ledgers: ledgers.clone(),
+            },
         );
         let private = if reach.ingress() {
             Some(private_services::Gateway::start(
@@ -668,6 +677,7 @@ impl Services {
             calls: calls.clone(),
             shares: shares.clone(),
             shards: shards.clone(),
+            ledgers: ledgers.clone(),
         };
         let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());

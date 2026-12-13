@@ -9,7 +9,7 @@ use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    CallId, NodeId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
+    CallId, NodeId, ProjectId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
     function::MAX_STREAM_BYTES,
 };
 use capsid_placement::node::Report;
@@ -24,7 +24,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     Access, Channel, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES, MAX_STREAMS,
     MAX_STREAMS_PER_NODE, MAX_STREAMS_PER_PROJECT, MAX_TICKET_BYTES, OFFER_INTERVAL, Operation,
-    PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket, direct::Grant, ticket::MAX_OFFER_BYTES,
+    PENDING_TTL, PREPARE_TTL, Registration, Destination, Target, Ticket, direct::Grant, ticket::MAX_OFFER_BYTES,
 };
 
 // How long a worker may take to answer a guest request once its attachment is open.
@@ -81,7 +81,7 @@ impl Drop for DataPermit {
 }
 
 pub struct Claimed {
-    pub target: Target,
+    pub target: Destination,
     pub access: Access,
     pub response: oneshot::Sender<Result<DuplexStream>>,
     pub cancel: CancellationToken,
@@ -162,6 +162,25 @@ impl Broker {
     }
 
     pub async fn open(self: &Arc<Self>, target: Target, operation: Operation) -> Result<Channel> {
+        self.open_to(Destination::Attempt(target), operation).await
+    }
+
+    // Opens an attachment to what worker `node` serves itself for `project`.
+    pub async fn open_worker(
+        self: &Arc<Self>,
+        project: ProjectId,
+        node: NodeId,
+        operation: Operation,
+    ) -> Result<Channel> {
+        self.open_to(Destination::Worker { project, node }, operation)
+            .await
+    }
+
+    async fn open_to(
+        self: &Arc<Self>,
+        target: Destination,
+        operation: Operation,
+    ) -> Result<Channel> {
         if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
             return Err(Error::invalid(format!(
                 "attachment request exceeds {} KiB",
@@ -169,7 +188,7 @@ impl Broker {
             )));
         }
 
-        let (id, node) = (TicketId::new(), target.node);
+        let (id, node) = (TicketId::new(), target.node());
         let cancel = self.stop.child_token();
         let (response, mut receive) = oneshot::channel();
         {
@@ -296,7 +315,7 @@ impl Broker {
                         .operation
                         .capability()
                         .is_some_and(|required| !worker.has(required))
-                    || entry.ticket.target.node != session.node
+                    || entry.ticket.target.node() != session.node
                     || entry.deadline <= now
                     || entry.response.is_none()
                     || entry.offered.is_some_and(|at| now < at + OFFER_INTERVAL)
@@ -331,7 +350,7 @@ impl Broker {
             .ok_or_else(|| Error::denied("unknown or expired attachment ticket"))?;
         if entry.session != Some(request.session)
             || entry.deadline <= Instant::now()
-            || entry.ticket.target.node != request.session.node
+            || entry.ticket.target.node() != request.session.node
         {
             return Err(Error::denied(
                 "attachment ticket belongs to another session or has expired",
@@ -355,7 +374,7 @@ impl Broker {
     // node's sessions can no longer claim or serve them.
     pub fn revoke_node(&self, node: NodeId) {
         sync::lock(&self.entries).retain(|_, entry| {
-            let keep = entry.ticket.target.node != node;
+            let keep = entry.ticket.target.node() != node;
             if !keep {
                 entry.cancel.cancel();
             }
@@ -391,7 +410,7 @@ impl Entry {
 
 pub(crate) fn at_capacity(
     entries: &BTreeMap<TicketId, Entry>,
-    target: &Target,
+    target: &Destination,
     operation: &Operation,
 ) -> bool {
     let data = operation.is_data();
@@ -407,14 +426,14 @@ pub(crate) fn at_capacity(
         || held.clone().count() >= global
         || held
             .clone()
-            .filter(|entry| entry.ticket.target.node == target.node)
+            .filter(|entry| entry.ticket.target.node() == target.node())
             .count()
             >= per_node
         || !data
             && held
                 .filter(|entry| {
-                    entry.ticket.target.node == target.node
-                        && entry.ticket.target.project == target.project
+                    entry.ticket.target.node() == target.node()
+                        && entry.ticket.target.project() == target.project()
                 })
                 .count()
                 >= MAX_STREAMS_PER_PROJECT

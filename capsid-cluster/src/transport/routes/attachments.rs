@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use capsid_attachment::{Access, Claimed, PREPARE_TTL, Target, direct::Handshake};
+use capsid_attachment::{Access, Claimed, Destination, PREPARE_TTL, direct::Handshake};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
 use capsid_cluster_registry::Moment;
 use capsid_core::{ErrorReport, diagnostic};
@@ -107,10 +107,8 @@ impl Attachment {
             Ok(handshake) => handshake,
             Err(error) => {
                 diagnostic::error!(
-                    "remote attachment {} {}: preparation report: {}",
-                    target.node,
-                    target.attempt,
-                    error.report()
+                    "remote attachment {target}: preparation report: {}",
+                                        error.report()
                 );
                 let _ = response.send(Err(Error::busy(
                         "worker attachment closed before preparation was reported; command outcome may be uncertain",
@@ -136,15 +134,13 @@ impl Attachment {
         if let Err(error) = result {
             cancel.cancel();
             diagnostic::error!(
-                "remote attachment {} {}: {}",
-                target.node,
-                target.attempt,
-                error.report()
+                "remote attachment {target}: {}",
+                                error.report()
             );
         }
     }
 
-    async fn monitor(&self, target: &Target, access: Access) -> Result<()> {
+    async fn monitor(&self, target: &Destination, access: Access) -> Result<()> {
         let connection = &self.connection;
         loop {
             let (certificate, session, epoch) = (self.peer.clone(), self.session, connection.epoch);

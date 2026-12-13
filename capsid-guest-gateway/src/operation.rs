@@ -5,12 +5,11 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, CallId, FunctionId, InstanceId, LedgerId, Name, RequestId, event,
+    AttemptId, CallId, FunctionId, InstanceId, Name, RequestId, event,
     function::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
-    ledger::LedgerOperation,
     logs::LogStream,
     script::{CronClaim, MeterReport, Validation},
     workload::Spec,
@@ -37,12 +36,6 @@ pub struct GuestCall {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestOperation {
-    Ledger {
-        ledger: LedgerId,
-
-        operation: LedgerOperation,
-    },
-
     Child(ChildOperation),
 
     Function(FunctionOperation),
@@ -217,11 +210,7 @@ pub enum FunctionOperation {
 impl GuestOperation {
     pub fn wait(&self) -> Duration {
         match self {
-            Self::Ledger {
-                operation: LedgerOperation::Read { wait_ms, .. },
-                ..
-            }
-            | Self::Service { wait_ms, .. } => {
+            Self::Service { wait_ms, .. } => {
                 Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT)
             }
             Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),

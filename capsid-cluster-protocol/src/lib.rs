@@ -63,6 +63,13 @@ pub const DURABLE_ALPN: &[u8] = b"capsid-durable-v1";
 // one of the shard's replicas: a commit, a claim, or a whole object.
 pub const REPLICA_ALPN: &[u8] = b"capsid-replica-v1";
 
+// Requests from the sequencer of a ledger to the other workers that keep its
+// segment log, over one long-lived connection per peer.
+pub const SEGMENT_ALPN: &[u8] = b"capsid-segment-v1";
+
+// Calls to a ledger's sequencer from a worker whose sandboxes bind it.
+pub const LEDGER_ALPN: &[u8] = b"capsid-ledger-v1";
+
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

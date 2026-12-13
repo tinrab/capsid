@@ -6,6 +6,7 @@ mod exchange;
 mod files;
 pub mod forward;
 mod https;
+mod ledger;
 mod peer_data;
 pub mod ssh;
 
@@ -19,6 +20,7 @@ pub use crate::{
     client::{Client, LeaderNotice},
     error::{Error, Result},
     https::{Credentials, Server},
+    ledger::Snapshot as LedgerSnapshot,
 };
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}

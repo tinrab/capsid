@@ -14,6 +14,7 @@ use capsid_model::{
     api::{self, SecretMetadata, route},
     durable::MAX_READY_TIMEOUT_MS,
     function::MAX_WAIT_MS,
+    ledger,
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
 use futures_util::TryStreamExt;
@@ -41,7 +42,7 @@ use crate::{
     ssh,
 };
 
-type Body = UnsyncBoxBody<Bytes, io::Error>;
+pub(crate) type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -56,7 +57,11 @@ const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::from_secs(300));
 
 // How long an export's body may go without a chunk.
-const EXPORT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const EXPORT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+// A ledger snapshot moves in parts, each held by a majority of the replicas
+// before the next.
+pub(crate) const LEDGER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -98,15 +103,15 @@ pub struct Client {
     pub(crate) project: Option<String>,
 }
 
-struct Buffered {
-    bytes: Vec<u8>,
+pub(crate) struct Buffered {
+    pub(crate) bytes: Vec<u8>,
 
     // Where a list goes on.
     next: Option<String>,
 }
 
-struct Sent {
-    result: Result<Buffered>,
+pub(crate) struct Sent {
+    pub(crate) result: Result<Buffered>,
 
     // A follower refused the request, so it can go to the next controller.
     refused_by_follower: bool,
@@ -419,7 +424,7 @@ impl Client {
 
     // Moves to the leading controller before a request that cannot be sent
     // twice, such as one that streams its body.
-    async fn seek_leader(&self) -> Result<()> {
+    pub(crate) async fn seek_leader(&self) -> Result<()> {
         let Endpoint::Https(https) = &self.endpoint else {
             return Ok(());
         };
@@ -441,7 +446,7 @@ impl Client {
 
     // Sends a buffered request, and again to the next controller each time a
     // follower refuses it; request IDs make the repeats safe.
-    async fn send_buffered(
+    pub(crate) async fn send_buffered(
         &self,
         method: Method,
         path: &str,
@@ -469,7 +474,7 @@ impl Client {
         }
     }
 
-    async fn send_with_headers(
+    pub(crate) async fn send_with_headers(
         &self,
         method: Method,
         path: &str,
@@ -513,6 +518,8 @@ impl Client {
                 || path == route::IMAGE_PUSHES);
         let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
         let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
+        let ledger_snapshot = route::within(route::LEDGERS, path) && path.contains("/snapshots/");
+        let ledger_wait = route::within(route::LEDGERS, path) && method == Method::GET;
         let deadline = if commit {
             COMMIT_TIMEOUT
         } else if activation {
@@ -520,6 +527,10 @@ impl Client {
             Duration::from_millis(MAX_READY_TIMEOUT_MS) + CONTROL_TIMEOUT
         } else if waits {
             Duration::from_millis(MAX_WAIT_MS) + CONTROL_TIMEOUT
+        } else if ledger_snapshot {
+            LEDGER_SNAPSHOT_TIMEOUT
+        } else if ledger_wait {
+            Duration::from_millis(ledger::MAX_WAIT_MS) + CONTROL_TIMEOUT
         } else if image_transfer {
             IMAGE_TRANSFER_TIMEOUT
         } else {
@@ -718,6 +729,6 @@ fn leader_node(reply: &Reply) -> Option<NodeId> {
         .and_then(|value| value.parse().ok())
 }
 
-fn header_error(error: InvalidHeaderValue) -> Error {
+pub(crate) fn header_error(error: InvalidHeaderValue) -> Error {
     Error::internal("invalid request header").with_source(error)
 }

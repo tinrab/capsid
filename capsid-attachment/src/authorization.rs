@@ -1,13 +1,32 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, management::Desired,
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ObservedState, ProjectId,
+    ledger::State, management::Desired,
     time::UnixMillis, workspace::client_ready,
 };
 use capsid_store::ControllerStore;
 
-use crate::{Access, Target, workspace};
+use crate::{Access, Destination, Target, workspace};
 
 pub fn ready(
+    store: &ControllerStore,
+    destination: &Destination,
+    access: Access,
+    now: UnixMillis,
+) -> Result<bool> {
+    match (destination, access) {
+        (Destination::Worker { project, node }, Access::Ledger(ledger)) => {
+            check_ledger(store, *project, *node, ledger)?;
+            Ok(true)
+        }
+        (Destination::Worker { .. }, _) | (Destination::Attempt(_), Access::Ledger(_)) => Err(
+            Error::denied("the attachment's operation does not fit its destination"),
+        ),
+        (Destination::Attempt(target), _) => ready_attempt(store, target, access, now),
+    }
+}
+
+fn ready_attempt(
     store: &ControllerStore,
     target: &Target,
     access: Access,
@@ -22,17 +41,43 @@ pub fn ready(
     Ok(true)
 }
 
-pub fn check(
+pub fn check(store: &ControllerStore, target: &Target, access: Access, now: UnixMillis) -> Result<()> {
+    accepted(ready_attempt(store, target, access, now)?)
+}
+
+pub fn check_destination(
     store: &ControllerStore,
-    target: &Target,
+    destination: &Destination,
     access: Access,
     now: UnixMillis,
 ) -> Result<()> {
-    // Only a management attachment can be open but not yet accepted.
-    if !ready(store, target, access, now)? {
+    accepted(ready(store, destination, access, now)?)
+}
+
+// Only a management attachment can be open but not yet accepted.
+fn accepted(ready: bool) -> Result<()> {
+    if !ready {
         return Err(Error::denied(
             "management attachment no longer belongs to an accepted grant",
         ));
+    }
+    Ok(())
+}
+
+// An operator's ledger calls go to the worker that sequences the ledger now.
+fn check_ledger(
+    store: &ControllerStore,
+    project: ProjectId,
+    node: NodeId,
+    ledger: LedgerId,
+) -> Result<()> {
+    let ledger = store.find_ledger(ledger)?;
+    if ledger.project != project || ledger.state != State::Active {
+        return Err(Error::denied("the ledger was removed"));
+    }
+
+    if ledger.sequencer != Some(node) {
+        return Err(Error::busy("the ledger moved to another worker"));
     }
     Ok(())
 }

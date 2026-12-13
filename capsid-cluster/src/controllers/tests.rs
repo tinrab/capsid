@@ -1,28 +1,26 @@
 use std::{
     net::SocketAddr,
     sync::Arc,
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use capsid_authority::Authority;
-use capsid_core::{testing::Result, thread::JoinExt as _};
+use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_model::{
-    LeaseToken, RequestId, Valid,
-    ledger::{AppendRequest, LeaseRequest, Query, Spec, Writer},
+    NodeId, RequestId, Valid,
+    ledger::{Ledger, LedgerReport, LedgerSettled, LedgerUse, SnapshotRef, Spec, Writer},
     time::UnixMillis,
 };
 use capsid_store::{
-    ControllerStore,
+    ControllerStore, WorkerContact,
     testing::{new_instance, spec, valid_name},
 };
-use serde_json::json;
 use tokio::time;
 
 use super::*;
-use crate::{Service, conversion::to_u32};
+use crate::Service;
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)
@@ -115,58 +113,71 @@ async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
     Err("condition was not reached within 15 seconds".into())
 }
 
-fn append(store: &mut ControllerStore, data: serde_json::Value) -> capsid_database::Result<u64> {
-    let ledger = store.find_ledger("tasks")?.id;
-    let request = AppendRequest {
-        request_id: RequestId::new(),
-        data,
-        expected_next: None,
-        lease: None,
+fn ledger(store: &ControllerStore) -> capsid_database::Result<Ledger> {
+    store.find_ledger("tasks")
+}
+
+// Gives the ledger "tasks" its first sequencer, settles it, and has the
+// sequencer report a snapshot whose digest holds `digest`.
+fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
+    let node = NodeId::new();
+    let contact = WorkerContact {
+        node,
+        online: true,
+        silent_ms: 0,
+        labels: Default::default(),
     };
-    Ok(store
-        .append_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(1))?
-        .index)
-}
-
-fn append_leased(
-    store: &mut ControllerStore,
-    request_id: RequestId,
-    data: serde_json::Value,
-    token: Option<LeaseToken>,
-) -> capsid_database::Result<u64> {
-    let ledger = store.find_ledger("tasks")?.id;
-    let request = AppendRequest {
-        request_id,
-        data,
-        expected_next: None,
-        lease: token,
+    store.assign_ledgers(UnixMillis::from_ms(1), &[contact])?;
+    let assigned = ledger(store)?;
+    store.settle_ledgers(
+        node,
+        &[LedgerSettled {
+            ledger: assigned.id,
+            generation: assigned.generation,
+            end: 0,
+        }],
+    )?;
+    let report = LedgerReport {
+        sequence: 1,
+        ledgers: vec![LedgerUse {
+            ledger: assigned.id,
+            generation: assigned.generation,
+            first: 1,
+            next: 5,
+            epoch: 1,
+            holder: Some(Writer::Operator),
+            stored_bytes: 64,
+            snapshot: Some(SnapshotRef {
+                index: 3,
+                size_bytes: 10,
+                digest,
+                epoch: 1,
+                holder: Some(Writer::Operator),
+            }),
+            appends: 4,
+            append_bytes: 40,
+        }],
     };
-    Ok(store
-        .append_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(2))?
-        .index)
+    store.report_ledgers(node, &report, UnixMillis::from_ms(2))?;
+    Ok(ledger(store)?)
 }
 
-fn entries(store: &ControllerStore) -> Result<Vec<serde_json::Value>> {
-    let ledger = store.find_ledger("tasks")?.id;
-    Ok(store
-        .read_ledger(ledger, Query::default())?
-        .entries
-        .into_iter()
-        .map(|entry| entry.data)
-        .collect())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_leader_stops() -> Result
-{
-    let mut a = first().await?;
-    a.store_mut()?.create_ledger(
+fn create(store: &mut ControllerStore) -> Result {
+    store.create_ledger(
         RequestId::new(),
         Valid::create(Spec {
             name: valid_name("tasks"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() -> Result {
+    let mut a = first().await?;
+    create(a.store_mut()?)?;
     let mut b = join(&a).await?;
     let mut c = join(&a).await?;
     // The leader's daemon promotes caught-up learners on every tick.
@@ -177,54 +188,20 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     .await?;
     // The leader keeps one connection per follower instead of one per message.
     wait(|| Ok(a.running()?.connections.idle() == 2)).await?;
-    assert_eq!(append(a.store_mut()?, json!("one"))?, 1);
+    let expected = chain(a.store_mut()?, "sha256:00".to_owned())?;
+    assert_eq!(expected.segments.len(), 1);
+    assert_eq!(expected.snapshot.as_ref().map(|snapshot| snapshot.index), Some(3));
     for follower in [&b, &c] {
-        wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == [json!("one")]))).await?;
+        wait(|| Ok(ledger(follower.store()?).is_ok_and(|seen| seen == expected))).await?;
         // Followers refuse changes instead of diverging.
         assert!(!follower.store()?.is_leader());
     }
 
-    // An append whose reply is lost when the leader stops, under a lease.
-    let store = a.store_mut()?;
-    let ledger = store.find_ledger("tasks")?.id;
-    let lease = store
-        .lease_ledger(
-            ledger,
-            Writer::Operator,
-            LeaseRequest {
-                ttl_ms: 600_000,
-                release: false,
-            },
-            UnixMillis::from_ms(1),
-        )?
-        .ok_or("lease was not granted")?;
-    let uncertain = RequestId::new();
-    assert_eq!(
-        append_leased(store, uncertain, json!("two"), Some(lease.token))?,
-        2
-    );
-
     a.stop().await;
     wait(|| Ok(b.store()?.is_leader() || c.store()?.is_leader())).await?;
-    let (leader, follower) = if b.store()?.is_leader() {
-        (&mut b, &c)
-    } else {
-        (&mut c, &b)
-    };
+    let leader = if b.store()?.is_leader() { &mut b } else { &mut c };
     assert!(leader.store()?.controllers().term > 1);
-    let store = leader.store_mut()?;
-    // The retry returns the original index, and the lease still fences others.
-    assert_eq!(
-        append_leased(store, uncertain, json!("two"), Some(lease.token))?,
-        2
-    );
-    assert!(append_leased(store, RequestId::new(), json!("other"), None).is_err());
-    assert_eq!(
-        append_leased(store, RequestId::new(), json!("three"), Some(lease.token))?,
-        3
-    );
-    let expected = [json!("one"), json!("two"), json!("three")];
-    wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == expected))).await?;
+    assert_eq!(ledger(leader.store()?)?, expected);
 
     // The old leader restarts from its own state and rejoins as a follower.
     let mut a = Controller::start(a.root)?;
@@ -235,14 +212,9 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     a.service()?.start(node).await?;
     // Whether it still claims its old term or already follows, it refuses
     // writes with a certain answer and never leads from its stale state.
-    let refused = append_leased(
-        a.store_mut()?,
-        RequestId::new(),
-        json!("stale"),
-        Some(lease.token),
-    );
+    let refused = a.store_mut()?.remove_ledger("tasks", RequestId::new());
     assert!(matches!(refused, Err(StoreError::NotLeader)), "{refused:?}");
-    wait(|| Ok(entries(a.store()?).is_ok_and(|e| e == expected))).await?;
+    wait(|| Ok(ledger(a.store()?).is_ok_and(|seen| seen == expected))).await?;
     assert!(!a.store()?.is_leader());
     for controller in [&mut a, &mut b, &mut c] {
         controller.stop().await;
@@ -299,13 +271,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     let mut a = first().await?;
-    a.store_mut()?.create_ledger(
-        RequestId::new(),
-        Valid::create(Spec {
-            name: valid_name("tasks"),
-            limits: Default::default(),
-        })?,
-    )?;
+    create(a.store_mut()?)?;
     let mut b = join(&a).await?;
     wait(|| {
         a.store()?.promote_controllers()?;
@@ -314,9 +280,8 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     .await?;
     // Raft carries the whole changeset, which can exceed the 32 KiB limit
     // of member requests.
-    let large = json!("x".repeat(48 * 1024));
-    assert_eq!(append(a.store_mut()?, large.clone())?, 1);
-    wait(|| Ok(entries(b.store()?).is_ok_and(|e| e == [large.clone()]))).await?;
+    let large = chain(a.store_mut()?, "x".repeat(48 * 1024))?;
+    wait(|| Ok(ledger(b.store()?).is_ok_and(|seen| seen == large))).await?;
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }
@@ -333,69 +298,6 @@ async fn test_a_controller_whose_host_runs_instances_takes_another_controller() 
         .create_instance(new_instance(RequestId::new(), spec("after")))?;
     wait(|| Ok(b.store()?.list_instances().is_ok_and(|all| all.len() == 2))).await?;
     for controller in [&mut a, &mut b] {
-        controller.stop().await;
-    }
-    Ok(())
-}
-
-fn load(authority: &Authority, writers: usize, each: usize) -> Result<(Duration, Duration)> {
-    let started = Instant::now();
-    let threads: Vec<_> = (0..writers)
-        .map(|_| {
-            let authority = authority.clone();
-            thread::spawn(move || -> capsid_database::Result<Duration> {
-                let mut store = ControllerStore::open(&authority)?;
-                let mut slowest = Duration::ZERO;
-                for index in 0..each {
-                    let started = Instant::now();
-                    append(&mut store, json!(index))?;
-                    slowest = slowest.max(started.elapsed());
-                }
-                Ok(slowest)
-            })
-        })
-        .collect();
-    let mut slowest = Duration::ZERO;
-    for thread in threads {
-        slowest = slowest.max(thread.join_named("writer")??);
-    }
-    Ok((started.elapsed(), slowest))
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "measurement, not a check"]
-async fn test_commit_latency_with_one_and_three_controllers() -> Result {
-    let (writers, each) = (8, 50);
-    let mut a = first().await?;
-    a.store_mut()?.create_ledger(
-        RequestId::new(),
-        Valid::create(Spec {
-            name: valid_name("tasks"),
-            limits: Default::default(),
-        })?,
-    )?;
-    let authority = a.store()?.authority();
-    let (total, slowest) = load(&authority, writers, each)?;
-    println!(
-        "one controller: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
-        writers * each,
-        total / to_u32(writers * each, "appends")?
-    );
-    let mut b = join(&a).await?;
-    let mut c = join(&a).await?;
-    wait(|| {
-        a.store()?.promote_controllers()?;
-        Ok(a.store()?.controllers().voters == [1, 2, 3])
-    })
-    .await?;
-    let (total, slowest) = load(&authority, writers, each)?;
-    println!(
-        "three controllers: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
-        writers * each,
-        total / to_u32(writers * each, "appends")?
-    );
-    drop(authority);
-    for controller in [&mut a, &mut b, &mut c] {
         controller.stop().await;
     }
     Ok(())

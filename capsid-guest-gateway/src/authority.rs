@@ -12,7 +12,6 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
-    ledger::LedgerReply,
     script::Claimed,
     time::UnixMillis,
 };
@@ -65,10 +64,6 @@ pub fn execute(
     let previous = store.scope();
     store.set_scope(Scope::Project(instance.project));
     let reply = match &call.operation {
-        GuestOperation::Ledger { ledger, operation } => store
-            .ledger_guest(&instance, *ledger, operation, now)
-            .map(GuestReply::Ledger)
-            .map_err(Error::from),
         GuestOperation::Child(operation) => {
             children::execute(root, store, &instance, operation, now)
         }
@@ -154,7 +149,6 @@ where
     loop {
         // Subscribe first, so a commit between the read and the wait still wakes it.
         let mut changed = match call.operation {
-            GuestOperation::Ledger { ledger, .. } => commits.ledger(ledger),
             // An issued credential wakes the secrets' waiters too.
             GuestOperation::Secrets(_) | GuestOperation::Credentials(_) => commits.secrets(),
             GuestOperation::Function(
@@ -186,9 +180,6 @@ where
             GuestReply::Next { next, .. } => matches!(next, Next::Wait),
             GuestReply::Answers(answers) => answers.is_empty(),
             GuestReply::Stream(page) => page.ended.is_none(),
-            GuestReply::Ledger(LedgerReply::Page(page)) => {
-                page.entries.is_empty() && page.snapshot.is_none()
-            }
             GuestReply::Secrets(secrets) => secrets.values.is_empty(),
             GuestReply::Credentials(credentials) => credentials.pending.is_some(),
             GuestReply::Events(page) => page.events.is_empty(),

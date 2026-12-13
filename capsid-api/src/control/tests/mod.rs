@@ -52,7 +52,7 @@ use capsid_model::{
     image::{ImportRequest, Preparation, pull::PullRequest},
     issuer::{IssuerSpec, PostgresIssuer},
     job::{RetryRequest, group},
-    ledger::{self, AppendRequest, SnapshotRequest},
+    ledger,
     logs::{LogStream, Sink, SinkStatus},
     pool::{self, ChangeRequest, ClaimRequest},
     private_network::{Network, NetworkSpec},
@@ -357,7 +357,8 @@ impl World {
             RequestId::new(),
             Valid::create(ledger::Spec {
                 name: valid_name("tasks"),
-                limits: Default::default(),
+                max_mib: None,
+                spread: None,
             })?,
         )?;
         let entry =

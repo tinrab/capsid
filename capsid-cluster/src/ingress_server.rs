@@ -6,8 +6,11 @@ use std::{
 
 use capsid_attachment::direct;
 use capsid_client::Stream;
-use capsid_cluster_protocol::{DURABLE_ALPN, EDGE_ALPN, PRIVATE_SERVICE_ALPN, REPLICA_ALPN};
+use capsid_cluster_protocol::{
+    DURABLE_ALPN, EDGE_ALPN, LEDGER_ALPN, PRIVATE_SERVICE_ALPN, REPLICA_ALPN, SEGMENT_ALPN,
+};
 use capsid_durable_storage::Shards;
+use capsid_ledger_storage::Ledgers;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
@@ -32,6 +35,7 @@ use crate::{
     attachments::direct_worker,
     durables,
     edge::{self, Shares},
+    ledgers,
     private_calls::CallCounter,
     private_services, replicas,
 };
@@ -44,6 +48,7 @@ pub struct Serving {
     pub(crate) calls: CallCounter,
     pub(crate) shares: Shares,
     pub(crate) shards: Shards,
+    pub(crate) ledgers: Ledgers,
 }
 
 pub fn server_capable(root: &StateRoot) -> Result<bool> {
@@ -126,6 +131,8 @@ where
             EDGE_ALPN.to_vec(),
             DURABLE_ALPN.to_vec(),
             REPLICA_ALPN.to_vec(),
+            SEGMENT_ALPN.to_vec(),
+            LEDGER_ALPN.to_vec(),
         ]);
     }
 
@@ -143,7 +150,9 @@ where
     let edge = protocol.as_deref() == Some(EDGE_ALPN);
     let durable = protocol.as_deref() == Some(DURABLE_ALPN);
     let replica = protocol.as_deref() == Some(REPLICA_ALPN);
-    if edge || durable || replica || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN) {
+    let segment = protocol.as_deref() == Some(SEGMENT_ALPN);
+    let ledger = protocol.as_deref() == Some(LEDGER_ALPN);
+    if edge || durable || replica || segment || ledger || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN) {
         if let Some(origin) = &origin {
             let certificate = stream
                 .get_ref()
@@ -158,6 +167,7 @@ where
             calls,
             shares,
             shards,
+            ledgers,
         } = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
         if edge {
             return Box::pin(edge::incoming(root, shares, calls, shards, stream)).await;
@@ -169,6 +179,14 @@ where
 
         if replica {
             return Box::pin(replicas::incoming(root, shards, stream)).await;
+        }
+
+        if segment {
+            return Box::pin(ledgers::incoming_segment(root, ledgers, stream)).await;
+        }
+
+        if ledger {
+            return Box::pin(ledgers::incoming_calls(root, ledgers, stream)).await;
         }
 
         // Each protocol's handler is large; boxing keeps this dispatcher small.

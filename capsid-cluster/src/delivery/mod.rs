@@ -11,6 +11,7 @@ use std::{
 use capsid_artifact::ArtifactCache;
 use capsid_core::{ErrorReport, diagnostic::Repeated, sync};
 use capsid_durable_storage::Shards;
+use capsid_ledger_storage::Ledgers;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::MemberLink;
@@ -79,6 +80,7 @@ impl Delivery {
         calls: &CallCounter,
         shares: &Shares,
         shards: &Shards,
+        ledgers: &Ledgers,
         beside_controller: bool,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
@@ -93,6 +95,7 @@ impl Delivery {
                     calls.clone(),
                     shares.clone(),
                     shards.clone(),
+                    ledgers.clone(),
                     status.clone(),
                 ),
             ),
@@ -105,6 +108,7 @@ impl Delivery {
                     calls.clone(),
                     shares.clone(),
                     shards.clone(),
+                    ledgers.clone(),
                     status.clone(),
                 ),
             ),

@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_attachment::{
-    self as attachment, Access, Broker, Target, direct,
+    self as attachment, Access, Broker, Destination, direct,
     workspace::{self, Phase, Source},
 };
 use capsid_cluster_protocol::{Call, Route};
@@ -562,7 +562,7 @@ impl Request for WorkspaceDataCheck {
 }
 
 pub(crate) struct AttachmentCheck {
-    pub target: Target,
+    pub target: Destination,
     pub access: Access,
 }
 
@@ -570,7 +570,7 @@ impl Request for AttachmentCheck {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        attachment::check(context.store, &self.target, self.access, context.wall)
+        attachment::check_destination(context.store, &self.target, self.access, context.wall)
     }
 }
 

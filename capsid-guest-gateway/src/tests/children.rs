@@ -24,7 +24,8 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;

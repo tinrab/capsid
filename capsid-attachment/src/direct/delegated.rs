@@ -107,7 +107,7 @@ async fn tcp(
     port: NonZeroU16,
 ) -> Result<Attachment> {
     let delegation: Delegation = serde_json::from_slice(bytes)?;
-    if delegation.ticket.target.instance != instance
+    if delegation.ticket.target.attempt()?.instance != instance
         || !matches!(delegation.ticket.operation, Operation::Tcp { port: granted } if granted == port)
     {
         return Err(Error::denied(

@@ -1,10 +1,10 @@
-use std::{num::NonZeroU16, time::Duration};
+use std::{fmt, num::NonZeroU16, time::Duration};
 
 use capsid_cluster_protocol::{Call, Route};
 use capsid_core::Category;
 use capsid_error::Error;
 use capsid_model::{
-    AttemptId, CallId, Instance, InstanceId, NodeId, ProjectId, RequestId, TicketId,
+    AttemptId, CallId, Instance, InstanceId, LedgerId, NodeId, ProjectId, RequestId, TicketId,
     WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
 };
 use capsid_placement::node::Capability;
@@ -26,11 +26,54 @@ pub(crate) const MAX_OFFER_BYTES: usize = 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct Ticket {
     pub id: TicketId,
-    pub target: Target,
+    pub target: Destination,
     pub operation: Operation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// Where a ticket leads: an attempt on a worker, or the worker itself, for
+// what a worker serves on its own, such as a ledger it sequences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Destination {
+    Attempt(Target),
+
+    Worker { project: ProjectId, node: NodeId },
+}
+
+impl Destination {
+    pub fn node(&self) -> NodeId {
+        match self {
+            Self::Attempt(target) => target.node,
+            Self::Worker { node, .. } => *node,
+        }
+    }
+
+    pub fn project(&self) -> ProjectId {
+        match self {
+            Self::Attempt(target) => target.project,
+            Self::Worker { project, .. } => *project,
+        }
+    }
+
+    // The attempt a ticket leads to; a worker's own operations name none.
+    pub fn attempt(&self) -> Result<&Target, Error> {
+        match self {
+            Self::Attempt(target) => Ok(target),
+            Self::Worker { .. } => Err(Error::denied("the attachment names no attempt")),
+        }
+    }
+}
+
+impl fmt::Display for Destination {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Attempt(target) => write!(formatter, "{} {}", target.node, target.attempt),
+            Self::Worker { node, .. } => write!(formatter, "{node}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub project: ProjectId,
@@ -101,6 +144,11 @@ pub enum Operation {
         exec_id: String,
         offset: u64,
     },
+    // Calls to a ledger the worker sequences, as the operator makes them,
+    // one after another on the channel.
+    Ledger {
+        ledger: LedgerId,
+    },
 }
 
 impl Operation {
@@ -131,6 +179,7 @@ impl Operation {
             Self::Tcp { port } => Access::Tcp(*port),
             Self::Logs { .. } | Self::Result { .. } | Self::Stream { .. } => Access::Logs,
             Self::ManagedCopy { .. } => Access::Management,
+            Self::Ledger { ledger } => Access::Ledger(*ledger),
             _ => Access::Application,
         }
     }
@@ -148,6 +197,7 @@ pub enum Access {
     Application,
     Logs,
     Management,
+    Ledger(LedgerId),
 }
 
 #[derive(Serialize, Deserialize)]

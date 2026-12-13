@@ -2,7 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
-    ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
+    ledger::{self, Ledger},
 };
 
 pub(crate) struct Create {
@@ -63,59 +63,3 @@ impl Request for Remove {
     }
 }
 
-pub(crate) struct Append {
-    pub target: String,
-
-    pub request: AppendRequest,
-}
-
-impl Request for Append {
-    type Reply = Appended;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Appended> {
-        let ledger = context.store.find_ledger(&self.target)?.id;
-        Ok(context
-            .store
-            .append_ledger(ledger, Writer::Operator, &self.request, context.wall)?)
-    }
-}
-
-pub(crate) struct Read {
-    pub target: String,
-
-    pub query: Query,
-}
-
-impl Request for Read {
-    type Reply = Page;
-
-    fn run(self, context: Context<'_>) -> Result<Page> {
-        let ledger = context.store.find_ledger(&self.target)?.id;
-        Ok(context.store.read_ledger(ledger, self.query)?)
-    }
-}
-
-pub(crate) struct Snapshot {
-    pub target: String,
-
-    pub request: SnapshotRequest,
-}
-
-impl Request for Snapshot {
-    type Reply = ledger::Snapshot;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<ledger::Snapshot> {
-        let ledger = context.store.find_ledger(&self.target)?.id;
-        Ok(context
-            .store
-            .snapshot_ledger(ledger, Writer::Operator, &self.request, context.wall)?)
-    }
-}

@@ -1,29 +1,86 @@
-use std::time::Duration;
+use std::sync::Arc;
 
 use axum::{
     Json,
+    body::{self, Body},
     extract::{Path, Query},
+    http::HeaderMap,
+    response::Response,
     routing::{get, post},
 };
-use capsid_authority::MAX_READ_WAIT;
-use capsid_error::Result;
+use capsid_attachment::{Operation, ledger as attachment};
+use capsid_error::{Error, Result};
+use capsid_guest_gateway::ledgers::{
+    AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, MAX_APPEND_BODY,
+    ReadQuery, TailQuery, TrimQuery, snapshot_index,
+};
+use capsid_host::net;
 use capsid_model::{
-    IdempotentRequest,
+    IdempotentRequest, LedgerId, RequestId,
     access::ObjectKind,
     api::route,
-    ledger::{
-        AppendRequest, Appended, CreateRequest, Ledger, Page, Query as LedgerQuery, Snapshot,
-        SnapshotRequest,
-    },
+    ledger::{Answer, Call, CreateRequest, Ledger, Writer},
 };
-use serde::Deserialize;
-use tokio::time;
+use capsid_protocol::guest::REQUEST_HEADER;
 
 use crate::{
     ApiState,
     access::{Routes, collection, record},
     control::ledgers as control,
 };
+
+// The operator's way to a ledger's sequencer: an attachment to the worker
+// that the controller says sequences it now, one per call.
+struct Operator {
+    state: ApiState,
+}
+
+impl Operator {
+    async fn send(
+        &self,
+        ledger: LedgerId,
+        call: Call,
+        bodies: Vec<Vec<u8>>,
+    ) -> Result<(Answer, Vec<Vec<u8>>)> {
+        let found = self
+            .state
+            .call(control::Get {
+                target: ledger.to_string(),
+            })
+            .await?;
+        let node = found.sequencer.ok_or_else(|| {
+            Error::busy(format!("ledger {} has no sequencer yet", found.name))
+        })?;
+        let mut channel = self
+            .state
+            .cluster
+            .attachments
+            .open_worker(found.project, node, Operation::Ledger { ledger })
+            .await?;
+        attachment::call(&mut channel, &call, &bodies).await
+    }
+}
+
+impl LedgerCalls for Operator {
+    fn call(&self, ledger: LedgerId, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
+        Box::pin(self.send(ledger, call, bodies))
+    }
+}
+
+async fn ledger(state: &ApiState, target: String) -> Result<Calls> {
+    let found = state.call(control::Get { target }).await?;
+    Ok(Calls {
+        calls: Arc::new(Operator {
+            state: state.clone(),
+        }),
+        ledger: found.id,
+        writer: Writer::Operator,
+    })
+}
+
+fn request_id(headers: &HeaderMap) -> Result<RequestId> {
+    Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
+}
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Ledger>> {
     state
@@ -58,55 +115,83 @@ async fn remove(
 async fn append(
     state: ApiState,
     Path(target): Path<String>,
-    Json(request): Json<AppendRequest>,
-) -> Result<Json<Appended>> {
-    request.encoded()?;
-    state.reply(control::Append { target, request }).await
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct ReadParams {
-    from: Option<u64>,
-    limit: Option<usize>,
-
-    wait_ms: u64,
+    Query(query): Query<AppendQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    let ledger = ledger(&state, target).await?;
+    let request = request_id(&headers)?;
+    let body = body::to_bytes(body, MAX_APPEND_BODY)
+        .await
+        .map_err(|error| Error::invalid("an append exceeds 1 MiB").with_source(error))?;
+    Ok(ledger.append(request, query, &headers, body).await)
 }
 
 async fn read(
     state: ApiState,
     Path(target): Path<String>,
-    Query(params): Query<ReadParams>,
-) -> Result<Json<Page>> {
-    let defaults = LedgerQuery::default();
-    let query = LedgerQuery {
-        from: params.from.unwrap_or(defaults.from),
-        limit: params.limit.unwrap_or(defaults.limit),
-    };
-    let deadline = time::Instant::now() + Duration::from_millis(params.wait_ms).min(MAX_READ_WAIT);
-    loop {
-        let mut appended = state.commits.any();
-        let page = state
-            .call(control::Read {
-                target: target.clone(),
-                query,
-            })
-            .await?;
-        if !page.entries.is_empty() || time::Instant::now() >= deadline {
-            return Ok(Json(page));
-        }
-
-        let _ = time::timeout_at(deadline, appended.changed()).await;
-    }
+    Query(query): Query<ReadQuery>,
+) -> Result<Response> {
+    Ok(ledger(&state, target).await?.read(query).await)
 }
 
-async fn snapshot(
+async fn tail(
     state: ApiState,
     Path(target): Path<String>,
-    Json(request): Json<SnapshotRequest>,
-) -> Result<Json<Snapshot>> {
-    request.encoded()?;
-    state.reply(control::Snapshot { target, request }).await
+    Query(query): Query<TailQuery>,
+) -> Result<Response> {
+    Ok(ledger(&state, target).await?.tail(query).await)
+}
+
+async fn claim(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(query): Query<ClaimQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ledger = ledger(&state, target).await?;
+    Ok(ledger.claim(request_id(&headers)?, query).await)
+}
+
+async fn release(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(query): Query<EpochQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ledger = ledger(&state, target).await?;
+    Ok(ledger.release(request_id(&headers)?, query).await)
+}
+
+async fn trim(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(query): Query<TrimQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ledger = ledger(&state, target).await?;
+    Ok(ledger.trim(request_id(&headers)?, query).await)
+}
+
+async fn put_snapshot(
+    state: ApiState,
+    Path((target, index)): Path<(String, u64)>,
+    Query(query): Query<EpochQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    let ledger = ledger(&state, target).await?;
+    Ok(ledger
+        .put_snapshot(request_id(&headers)?, index, query, body)
+        .await)
+}
+
+async fn get_snapshot(
+    state: ApiState,
+    Path((target, index)): Path<(String, String)>,
+) -> Result<Response> {
+    let index = snapshot_index(&index)?;
+    Ok(ledger(&state, target).await?.get_snapshot(index).await)
 }
 
 pub(crate) fn routes() -> Routes {
@@ -123,13 +208,21 @@ pub(crate) fn routes() -> Routes {
             post(remove),
         )
         .route(
-            route::LEDGER_SNAPSHOT,
-            record(ObjectKind::Ledger),
-            post(snapshot),
-        )
-        .route(
             route::LEDGER_ENTRIES,
             record(ObjectKind::Ledger),
             get(read).post(append),
+        )
+        .route(route::LEDGER_TAIL, record(ObjectKind::Ledger), get(tail))
+        .route(route::LEDGER_CLAIM, record(ObjectKind::Ledger), post(claim))
+        .route(
+            route::LEDGER_RELEASE,
+            record(ObjectKind::Ledger),
+            post(release),
+        )
+        .route(route::LEDGER_TRIM, record(ObjectKind::Ledger), post(trim))
+        .route(
+            route::LEDGER_SNAPSHOT,
+            record(ObjectKind::Ledger),
+            get(get_snapshot).put(put_snapshot),
         )
 }

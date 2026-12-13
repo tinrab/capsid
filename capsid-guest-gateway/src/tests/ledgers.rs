@@ -1,343 +1,232 @@
-use std::result;
+use std::sync::{Arc, Mutex};
 
-use capsid_core::{Categorized, Category, testing::Result};
+use axum::{
+    body::{self, Body, Bytes},
+    http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
+};
+use capsid_core::{sync::lock, testing::Result};
 use capsid_error::Error;
-use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId, Runtime, Valid,
+    LedgerId, RequestId,
     ledger::{
-        self, Access, AppendRequest, Appended, Binding, LeaseRequest, LedgerOperation, LedgerReply,
-        Limits, Query, Spec, Writer,
+        Answer, Appended, Call, PageHeader, SNAPSHOT_PART_BYTES, SnapshotRef, Tail, Writer,
     },
-    time::UnixMillis,
 };
-use capsid_store::{
-    ControllerStore,
-    testing::{self, new_instance, node, store, valid_name},
+use capsid_protocol::entries;
+use serde_json::Value;
+
+use crate::ledgers::{
+    AppendQuery, Calling, EpochQuery, Ledger, LedgerCalls, ReadQuery, batch, snapshot_index,
 };
-use serde_json::{Value, json};
 
-use super::*;
+// A sequencer that records each call and answers from a script.
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<(Call, Vec<Vec<u8>>)>>,
 
-fn conflicted<E: Categorized>(result: result::Result<LedgerReply, E>) -> bool {
-    result.is_err_and(|error| error.category() == Category::Conflict)
+    refuse: bool,
 }
 
-fn spec(name: &str) -> Spec {
-    Spec {
-        name: valid_name(name),
-        limits: Limits::default(),
+impl LedgerCalls for Fake {
+    fn call(&self, _: LedgerId, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
+        lock(&self.calls).push((call.clone(), bodies.clone()));
+        Box::pin(async move {
+            Ok(match call {
+                Call::Append { .. } if self.refuse => {
+                    return Err(Error::conflict("epoch 1 is stale; the ledger's epoch is 2"));
+                }
+                Call::Append { .. } => (
+                    Answer::Appended(Appended {
+                        start: 1,
+                        end: capsid_core::len_u64(bodies.len()),
+                        tail: 3,
+                        epoch: 0,
+                    }),
+                    Vec::new(),
+                ),
+                Call::Tail { .. } => (
+                    Answer::Tail(Tail {
+                        first: 1,
+                        next: 7,
+                        epoch: 2,
+                        holder: None,
+                        snapshot: None,
+                    }),
+                    Vec::new(),
+                ),
+                Call::Read { from, .. } => (
+                    Answer::Page(PageHeader {
+                        next: from + 1,
+                        tail: from + 1,
+                        snapshot: None,
+                        entries: Vec::new(),
+                    }),
+                    Vec::new(),
+                ),
+                Call::PutSnapshot { offset, last, .. } => {
+                    let size = offset + capsid_core::len_u64(bodies[0].len());
+                    if last {
+                        (Answer::Snapshot(snapshot(size)), Vec::new())
+                    } else {
+                        (Answer::Part { offset: size }, Vec::new())
+                    }
+                }
+                Call::GetSnapshot { offset, .. } => (
+                    Answer::SnapshotPart {
+                        snapshot: snapshot(6),
+                        offset,
+                    },
+                    vec![if offset == 0 { b"abc".to_vec() } else { b"def".to_vec() }],
+                ),
+                other => return Err(Error::internal(format!("unexpected call {other:?}"))),
+            })
+        })
     }
 }
 
-fn append(data: Value) -> AppendRequest {
-    AppendRequest {
-        request_id: RequestId::new(),
-        data,
-        expected_next: None,
-        lease: None,
+fn snapshot(size_bytes: u64) -> SnapshotRef {
+    SnapshotRef {
+        index: 4,
+        size_bytes,
+        digest: "sha256:00".to_owned(),
+        epoch: 0,
+        holder: None,
     }
 }
 
-fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
-    InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        ledgers: bindings,
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: valid_name(name),
-        image: testing::image_id('0'),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Default::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
+fn ledger(fake: &Arc<Fake>) -> Ledger {
+    Ledger {
+        calls: Arc::clone(fake) as Arc<dyn LedgerCalls>,
+        ledger: LedgerId::new(),
+        writer: Writer::Operator,
     }
 }
 
-fn binding(name: &str, access: Access) -> Binding {
-    Binding {
-        name: valid_name(name),
-        access,
-        ledger: None,
-    }
-}
-
-fn guest(instance: &Instance, ledger: LedgerId, operation: LedgerOperation) -> GuestCall {
-    GuestCall {
-        instance: instance.id,
-        attempt: instance.attempt,
-        operation: GuestOperation::Ledger { ledger, operation },
-    }
-}
-
-fn execute(
-    store: &mut ControllerStore,
-    node: NodeId,
-    call: &GuestCall,
-    now: u64,
-) -> capsid_error::Result<LedgerReply> {
-    match super::execute(
-        &StateRoot::new("/nonexistent"),
-        store,
-        &Keyring::default(),
-        node,
-        call,
-        UnixMillis::from_ms(now),
-    ) {
-        Ok(GuestReply::Ledger(reply)) => Ok(reply),
-        Ok(_) => Err(Error::conflict("unexpected reply")),
-        Err(error) => Err(error),
-    }
+async fn json(response: axum::response::Response) -> Result<(StatusCode, Value)> {
+    let status = response.status();
+    let bytes = body::to_bytes(response.into_body(), usize::MAX).await?;
+    Ok((status, serde_json::from_slice(&bytes)?))
 }
 
 #[test]
-fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result {
-    let mut store = store()?;
-    let tasks = store
-        .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
-        .id;
-    let results = store
-        .create_ledger(RequestId::new(), Valid::create(spec("results"))?)?
-        .id;
-    let other = store
-        .create_ledger(RequestId::new(), Valid::create(spec("other"))?)?
-        .id;
-    let instance = store
-        .create_instance(new_instance(
-            RequestId::new(),
-            bound_spec(
-                "agent",
-                vec![
-                    binding("tasks", Access::Read),
-                    binding("results", Access::Append),
-                ],
-            ),
-        ))?
-        .instance;
-    assert_eq!(instance.spec.ledgers[0].ledger, Some(tasks));
-
-    let reply = execute(
-        &mut store,
-        node(),
-        &guest(
-            &instance,
-            results,
-            LedgerOperation::Append(append(json!("done"))),
-        ),
-        5,
-    )?;
-    assert!(matches!(
-        reply,
-        LedgerReply::Appended(Appended { index: 1, .. })
-    ));
-    let page = store.read_ledger(results, Query::default())?;
-    assert_eq!(
-        page.entries[0].writer,
-        Writer::Attempt {
-            instance: instance.id,
-            attempt: instance.attempt
-        }
+fn test_an_append_body_is_frames_or_one_entry() -> Result {
+    let plain = HeaderMap::new();
+    assert_eq!(batch(&plain, b"one entry")?, vec![b"one entry".to_vec()]);
+    let mut framed = HeaderMap::new();
+    framed.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(entries::CONTENT_TYPE),
     );
+    let body = entries::encode(&[b"a".as_slice(), b"bc"])?;
+    assert_eq!(batch(&framed, &body)?, vec![b"a".to_vec(), b"bc".to_vec()]);
+    assert!(batch(&framed, &[]).is_err());
+    assert!(batch(&framed, &body[..body.len() - 1]).is_err());
+    assert_eq!(snapshot_index("latest")?, None);
+    assert_eq!(snapshot_index("12")?, Some(12));
+    assert!(snapshot_index("soon").is_err());
+    Ok(())
+}
 
-    let denied = |result: capsid_error::Result<LedgerReply>| matches!(result, Err(Error::Store(ref error)) if error.category() == Category::PermissionDenied);
-    // A read binding cannot append, and an unbound ledger is invisible.
-    assert!(denied(execute(
-        &mut store,
-        node(),
-        &guest(&instance, tasks, LedgerOperation::Append(append(json!(1)))),
-        5,
-    )));
-    assert!(denied(execute(
-        &mut store,
-        node(),
-        &guest(
-            &instance,
-            other,
-            LedgerOperation::Read {
-                query: Query::default(),
-                wait_ms: 0,
-            }
-        ),
-        5
-    )));
-    assert!(matches!(
-        execute(
-            &mut store,
-            node(),
-            &guest(
-                &instance,
-                tasks,
-                LedgerOperation::Read {
-                    query: Query::default(),
-                    wait_ms: 0,
-                }
-            ),
-            5
-        )?,
-        LedgerReply::Page(_)
-    ));
-    // The local worker cannot speak for a sandbox placed on another node.
-    assert!(
-        execute(
-            &mut store,
-            NodeId::new(),
-            &guest(
-                &instance,
-                results,
-                LedgerOperation::Read {
-                    query: Query::default(),
-                    wait_ms: 0,
-                }
-            ),
-            5,
+#[tokio::test]
+async fn test_a_refused_write_names_the_next_index_and_epoch() -> Result {
+    let fake = Arc::new(Fake {
+        refuse: true,
+        ..Fake::default()
+    });
+    let response = ledger(&fake)
+        .append(
+            RequestId::new(),
+            AppendQuery::default(),
+            &HeaderMap::new(),
+            Bytes::from_static(b"x"),
         )
-        .is_err_and(|error| error.category() == Category::Conflict)
-    );
-    Ok(())
-}
+        .await;
+    let (status, body) = json(response).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!((body["next"].as_u64(), body["epoch"].as_u64()), (Some(7), Some(2)));
 
-#[test]
-fn test_stale_and_stopped_attempts_cannot_append() -> Result {
-    let mut store = store()?;
-    let ledger = store
-        .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
-        .id;
-    let instance = store
-        .create_instance(new_instance(
+    let fake = Arc::new(Fake::default());
+    let response = ledger(&fake)
+        .append(
             RequestId::new(),
-            bound_spec("agent", vec![binding("tasks", Access::Append)]),
-        ))?
-        .instance;
-    let mut stale = guest(&instance, ledger, LedgerOperation::Append(append(json!(1))));
-    stale.attempt = AttemptId::new();
-    assert!(
-        execute(&mut store, node(), &stale, 5)
-            .is_err_and(|error| error.category() == Category::Conflict)
-    );
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(conflicted(execute(
-        &mut store,
-        node(),
-        &guest(&instance, ledger, LedgerOperation::Append(append(json!(2)))),
-        5
-    )));
-    assert_eq!(
-        store.read_ledger(ledger, Query::default())?.entries,
-        [] as [ledger::Entry; 0]
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result {
-    let mut store = store()?;
-    let ledger = store
-        .create_ledger(RequestId::new(), Valid::create(spec("leader"))?)?
-        .id;
-    let first = store
-        .create_instance(new_instance(
-            RequestId::new(),
-            bound_spec("first", vec![binding("leader", Access::Append)]),
-        ))?
-        .instance;
-    let second = store
-        .create_instance(new_instance(
-            RequestId::new(),
-            bound_spec("second", vec![binding("leader", Access::Append)]),
-        ))?
-        .instance;
-    let lease = |ttl_ms| LeaseRequest {
-        ttl_ms,
-        release: false,
-    };
-    let LedgerReply::Lease(Some(held)) = execute(
-        &mut store,
-        node(),
-        &guest(&first, ledger, LedgerOperation::Lease(lease(1000))),
-        10,
-    )?
-    else {
-        return Err("lease was not granted".into());
-    };
-    // Another writer cannot take the lease or append without its token.
-    assert!(conflicted(execute(
-        &mut store,
-        node(),
-        &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
-        20
-    )));
-    assert!(conflicted(execute(
-        &mut store,
-        node(),
-        &guest(&second, ledger, LedgerOperation::Append(append(json!("x")))),
-        20
-    )));
-    let mut owned = append(json!("leader write"));
-    owned.lease = Some(held.token);
-    execute(
-        &mut store,
-        node(),
-        &guest(&first, ledger, LedgerOperation::Append(owned)),
-        30,
-    )?;
-    // Renewal keeps the token.
-    let LedgerReply::Lease(Some(renewed)) = execute(
-        &mut store,
-        node(),
-        &guest(&first, ledger, LedgerOperation::Lease(lease(1000))),
-        40,
-    )?
-    else {
-        return Err("lease was not renewed".into());
-    };
-    assert_eq!(renewed.token, held.token);
-    assert_eq!(renewed.expires_at, UnixMillis::from_ms(1040));
-
-    // Stopping the holder's attempt voids its lease before expiry.
-    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
-    let LedgerReply::Lease(Some(taken)) = execute(
-        &mut store,
-        node(),
-        &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
-        50,
-    )?
-    else {
-        return Err("lease was not transferred".into());
-    };
-    assert_ne!(taken.token, held.token);
-    // The former holder's token is rejected even through the operator path.
-    let mut stale = append(json!("stale"));
-    stale.lease = Some(held.token);
+            AppendQuery {
+                expect_next: Some(1),
+                epoch: None,
+            },
+            &HeaderMap::new(),
+            Bytes::from_static(b"x"),
+        )
+        .await;
+    let (status, body) = json(response).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["end"].as_u64(), Some(1));
     assert!(matches!(
-        store.append_ledger(ledger, Writer::Operator, &stale, UnixMillis::from_ms(60)),
-        Err(ref error) if error.category() == Category::Conflict
+        lock(&fake.calls)[0].0,
+        Call::Append {
+            expect_next: Some(1),
+            ..
+        }
     ));
-    // After expiry, unleased writes are admitted again.
-    store.append_ledger(
-        ledger,
-        Writer::Operator,
-        &append(json!("free")),
-        UnixMillis::from_ms(2000),
-    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_page_is_its_header_then_its_entries() -> Result {
+    let fake = Arc::new(Fake::default());
+    let response = ledger(&fake)
+        .read(ReadQuery {
+            from: Some(5),
+            ..ReadQuery::default()
+        })
+        .await;
+    let bytes = body::to_bytes(response.into_body(), usize::MAX).await?;
+    let frames = entries::decode(&bytes, 10, u64::MAX)?;
+    let header: PageHeader = serde_json::from_slice(&frames[0])?;
+    assert_eq!(header.next, 6);
+    assert_eq!(frames.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_snapshots_stream_in_parts() -> Result {
+    let fake = Arc::new(Fake::default());
+    let size = usize::try_from(SNAPSHOT_PART_BYTES)? + 10;
+    let response = ledger(&fake)
+        .put_snapshot(
+            RequestId::new(),
+            4,
+            EpochQuery::default(),
+            Body::from(vec![7; size]),
+        )
+        .await;
+    let (status, body) = json(response).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["size_bytes"].as_u64(), Some(capsid_core::len_u64(size)));
+    let parts: Vec<(u64, bool, usize)> = lock(&fake.calls)
+        .iter()
+        .filter_map(|(call, bodies)| match call {
+            Call::PutSnapshot { offset, last, .. } => Some((*offset, *last, bodies[0].len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (0, false, usize::try_from(SNAPSHOT_PART_BYTES)?),
+            (SNAPSHOT_PART_BYTES, true, 10)
+        ]
+    );
+
+    let response = ledger(&fake).get_snapshot(None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(capsid_protocol::guest::SNAPSHOT_INDEX_HEADER)
+            .map(HeaderValue::as_bytes),
+        Some(b"4".as_slice())
+    );
+    let bytes = body::to_bytes(response.into_body(), usize::MAX).await?;
+    assert_eq!(bytes.as_ref(), b"abcdef");
     Ok(())
 }

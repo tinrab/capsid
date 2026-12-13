@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use capsid_durable_storage::Shards;
+use capsid_ledger_storage::Ledgers;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::MemberLink;
@@ -31,6 +32,7 @@ pub(crate) struct Commands {
     calls: CallCounter,
     shares: Shares,
     shards: Shards,
+    ledgers: Ledgers,
     status: Status,
 }
 
@@ -42,6 +44,7 @@ impl Commands {
         calls: CallCounter,
         shares: Shares,
         shards: Shards,
+        ledgers: Ledgers,
         status: Status,
     ) -> Self {
         Self {
@@ -51,6 +54,7 @@ impl Commands {
             calls,
             shares,
             shards,
+            ledgers,
             status,
         }
     }
@@ -113,6 +117,7 @@ impl Commands {
             routes.store(&self.root)?;
             self.calls.routes_changed();
             self.shards.route(polled.session.node, &routes.routes)?;
+            self.ledgers.route(polled.session.node, &routes.routes)?;
         }
 
         if let Some(share) = &polled.edge {

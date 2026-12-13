@@ -9,7 +9,7 @@ use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_membership::MemberLink;
-use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession, ledger::MAX_ENTRY_BYTES};
+use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::ports;
 use capsid_worker::InstanceFeed;
 use capsid_workspace_host::{Attempt, AttemptGateway, Peer, listen};
@@ -22,6 +22,7 @@ use tokio::{net::UnixStream, sync::watch};
 
 use crate::{
     GuestCall, GuestOperation, GuestReply, Streams, calls::GuestCallRequest, durables::Owners,
+    ledgers::{LedgerCalls, MAX_APPEND_BODY},
 };
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
@@ -34,8 +35,8 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
-// One ledger entry plus room for the request line and headers around it.
-const MAX_BUFFER_BYTES: usize = MAX_ENTRY_BYTES + 16 * 1024;
+// One append plus room for the request line and headers around it.
+const MAX_BUFFER_BYTES: usize = MAX_APPEND_BODY + 16 * 1024;
 
 const HOST_CONNECTIONS: usize = 256;
 
@@ -65,6 +66,7 @@ impl Service {
         streams: Streams,
         shards: Shards,
         owners: Arc<dyn Owners>,
+        ledgers: Arc<dyn LedgerCalls>,
     ) -> Self {
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
@@ -74,6 +76,7 @@ impl Service {
             streams,
             shards,
             owners,
+            ledgers,
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
         Self {
@@ -107,6 +110,7 @@ struct Gateway {
     // from here, without a controller in the way.
     shards: Shards,
     owners: Arc<dyn Owners>,
+    ledgers: Arc<dyn LedgerCalls>,
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose
