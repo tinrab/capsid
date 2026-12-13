@@ -198,8 +198,8 @@ where
         let bytes = chunk(len_u64(stream.len())).await?;
         let last = bytes.len() < CHUNK_BYTES;
         stream.extend_from_slice(&bytes);
-        if len_u64(stream.len()) > bundle::MAX_STREAM_BYTES {
-            return Err(Error::quota_exceeded("bundle stream exceeds its bound"));
+        if len_u64(stream.len()) > bundle::MAX_ARCHIVE_BYTES {
+            return Err(Error::quota_exceeded("bundle archive exceeds its bound"));
         }
 
         if last {
@@ -207,7 +207,7 @@ where
         }
     }
 
-    // Storing checks the stream against its identity.
+    // Storing checks the archive against its identity.
     task::block_in_place(|| bundle::store(root, id, &mut stream.as_slice()))?;
     Ok(())
 }

@@ -538,7 +538,7 @@ def main():
         content = root / "bundle"
         content.mkdir()
         (content / "value").write_text("bundled\n")
-        pushed = current.json("bundle", "push", content)["id"]
+        pushed = current.json("bundle", "import", content)["id"]
         mount = f'[[bundles]]\nbundle = "{pushed}"\ntarget = "/tmp/bundle"\n'
 
         held = [controller for controller in controllers if controller is not current]

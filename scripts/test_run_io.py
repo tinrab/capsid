@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Push code bundles into runs and read the results runs post back."""
+"""Import code bundles into runs and read the results runs post back."""
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
@@ -44,8 +44,8 @@ def main():
         (project / "lib/data.txt").write_text("first\n")
         (project / "run.sh").write_text("cat /app/lib/data.txt\n")
 
-        first = session.json("bundle", "push", project)
-        again = session.json("bundle", "push", project)
+        first = session.json("bundle", "import", project)
+        again = session.json("bundle", "import", project)
         report.check("a pushed directory is named by its content", first == again)
         listed = session.json("bundle", "ls")
         report.check(
@@ -59,7 +59,7 @@ def main():
         )
 
         (project / "lib/data.txt").write_text("second\n")
-        second = session.json("bundle", "push", project)
+        second = session.json("bundle", "import", project)
         report.check(
             "a changed directory gets a new identity", second["id"] != first["id"]
         )
@@ -87,7 +87,7 @@ def main():
         result = run("--bundle", f"{first['id']}:/app", *SHELL, "true", expected=None)
         report.check(
             "a run that names an absent bundle is refused",
-            result.returncode != 0 and "capsid bundle push" in result.stderr,
+            result.returncode != 0 and "capsid bundle import" in result.stderr,
         )
         report.check(
             "removed bundles leave the list",
@@ -148,7 +148,7 @@ def main():
         with (oversized / "blob").open("wb") as blob:
             blob.truncate(65 * 1024 * 1024)
         result = session.execute(
-            "bundle", "push", oversized, expected=None, timeout=180
+            "bundle", "import", oversized, expected=None, timeout=180
         )
         report.check("bundles above 64 MiB are refused", result.returncode != 0)
         session.wait(lambda: terminal(root), 60)

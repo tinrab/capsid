@@ -53,6 +53,10 @@ The kernel and the agent disk always come from the host's guest assets: the buil
 Before a VM boots, its worker checks that both are the ones in its own guest assets, and refuses the image otherwise.
 So after you install new guest assets, pull or import an image again to prepare it with them.
 
+A prepared image's ID is the hash of what it names, and the builder writes the same disk from the same image every time.
+It sorts the files, gives the filesystem an ID and hash seed derived from the image's digest, and keeps each file's modification time, using it for the other two times as well, so the time of the conversion never reaches the disk.
+So the same image converted with the same guest assets gets the same ID on any host, and a worker, a pool, or a snapshot that names that ID finds the same files after the cache was pruned and the image prepared again.
+
 The image's disk is read-only and shared by every VM that uses it.
 Each VM gets a private disk for its own changes, and the guest lays one over the other.
 So a hundred VMs from the same image store it once.

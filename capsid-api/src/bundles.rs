@@ -7,6 +7,7 @@ use axum::{
     routing::{get, post, put},
 };
 use capsid_bundle as bundle;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
     access::ObjectKind,
@@ -25,18 +26,23 @@ use crate::{
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-// The snapshot stream carries each entry's path and metadata beside its bytes.
-// Room for the request framing around the largest bundle.
-const STREAM_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
-
-async fn push(state: ApiState, Path(id): Path<ContentDigest>, body: Body) -> Result<Json<Bundle>> {
-    capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle upload", async move {
+async fn import(
+    state: ApiState,
+    Path(id): Path<ContentDigest>,
+    body: Body,
+) -> Result<Json<Bundle>> {
+    capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle import", async move {
         let bytes = body::to_bytes(
             body,
-            to_usize(MAX_BYTES + STREAM_OVERHEAD_BYTES, "bundle stream limit")?,
+            to_usize(bundle::MAX_ARCHIVE_BYTES, "bundle archive limit")?,
         )
         .await
-        .map_err(|_| Error::quota_exceeded("a bundle upload exceeds 64 MiB"))?;
+        .map_err(|_| {
+            Error::quota_exceeded(format!(
+                "a bundle holds at most {} MiB; put data in a volume",
+                MAX_BYTES / MIB
+            ))
+        })?;
         let root = Arc::clone(&state.root);
         let bundle =
             task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))
@@ -64,7 +70,7 @@ async fn remove(state: ApiState, Path(id): Path<ContentDigest>) -> Result<Json<C
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::BUNDLES, collection(ObjectKind::Bundle), get(list))
-        .route(route::BUNDLE, collection(ObjectKind::Bundle), put(push))
+        .route(route::BUNDLE, collection(ObjectKind::Bundle), put(import))
         .route(
             route::BUNDLE_REMOVE,
             collection(ObjectKind::Bundle),

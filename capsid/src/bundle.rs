@@ -10,7 +10,7 @@ use crate::output::{Output, Table};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    Push { directory: PathBuf },
+    Import { directory: PathBuf },
 
     Ls,
 
@@ -19,8 +19,8 @@ pub(crate) enum Command {
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Push { directory } => {
-            let bundle = client.push_bundle(&directory).await?;
+        Command::Import { directory } => {
+            let bundle = client.import_bundle(&directory).await?;
             output.show(&bundle, |out| writeln!(out, "{}", bundle.id))?;
         }
         Command::Ls => {

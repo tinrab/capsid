@@ -18,6 +18,7 @@ use capsid_model::{
     bundle::Bundle,
 };
 use capsid_protocol::{
+    ContentDigest,
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
 };
@@ -46,20 +47,20 @@ enum Connection {
 }
 
 impl Client {
-    // Pushes a directory's contents, so a bundle publishes into its target
+    // Imports a directory.s contents, so a bundle publishes into its target
     // instead of nesting below it.
-    pub async fn push_bundle(&self, source: &Path) -> Result<Bundle> {
+    pub async fn import_bundle(&self, source: &Path) -> Result<Bundle> {
         let source = fs::canonicalize(source)?.join(".");
-        let stream = task::spawn_blocking(move || -> Result<_> {
+        let archive = task::spawn_blocking(move || -> Result<_> {
             let snapshot = capture(&source)?;
-            let mut stream = Vec::new();
-            snapshot.send(&mut stream)?;
-            Ok((snapshot.tree().identity()?, stream))
+            let mut archive = Vec::new();
+            snapshot.write_archive(&mut archive)?;
+            Ok(archive)
         })
         .await??;
-        let (identity, stream) = stream;
-        let length = len_u64(stream.len());
-        let body = Full::new(Bytes::from(stream))
+        let identity = ContentDigest::of(&archive);
+        let length = len_u64(archive.len());
+        let body = Full::new(Bytes::from(archive))
             .map_err(|never| match never {})
             .boxed_unsync();
         let reply = self

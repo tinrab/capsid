@@ -479,7 +479,7 @@ def main():
         content = root / "bundle"
         content.mkdir()
         (content / "main.py").write_text("print('alpha')\n")
-        bundle = alpha.json("bundle", "push", content)["id"]
+        bundle = alpha.json("bundle", "import", content)["id"]
         assert [entry["id"] for entry in beta.json("bundle", "ls")] == []
         beta.refused("bundle", "rm", bundle, contains="not found")
         beta.refused(

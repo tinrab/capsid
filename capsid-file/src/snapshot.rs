@@ -25,7 +25,7 @@ use crate::{
 
 const SCRATCH_PREFIX: &str = "capsid-copy-";
 
-const ROOT_NAME: &[u8] = b"root";
+pub(crate) const ROOT_NAME: &[u8] = b"root";
 
 #[derive(Debug)]
 pub struct Snapshot {
@@ -148,7 +148,7 @@ impl Snapshot {
         Ok(())
     }
 
-    fn add_entry(&mut self, entry: Entry) -> Result<()> {
+    pub(crate) fn add_entry(&mut self, entry: Entry) -> Result<()> {
         self.metadata += entry.metadata_bytes();
         if self.metadata > MAX_METADATA {
             return Err(Error::invalid("copy metadata exceeds its limit"));

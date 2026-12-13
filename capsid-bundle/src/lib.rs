@@ -26,17 +26,18 @@ use capsid_runtime::Channel;
 
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-// The stored stream frames every entry, so it is longer than the content.
-pub const MAX_STREAM_BYTES: u64 = 2 * MAX_BYTES;
+// The canonical tar adds a header and padding to every entry, and PAX records
+// to long names, so it is longer than the content.
+pub const MAX_ARCHIVE_BYTES: u64 = 2 * MAX_BYTES;
 
 pub fn store(root: &StateRoot, id: &ContentDigest, input: &mut impl Read) -> Result<Bundle> {
     let directory = root.bundles();
     files::private_directory(&directory)?;
     let path = root.bundle(id);
-    // The content is checked even when the bundle is stored already: a push is
-    // what grants a project the bundle, so knowing its digest is not enough.
-    let snapshot = Snapshot::receive(input, &directory)?;
-    if snapshot.tree().identity()? != *id {
+    // The content is checked even when the bundle is stored already: an import
+    // is what grants a project the bundle, so knowing its digest is not enough.
+    let (snapshot, digest) = Snapshot::read_archive(input, &directory)?;
+    if digest != *id {
         return Err(Error::invalid("bundle content differs from its identity"));
     }
 
@@ -55,7 +56,7 @@ pub fn store(root: &StateRoot, id: &ContentDigest, input: &mut impl Read) -> Res
             .set_modified(SystemTime::now())?;
     } else {
         let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
-        snapshot.send(staged.as_file_mut())?;
+        snapshot.write_archive(staged.as_file_mut())?;
         staged.as_file().sync_all()?;
         staged.persist(&path).map_err(|error| error.error)?;
     }
@@ -122,8 +123,8 @@ pub fn check(root: &StateRoot, mounts: &[Mount]) -> Result<()> {
     Ok(())
 }
 
-// Uploads a stored bundle through the guest copy port. The stored file is the
-// snapshot stream the guest expects, verified when it was stored.
+// Uploads a stored bundle through the guest copy port, as the snapshot stream
+// the guest reads.
 pub fn deliver(
     channel: &Channel,
     attempt: AttemptId,
@@ -132,6 +133,8 @@ pub fn deliver(
 ) -> Result<()> {
     let mut file =
         File::open(root.bundle(&mount.bundle)).map_err(|error| missing(&mount.bundle, error))?;
+    let (snapshot, _) = Snapshot::read_archive(&mut file, &root.bundles())?;
+    let identity = snapshot.tree().identity()?;
     let request = copy::Request {
         version: capsid_protocol::VERSION,
         attempt_id: attempt,
@@ -140,7 +143,7 @@ pub fn deliver(
         // each delivered file would only slow its start.
         action: Action::Upload {
             path: mount.target.clone().into_bytes(),
-            identity: mount.bundle.clone(),
+            identity: identity.clone(),
             durable: false,
         },
     };
@@ -153,7 +156,7 @@ pub fn deliver(
 
     let exchange = send_with_reply(
         guest.try_clone()?,
-        |sender| io::copy(&mut file, sender).map(drop),
+        |sender| snapshot.send(sender),
         // Unblocks the reply read; the copy error is reported.
         |sender| {
             let _ = sender.shutdown(Shutdown::Both);
@@ -165,7 +168,7 @@ pub fn deliver(
         reply => return Err(refused(mount, reply)),
     };
     exchange.sent?;
-    if receipt.request_id != request.request_id || receipt.identity != mount.bundle {
+    if receipt.request_id != request.request_id || receipt.identity != identity {
         return Err(Error::internal(
             "guest receipt differs from the delivered bundle",
         ));
@@ -192,7 +195,7 @@ fn describe(id: &ContentDigest, path: &Path) -> Result<Bundle> {
 fn missing(id: &ContentDigest, error: io::Error) -> Error {
     if error.kind() == ErrorKind::NotFound {
         Error::not_found(format!(
-            "bundle {id} is not on this node; push it with capsid bundle push"
+            "bundle {id} is not on this node; import it with capsid bundle import"
         ))
     } else {
         error.into()

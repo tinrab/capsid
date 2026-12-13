@@ -16,7 +16,7 @@ use capsid_protocol::ContentDigest;
 
 use crate::{check, remove, store, sweep};
 
-fn stream(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
+fn archive(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
     let selected = source.join(".");
     let snapshot = Snapshot::capture(
         &Root::open(Path::new("/"))?,
@@ -24,8 +24,8 @@ fn stream(source: &Path, scratch: &Path) -> Result<(ContentDigest, Vec<u8>)> {
         scratch,
     )?;
     let mut bytes = Vec::new();
-    snapshot.send(&mut bytes)?;
-    Ok((snapshot.tree().identity()?, bytes))
+    snapshot.write_archive(&mut bytes)?;
+    Ok((ContentDigest::of(&bytes), bytes))
 }
 
 #[test]
@@ -35,11 +35,11 @@ fn test_bundles_are_stored_once_checked_and_removed() -> Result {
     fs::write(source.path().join("main.py"), "print('hello')\n")?;
     fs::create_dir(source.path().join("lib"))?;
     fs::write(source.path().join("lib/util.py"), "VALUE = 1\n")?;
-    let (id, bytes) = stream(source.path(), root.path())?;
+    let (id, bytes) = archive(source.path(), root.path())?;
     let stored = store(&state, &id, &mut Cursor::new(&bytes))?;
     assert_eq!(stored.id, id);
     assert_eq!(stored.size_bytes, capsid_core::len_u64(bytes.len()));
-    // A second push of the same content keeps the stored stream.
+    // A second import of the same content keeps the stored archive.
     assert_eq!(store(&state, &id, &mut Cursor::new(&bytes))?, stored);
     let mount = Mount {
         bundle: id.clone(),
@@ -53,14 +53,14 @@ fn test_bundles_are_stored_once_checked_and_removed() -> Result {
         .err()
         .ok_or("missing bundle was accepted")?;
     assert_eq!(error.category(), Category::NotFound);
-    assert!(error.to_string().contains("capsid bundle push"));
+    assert!(error.to_string().contains("capsid bundle import"));
     Ok(())
 }
 
-// A push is what grants a project a bundle, so a push of a stored digest
+// An import is what grants a project a bundle, so an import of a stored digest
 // without its content, or with other content, is refused.
 #[test]
-fn test_pushing_a_stored_digest_still_needs_its_content() -> Result {
+fn test_importing_a_stored_digest_still_needs_its_content() -> Result {
     let (root, source, other) = (
         tempfile::tempdir()?,
         tempfile::tempdir()?,
@@ -68,8 +68,8 @@ fn test_pushing_a_stored_digest_still_needs_its_content() -> Result {
     );
     fs::write(source.path().join("main.py"), "print('hello')\n")?;
     fs::write(other.path().join("main.py"), "print('other')\n")?;
-    let (id, bytes) = stream(source.path(), root.path())?;
-    let (_, other_bytes) = stream(other.path(), root.path())?;
+    let (id, bytes) = archive(source.path(), root.path())?;
+    let (_, other_bytes) = archive(other.path(), root.path())?;
     store(&StateRoot::new(root.path()), &id, &mut Cursor::new(&bytes))?;
     assert!(
         store(
@@ -99,7 +99,7 @@ fn test_a_sweep_removes_only_old_unreferenced_bundles() -> Result {
     let digest = |byte: char| ContentDigest::from_hex(&byte.to_string().repeat(64));
     let (kept, swept, fresh) = (digest('a')?, digest('b')?, digest('c')?);
     for id in [&kept, &swept, &fresh] {
-        fs::write(state.bundle(id), b"stream")?;
+        fs::write(state.bundle(id), b"archive")?;
     }
     fs::write(state.bundles().join("staging"), b"partial")?;
     for path in [
@@ -124,7 +124,7 @@ fn test_a_bundle_whose_content_differs_from_its_identity_is_rejected() -> Result
     let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let state = StateRoot::new(root.path());
     fs::write(source.path().join("main.py"), "print('hello')\n")?;
-    let (_, bytes) = stream(source.path(), root.path())?;
+    let (_, bytes) = archive(source.path(), root.path())?;
     let other = ContentDigest::of(b"other");
     let error = store(&state, &other, &mut Cursor::new(&bytes))
         .err()

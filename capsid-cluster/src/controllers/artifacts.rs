@@ -475,7 +475,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_controller_serves_a_stored_bundle_stream_in_chunks() -> Result {
+    fn test_a_controller_serves_a_stored_bundle_archive_in_chunks() -> Result {
         let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
         let state = StateRoot::new(root.path());
         fs::write(source.path().join("main.py"), "print('hello')\n")?;
@@ -485,10 +485,10 @@ mod tests {
             selected.as_os_str().as_bytes(),
             root.path(),
         )?;
-        let mut stream = Vec::new();
-        snapshot.send(&mut stream)?;
-        let id = snapshot.tree().identity()?;
-        bundle::store(&state, &id, &mut stream.as_slice())?;
+        let mut archive = Vec::new();
+        snapshot.write_archive(&mut archive)?;
+        let id = ContentDigest::of(&archive);
+        bundle::store(&state, &id, &mut archive.as_slice())?;
 
         let request = |offset| {
             serde_json::to_vec(&Fetch::Bundle {
@@ -496,12 +496,12 @@ mod tests {
                 offset,
             })
         };
-        assert_eq!(serve(&state, &request(0)?)?, stream);
+        assert_eq!(serve(&state, &request(0)?)?, archive);
         assert_eq!(
-            serve(&state, &request(len_u64(stream.len()))?)?,
+            serve(&state, &request(len_u64(archive.len()))?)?,
             [] as [u8; 0]
         );
-        assert!(serve(&state, &request(len_u64(stream.len()) + 1)?).is_err());
+        assert!(serve(&state, &request(len_u64(archive.len()) + 1)?).is_err());
         Ok(())
     }
 }

@@ -1,4 +1,4 @@
-"""Collect a function's source tree into a directory that `capsid bundle push` uploads."""
+"""Collect a function's source tree into a directory that `capsid bundle import` uploads."""
 
 import sys
 import warnings

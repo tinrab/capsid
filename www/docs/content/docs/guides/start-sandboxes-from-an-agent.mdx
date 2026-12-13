@@ -43,10 +43,10 @@ Copy it next to the script from a checkout of the repository, and upload both as
 
 ```sh
 cp -r capsid/sdk/python/capsid agent/
-capsid bundle push agent
+capsid bundle import agent
 ```
 
-The command prints the bundle's ID.
+The command prints the bundle's ID: the SHA-256 of the directory written as a tar with fixed owners and times, so the same files give the same ID on any machine.
 You could also install the package in an image.
 
 ## Give it a budget

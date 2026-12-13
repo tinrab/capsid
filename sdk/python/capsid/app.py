@@ -618,7 +618,7 @@ class App:
 
         with tempfile.TemporaryDirectory(prefix="capsid-bundle-") as directory:
             bundle.stage(root, Path(directory))
-            return self.cli.json("bundle", "push", directory)["id"]
+            return self.cli.json("bundle", "import", directory)["id"]
 
     def _launch(self, declared, environment):
         """What a sandbox of a function, an endpoint, or a durable class runs, as the API has it."""

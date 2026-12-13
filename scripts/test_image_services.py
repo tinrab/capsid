@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from acceptance_arguments import PYTHON_LAYOUT, suite_parser
+from acceptance_arguments import APP, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import terminal, terminate_owned
 from acceptance_suite import REPO, suite
@@ -178,6 +178,21 @@ def main():
             return value
 
         session.start()
+
+        def converted(name):
+            session.import_image(APP, name)
+            preparation = session.json("image", "inspect", name)["preparation"]
+            return preparation["state"]["image"]["id"]
+
+        first_conversion = converted("reproducible")
+        session.command("--json", "image", "prune", "--all", timeout=120)
+        pruned = not (root / "images" / first_conversion.removeprefix("sha256:")).exists()
+        second_conversion = converted("reproducible-again")
+        report["conversions"] = [first_conversion, second_conversion]
+        report.check(
+            "converting an archive again after pruning its disk gives the same prepared image",
+            pruned and first_conversion == second_conversion,
+        )
         import_python(session, args.python_layout)
         project = root / "project"
         project.mkdir()
