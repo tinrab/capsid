@@ -11,7 +11,10 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use clap::Subcommand;
 
-use crate::output::{Output, Table};
+use crate::{
+    image,
+    output::{Output, Table},
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -49,9 +52,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let receipt: PushReceipt = client
                 .post(route::BUNDLE_PUSHES, &PushRequest { bundle, reference })
                 .await?;
-            output.show(&receipt, |out| {
-                writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
-            })?;
+            image::show_receipt(&receipt, output)?;
         }
         Command::Pull { reference } => {
             let bundle: Bundle = client

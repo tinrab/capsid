@@ -95,8 +95,9 @@ impl Controller {
 
     // The preparation of an image in the daemon's assets, imported into
     // `project` on first use. The build image is named in the project, since
-    // `capsid build` launches it by name; the name follows the host's current
-    // assets.
+    // `capsid build` launches it by name, and the name follows the host's
+    // current assets. The script host's image has no name, so no project runs
+    // it by name.
     pub fn asset_image(
         &mut self,
         image: AssetImage,

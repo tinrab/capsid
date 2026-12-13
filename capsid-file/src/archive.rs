@@ -1,6 +1,7 @@
 use std::{
     cmp::Ordering,
     io::{self, Read, Write},
+    ops::Range,
     path::Path,
     str,
 };
@@ -15,7 +16,35 @@ use crate::{
 
 const BLOCK: usize = 512;
 
-const NAME_BYTES: usize = 100;
+// The ustar header fields Capsid writes, by their byte ranges.
+const NAME: Range<usize> = 0..100;
+
+const MODE: Range<usize> = 100..108;
+
+const OWNER: Range<usize> = 108..116;
+
+const GROUP: Range<usize> = 116..124;
+
+const SIZE: Range<usize> = 124..136;
+
+const MTIME: Range<usize> = 136..148;
+
+const CHECKSUM: Range<usize> = 148..156;
+
+const KIND: usize = 156;
+
+const LINK: Range<usize> = 157..257;
+
+const MAGIC: Range<usize> = 257..263;
+
+const VERSION: Range<usize> = 263..265;
+
+const DEVICE_MAJOR: Range<usize> = 329..337;
+
+const DEVICE_MINOR: Range<usize> = 337..345;
+
+// The longest name or link target a ustar field holds.
+const NAME_BYTES: usize = NAME.end;
 
 const PREFIX: &[u8] = b"./";
 
@@ -163,8 +192,8 @@ impl Snapshot {
             header = parse_header(&block)?;
         }
 
-        let name = name.unwrap_or_else(|| field(&block[..NAME_BYTES]).to_vec());
-        let link = link.unwrap_or_else(|| field(&block[157..257]).to_vec());
+        let name = name.unwrap_or_else(|| field(&block[NAME]).to_vec());
+        let link = link.unwrap_or_else(|| field(&block[LINK]).to_vec());
         let root = self.tree.entries.is_empty();
         let path = entry_path(&name, header.kind == DIRECTORY, root)?;
         let node = match header.kind {
@@ -281,39 +310,44 @@ fn write_header(
 
 fn ustar(name: &[u8], mode: u32, size: u64, kind: u8, link: &[u8]) -> [u8; BLOCK] {
     let mut block = [0; BLOCK];
+    // A longer name or link went into the PAX header before this one.
     let truncated = |bytes: &[u8]| bytes.len().min(NAME_BYTES);
     block[..truncated(name)].copy_from_slice(&name[..truncated(name)]);
-    octal(&mut block[100..108], u64::from(mode));
-    octal(&mut block[108..116], 0);
-    octal(&mut block[116..124], 0);
-    octal(&mut block[124..136], size);
-    octal(&mut block[136..148], 0);
-    block[148..156].fill(b' ');
-    block[156] = kind;
-    block[157..157 + truncated(link)].copy_from_slice(&link[..truncated(link)]);
-    block[257..263].copy_from_slice(b"ustar\0");
-    block[263..265].copy_from_slice(b"00");
-    octal(&mut block[329..337], 0);
-    octal(&mut block[337..345], 0);
-    let sum: u64 = block.iter().map(|byte| u64::from(*byte)).sum();
-    octal(&mut block[148..155], sum);
+    octal(&mut block[MODE], u64::from(mode));
+    octal(&mut block[OWNER], 0);
+    octal(&mut block[GROUP], 0);
+    octal(&mut block[SIZE], size);
+    octal(&mut block[MTIME], 0);
+    block[KIND] = kind;
+    block[LINK.start..LINK.start + truncated(link)].copy_from_slice(&link[..truncated(link)]);
+    block[MAGIC].copy_from_slice(b"ustar\0");
+    block[VERSION].copy_from_slice(b"00");
+    octal(&mut block[DEVICE_MAJOR], 0);
+    octal(&mut block[DEVICE_MINOR], 0);
+    block[CHECKSUM].fill(b' ');
+    let sum = checksum(&block);
+    // The checksum is six digits, a NUL, and the space it was summed with.
+    octal(&mut block[CHECKSUM.start..CHECKSUM.end - 1], sum);
     block
+}
+
+fn checksum(block: &[u8; BLOCK]) -> u64 {
+    block.iter().map(|byte| u64::from(*byte)).sum()
 }
 
 fn parse_header(block: &[u8; BLOCK]) -> Result<Parsed> {
     let mut summed = *block;
-    summed[148..156].fill(b' ');
-    let sum: u64 = summed.iter().map(|byte| u64::from(*byte)).sum();
-    if &block[257..263] != b"ustar\0" || parse_octal(&block[148..155])? != sum {
+    summed[CHECKSUM].fill(b' ');
+    if block[MAGIC] != *b"ustar\0" || parse_octal(&block[CHECKSUM])? != checksum(&summed) {
         return Err(Error::invalid(NOT_CANONICAL));
     }
 
-    let mode = u32::try_from(parse_octal(&block[100..108])?)
+    let mode = u32::try_from(parse_octal(&block[MODE])?)
         .map_err(|error| Error::invalid(NOT_CANONICAL).with_source(error))?;
     Ok(Parsed {
         mode,
-        size: parse_octal(&block[124..136])?,
-        kind: block[156],
+        size: parse_octal(&block[SIZE])?,
+        kind: block[KIND],
     })
 }
 

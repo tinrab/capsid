@@ -162,11 +162,7 @@ async fn push_image(
     }
 
     let _permit = state.session(&state.uploads, "image push")?;
-    let control::PushSource {
-        source,
-        client,
-        credentials,
-    } = state
+    let control::PushSource { source, access } = state
         .call(control::Push {
             name: request.name,
             reference: request.reference.clone(),
@@ -183,7 +179,9 @@ async fn push_image(
     })
     .await??;
 
-    let mut session = client.push_session(request.reference.clone(), credentials.as_ref())?;
+    let mut session = access
+        .client
+        .push_session(request.reference.clone(), access.credentials.as_ref())?;
     for (digest, size) in &image.blobs {
         session
             .push_blob(digest, &blob_path(&layout, digest), *size)

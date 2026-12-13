@@ -27,10 +27,10 @@ pub enum AssetImage {
 }
 
 impl AssetImage {
-    pub const ALL: [Self; 2] = [Self::ScriptHost, Self::Build];
-
     pub fn reserves(name: &str) -> bool {
-        Self::ALL.iter().any(|image| image.name() == name)
+        [Self::ScriptHost, Self::Build]
+            .iter()
+            .any(|image| image.name() == name)
     }
 
     pub fn name(self) -> &'static str {

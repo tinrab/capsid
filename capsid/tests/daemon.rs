@@ -9,6 +9,7 @@ use std::{
 };
 
 use capsid_core::testing::Result;
+use capsid_preparation::testing::guest_assets;
 
 #[test]
 fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
@@ -16,7 +17,7 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     // The tools let the actual daemon reach the socket-ownership boundary.
     let binaries = testing::tools(root.path())?;
-    let assets = testing::guest_assets(root.path())?;
+    let assets = guest_assets(&root.path().join("assets"))?;
     let socket = root.path().join("api.sock");
     fs::write(&socket, b"operator data")?;
     let inode = fs::metadata(&socket)?.ino();

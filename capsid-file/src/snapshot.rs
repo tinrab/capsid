@@ -168,7 +168,8 @@ impl Snapshot {
         )?))
     }
 
-    pub(crate) fn payload(&self, index: usize) -> Result<File> {
+    // The bytes of the file entry at `index`.
+    pub fn payload(&self, index: usize) -> Result<File> {
         let directory = Root::open(self.storage.path())?;
         Ok(File::from(fs::openat(
             &directory.fd,

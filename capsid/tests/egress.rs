@@ -12,6 +12,7 @@ use std::{
 use serde_json::{Value, json};
 
 use capsid_core::testing::Result;
+use capsid_preparation::testing::guest_assets;
 
 struct Daemon(Child);
 
@@ -48,7 +49,7 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Resu
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     // Catalogue administration launches no VM.
     let binaries = testing::tools(root.path())?;
-    let assets = testing::guest_assets(root.path())?;
+    let assets = guest_assets(&root.path().join("assets"))?;
     let state = root.path().join("node");
     let socket = root.path().join("api.sock");
     let log = root.path().join("daemon.log");

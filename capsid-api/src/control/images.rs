@@ -14,12 +14,13 @@ use capsid_model::{
     },
     project,
 };
-use capsid_preparation::pull::registry_login;
 use capsid_protocol::ContentDigest;
-use capsid_registry::{Credentials, RegistryClient};
 use capsid_store::Scope;
 
-use crate::tokens::Caller;
+use crate::{
+    control::registry::{RegistryAccess, access},
+    tokens::Caller,
+};
 
 pub(crate) struct Pull {
     pub request: PullRequest,
@@ -265,26 +266,16 @@ pub(crate) struct Push {
 pub(crate) struct PushSource {
     pub source: ArchiveSource,
 
-    pub client: RegistryClient,
-
-    pub credentials: Option<Credentials>,
+    pub access: RegistryAccess,
 }
 
 impl Request for Push {
     type Reply = PushSource;
 
     fn run(self, context: Context<'_>) -> Result<PushSource> {
-        let source = archive_source(&context, &self.name)?;
-        let credentials = registry_login(
-            context.store,
-            context.keyring,
-            context.store.project(),
-            &self.reference,
-        )?;
         Ok(PushSource {
-            source,
-            client: context.pulls.client(),
-            credentials,
+            source: archive_source(&context, &self.name)?,
+            access: access(&context, &self.reference)?,
         })
     }
 }

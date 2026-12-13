@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::ExitCode, time::Duration};
+use std::{mem, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::millis;
@@ -77,11 +77,11 @@ pub(crate) struct BuildArgs {
 // Builds in a sandbox of the project: the context as a bundle, BuildKit from
 // the daemon's guest assets, the output streamed here, and the result copied
 // out and imported. The sandbox goes whether the build passed or not.
-pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
+pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let build_args = parse::pairs(
         "--build-arg",
         "NAME=VALUE",
-        args.build_args.clone(),
+        mem::take(&mut args.build_args),
         |value| Ok(value.to_owned()),
     )?;
     let egress = match &args.egress_policy {
@@ -143,17 +143,13 @@ async fn build(
     build_args: impl IntoIterator<Item = (String, String)>,
     output: Output,
 ) -> Result<ExitCode> {
-    let mut argv: Vec<String> = [
-        "capsid-build",
-        "--frontend",
-        "dockerfile.v0",
-        "--local",
-        "context=/context",
-        "--local",
-        "dockerfile=/context",
-    ]
-    .map(str::to_owned)
-    .into();
+    let mut argv: Vec<String> = ["capsid-build", "--frontend", "dockerfile.v0"]
+        .map(str::to_owned)
+        .into();
+    for name in ["context", "dockerfile"] {
+        argv.extend(["--local".to_owned(), format!("{name}={CONTEXT}")]);
+    }
+
     let mut option = |value: String| argv.extend(["--opt".to_owned(), value]);
     option(format!("filename={}", args.dockerfile));
     if let Some(target) = &args.target {

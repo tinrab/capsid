@@ -272,10 +272,16 @@ pub(crate) async fn push(
     let receipt: PushReceipt = client
         .post(route::IMAGE_PUSHES, &PushRequest { name, reference })
         .await?;
-    output.show(&receipt, |out| {
+    show_receipt(&receipt, output)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// Prints where a push of an image, a bundle, or a script went.
+pub(crate) fn show_receipt(receipt: &PushReceipt, output: Output) -> Result<()> {
+    output.show(receipt, |out| {
         writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
     })?;
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 async fn list(client: &Client, output: Output) -> Result<ExitCode> {

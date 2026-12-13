@@ -30,7 +30,7 @@ use tokio::time::sleep;
 use crate::{
     cli::{RequestArgs, TargetArgs, parse},
     definition::MAX_DEFINITION_BYTES,
-    egress, http,
+    egress, http, image,
     output::{self, Output, Table},
     wait,
 };
@@ -277,9 +277,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     },
                 )
                 .await?;
-            output.show(&receipt, |out| {
-                writeln!(out, "{}@{}", receipt.reference, receipt.manifest)
-            })?;
+            image::show_receipt(&receipt, output)?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {

@@ -24,7 +24,11 @@ impl RegistrySession {
         self.upload(digest, Payload::File(path, size), size).await
     }
 
-    pub async fn push_blob_bytes(&mut self, digest: &ContentDigest, bytes: &[u8]) -> Result<()> {
+    pub(crate) async fn push_blob_bytes(
+        &mut self,
+        digest: &ContentDigest,
+        bytes: &[u8],
+    ) -> Result<()> {
         let payload = Payload::Bytes(bytes, "application/octet-stream");
         self.upload(digest, payload, len_u64(bytes.len())).await
     }

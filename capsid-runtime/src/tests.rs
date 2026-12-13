@@ -40,17 +40,18 @@ fn test_egress_takes_the_default_route_and_private_services_alone_take_their_ran
 #[test]
 fn test_a_worker_boots_only_its_own_kernel_and_runtime_disk() {
     let artifact = |bytes: &[u8]| Artifact::cached(ContentDigest::of(bytes), 1);
-    let guest = Guest {
-        kernel: ContentDigest::of(b"kernel"),
-        runtime: ContentDigest::of(b"runtime"),
-    };
-    assert!(
-        guest
-            .check(&artifact(b"kernel"), &artifact(b"runtime"))
-            .is_ok()
+    let (kernel, runtime, other) = (
+        artifact(b"kernel"),
+        artifact(b"runtime"),
+        artifact(b"other"),
     );
-    for (kernel, runtime) in [(b"other!", b"runtime"), (b"kernel", b"other!!")] {
-        let Err(error) = guest.check(&artifact(kernel), &artifact(runtime)) else {
+    let guest = Guest {
+        kernel: kernel.digest.clone(),
+        runtime: runtime.digest.clone(),
+    };
+    assert!(guest.check(&kernel, &runtime).is_ok());
+    for (kernel, runtime) in [(&other, &runtime), (&kernel, &other)] {
+        let Err(error) = guest.check(kernel, runtime) else {
             panic!("a foreign kernel or runtime disk was accepted");
         };
         assert!(error.to_string().contains("prepare it again"), "{error}");

@@ -1,5 +1,6 @@
 use std::{
     fs::{self, DirBuilder, File},
+    io::Read,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path as FilePath, PathBuf},
 };
@@ -12,7 +13,7 @@ use axum::{
 };
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_file::{Durability, Node, Root, Snapshot};
+use capsid_file::{Node, Root, Snapshot};
 use capsid_image::{artifact::ArtifactKind, selection::check_descriptor};
 use capsid_model::{
     access::ObjectKind,
@@ -226,11 +227,8 @@ fn read_modules(
         return Err(Error::invalid("the script layer differs from its digest"));
     }
 
-    let tree = scratch.join("tree");
-    fs::create_dir(&tree)?;
-    snapshot.publish(&Root::open(&tree)?, b"/modules", None, Durability::Unsynced)?;
     let mut modules = Vec::new();
-    for entry in &snapshot.tree().entries {
+    for (index, entry) in snapshot.tree().entries.iter().enumerate() {
         let name = String::from_utf8(entry.path.clone()).map_err(|error| {
             Error::invalid("a script module name is not UTF-8").with_source(error)
         })?;
@@ -240,11 +238,12 @@ fn read_modules(
                 let kind = ModuleKind::of(&name).ok_or_else(|| {
                     Error::invalid(format!("script module {name:?} has no known extension"))
                 })?;
-                let source = String::from_utf8(fs::read(tree.join("modules").join(&name))?)
-                    .map_err(|error| {
-                        Error::invalid(format!("script module {name:?} is not UTF-8"))
-                            .with_source(error)
-                    })?;
+                let mut bytes = Vec::new();
+                snapshot.payload(index)?.read_to_end(&mut bytes)?;
+                let source = String::from_utf8(bytes).map_err(|error| {
+                    Error::invalid(format!("script module {name:?} is not UTF-8"))
+                        .with_source(error)
+                })?;
                 modules.push(Module { name, kind, source });
             }
             Node::Symlink { .. } => {

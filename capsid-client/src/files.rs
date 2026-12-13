@@ -47,7 +47,7 @@ enum Connection {
 }
 
 impl Client {
-    // Imports a directory.s contents, so a bundle publishes into its target
+    // Imports a directory's contents, so a bundle publishes into its target
     // instead of nesting below it.
     pub async fn import_bundle(&self, source: &Path) -> Result<Bundle> {
         let source = fs::canonicalize(source)?.join(".");

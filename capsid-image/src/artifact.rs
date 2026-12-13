@@ -28,7 +28,7 @@ pub enum ArtifactKind {
 }
 
 impl ArtifactKind {
-    pub fn of(media: &MediaType) -> Option<Self> {
+    pub(crate) fn of(media: &MediaType) -> Option<Self> {
         match media.as_str() {
             BUNDLE_TYPE => Some(Self::Bundle),
             SCRIPT_TYPE => Some(Self::Script),
@@ -36,7 +36,7 @@ impl ArtifactKind {
         }
     }
 
-    pub fn artifact_type(self) -> MediaType {
+    fn artifact_type(self) -> MediaType {
         MediaType::Other(
             match self {
                 Self::Bundle => BUNDLE_TYPE,
@@ -46,7 +46,7 @@ impl ArtifactKind {
         )
     }
 
-    pub fn config_media_type(self) -> MediaType {
+    fn config_media_type(self) -> MediaType {
         match self {
             Self::Bundle => MediaType::EmptyJson,
             Self::Script => MediaType::Other(SCRIPT_CONFIG.to_owned()),
@@ -54,7 +54,7 @@ impl ArtifactKind {
     }
 
     // The command that pulls this kind, for an image pull that finds one.
-    pub fn command(self) -> &'static str {
+    pub(crate) fn command(self) -> &'static str {
         match self {
             Self::Bundle => "capsid bundle pull",
             Self::Script => "capsid script deploy",
