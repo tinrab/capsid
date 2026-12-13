@@ -9,7 +9,7 @@ are needed.
     me = capsid.identity()
     jwt = capsid.token("sts.amazonaws.com")  # verifiable outside Capsid
     tasks = capsid.Ledger("tasks")
-    index = tasks.append({"url": "https://example.com"})
+    tasks.append(b"https://example.com")
     worker = capsid.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
     model = capsid.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
@@ -24,7 +24,6 @@ import http.client
 import json
 import os
 import socket
-import threading
 import urllib.parse
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -36,7 +35,7 @@ VERSION = "/v1"
 
 
 def _milliseconds(seconds):
-    """The API takes waits and lease lifetimes in milliseconds; the SDK takes seconds."""
+    """The API takes waits in milliseconds; the SDK takes seconds."""
     return round(seconds * 1000)
 
 
@@ -266,113 +265,6 @@ def _service(name, after, wait, client):
 def service(name: str, client: Client | None = None) -> Service:
     """The private service `name`, which this sandbox's attachment must allow."""
     return _service(name, None, 0, client)
-
-
-class Ledger:
-    """One ledger bound to this sandbox, selected by its binding name."""
-
-    def __init__(
-        self,
-        name: str,
-        client: Client | None = None,
-        socket_path: str | None = None,
-        timeout: float = 45,
-    ) -> None:
-        self.name = name
-        self.client = client or Client(socket_path, timeout)
-        self.lease_token: str | None = None
-
-    def _call(self, method, path, query=None, body=None, headers=None):
-        headers = dict(headers or {})
-        if self.lease_token is not None:
-            headers["x-capsid-lease"] = self.lease_token
-        target = f"/ledgers/{urllib.parse.quote(self.name)}{path}"
-        return self.client.call(method, target, query, body, headers)
-
-    def append(
-        self, data: Any, expect_next: int | None = None, request_id: str | None = None
-    ) -> int:
-        """Commit one JSON value and return its index.
-
-        Retrying with the same `request_id` after a lost response never appends
-        twice. With `expect_next`, the append succeeds only at that index.
-        """
-        query = {} if expect_next is None else {"expect_next": expect_next}
-        headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
-        return self._call("POST", "/entries", query, data, headers)["index"]
-
-    def read(
-        self, start: int = 1, limit: int | None = None, wait: float = 0
-    ) -> dict[str, Any]:
-        """Return a page: `snapshot` (when `start` was truncated), `entries`, `next`.
-
-        With `wait`, waits up to that many seconds for entries past `start`.
-        """
-        query = {"from": start, "wait_ms": _milliseconds(wait)}
-        if limit is not None:
-            query["limit"] = limit
-        return self._call("GET", "/entries", query)
-
-    def follow(self, start: int = 1, wait: float = 10) -> Iterator[dict[str, Any]]:
-        """Yield the covering snapshot, if any, then every entry, forever."""
-        while True:
-            page = self.read(start, wait=wait)
-            if page.get("snapshot") is not None:
-                yield {"snapshot": page["snapshot"]}
-            yield from page["entries"]
-            start = page["next"]
-
-    def snapshot(self, index: int, data: Any, request_id: str | None = None) -> int:
-        """Store state covering entries up to `index`; Capsid deletes those entries."""
-        headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
-        return self._call("POST", "/snapshot", {"index": index}, data, headers)["index"]
-
-    def acquire(self, ttl: float = 30) -> dict[str, Any]:
-        """Acquire or renew the exclusive lease for `ttl` seconds; later writes
-        present its token."""
-        lease = self._call("POST", "/lease", {"ttl_ms": _milliseconds(ttl)})
-        self.lease_token = lease["token"]
-        return lease
-
-    def release(self) -> None:
-        """Release the lease held by this sandbox."""
-        self._call("POST", "/lease", {"release": "true"})
-        self.lease_token = None
-
-    def hold(self, ttl: float = 30) -> "_Held":
-        """Hold the lease for a `with` block, renewing it in the background.
-
-        Renewal runs every third of `ttl` seconds. If it fails, the lease may
-        lapse; later writes then fail with `conflict` rather than interleave.
-        """
-        return _Held(self, ttl)
-
-
-class _Held:
-    def __init__(self, ledger, ttl):
-        self.ledger = ledger
-        self.ttl = ttl
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self._renew, daemon=True)
-        self.error = None
-
-    def __enter__(self):
-        lease = self.ledger.acquire(self.ttl)
-        self.thread.start()
-        return lease
-
-    def _renew(self):
-        while not self.stopped.wait(self.ttl / 3):
-            try:
-                self.ledger.acquire(self.ttl)
-            except (CapsidError, OSError) as error:
-                self.error = error
-                return
-
-    def __exit__(self, *_):
-        self.stopped.set()
-        self.thread.join()
-        self.ledger.release()
 
 
 def spawn(

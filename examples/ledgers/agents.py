@@ -67,29 +67,31 @@ def answer(count):
     start = 1
     while True:
         page = tasks.read(start, wait=10)
-        for entry in page["entries"]:
-            if entry["index"] % count != ordinal:
+        for entry in page.entries:
+            if entry.index % count != ordinal:
                 continue
-            reply, first, total = ask(entry["data"]["question"])
+            reply, first, total = ask(entry.json()["question"])
             try:
                 answers.append(
-                    {
-                        "task": entry["index"],
-                        "worker": name,
-                        "reply": reply,
-                        "first_token": first,
-                        "seconds": total,
-                    },
-                    request_id=uuid.uuid5(NAMESPACE, f"answer-{entry['index']}"),
+                    json.dumps(
+                        {
+                            "task": entry.index,
+                            "worker": name,
+                            "reply": reply,
+                            "first_token": first,
+                            "seconds": total,
+                        }
+                    ),
+                    request_id=uuid.uuid5(NAMESPACE, f"answer-{entry.index}"),
                 )
             except capsid.CapsidError as error:
                 # A restarted answerer redoes its tasks; the first answer stands.
                 if error.category != "conflict":
                     raise
             with open("/tmp/answered", "a") as answered:
-                answered.write(f"{entry['index']}\n")
-            print("answered", entry["index"], flush=True)
-        start = page["next"]
+                answered.write(f"{entry.index}\n")
+            print("answered", entry.index, flush=True)
+        start = page.next
 
 
 def plan(image, count, questions):
@@ -98,7 +100,10 @@ def plan(image, count, questions):
     outline, first, _ = ask("plan: " + " | ".join(questions))
     tasks, answers = Ledger("tasks"), Ledger("answers")
     indexes = {
-        tasks.append({"question": question}, request_id=uuid.uuid5(NAMESPACE, question))
+        tasks.append(
+            json.dumps({"question": question}),
+            request_id=uuid.uuid5(NAMESPACE, question),
+        ).start
         for question in questions
     }
     answerers = capsid.spawn(
@@ -119,10 +124,10 @@ def plan(image, count, questions):
     done, start = {}, 1
     while len(done) < len(indexes):
         page = answers.read(start, wait=10)
-        for entry in page["entries"]:
-            if entry["data"]["task"] in indexes:
-                done[entry["data"]["task"]] = entry["data"]
-        start = page["next"]
+        for entry in page.entries:
+            if entry.json()["task"] in indexes:
+                done[entry.json()["task"]] = entry.json()
+        start = page.next
     followed = answerers.logs(replica=0, wait=5)["text"]
     probe = answerers.exec(["cat", "/tmp/answered"], replica=0)
     print(

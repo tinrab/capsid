@@ -612,15 +612,14 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         } => {
             let (call, bodies) = attachment::ledger::read_call(&mut channel).await?;
             let ledgers = &handles.ledgers;
+            // A worker that has no route yet answers busy from `call`.
             let answered = if ledgers
                 .route_of(ledger)
-                .is_some_and(|route| route.project == project)
+                .is_some_and(|route| route.project != project)
             {
-                ledgers.call(node, ledger, call, bodies).await
+                Err(Error::not_found(format!("ledger {ledger} is not in this project")))
             } else {
-                Err(Error::not_found(format!(
-                    "worker {node} has no route for ledger {ledger}"
-                )))
+                ledgers.call(node, ledger, call, bodies).await
             };
             attachment::ledger::answer(&mut channel, answered).await?;
         }

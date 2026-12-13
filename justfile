@@ -134,6 +134,11 @@ test-logs *args:
 test-snapshots *args:
     {{ python }} scripts/test_snapshots.py "$@"
 
+# Drive a ledger on workers as the operator: batches, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
+[positional-arguments]
+test-ledgers *args:
+    {{ python }} scripts/test_ledgers.py "$@"
+
 # Reach durable sandboxes by class and key: per-key state on volumes and in SQLite storage, idle stops and checkpoints, alarms, class updates, and removal; `--cluster` loses the worker of a key.
 [positional-arguments]
 test-durables *args:

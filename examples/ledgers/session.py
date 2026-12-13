@@ -1,13 +1,15 @@
 """A resumable agent session whose state lives in a ledger, not in the VM.
 
-Each step is appended to the `session` ledger. On start, the session rebuilds
-its state from the latest snapshot and the entries after it, then continues.
-Holding the ledger's lease makes this sandbox the only writer: a second copy,
-or a stale attempt after a restart elsewhere, cannot interleave steps.
+Each step is appended to the `session` ledger. On start, the session claims
+the ledger, rebuilds its state from the latest snapshot and the entries after
+it, then continues. The claim makes this sandbox the only writer: a second
+copy, or a stale attempt after a restart elsewhere, is refused with a
+conflict instead of interleaving steps.
 
     python session.py
 """
 
+import json
 import time
 
 from capsid import Ledger
@@ -20,26 +22,28 @@ def restore(ledger):
     state, start = {"steps": []}, 1
     while True:
         page = ledger.read(start)
-        if page.get("snapshot") is not None:
-            state = page["snapshot"]["data"]
-        for entry in page["entries"]:
-            state["steps"].append(entry["data"])
-        start = page["next"]
-        if start >= page["tail"]:
+        if page.snapshot is not None:
+            state = json.loads(ledger.snapshot(page.snapshot.index).data)
+        for entry in page.entries:
+            if entry.kind == "data":
+                state["steps"].append(entry.json())
+        start = page.next
+        if start >= page.tail:
             return state, start
 
 
-def run(ledger, step, steps, ttl=30):
-    """Hold the lease, resume, and perform `steps` more steps."""
-    ledger.acquire(ttl)
-    state, next_index = restore(ledger)
-    for _ in range(steps):
-        result = step(state)
-        next_index = ledger.append(result, expect_next=next_index) + 1
-        state["steps"].append(result)
-        if len(state["steps"]) % SNAPSHOT_EVERY == 0:
-            ledger.snapshot(next_index - 1, state)
-        ledger.acquire(ttl)
+def run(ledger, step, steps):
+    """Claim the ledger, resume, and perform `steps` more steps."""
+    with ledger.holding():
+        state, next_index = restore(ledger)
+        for _ in range(steps):
+            result = step(state)
+            appended = ledger.append(json.dumps(result), expect_next=next_index)
+            next_index = appended.end + 1
+            state["steps"].append(result)
+            if len(state["steps"]) % SNAPSHOT_EVERY == 0:
+                ledger.put_snapshot(appended.end, json.dumps(state).encode())
+                ledger.trim(appended.end)
     return state
 
 

@@ -61,8 +61,9 @@ pub const TCP_PROTOCOL: &str = "capsid-tcp-v1";
 
 pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 
+// Some errors carry more fields, such as a ledger's `next` and `epoch` on a
+// refused write.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ErrorBody<'a> {
     pub error: Cow<'a, str>,
 

@@ -11,6 +11,7 @@ when the coordinator does.
     python swarm.py work
 """
 
+import json
 import os
 import socket
 import sys
@@ -28,25 +29,25 @@ def coordinate(tasks, results, items, wait=10, deadline=None):
     for item in items:
         # A deterministic request ID makes a restarted coordinator's append a
         # replay of the original, so no task is published twice.
-        tasks.append({"item": item}, request_id=uuid.uuid5(NAMESPACE, item))
+        tasks.append(json.dumps({"item": item}), request_id=uuid.uuid5(NAMESPACE, item))
     indexes = {}
     page = tasks.read(1)
     while True:
-        for entry in page["entries"]:
-            indexes[entry["index"]] = entry["data"]["item"]
-        if page["next"] >= page["tail"]:
+        for entry in page.entries:
+            indexes[entry.index] = entry.json()["item"]
+        if page.next >= page.tail:
             break
-        page = tasks.read(page["next"])
+        page = tasks.read(page.next)
     done, start = {}, 1
     while len(done) < len(indexes):
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("swarm did not finish")
         page = results.read(start, wait=wait)
-        for entry in page["entries"]:
-            task = entry["data"]["task"]
+        for entry in page.entries:
+            task = entry.json()["task"]
             if task in indexes:
-                done[indexes[task]] = entry["data"]["result"]
-        start = page["next"]
+                done[indexes[task]] = entry.json()["result"]
+        start = page.next
     return done
 
 
@@ -56,23 +57,23 @@ def work(tasks, claims, results, handle, name=None, idle=None):
     winners, start, claim_start = {}, 1, 1
     while True:
         page = tasks.read(start, wait=idle or 10)
-        if not page["entries"] and idle is not None:
+        if not page.entries and idle is not None:
             return
-        for entry in page["entries"]:
-            task = entry["index"]
-            claims.append({"task": task, "worker": name})
+        for entry in page.entries:
+            task = entry.index
+            claims.append(json.dumps({"task": task, "worker": name}))
             while task not in winners:
                 claimed = claims.read(claim_start, wait=1)
-                for claim in claimed["entries"]:
-                    winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
-                claim_start = claimed["next"]
+                for claim in claimed.entries:
+                    winners.setdefault(claim.json()["task"], claim.json()["worker"])
+                claim_start = claimed.next
             if winners[task] == name:
-                result = handle(entry["data"]["item"])
+                result = handle(entry.json()["item"])
                 results.append(
-                    {"task": task, "worker": name, "result": result},
+                    json.dumps({"task": task, "worker": name, "result": result}),
                     request_id=uuid.uuid5(NAMESPACE, f"result-{task}"),
                 )
-        start = page["next"]
+        start = page.next
 
 
 def fetch_length(url):

@@ -88,8 +88,14 @@ def main():
             return path
 
         def entries(ledger):
-            output = session.command("ledger", "read", ledger)
-            return [json.loads(line) for line in output.splitlines() if line.strip()]
+            """The data entries of `ledger`, each with its JSON data decoded."""
+            output = session.command("--json", "ledger", "read", ledger)
+            lines = [json.loads(line) for line in output.splitlines() if line.strip()]
+            return [
+                dict(entry, data=json.loads(entry["data"]))
+                for entry in lines
+                if entry.get("kind") == "data"
+            ]
 
         def logs(name):
             instance = session.json("workload", "inspect", name)
