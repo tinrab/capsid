@@ -56,7 +56,7 @@ use crate::{
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
-        authority, durables, storage,
+        authority, buckets, durables, s3, storage,
     },
     ledgers::{
         AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,
@@ -174,6 +174,16 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/functions/{function}/result", post(result_part))
         .route("/functions/{function}/cancel", post(cancel_calls))
         .route("/functions/{function}/messages", post(send_message))
+        .route("/buckets", get(buckets::list_bound))
+        .route(
+            "/buckets/{bucket}/objects",
+            get(buckets::get_object)
+                .put(buckets::put_object)
+                .delete(buckets::delete_object),
+        )
+        .route("/buckets/{bucket}/head", get(buckets::head_object))
+        .route("/buckets/{bucket}/copy", post(buckets::copy_object))
+        .route("/buckets/{bucket}/list", get(buckets::list_objects))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/tail", get(tail))
@@ -192,7 +202,8 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/children/{name}/exec/{request}", get(exec_status));
     Router::new()
         .nest(PATH_PREFIX, routes)
-        .fallback(unknown)
+        // Every other path is the S3 form: no bucket is named `v1`.
+        .fallback(s3::serve)
         .method_not_allowed_fallback(unknown)
         .with_state(context)
 }
@@ -1145,7 +1156,7 @@ fn request_id(headers: &HeaderMap) -> Result<RequestId> {
     Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
-async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {
+pub(crate) async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {
     let body = body::to_bytes(body, limit)
         .await
         .map_err(|_| Error::invalid("request body exceeds its size limit"))?;

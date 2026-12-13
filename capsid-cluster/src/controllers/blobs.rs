@@ -3,11 +3,13 @@ use std::time::{Duration, Instant};
 use capsid_artifact::blob::Blobs;
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
-use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Identity;
-use capsid_model::{ProjectId, bucket::Piece};
+use capsid_model::{
+    ProjectId,
+    bucket::{self, Piece},
+};
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use futures_util::future;
@@ -19,11 +21,6 @@ use crate::controllers::{ControllerConnections, artifacts::Fetch, controller_add
 // What one request copies at most, so that it answers well within a
 // controller request's deadline; the sender asks again.
 pub const SLICE: Duration = Duration::from_secs(5);
-
-// The wait for a majority: this long, and a second for each `RATE` bytes.
-const BASE_WAIT: Duration = Duration::from_secs(60);
-
-const RATE: u64 = 4 * MIB;
 
 // Asks a controller to hold a blob of a project, copied from `from`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,7 +208,7 @@ pub async fn replicate(
     connections: &ControllerConnections,
     blob: Blob<'_>,
 ) -> Result<()> {
-    let deadline = Instant::now() + BASE_WAIT + Duration::from_secs(blob.bytes / RATE);
+    let deadline = Instant::now() + bucket::majority_wait(blob.bytes);
     loop {
         if spread(root, authority, connections, blob).await? {
             return Ok(());

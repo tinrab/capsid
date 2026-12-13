@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     str::FromStr,
+    time::Duration,
 };
 
 use capsid_core::units::MIB;
@@ -41,6 +42,16 @@ pub const MAX_PARTS: u32 = 10_000;
 pub const PIECE_BYTES: u64 = 8 * MIB;
 
 pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
+
+// A write waits this long for a majority of controllers to hold its blob,
+// and a second more for each `MAJORITY_RATE` bytes.
+const MAJORITY_WAIT: Duration = Duration::from_secs(60);
+
+const MAJORITY_RATE: u64 = 4 * MIB;
+
+pub fn majority_wait(bytes: u64) -> Duration {
+    MAJORITY_WAIT + Duration::from_secs(bytes / MAJORITY_RATE)
+}
 
 // User metadata travels in headers with this prefix, as S3's does with
 // `x-amz-meta-`.

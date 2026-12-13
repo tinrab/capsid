@@ -69,6 +69,14 @@ impl UnixMillis {
         u64::try_from(time.as_millisecond()).ok().map(Self)
     }
 
+    // The date format of HTTP headers such as `Last-Modified`, in GMT.
+    pub fn http_date(self) -> String {
+        self.to_jiff().map_or_else(
+            || self.0.to_string(),
+            |time| time.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+        )
+    }
+
     // RFC 3339 in UTC, to the second.
     pub fn timestamp(self) -> String {
         self.to_jiff()
