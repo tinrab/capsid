@@ -254,7 +254,7 @@ impl ControllerStore {
         // A drain waits until the worker keeps no ledger's entries, which the
         // ledger pass moves off draining workers.
         for ledger in ledgers::active(&self.connection)? {
-            if ledger.replicas.contains(&drain.node) || ledger.previous.contains(&drain.node) {
+            if ledger.keeps(drain.node) {
                 blockers.push(Blocker::Ledger {
                     ledger: ledger.id,
                     name: ledger.name.to_string(),

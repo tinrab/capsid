@@ -202,9 +202,10 @@ pub enum Prepared {
         wait: Duration,
     },
     Guest(UnixStream),
+    // The operator's calls count as this worker's own.
     Ledger {
         project: ProjectId,
-        node: NodeId,
+        from: NodeId,
         ledger: LedgerId,
     },
 }
@@ -252,7 +253,7 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         (Destination::Worker { project, node }, Operation::Ledger { ledger }) => {
             return Ok(Prepared::Ledger {
                 project: *project,
-                node: *node,
+                from: *node,
                 ledger: *ledger,
             });
         }
@@ -608,7 +609,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     match prepared {
         Prepared::Ledger {
             project,
-            node,
+            from,
             ledger,
         } => {
             let (call, bodies) = ledger::read_call(&mut channel).await?;
@@ -622,7 +623,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
                     "ledger {ledger} is not in this project"
                 )))
             } else {
-                ledgers.call(node, ledger, call, bodies).await
+                ledgers.call(from, ledger, call, bodies).await
             };
             ledger::answer(&mut channel, answered).await?;
         }

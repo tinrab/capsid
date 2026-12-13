@@ -6,6 +6,7 @@
 // the JSON of the call or the answer, and the frames after it are the
 // bytes the call or the answer carries.
 
+use capsid_core::{len_u64, units::MIB};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Error, Result};
@@ -15,7 +16,7 @@ pub const CONTENT_TYPE: &str = "application/x-capsid-entries";
 const HEADER_BYTES: usize = 4;
 
 // The most a message's JSON may hold.
-const MAX_HEAD_BYTES: usize = 1024 * 1024;
+const MAX_HEAD_BYTES: u64 = MIB;
 
 pub fn encode(frames: &[impl AsRef<[u8]>]) -> Result<Vec<u8>> {
     let mut encoded = Vec::with_capacity(
@@ -98,7 +99,7 @@ pub fn decode_message<T: DeserializeOwned>(encoded: &[u8]) -> Result<(T, Vec<Vec
     }
 
     let head = frames.remove(0);
-    if head.len() > MAX_HEAD_BYTES {
+    if len_u64(head.len()) > MAX_HEAD_BYTES {
         return Err(Error::invalid("a ledger message's JSON exceeds 1 MiB"));
     }
     Ok((serde_json::from_slice(&head)?, frames))

@@ -46,7 +46,7 @@ fn test_appends_survive_a_reopen_and_read_back_in_order() -> Result {
         store.append(1, Some(position(3, 1)), &entries(4..=5, 1), 4, 0)?,
         Appended::Through(5)
     );
-    store.save_commit()?;
+    store.save()?;
     drop(store);
 
     let store = SegmentStore::open(directory.path())?;
@@ -310,7 +310,7 @@ fn test_records_roll_over_into_new_chunks_and_trim_drops_whole_ones() -> Result 
         store.read(7, 8, usize::MAX, u64::MAX)?,
         vec![big(7), big(8)]
     );
-    assert!(store.directory().exists());
+    assert!(store.directory.exists());
     Ok(())
 }
 

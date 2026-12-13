@@ -148,6 +148,10 @@ def _bytes(entry: bytes | str) -> bytes:
     return entry.encode() if isinstance(entry, str) else bytes(entry)
 
 
+def _query(**values: Any) -> dict[str, Any]:
+    return {name: value for name, value in values.items() if value is not None}
+
+
 def _refused(status: int, data: bytes) -> CapsidError:
     try:
         reply = json.loads(data)
@@ -177,9 +181,6 @@ class Ledger:
 
     def _path(self, path: str) -> str:
         return f"/ledgers/{urllib.parse.quote(self.name)}{path}"
-
-    def _query(self, **values: Any) -> dict[str, Any]:
-        return {name: value for name, value in values.items() if value is not None}
 
     def _write(
         self,
@@ -231,7 +232,7 @@ class Ledger:
         """
         if not entries:
             raise ValueError("an append holds at least one entry")
-        query = self._query(expect_next=expect_next, epoch=self.epoch)
+        query = _query(expect_next=expect_next, epoch=self.epoch)
         body = encode_frames([_bytes(entry) for entry in entries])
         reply = self._write("POST", "/entries", query, body, ENTRIES, request_id)
         return Appended(**reply)
@@ -242,7 +243,7 @@ class Ledger:
         A page whose `snapshot` is set started below the trim point: its
         entries follow the snapshot's index.
         """
-        query = self._query(
+        query = _query(
             limit=limit, wait_ms=_milliseconds(min(wait, MAX_WAIT)), **{"from": start}
         )
         status, _, data = self.client.request("GET", self._path("/entries"), query)
@@ -296,7 +297,7 @@ class Ledger:
         With `expect_next`, the claim succeeds only at that index, so of
         several candidates that read the same tail one wins.
         """
-        query = self._query(expect_next=expect_next)
+        query = _query(expect_next=expect_next)
         reply = self._write("POST", "/claim", query, b"", ENTRIES, request_id)
         self.epoch = reply["epoch"]
         return self.epoch
@@ -324,7 +325,7 @@ class Ledger:
 
         The ledger may then be trimmed up to `index`.
         """
-        query = self._query(epoch=self.epoch)
+        query = _query(epoch=self.epoch)
         path = f"/snapshots/{index}"
         reply = self._write(
             "PUT", path, query, bytes(data), "application/octet-stream", request_id
@@ -347,7 +348,7 @@ class Ledger:
     def trim(self, through: int, request_id: str | None = None) -> int:
         """Drop the entries through `through`, at most the latest snapshot's
         index, and return the first index kept."""
-        query = self._query(through=through, epoch=self.epoch)
+        query = _query(through=through, epoch=self.epoch)
         reply = self._write("POST", "/trim", query, b"", ENTRIES, request_id)
         return reply["first"]
 

@@ -45,7 +45,6 @@ class Writer:
         self.epoch = epoch
         self.acknowledged = []
         self.unknown = []
-        self.refused = []
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -69,8 +68,7 @@ class Writer:
             if result.returncode == 0:
                 start = json.loads(result.stdout)["start"]
                 self.acknowledged.append((data, start, time.monotonic()))
-            elif "stale" in result.stderr or "claim" in result.stderr:
-                self.refused.append((data, result.stderr.strip()))
+            elif "is stale" in result.stderr:
                 return
             else:
                 self.unknown.append((data, result.stderr.strip()))
@@ -123,10 +121,10 @@ def single(args):
             "ledger_append_rate=2",
         )
         session.command("project", "create", "beta", "--profile", "beta-plan")
-        for name, size in (("small", ["--max-mib", 1]), ("other", [])):
+        for name, size in (("small", ["--max-size", "1MiB"]), ("other", [])):
             session.json("--project", "beta", "ledger", "create", name, *size)
 
-        created = ledger("create", "events", "--max-mib", 64)
+        created = ledger("create", "events", "--max-size", "64MiB")
         report.check(
             "a ledger is created with its limit",
             created["name"] == "events" and created["max_mib"] == 64,
@@ -559,18 +557,10 @@ def cluster_suite(args):
             newer["epoch"] > claimed["epoch"],
         )
 
-        entries = []
-        start = 1
-        while True:
-            page = session.command(
-                "--json", "ledger", "read", "events", "--from", start, timeout=90
-            )
-            lines = [json.loads(line) for line in page.splitlines() if line.strip()]
-            data = [line for line in lines if "index" in line]
-            if not data:
-                break
-            entries.extend(data)
-            start = data[-1]["index"] + 1
+        # Without --limit, a read pages on to the ledger's end.
+        page = session.command("--json", "ledger", "read", "events", timeout=90)
+        lines = [json.loads(line) for line in page.splitlines() if line.strip()]
+        entries = [line for line in lines if "index" in line]
         written = [entry.get("data") for entry in entries if entry["kind"] == "data"]
         indexes = {entry.get("data"): entry["index"] for entry in entries}
         acknowledged = [data for data, _, _ in writer.acknowledged]
@@ -585,7 +575,7 @@ def cluster_suite(args):
         )
         report.check(
             "each entry's index is the one its append was told",
-            all(indexes[data] == start for data, start, _ in writer.acknowledged),
+            all(indexes[data] == told for data, told, _ in writer.acknowledged),
         )
         ledger("rm", "events")
         report.succeed(diagnostic=args.diagnostic_unjailed)

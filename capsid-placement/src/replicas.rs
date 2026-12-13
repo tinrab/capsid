@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_model::{NodeId, cluster::Labels};
 
 // A worker that may take a replica: how many it keeps already, and its labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Holder {
+pub struct Candidate {
     pub node: NodeId,
 
     pub load: usize,
@@ -19,7 +19,7 @@ pub struct Holder {
 // own.
 pub fn choose(
     keep: &[NodeId],
-    candidates: &[Holder],
+    candidates: &[Candidate],
     spread: Option<&str>,
     count: usize,
 ) -> Vec<NodeId> {
@@ -30,42 +30,47 @@ pub fn choose(
         }
     }
 
-    let value = |node: NodeId| -> Option<String> {
-        let key = spread?;
-        candidates
-            .iter()
-            .find(|holder| holder.node == node)
-            .and_then(|holder| holder.labels.get(key).map(str::to_owned))
-    };
     while chosen.len() < count {
-        let mut held: BTreeMap<Option<String>, usize> = BTreeMap::new();
-        for node in &chosen {
-            *held.entry(value(*node)).or_default() += 1;
+        let mut held: BTreeMap<&str, usize> = BTreeMap::new();
+        for candidate in candidates
+            .iter()
+            .filter(|candidate| chosen.contains(&candidate.node))
+        {
+            if let Some(value) = label(candidate, spread) {
+                *held.entry(value).or_default() += 1;
+            }
         }
 
         let next = candidates
             .iter()
-            .filter(|holder| !chosen.contains(&holder.node))
-            .min_by_key(|holder| {
-                let spread_held = match spread {
-                    Some(key) => {
-                        let label = holder.labels.get(key).map(str::to_owned);
-                        if label.is_none() {
-                            0
-                        } else {
-                            held.get(&label).copied().unwrap_or_default()
-                        }
-                    }
-                    None => 0,
-                };
-                (spread_held, holder.load, holder.node)
+            .filter(|candidate| !chosen.contains(&candidate.node))
+            .min_by_key(|candidate| {
+                let spread_held = label(candidate, spread)
+                    .map_or(0, |value| held.get(value).copied().unwrap_or_default());
+                (spread_held, candidate.load, candidate.node)
             });
-        match next {
-            Some(holder) => chosen.push(holder.node),
-            None => break,
-        }
+        let Some(next) = next else {
+            break;
+        };
+        chosen.push(next.node);
     }
     chosen
+}
+
+fn label<'a>(candidate: &'a Candidate, spread: Option<&str>) -> Option<&'a str> {
+    candidate.labels.get(spread?)
+}
+
+// The replicas that must answer for a set of them to decide.
+pub fn majority(replicas: usize) -> usize {
+    replicas / 2 + 1
+}
+
+// Whether two lists of replicas name the same workers, in any order.
+pub fn same_set(a: &[NodeId], b: &[NodeId]) -> bool {
+    let a: BTreeSet<NodeId> = a.iter().copied().collect();
+    let b: BTreeSet<NodeId> = b.iter().copied().collect();
+    a == b
 }
 
 #[cfg(test)]
@@ -74,14 +79,14 @@ mod tests {
 
     use super::*;
 
-    fn holders(zones: &[(&str, usize)]) -> Result<Vec<Holder>> {
+    fn holders(zones: &[(&str, usize)]) -> Result<Vec<Candidate>> {
         let mut nodes: Vec<NodeId> = zones.iter().map(|_| NodeId::new()).collect();
         nodes.sort();
         zones
             .iter()
             .zip(nodes)
             .map(|((zone, load), node)| {
-                Ok(Holder {
+                Ok(Candidate {
                     node,
                     load: *load,
                     labels: if zone.is_empty() {
@@ -94,7 +99,7 @@ mod tests {
             .collect()
     }
 
-    fn zones(chosen: &[NodeId], candidates: &[Holder]) -> Vec<String> {
+    fn zones(chosen: &[NodeId], candidates: &[Candidate]) -> Vec<String> {
         let mut zones: Vec<String> = chosen
             .iter()
             .map(|node| {

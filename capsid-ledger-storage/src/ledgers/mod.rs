@@ -24,7 +24,9 @@ use capsid_model::{
     private_network::{LedgerRoute, Routes},
     time::UnixMillis,
 };
-use capsid_segment_log::{Peers, Reply, Request, SegmentRoute, SegmentStore, Sequencer, serve};
+use capsid_segment_log::{
+    Peers, Reply, Request, Routed, SegmentRoute, SegmentStore, Sequencer, serve,
+};
 use tokio::{task, time};
 
 use crate::sequencing::Sequencing;
@@ -34,7 +36,7 @@ const START_RETRY: Duration = Duration::from_millis(200);
 
 const LOG_PREFIX: &str = "ledger/";
 
-pub fn log_name(ledger: LedgerId) -> String {
+pub(crate) fn log_name(ledger: LedgerId) -> String {
     format!("{LOG_PREFIX}{ledger}")
 }
 
@@ -96,7 +98,7 @@ impl Ledgers {
     // those it no longer does, and deletes what it no longer keeps.
     pub fn route(&self, node: NodeId, routes: &Routes) -> Result<()> {
         let mut starts = Vec::new();
-        let mut deleted = Vec::new();
+        let kept: BTreeSet<LedgerId>;
         {
             let mut state = lock(&self.0.state);
             state.node = Some(node);
@@ -105,45 +107,48 @@ impl Ledgers {
                 .iter()
                 .map(|route| (route.ledger, route.clone()))
                 .collect();
-            let by_ledger = state.routes.clone();
-            state.sequencing.retain(|ledger, sequencing| {
-                let current = by_ledger.get(ledger).is_some_and(|route| {
-                    route.sequencer == node && route.generation == sequencing.generation()
+            let State {
+                routes: current,
+                sequencing,
+                starting,
+                stores,
+                ..
+            } = &mut *state;
+            sequencing.retain(|ledger, running| {
+                let route = current.get(ledger).filter(|route| {
+                    route.sequencer == node && route.generation == running.generation()
                 });
-                if current {
-                    if let Some(route) = by_ledger.get(ledger) {
-                        sequencing.update(route);
-                    }
+                if let Some(route) = route {
+                    running.update(route);
+                    true
                 } else {
-                    sequencing.sequencer.stop();
+                    running.sequencer.stop();
+                    false
                 }
-                current
             });
-            for route in by_ledger.values() {
+            for route in current.values() {
                 if route.sequencer == node
                     && route.replicas.contains(&node)
-                    && !state.sequencing.contains_key(&route.ledger)
-                    && state.starting.insert((route.ledger, route.generation))
+                    && !sequencing.contains_key(&route.ledger)
+                    && starting.insert((route.ledger, route.generation))
                 {
                     starts.push(route.clone());
                 }
             }
 
-            let kept: BTreeSet<LedgerId> = by_ledger
+            kept = current
                 .values()
                 .filter(|route| route.keeps(node))
                 .map(|route| route.ledger)
+                .chain(routes.held_ledgers.iter().copied())
                 .collect();
-            state.stores.retain(|ledger, _| kept.contains(ledger));
-            for ledger in on_disk(&self.0.root)? {
-                if !kept.contains(&ledger) {
-                    deleted.push(ledger);
-                }
-            }
+            stores.retain(|ledger, _| kept.contains(ledger));
         }
 
-        for ledger in routes.removed_ledgers.iter().chain(&deleted) {
-            fs::remove_dir_all(self.0.root.ledger(*ledger)).ignore_not_found()?;
+        for ledger in on_disk(&self.0.root)? {
+            if !kept.contains(&ledger) {
+                fs::remove_dir_all(self.0.root.ledger(ledger)).ignore_not_found()?;
+            }
         }
 
         for route in starts {
@@ -212,13 +217,13 @@ impl Ledgers {
             replicas: route.replicas.clone(),
             previous: route.previous.clone(),
         };
-        let (sequencer, started) =
+        let (sequencer, end) =
             Sequencer::start(segment, node, store, Arc::clone(&self.0.peers)).await?;
         let current = self.route_of(route.ledger).unwrap_or_else(|| route.clone());
         match Sequencing::open(
             route.ledger,
             sequencer.clone(),
-            started.end,
+            end,
             current,
             UnixMillis::now(),
         )
@@ -248,7 +253,7 @@ impl Ledgers {
         }
 
         let store = self.store(ledger)?;
-        let routed = capsid_segment_log::Routed {
+        let routed = Routed {
             generation: route.generation,
             sequencer: route.sequencer,
         };

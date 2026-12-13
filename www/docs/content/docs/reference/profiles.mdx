@@ -118,7 +118,7 @@ Lowering one doesn't stop what's there, with three exceptions: a job's timeout i
 `durable_alarm_ms` is how long one alarm of a script object, or the `POST /__capsid/alarm` of a sandbox, can run.
 `durable_sockets` bounds the WebSockets a script object keeps.
 
-`ledger_storage_mib` is checked when a ledger is created, against its `--max-mib`.
+`ledger_storage_mib` is checked when a ledger is created, against its `--max-size`.
 The other `ledger_` ceilings apply to every ledger of the project with the next routes its workers get, a few seconds later.
 Without them, a ledger takes appends of up to 1,024 KiB, 200 appends a second, and snapshots of up to 256 MiB.
 

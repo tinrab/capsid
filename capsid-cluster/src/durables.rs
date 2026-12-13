@@ -291,13 +291,7 @@ where
     T: Stream + 'static,
 {
     let member = load_membership(&root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| Error::denied("a call to a durable needs a worker certificate"))?;
-    capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
+    private_services::peer_worker(&root, &stream, "a call to a durable")?;
     let opened: Opened = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "call to a durable",

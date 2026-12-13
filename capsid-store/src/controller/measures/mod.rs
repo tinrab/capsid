@@ -410,10 +410,7 @@ impl ControllerStore {
                 generation: ledger.generation,
                 appends: count(Counter::LedgerAppends),
                 append_bytes: count(Counter::LedgerAppendBytes),
-                stored_bytes: ledger
-                    .reported
-                    .as_ref()
-                    .map_or(0, |reported| reported.stored_bytes),
+                stored_bytes: ledger.stored_bytes(),
             });
         }
         Ok(Measures {

@@ -172,7 +172,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, b"holder" if self.store.holding else b"follower")
         if url.path == "/":
             return self.reply(200, json.dumps(self.store.dump()).encode())
-        fresh = "fresh" in urllib.parse.parse_qs(url.query)
+        fresh = "fresh" in urllib.parse.parse_qs(url.query, keep_blank_values=True)
         value = self.store.get(self.key(), fresh)
         if value is None:
             return self.reply(404)

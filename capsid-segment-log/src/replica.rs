@@ -24,7 +24,7 @@ pub struct Routed {
 
 // How a request's generation compares with the replica's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fence {
+pub(crate) enum Fence {
     Accepted,
 
     Refused { generation: u64 },
@@ -35,7 +35,7 @@ pub enum Fence {
 // Checks a request's generation: older than what the replica accepted or
 // its routes name is refused, newer than its routes is stale, and the
 // routes' generation is accepted, which raises the replica's.
-pub fn fence(store: &mut SegmentStore, generation: u64, routed: u64) -> Result<Fence> {
+pub(crate) fn fence(store: &mut SegmentStore, generation: u64, routed: u64) -> Result<Fence> {
     let accepted = store.state().accepted;
     if generation < accepted || generation < routed {
         return Ok(Fence::Refused {
@@ -51,7 +51,7 @@ pub fn fence(store: &mut SegmentStore, generation: u64, routed: u64) -> Result<F
     Ok(Fence::Accepted)
 }
 
-pub fn describe(store: &SegmentStore) -> Claimed {
+pub(crate) fn describe(store: &SegmentStore) -> Claimed {
     let state = store.state();
     Claimed {
         accepted: state.accepted,

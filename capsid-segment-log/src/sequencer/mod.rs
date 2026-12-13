@@ -50,9 +50,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(test)]
-use std::ptr;
-
 use capsid_core::{len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::NodeId;
@@ -98,7 +95,7 @@ pub trait Peers: Send + Sync {
     fn send(&self, node: NodeId, request: Request) -> Sending<'_>;
 }
 
-pub fn majority(replicas: usize) -> usize {
+pub(crate) fn majority(replicas: usize) -> usize {
     replicas / 2 + 1
 }
 
@@ -136,20 +133,20 @@ impl SegmentRoute {
 
 // The claim of a generation: each replica's answer, and the log to adopt.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimRound {
-    pub answers: BTreeMap<NodeId, Claimed>,
+pub(crate) struct ClaimRound {
+    pub(crate) answers: BTreeMap<NodeId, Claimed>,
 
-    pub refused: Option<u64>,
+    pub(crate) refused: Option<u64>,
 
     // Why each replica that didn't answer failed, for the error.
-    pub missed: BTreeMap<NodeId, String>,
+    pub(crate) missed: BTreeMap<NodeId, String>,
 }
 
 impl ClaimRound {
     // The replica whose log to adopt: the greatest (log generation, last
     // index), this worker's on a tie. Fails without a majority of the
     // replicas and of `previous`.
-    pub fn adopt(&self, route: &SegmentRoute, local: NodeId) -> Result<(NodeId, Claimed)> {
+    pub(crate) fn adopt(&self, route: &SegmentRoute, local: NodeId) -> Result<(NodeId, Claimed)> {
         if let Some(generation) = self.refused {
             return Err(Error::conflict(format!(
                 "the claim of log {} was refused: it moved to generation {generation}",
@@ -157,9 +154,8 @@ impl ClaimRound {
             )));
         }
 
-        for set in [&route.replicas, &route.previous] {
-            #[cfg(test)]
-            if mutated(Mutation::SkipPrevious) && ptr::eq(set, &raw const route.previous) {
+        for (set, previous) in [(&route.replicas, false), (&route.previous, true)] {
+            if previous && skips_previous() {
                 continue;
             }
 
@@ -186,21 +182,6 @@ impl ClaimRound {
             }
         }
 
-        let rank = |claimed: &Claimed| {
-            #[cfg(test)]
-            {
-                if mutated(Mutation::HighestIndex) {
-                    return (0, claimed.last_index());
-                }
-                if mutated(Mutation::LastEntry) {
-                    return (
-                        claimed.last.map_or(0, |last| last.generation),
-                        claimed.last_index(),
-                    );
-                }
-            }
-            claimed.rank()
-        };
         let best = self
             .answers
             .values()
@@ -222,6 +203,33 @@ impl ClaimRound {
         };
         Ok((node, self.answers[&node].clone()))
     }
+}
+
+// Whether a claim leaves out the replicas before a change, which the
+// simulation's mutation does to show that they are needed.
+fn skips_previous() -> bool {
+    #[cfg(test)]
+    return mutated(Mutation::SkipPrevious);
+    #[cfg(not(test))]
+    false
+}
+
+// The order in which a claim adopts logs; the simulation's mutations swap in
+// the orders that lose acknowledged entries.
+fn rank(claimed: &Claimed) -> (u64, u64) {
+    #[cfg(test)]
+    {
+        if mutated(Mutation::HighestIndex) {
+            return (0, claimed.last_index());
+        }
+        if mutated(Mutation::LastEntry) {
+            return (
+                claimed.last.map_or(0, |last| last.generation),
+                claimed.last_index(),
+            );
+        }
+    }
+    claimed.rank()
 }
 
 struct Progress {
@@ -276,19 +284,15 @@ pub struct Sequencer {
     inner: Arc<Inner>,
 }
 
-// What a new sequencer found: where the previous generations' log ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Started {
-    pub end: u64,
-}
-
 impl Sequencer {
+    // Claims the route's generation and aligns the replicas; answers where the
+    // log of the generations before ends.
     pub async fn start(
         route: SegmentRoute,
         local: NodeId,
         store: Arc<Mutex<SegmentStore>>,
         peers: Arc<dyn Peers>,
-    ) -> Result<(Self, Started)> {
+    ) -> Result<(Self, u64)> {
         if !route.replicas.contains(&local) {
             return Err(Error::invalid(format!(
                 "worker {local} sequences log {} without keeping one of its replicas",
@@ -375,7 +379,7 @@ impl Sequencer {
         sequencer
             .wait(end_index, Instant::now() + ALIGN_TIMEOUT)
             .await?;
-        Ok((sequencer, Started { end: end_index }))
+        Ok((sequencer, end_index))
     }
 
     pub fn route(&self) -> &SegmentRoute {
@@ -386,16 +390,8 @@ impl Sequencer {
         lock(&self.inner.progress).committed
     }
 
-    pub fn last(&self) -> Option<Position> {
-        lock(&self.inner.progress).last
-    }
-
     pub fn store(&self) -> &Arc<Mutex<SegmentStore>> {
         &self.inner.store
-    }
-
-    pub fn fenced(&self) -> Option<u64> {
-        lock(&self.inner.progress).fenced
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -632,13 +628,15 @@ impl Sequencer {
             generation: self.inner.route.generation,
             through,
         };
-        let replies = self.ask_all(&request, &self.inner.route.replicas).await;
-        match replies.get(&self.inner.local) {
-            Some(Ok(Reply::Trimmed { first })) => Ok(*first),
+        self.usable(&lock(&self.inner.progress))?;
+        let mut replies = self.ask_all(&request, &self.inner.route.replicas).await;
+        match replies.remove(&self.inner.local) {
+            Some(Ok(Reply::Trimmed { first })) => Ok(first),
             Some(Ok(Reply::Refused { generation })) => {
-                Err(fenced_error(&self.inner.route.log, *generation))
+                lock(&self.inner.progress).fenced = Some(generation);
+                Err(fenced_error(&self.inner.route.log, generation))
             }
-            Some(Err(error)) => Err(Error::failure(error.category(), error.to_string())),
+            Some(Err(error)) => Err(error),
             _ => Err(Error::internal("this worker's replica didn't trim")),
         }
     }
@@ -732,14 +730,11 @@ impl Sequencer {
 
     async fn claim(&self) -> ClaimRound {
         let route = &self.inner.route;
-        #[cfg(test)]
-        let previous: &[NodeId] = if mutated(Mutation::SkipPrevious) {
+        let previous: &[NodeId] = if skips_previous() {
             &[]
         } else {
             &route.previous
         };
-        #[cfg(not(test))]
-        let previous = &route.previous;
         let targets: Vec<NodeId> = route
             .replicas
             .iter()
@@ -1025,10 +1020,10 @@ async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
         }
 
         let route = sequencer.inner.route.clone();
-        let (prev, entries, behind) = {
+        let read = {
             let store = lock(&sequencer.inner.store);
             if next < store.first() {
-                (None, Vec::new(), store.snapshot().cloned())
+                Ok((None, Vec::new(), store.snapshot().cloned()))
             } else {
                 let prev = if next <= 1 {
                     None
@@ -1038,15 +1033,20 @@ async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
                         generation,
                     })
                 };
-                let entries = store
+                store
                     .read(next, last, usize::MAX, MAX_MESSAGE_DATA_BYTES)
-                    .unwrap_or_default();
-                (prev, entries, None)
+                    .map(|entries| (prev, entries, None))
             }
+        };
+        let Ok((prev, entries, behind)) = read else {
+            drop(sequencer);
+            time::sleep(retry).await;
+            retry = (retry * 2).min(MAX_RETRY);
+            continue;
         };
 
         if let Some(snapshot) = behind {
-            if matches!(sequencer.install(node, &snapshot).await, Ok(())) {
+            if sequencer.install(node, &snapshot).await.is_ok() {
                 next = snapshot.index + 1;
                 retry = RETRY;
             } else {

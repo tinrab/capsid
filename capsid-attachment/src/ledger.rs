@@ -2,17 +2,14 @@
 // call as one `entries` message after its length, a u64; the worker answers
 // with one message of the same shape that carries the answer or the failure.
 
-use capsid_core::{len_u64, units::MIB};
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_model::ledger::{Answer, Call};
+use capsid_model::ledger::{Answer, Call, MAX_MESSAGE_BYTES};
 use capsid_protocol::{entries, reason};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::Failure;
-
-// A page of entries or a part of a snapshot, and its framing.
-const MAX_MESSAGE: u64 = 8 * MIB;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
@@ -31,9 +28,9 @@ async fn write<T: AsyncWrite + Unpin>(channel: &mut T, message: &[u8]) -> Result
 
 async fn read<T: AsyncRead + Unpin>(channel: &mut T) -> Result<Vec<u8>> {
     let length = channel.read_u64().await?;
-    if length > MAX_MESSAGE {
+    if length > MAX_MESSAGE_BYTES {
         return Err(Error::invalid(format!(
-            "ledger message of {length} bytes exceeds {MAX_MESSAGE}"
+            "a ledger message holds at most {MAX_MESSAGE_BYTES} bytes, not {length}"
         )));
     }
 
@@ -72,7 +69,7 @@ pub async fn answer<T: AsyncWrite + Unpin>(
                     message: reason::of(&error),
                 },
             },
-            &Vec::<Vec<u8>>::new(),
+            &[] as &[Vec<u8>],
         )?,
     };
     write(channel, &message).await?;

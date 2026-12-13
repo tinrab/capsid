@@ -273,14 +273,14 @@ fn start_sequencer(world: &Shared, route: SegmentRoute) {
                 from: node,
             };
             match Sequencer::start(route.clone(), node, Arc::clone(&store), Arc::new(net)).await {
-                Ok((sequencer, started)) => {
+                Ok((sequencer, end)) => {
                     {
                         let held = lock(&store);
                         check_store(
                             &shared,
                             node,
                             &held,
-                            started.end,
+                            end,
                             &format!("generation {} served", route.generation),
                         );
                     }
@@ -289,13 +289,13 @@ fn start_sequencer(world: &Shared, route: SegmentRoute) {
                         .last_key_value()
                         .map(|(index, _)| *index);
                     if let Some(index) = newest
-                        && index > started.end
+                        && index > end
                     {
                         violation(
                             &shared,
                             format!(
                                 "generation {} served from {} after {index} was acknowledged",
-                                route.generation, started.end
+                                route.generation, end
                             ),
                         );
                     }

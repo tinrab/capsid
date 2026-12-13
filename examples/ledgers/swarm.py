@@ -34,7 +34,8 @@ def coordinate(tasks, results, items, wait=10, deadline=None):
     page = tasks.read(1)
     while True:
         for entry in page.entries:
-            indexes[entry.index] = entry.json()["item"]
+            if entry.kind == "data":
+                indexes[entry.index] = entry.json()["item"]
         if page.next >= page.tail:
             break
         page = tasks.read(page.next)
@@ -44,6 +45,8 @@ def coordinate(tasks, results, items, wait=10, deadline=None):
             raise TimeoutError("swarm did not finish")
         page = results.read(start, wait=wait)
         for entry in page.entries:
+            if entry.kind != "data":
+                continue
             task = entry.json()["task"]
             if task in indexes:
                 done[indexes[task]] = entry.json()["result"]
@@ -60,12 +63,15 @@ def work(tasks, claims, results, handle, name=None, idle=None):
         if not page.entries and idle is not None:
             return
         for entry in page.entries:
+            if entry.kind != "data":
+                continue
             task = entry.index
             claims.append(json.dumps({"task": task, "worker": name}))
             while task not in winners:
                 claimed = claims.read(claim_start, wait=1)
                 for claim in claimed.entries:
-                    winners.setdefault(claim.json()["task"], claim.json()["worker"])
+                    if claim.kind == "data":
+                        winners.setdefault(claim.json()["task"], claim.json()["worker"])
                 claim_start = claimed.next
             if winners[task] == name:
                 result = handle(entry.json()["item"])

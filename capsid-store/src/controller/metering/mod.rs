@@ -136,10 +136,7 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
     }
 
     for ledger in ledgers::active(connection)? {
-        let bytes = ledger
-            .reported
-            .as_ref()
-            .map_or(0, |reported| reported.stored_bytes);
+        let bytes = ledger.stored_bytes();
         if bytes > 0 {
             stored.push((
                 ledgers::owner(&ledger),

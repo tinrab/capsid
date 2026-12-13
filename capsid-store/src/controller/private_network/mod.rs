@@ -607,7 +607,7 @@ impl ControllerStore {
 
         (routes.durables, routes.removed_durables, routes.seats) =
             durables::durable_routes(&self.connection, node)?;
-        (routes.ledgers, routes.removed_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
+        (routes.ledgers, routes.held_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
         Ok(routes)
     }
 

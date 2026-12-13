@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{len_u64, sync::lock};
+use capsid_core::{len_u64, sync::lock, units::SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
     InstanceId, LedgerId, RequestId,
@@ -69,6 +69,19 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
+    fn after(stamp: &Stamp) -> Self {
+        Self {
+            epoch: stamp.epoch,
+            holder: stamp.holder(),
+        }
+    }
+
+    // The claim at a snapshot's index. The sequencer writes the metadata
+    // itself, so metadata it can't read holds no claim.
+    fn at_snapshot(snapshot: &SnapshotMeta) -> Self {
+        serde_json::from_value(snapshot.meta.clone()).unwrap_or_default()
+    }
+
     // Checks that `writer` may write at `epoch` under this claim.
     fn admit(&self, writer: Writer, epoch: Option<u64>) -> Result<()> {
         if self.epoch == 0 {
@@ -135,6 +148,25 @@ impl Window {
         self.writes
             .retain(|_, written| now.as_ms().saturating_sub(written.at.as_ms()) < DEDUPE_WINDOW_MS);
     }
+
+    // The first answer to a retry of a write, or none for a new write.
+    fn retried(
+        &self,
+        key: &WriteKey,
+        kind: EntryKind,
+        digest: &ContentDigest,
+    ) -> Result<Option<Written>> {
+        match self.writes.get(key) {
+            Some(written) if written.digest == *digest && written.kind == kind => {
+                Ok(Some(written.clone()))
+            }
+            Some(_) => Err(Error::conflict(format!(
+                "the request ID was used for another write in the last {} s",
+                DEDUPE_WINDOW_MS / SECOND_MS
+            ))),
+            None => Ok(None),
+        }
+    }
 }
 
 struct Rate {
@@ -178,7 +210,7 @@ pub(crate) struct Sequencing {
 
 fn digest(kind: EntryKind, entries: &[Vec<u8>]) -> ContentDigest {
     let mut hasher = Hasher::default();
-    hasher.update(format!("{kind:?}").as_bytes());
+    hasher.update(kind.as_str().as_bytes());
     for entry in entries {
         hasher.update(&len_u64(entry.len()).to_be_bytes());
         hasher.update(entry);
@@ -224,11 +256,11 @@ impl Sequencing {
         *lock(&self.route) = route.clone();
     }
 
-    pub(crate) fn route(&self) -> LedgerRoute {
+    fn route(&self) -> LedgerRoute {
         lock(&self.route).clone()
     }
 
-    pub(crate) fn claim(&self) -> Claim {
+    fn claim(&self) -> Claim {
         *lock(&self.claim)
     }
 
@@ -390,23 +422,12 @@ impl Sequencing {
         }
 
         let digest = digest(kind, &entries);
-        let key = (writer.retrying(), request);
-        let written = {
+        let retried = {
             let mut window = lock(&self.window);
             window.expire(now);
-            match window.writes.get(&key) {
-                Some(written) if written.digest == digest && written.kind == kind => {
-                    Some(written.clone())
-                }
-                Some(_) => {
-                    return Err(Error::conflict(
-                        "the request ID was used for another write in the last 60 s",
-                    ));
-                }
-                None => None,
-            }
+            window.retried(&(writer.retrying(), request), kind, &digest)?
         };
-        let written = if let Some(written) = written {
+        let written = if let Some(written) = retried {
             written
         } else {
             self.admit(&route, kind, bytes)?;
@@ -490,8 +511,14 @@ impl Sequencing {
         let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
         // The append writes and fsyncs this worker's replica, so it runs off
         // the async workers; the window's lock orders it with retries.
-        let written = task::spawn_blocking(move || {
+        let (written, appended) = task::spawn_blocking(move || {
             let mut window = lock(&window);
+            let key = (writer.retrying(), request);
+            // A retry that arrived beside the first try waited for this lock.
+            if let Some(written) = window.retried(&key, kind, &digest)? {
+                return Ok((written, false));
+            }
+
             let claim = *lock(&current);
             let mut after = claim;
             let (written, first, last) = sequencer.append(|first| {
@@ -541,14 +568,12 @@ impl Sequencing {
                 kind,
                 at: now,
             };
-            window
-                .writes
-                .insert((writer.retrying(), request), written.clone());
+            window.writes.insert(key, written.clone());
             *lock(&current) = after;
-            Ok::<_, Error>(written)
+            Ok::<_, Error>((written, true))
         })
         .await??;
-        if kind == EntryKind::Data {
+        if appended && kind == EntryKind::Data {
             self.appends.fetch_add(1, Ordering::Relaxed);
             self.append_bytes.fetch_add(bytes, Ordering::Relaxed);
         }
@@ -613,7 +638,7 @@ impl Sequencing {
         Ok((Answer::Page(header), bodies))
     }
 
-    pub(crate) async fn tail(&self, linearizable: bool) -> Result<Tail> {
+    async fn tail(&self, linearizable: bool) -> Result<Tail> {
         let committed = if linearizable {
             self.sequencer.confirm().await?
         } else {
@@ -643,7 +668,7 @@ impl Sequencing {
             .map_or(0, |snapshot| snapshot.index)
     }
 
-    pub(crate) fn snapshot(&self) -> Option<SnapshotRef> {
+    fn snapshot(&self) -> Option<SnapshotRef> {
         lock(self.sequencer.store()).snapshot().map(reference)
     }
 
@@ -715,8 +740,13 @@ impl Sequencing {
         }
 
         let store = Arc::clone(self.sequencer.store());
+        let data = task::spawn_blocking(move || {
+            lock(&store).write_snapshot_part(offset, &data)?;
+            Ok::<_, Error>(data)
+        })
+        .await??;
+        // Hashed only once written, so a retry of a failed part isn't hashed twice.
         current.hasher.update(&data);
-        task::spawn_blocking(move || lock(&store).write_snapshot_part(offset, &data)).await??;
         current.received = size;
         if !last {
             return Ok(Answer::Part { offset: size });
@@ -733,13 +763,7 @@ impl Sequencing {
                 .ok_or_else(|| Error::invalid(format!("index {index} is no longer in the log")))?;
             let read = store.read(index, index, 1, u64::MAX)?;
             let claim = match read.first() {
-                Some(at) => {
-                    let stamp = entry::stamp(at)?;
-                    Claim {
-                        epoch: stamp.epoch,
-                        holder: stamp.holder(),
-                    }
-                }
+                Some(at) => Claim::after(&entry::stamp(at)?),
                 None => Claim::default(),
             };
             Ok::<_, Error>((generation, claim))
@@ -800,8 +824,8 @@ impl Sequencing {
     }
 }
 
-pub(crate) fn reference(meta: &SnapshotMeta) -> SnapshotRef {
-    let claim: Claim = serde_json::from_value(meta.meta.clone()).unwrap_or_default();
+fn reference(meta: &SnapshotMeta) -> SnapshotRef {
+    let claim = Claim::at_snapshot(meta);
     SnapshotRef {
         index: meta.index,
         size_bytes: meta.size_bytes,
@@ -818,8 +842,7 @@ fn rebuild(store: &SegmentStore, now: UnixMillis) -> Result<(Claim, Window)> {
     let first = store.first();
     let mut claim = store
         .snapshot()
-        .and_then(|snapshot| serde_json::from_value::<Claim>(snapshot.meta.clone()).ok())
-        .unwrap_or_default();
+        .map_or_else(Claim::default, Claim::at_snapshot);
     let mut window = Window::default();
     let mut through = last;
     let mut newest = true;
@@ -830,10 +853,7 @@ fn rebuild(store: &SegmentStore, now: UnixMillis) -> Result<(Claim, Window)> {
         for read in entries.iter().rev() {
             let stamp = entry::stamp(read)?;
             if newest {
-                claim = Claim {
-                    epoch: stamp.epoch,
-                    holder: stamp.holder(),
-                };
+                claim = Claim::after(&stamp);
                 newest = false;
             }
 

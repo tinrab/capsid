@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    body::{self, Body},
+    body::Body,
     extract::{Path, Query},
     http::HeaderMap,
     response::Response,
@@ -12,8 +12,8 @@ use capsid_attachment::{Operation, ledger as attachment};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::ledgers::{
-    AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, MAX_APPEND_BODY,
-    ReadQuery, TailQuery, TrimQuery, snapshot_index,
+    AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, ReadQuery,
+    TailQuery, TrimQuery, snapshot_index,
 };
 use capsid_host::net;
 use capsid_model::{
@@ -132,9 +132,6 @@ async fn append(
 ) -> Result<Response> {
     let ledger = ledger(&state, target).await?;
     let request = request_id(&headers)?;
-    let body = body::to_bytes(body, MAX_APPEND_BODY)
-        .await
-        .map_err(|error| Error::invalid("an append exceeds 1 MiB").with_source(error))?;
     Ok(ledger.append(request, query, &headers, body).await)
 }
 

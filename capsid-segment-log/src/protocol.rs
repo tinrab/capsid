@@ -1,4 +1,4 @@
-use capsid_core::len_u64;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -6,7 +6,10 @@ use crate::store::{Entry, Position, SnapshotMeta};
 
 // A message carries at most this many bytes of entries or of a snapshot
 // part.
-pub const MAX_MESSAGE_DATA_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_MESSAGE_DATA_BYTES: u64 = 4 * MIB;
+
+// An entry's index, generation, and length, before its bytes.
+const ENTRY_HEADER_BYTES: usize = 8 + 8 + 4;
 
 // What a replica answers a claim with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,16 +32,16 @@ pub struct Claimed {
 }
 
 impl Claimed {
-    pub fn last_index(&self) -> u64 {
+    pub(crate) fn last_index(&self) -> u64 {
         self.last.map_or(0, |last| last.index)
     }
 
-    pub fn first(&self) -> u64 {
+    pub(crate) fn first(&self) -> u64 {
         self.base.map_or(1, |base| base.index + 1)
     }
 
     // The order in which a claim adopts logs.
-    pub fn rank(&self) -> (u64, u64) {
+    pub(crate) fn rank(&self) -> (u64, u64) {
         (self.log_generation, self.last_index())
     }
 }
@@ -103,32 +106,6 @@ pub enum Request {
         generation: u64,
         through: u64,
     },
-}
-
-impl Request {
-    pub fn log(&self) -> &str {
-        match self {
-            Self::Claim { log, .. }
-            | Self::Append { log, .. }
-            | Self::Fetch { log, .. }
-            | Self::Confirm { log, .. }
-            | Self::Install { log, .. }
-            | Self::FetchSnapshot { log, .. }
-            | Self::Trim { log, .. } => log,
-        }
-    }
-
-    pub fn generation(&self) -> u64 {
-        match self {
-            Self::Claim { generation, .. }
-            | Self::Append { generation, .. }
-            | Self::Fetch { generation, .. }
-            | Self::Confirm { generation, .. }
-            | Self::Install { generation, .. }
-            | Self::FetchSnapshot { generation, .. }
-            | Self::Trim { generation, .. } => *generation,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,8 +253,11 @@ fn split<T: for<'de> Deserialize<'de>>(encoded: &[u8]) -> Result<(T, &[u8])> {
 }
 
 // Entries as index, generation, length, and bytes, one after another.
-pub(crate) fn encode_entries(entries: &[Entry]) -> Result<Vec<u8>> {
-    let size: usize = entries.iter().map(|entry| 20 + entry.data.len()).sum();
+fn encode_entries(entries: &[Entry]) -> Result<Vec<u8>> {
+    let size: usize = entries
+        .iter()
+        .map(|entry| ENTRY_HEADER_BYTES + entry.data.len())
+        .sum();
     let mut body = Vec::with_capacity(size);
     for entry in entries {
         body.extend_from_slice(&entry.index.to_be_bytes());
@@ -289,34 +269,61 @@ pub(crate) fn encode_entries(entries: &[Entry]) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-pub(crate) fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
+fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     while !body.is_empty() {
         let damaged = || Error::invalid("a segment log message holds a damaged entry");
-        let header = body.get(..20).ok_or_else(damaged)?;
+        let header = body.get(..ENTRY_HEADER_BYTES).ok_or_else(damaged)?;
         // no-slop-allow: no-discarded-error -- a slice of the wrong length is the damage the message states
         let index = u64::from_be_bytes(header[0..8].try_into().map_err(|_| damaged())?);
         // no-slop-allow: no-discarded-error -- a slice of the wrong length is the damage the message states
         let generation = u64::from_be_bytes(header[8..16].try_into().map_err(|_| damaged())?);
         // no-slop-allow: no-discarded-error -- a slice of the wrong length is the damage the message states
-        let length = u32::from_be_bytes(header[16..20].try_into().map_err(|_| damaged())?);
+        let length = u32::from_be_bytes(
+            header[16..ENTRY_HEADER_BYTES]
+                .try_into()
+                .map_err(|_| damaged())?,
+        );
         let length = usize::try_from(length)?;
-        let data = body.get(20..20 + length).ok_or_else(damaged)?.to_vec();
+        let data = body
+            .get(ENTRY_HEADER_BYTES..ENTRY_HEADER_BYTES + length)
+            .ok_or_else(damaged)?
+            .to_vec();
         entries.push(Entry {
             index,
             generation,
             data,
         });
-        body = &body[20 + length..];
+        body = &body[ENTRY_HEADER_BYTES + length..];
     }
     Ok(entries)
 }
 
-pub fn entries_bytes(entries: &[Entry]) -> u64 {
-    entries.iter().map(|entry| len_u64(entry.data.len())).sum()
-}
-
 impl Request {
+    pub fn log(&self) -> &str {
+        match self {
+            Self::Claim { log, .. }
+            | Self::Append { log, .. }
+            | Self::Fetch { log, .. }
+            | Self::Confirm { log, .. }
+            | Self::Install { log, .. }
+            | Self::FetchSnapshot { log, .. }
+            | Self::Trim { log, .. } => log,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        match self {
+            Self::Claim { generation, .. }
+            | Self::Append { generation, .. }
+            | Self::Fetch { generation, .. }
+            | Self::Confirm { generation, .. }
+            | Self::Install { generation, .. }
+            | Self::FetchSnapshot { generation, .. }
+            | Self::Trim { generation, .. } => *generation,
+        }
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>> {
         match self {
             Self::Claim { log, generation } => join(

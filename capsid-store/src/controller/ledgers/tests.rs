@@ -45,22 +45,24 @@ fn workers(count: usize) -> Vec<NodeId> {
     nodes
 }
 
-fn contact(node: NodeId, zone: Option<&str>) -> WorkerContact {
+fn contact(node: NodeId) -> WorkerContact {
     WorkerContact {
         node,
         online: true,
         silent_ms: 0,
-        labels: zone
-            .map(|zone| format!("zone={zone}").parse())
-            .transpose()
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
+        labels: Labels::default(),
     }
 }
 
+fn zoned(node: NodeId, zone: &str) -> Result<WorkerContact> {
+    Ok(WorkerContact {
+        labels: format!("zone={zone}").parse()?,
+        ..contact(node)
+    })
+}
+
 fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
-    nodes.iter().map(|node| contact(*node, None)).collect()
+    nodes.iter().map(|node| contact(*node)).collect()
 }
 
 fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
@@ -166,11 +168,11 @@ fn test_replicas_spread_over_zones() -> Result {
     )?;
     let nodes = workers(5);
     let zones = ["a", "a", "b", "b", "c"];
-    let contacts: Vec<WorkerContact> = nodes
+    let contacts = nodes
         .iter()
         .zip(zones)
-        .map(|(node, zone)| contact(*node, Some(zone)))
-        .collect();
+        .map(|(node, zone)| zoned(*node, zone))
+        .collect::<Result<Vec<_>>>()?;
     store.assign_ledgers(now(), &contacts)?;
     let ledger = store.find_ledger("tasks")?;
     let mut chosen: Vec<&str> = ledger
@@ -243,11 +245,11 @@ fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
     let nodes = workers(4);
     store.assign_ledgers(now(), &online(&nodes[..3]))?;
     let first = settle(&mut store, ledger, 0)?;
-    let mut contacts = vec![contact(nodes[3], None)];
+    let mut contacts = vec![contact(nodes[3])];
     for node in &first.replicas[1..] {
         contacts.push(silent(*node, LEDGER_GONE_MS));
     }
-    contacts.push(contact(first.replicas[0], None));
+    contacts.push(contact(first.replicas[0]));
     store.assign_ledgers(now(), &contacts)?;
     let waiting = store.find_ledger("tasks")?;
     assert_eq!(waiting.generation, 1);
@@ -270,6 +272,21 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
     tx.commit()?;
     let forgotten = store.find_ledger(ledger.to_string())?;
     assert!(!forgotten.replicas.contains(&nodes[1]));
+
+    // Forgetting the sequencer's worker leaves the ledger without a route
+    // until the next pass, and its replicas hold on to their entries.
+    let sequencer = forgotten.sequencer.ok_or("no sequencer")?;
+    let tx = store.connection.write()?;
+    forget(&tx, sequencer)?;
+    let keeper = forgotten
+        .replicas
+        .iter()
+        .copied()
+        .find(|node| *node != sequencer)
+        .ok_or("no other replica")?;
+    let (routes, held) = ledger_routes(&tx, keeper)?;
+    assert_eq!(routes, Vec::<LedgerRoute>::new());
+    assert_eq!(held, vec![ledger]);
     Ok(())
 }
 
@@ -364,9 +381,9 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
     let (caller, _) = ledger_routes(&tx, client)?;
     assert_eq!(caller.len(), 1);
     assert!(caller[0].call_only);
-    let (stranger, removed) = ledger_routes(&tx, NodeId::new())?;
+    let (stranger, held) = ledger_routes(&tx, NodeId::new())?;
     assert_eq!(stranger, Vec::<LedgerRoute>::new());
-    assert_eq!(removed, [] as [capsid_model::LedgerId; 0]);
+    assert_eq!(held, Vec::<LedgerId>::new());
     drop(tx);
 
     // A report from the sequencer names the holder, which routes carry.

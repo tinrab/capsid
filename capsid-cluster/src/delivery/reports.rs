@@ -50,7 +50,8 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
 
 // Where the ledgers sequenced here stand, and their appends, are told this
-// often; the holder of a claim reaches routes through it.
+// often. Routes show the holder of a ledger's claim from these reports, so
+// another sandbox that waits for the holder to stop sees it within this.
 const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
 
 // Puts calls that come together into one report.
@@ -145,7 +146,7 @@ impl Reports {
         } else {
             None
         };
-        let settled = self.shards.settled();
+        let shards_settled = self.shards.settled();
         let shards = if self.measured.elapsed() >= SHARDS_INTERVAL {
             self.shards.report().await?
         } else {
@@ -168,7 +169,7 @@ impl Reports {
             && calls.is_none()
             && usage.is_none()
             && traffic.is_none()
-            && settled.is_empty()
+            && shards_settled.is_empty()
             && durables.is_empty()
             && alarms.is_empty()
             && shards.is_none()
@@ -186,7 +187,7 @@ impl Reports {
             calls,
             usage,
             traffic,
-            settled,
+            shards_settled,
             durables,
             alarms,
             shards,

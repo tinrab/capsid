@@ -62,6 +62,10 @@ pub const LEDGER_GONE_MS: u64 = 6 * SECOND_MS;
 // The part of a snapshot one message carries.
 pub const SNAPSHOT_PART_BYTES: u64 = 4 * MIB;
 
+// The longest ledger message between workers or on an operator's channel: a
+// page of entries or a part of a snapshot, and its framing.
+pub const MAX_MESSAGE_BYTES: u64 = 8 * MIB;
+
 string_newtype! {
     // A ledger named by its ID or its name.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +286,11 @@ impl Ledger {
     pub fn max_bytes(&self) -> u64 {
         u64::from(self.max_mib) * MIB
     }
+
+    // Whether `node` keeps a replica, of this generation or the one before.
+    pub fn keeps(&self, node: NodeId) -> bool {
+        self.replicas.contains(&node) || self.previous.contains(&node)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -307,14 +316,13 @@ impl Writer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EntryKind {
-    Data,
-
-    Claim,
-
-    Release,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum EntryKind {
+        Data = "data",
+        Claim = "claim",
+        Release = "release",
+    }
 }
 
 // What the log records with each entry's bytes.
@@ -611,16 +619,6 @@ pub struct LedgerSettled {
     pub generation: u64,
 
     pub end: u64,
-}
-
-// Why a write was refused, with where the ledger stands, in the body of a
-// 409.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Position {
-    pub next: u64,
-
-    pub epoch: u64,
 }
 
 #[cfg(test)]

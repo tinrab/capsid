@@ -1518,13 +1518,12 @@ fn test_messages_round_trip() -> Result {
     Ok(())
 }
 
-// The schedule of `wip/repro/log_rule.py` that loses a served version
-// without the stamp: generation 1 leaves version (1, 1) on A alone,
+// A schedule that loses a served version without the stamp: generation 1 leaves version (1, 1) on A alone,
 // generation 2 leaves (2, 1) on B alone, generation 3 claims A and C and
 // serves (1, 1), and generation 4 claims B and C.
 #[test]
 fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
-    let [a, b, c] = [node_id(1 - 1), node_id(2 - 1), node_id(3 - 1)];
+    let [a, b, c] = [node_id(0), node_id(1), node_id(2)];
     let replicas = [a, b, c];
     let name = object_name("alpha");
     let claimed = |objects: &[(&str, Version)]| Reply::Claimed {

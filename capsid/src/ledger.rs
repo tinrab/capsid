@@ -2,15 +2,15 @@ use std::{
     fmt::Write as _,
     future::Future,
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     str,
     time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use capsid_client::Client;
-use capsid_core::Category;
+use capsid_client::{Client, LedgerSnapshot};
+use capsid_core::{Category, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, RequestId, Validate,
@@ -19,19 +19,23 @@ use capsid_model::{
         Appended, Claimed, CreateRequest, EntryHeader, Ledger, MAX_BATCH_ENTRIES, MAX_BATCH_KIB,
         MAX_WAIT_MS, PageHeader, SnapshotRef, Spec, Tail, Target, Trimmed,
     },
+    project::parse_mib,
 };
 use capsid_protocol::entries;
 use clap::Subcommand;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{fs::File, io as async_io, time};
+use tokio::{
+    fs::{self, File},
+    io as async_io, time,
+};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
     output::{self, Output, Table},
 };
 
-// How long a write that found its ledger busy, such as while its sequencer
-// moves, is sent again under the same request ID.
+// How long a request that found its ledger busy, such as while its sequencer
+// moves, is sent again, a write under the same request ID.
 const RETRY_FOR: Duration = Duration::from_secs(30);
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
@@ -41,8 +45,12 @@ pub(crate) enum Command {
     Create {
         name: String,
 
-        #[arg(long, help = "What the ledger may store, snapshots included")]
-        max_mib: Option<u32>,
+        #[arg(
+            long,
+            value_parser = parse_mib,
+            help = "What the ledger may store, snapshots included, such as 1GiB"
+        )]
+        max_size: Option<u64>,
 
         #[arg(
             long,
@@ -65,8 +73,9 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    // Appends the data, or standard input, as one entry, or with --lines
-    // each line as an entry of one batch.
+    #[command(
+        about = "Append the data, or standard input, as one entry; with --lines, each line as an entry of one batch"
+    )]
     Append {
         target: Target,
 
@@ -85,7 +94,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    // Prints each entry's data on a line, or with --json its header too.
+    #[command(about = "Print each entry's data on a line, or with --json its header too")]
     Read {
         target: Target,
 
@@ -99,6 +108,7 @@ pub(crate) enum Command {
         follow: bool,
     },
 
+    #[command(about = "Show where the ledger ends and who holds its claim")]
     Tail {
         target: Target,
 
@@ -106,6 +116,7 @@ pub(crate) enum Command {
         linearizable: bool,
     },
 
+    #[command(about = "Become the only writer, at the next epoch")]
     Claim {
         target: Target,
 
@@ -116,6 +127,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Give up the claim, so anyone with append access writes again")]
     Release {
         target: Target,
 
@@ -126,6 +138,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Drop the entries through an index that a snapshot holds")]
     Trim {
         target: Target,
 
@@ -145,6 +158,7 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum SnapshotCommand {
+    #[command(about = "Store a file as the snapshot at an index")]
     Put {
         target: Target,
 
@@ -160,8 +174,9 @@ pub(crate) enum SnapshotCommand {
         request: RequestArgs,
     },
 
-    // Writes the latest snapshot, or the one at --index, to a file or
-    // standard output.
+    #[command(
+        about = "Write the latest snapshot, or the one at --index, to a file or standard output"
+    )]
     Get {
         target: Target,
 
@@ -177,7 +192,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Create {
             name,
-            max_mib,
+            max_size,
             spread,
             request,
         } => {
@@ -185,7 +200,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 client,
                 Spec {
                     name: name.parse()?,
-                    max_mib,
+                    max_mib: max_size.map(u32::try_from).transpose()?,
                     spread,
                 },
                 request,
@@ -397,7 +412,8 @@ fn batch(input: Vec<u8>, lines: bool) -> Result<Vec<Vec<u8>>> {
         )));
     }
 
-    if batch.iter().map(Vec::len).sum::<usize>() > usize::try_from(MAX_BATCH_KIB)? * 1024 {
+    let max_bytes = u64::from(MAX_BATCH_KIB) * KIB;
+    if batch.iter().map(|entry| len_u64(entry.len())).sum::<u64>() > max_bytes {
         return Err(Error::invalid(format!(
             "an append holds at most {MAX_BATCH_KIB} KiB; split the input"
         )));
@@ -440,20 +456,15 @@ async fn read(
         }
 
         let bytes = retried(|| client.get_bytes(&path)).await?;
-        let mut frames = entries::decode(&bytes, usize::MAX, u64::MAX)?.into_iter();
-        let header: PageHeader = serde_json::from_slice(
-            &frames
-                .next()
-                .ok_or_else(|| Error::internal("a ledger page has no header"))?,
-        )?;
+        let (header, frames): (PageHeader, _) = entries::decode_message(&bytes)?;
         let mut stdout = output::stdout().lock();
         if let Some(snapshot) = &header.snapshot {
             if output.json {
                 output::json(&mut stdout, &Skipped { snapshot }, false)?;
             } else {
                 output.progress(format_args!(
-                    "entries through {} were trimmed; their state is in the snapshot at {}",
-                    snapshot.index, snapshot.index
+                    "entries through {0} were trimmed into a snapshot; `capsid ledger snapshot get --index {0}` fetches it",
+                    snapshot.index
                 ));
             }
         }
@@ -477,6 +488,29 @@ async fn read(
         from = header.next;
         if !follow && (header.next >= header.tail || limit.is_some()) {
             return Ok(());
+        }
+    }
+}
+
+// Writes a snapshot to `file` through a partial file beside it, so a failed
+// download leaves what was there.
+async fn download(client: &Client, path: &str, file: &Path) -> Result<LedgerSnapshot> {
+    let partial = PathBuf::from(format!("{}.partial", file.display()));
+    let written = async {
+        let mut writer = File::create(&partial).await?;
+        let snapshot = client.ledger_get_snapshot(path, &mut writer).await?;
+        writer.sync_all().await?;
+        Ok::<_, Error>(snapshot)
+    }
+    .await;
+    match written {
+        Ok(snapshot) => {
+            fs::rename(&partial, file).await?;
+            Ok(snapshot)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&partial).await;
+            Err(error)
         }
     }
 }
@@ -508,12 +542,7 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             let index = index.map_or_else(|| "latest".to_owned(), |index| index.to_string());
             let path = route::ledger_snapshot(&target, &index);
             let snapshot = match &destination {
-                Some(file) => {
-                    let mut file = File::create(file).await?;
-                    let snapshot = client.ledger_get_snapshot(&path, &mut file).await?;
-                    file.sync_all().await?;
-                    snapshot
-                }
+                Some(file) => download(client, &path, file).await?,
                 None => {
                     client
                         .ledger_get_snapshot(&path, &mut async_io::stdout())

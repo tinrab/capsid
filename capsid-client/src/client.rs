@@ -56,8 +56,9 @@ const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 // and a push uploads every layer.
 const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::from_secs(300));
 
-// How long an export's body may go without a chunk.
-pub(crate) const EXPORT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+// How long a streamed body, such as an export or a ledger snapshot, may go
+// without a chunk.
+pub(crate) const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 // A ledger snapshot moves in parts, each held by a majority of the replicas
 // before the next.
@@ -386,7 +387,7 @@ impl Client {
         let mut hasher = Hasher::default();
         let mut body = reply.response.into_body();
         while let Some(frame) =
-            with_deadline(EXPORT_STALL_TIMEOUT, "image export body", body.frame()).await?
+            with_deadline(BODY_STALL_TIMEOUT, "image export body", body.frame()).await?
         {
             let frame = frame
                 .map_err(|error| Error::internal("image export body failed").with_source(error))?;
@@ -519,7 +520,9 @@ impl Client {
         let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
         let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
         let ledger_snapshot = route::within(route::LEDGERS, path) && path.contains("/snapshots/");
-        let ledger_wait = route::within(route::LEDGERS, path) && method == Method::GET;
+        let ledger_wait = method == Method::GET
+            && route::within(route::LEDGERS, path)
+            && path.contains("/entries");
         let deadline = if commit {
             COMMIT_TIMEOUT
         } else if activation {

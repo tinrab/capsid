@@ -717,8 +717,8 @@ pub struct LedgerRoute {
 
     pub snapshot_bytes: u64,
 
-    // The project's ledgers hold more than its `ledger_mib` quota, so
-    // appends and claims are refused.
+    // The ledgers of the project, or of a level above it, hold as much as
+    // that level's `ledger_mib` quota, so appends and claims are refused.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub storage_full: bool,
 
@@ -805,15 +805,13 @@ pub struct Routes {
 
     pub ledgers: Vec<LedgerRoute>,
 
-    // Removed ledgers, whose entries workers delete.
-    pub removed_ledgers: Vec<LedgerId>,
+    // The ledgers the worker keeps a replica of that have no sequencer, such
+    // as after their sequencer's worker was forgotten. They have no route,
+    // and the worker keeps their entries until they get one.
+    pub held_ledgers: Vec<LedgerId>,
 }
 
 impl Routes {
-    pub fn ledger(&self, ledger: LedgerId) -> Option<&LedgerRoute> {
-        self.ledgers.iter().find(|route| route.ledger == ledger)
-    }
-
     pub fn durable(&self, class: DurableClassId, shard: u16) -> Option<&DurableRoute> {
         self.durables
             .iter()

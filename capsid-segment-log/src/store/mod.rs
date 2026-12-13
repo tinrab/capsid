@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::{IgnoreNotFound as _, len_u64};
+use capsid_core::{IgnoreNotFound as _, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -13,13 +13,13 @@ use serde::{Deserialize, Serialize};
 use crate::mutation::{Mutation, mutated};
 
 // A chunk file takes no more records once it holds this many bytes.
-const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+const CHUNK_BYTES: u64 = 8 * MIB;
 
 // Length, checksum, index, and generation, before each record's bytes.
 const RECORD_HEADER_BYTES: usize = 4 + 4 + 8 + 8;
 
 // The most one entry may hold; larger lengths are damage.
-pub const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 
 const STATE_FILE: &str = "state.json";
 
@@ -234,7 +234,7 @@ impl SegmentStore {
     }
 
     // Raises the accepted generation, as a claim does.
-    pub fn accept(&mut self, generation: u64) -> Result<()> {
+    pub(crate) fn accept(&mut self, generation: u64) -> Result<()> {
         if generation > self.state.accepted {
             self.state.accepted = generation;
             self.save()?;
@@ -251,7 +251,7 @@ impl SegmentStore {
     // generation adopted, through `end`: a partial copy keeps the old one,
     // so a later claim can't adopt it over a longer log it is a prefix of.
     // `committed` is the sequencer's commit index.
-    pub fn append(
+    pub(crate) fn append(
         &mut self,
         generation: u64,
         prev: Option<Position>,
@@ -310,18 +310,13 @@ impl SegmentStore {
 
     // Raises the commit index to what the sequencer committed, as far as
     // this replica's log is a prefix of the sequencer's.
-    pub fn observe_commit(&mut self, committed: u64) {
+    pub(crate) fn observe_commit(&mut self, committed: u64) {
         if self.state.log_generation == self.state.accepted {
             let reach = committed.min(self.last_index());
             if reach > self.state.committed {
                 self.state.committed = reach;
             }
         }
-    }
-
-    // Records the commit index, which an append doesn't save on its own.
-    pub fn save_commit(&self) -> Result<()> {
-        self.save()
     }
 
     // Entries from `from` on, at most `max_entries` and about `max_bytes`
@@ -417,18 +412,25 @@ impl SegmentStore {
             )));
         }
 
+        if self.holds_snapshot(meta.index) {
+            fs::remove_file(&partial)?;
+            return Ok(());
+        }
+
         capsid_host::rename_durable(&partial, &self.snapshot_path(meta.index))?;
         self.keep_snapshot(meta)
     }
 
-    // Takes a snapshot whose file is already in `snapshots/`.
-    pub fn keep_snapshot(&mut self, meta: &SnapshotMeta) -> Result<()> {
-        if self
-            .state
+    fn holds_snapshot(&self, index: u64) -> bool {
+        self.state
             .snapshot
             .as_ref()
-            .is_some_and(|held| held.index >= meta.index)
-        {
+            .is_some_and(|held| held.index >= index)
+    }
+
+    // Takes a snapshot whose file is already in `snapshots/`.
+    pub(crate) fn keep_snapshot(&mut self, meta: &SnapshotMeta) -> Result<()> {
+        if self.holds_snapshot(meta.index) {
             return Ok(());
         }
 
@@ -730,11 +732,6 @@ impl SegmentStore {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
     }
 }
 

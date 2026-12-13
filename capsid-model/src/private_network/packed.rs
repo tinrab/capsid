@@ -41,7 +41,7 @@ pub(crate) struct Packed {
     ledgers: Vec<LedgerRoute>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    removed_ledgers: Vec<LedgerId>,
+    held_ledgers: Vec<LedgerId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +159,7 @@ impl From<Routes> for Packed {
             removed_durables: routes.removed_durables,
             seats: routes.seats,
             ledgers: routes.ledgers,
-            removed_ledgers: routes.removed_ledgers,
+            held_ledgers: routes.held_ledgers,
         }
     }
 }
@@ -214,7 +214,7 @@ impl TryFrom<Packed> for Routes {
             removed_durables: packed.removed_durables,
             seats: packed.seats,
             ledgers: packed.ledgers,
-            removed_ledgers: packed.removed_ledgers,
+            held_ledgers: packed.held_ledgers,
         })
     }
 }
@@ -314,7 +314,7 @@ mod tests {
                 settled: true,
                 call_only: false,
             }],
-            removed_ledgers: vec![LedgerId::new()],
+            held_ledgers: vec![LedgerId::new()],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);
@@ -344,7 +344,7 @@ mod tests {
             removed_durables: Vec::new(),
             seats: Vec::new(),
             ledgers: Vec::new(),
-            removed_ledgers: Vec::new(),
+            held_ledgers: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

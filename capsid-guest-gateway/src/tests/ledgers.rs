@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::{
-    body::{self, Body, Bytes},
+    body::{self, Body},
     http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::Response,
 };
@@ -144,7 +144,7 @@ async fn test_a_refused_write_names_the_next_index_and_epoch() -> Result {
             RequestId::new(),
             AppendQuery::default(),
             &HeaderMap::new(),
-            Bytes::from_static(b"x"),
+            Body::from("x"),
         )
         .await;
     let (status, body) = json(response).await?;
@@ -163,7 +163,7 @@ async fn test_a_refused_write_names_the_next_index_and_epoch() -> Result {
                 epoch: None,
             },
             &HeaderMap::new(),
-            Bytes::from_static(b"x"),
+            Body::from("x"),
         )
         .await;
     let (status, body) = json(response).await?;

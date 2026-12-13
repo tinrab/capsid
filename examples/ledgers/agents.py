@@ -68,26 +68,24 @@ def answer(count):
     while True:
         page = tasks.read(start, wait=10)
         for entry in page.entries:
-            if entry.index % count != ordinal:
+            if entry.kind != "data" or entry.index % count != ordinal:
                 continue
             reply, first, total = ask(entry.json()["question"])
-            try:
-                answers.append(
-                    json.dumps(
-                        {
-                            "task": entry.index,
-                            "worker": name,
-                            "reply": reply,
-                            "first_token": first,
-                            "seconds": total,
-                        }
-                    ),
-                    request_id=uuid.uuid5(NAMESPACE, f"answer-{entry.index}"),
-                )
-            except capsid.CapsidError as error:
-                # A restarted answerer redoes its tasks; the first answer stands.
-                if error.category != "conflict":
-                    raise
+            # A restarted answerer redoes its tasks. Within a minute the same
+            # request ID gets the first answer back; a later second answer is
+            # harmless, since the planner keeps one per task.
+            answers.append(
+                json.dumps(
+                    {
+                        "task": entry.index,
+                        "worker": name,
+                        "reply": reply,
+                        "first_token": first,
+                        "seconds": total,
+                    }
+                ),
+                request_id=uuid.uuid5(NAMESPACE, f"answer-{entry.index}"),
+            )
             with open("/tmp/answered", "a") as answered:
                 answered.write(f"{entry.index}\n")
             print("answered", entry.index, flush=True)
@@ -125,7 +123,7 @@ def plan(image, count, questions):
     while len(done) < len(indexes):
         page = answers.read(start, wait=10)
         for entry in page.entries:
-            if entry.json()["task"] in indexes:
+            if entry.kind == "data" and entry.json()["task"] in indexes:
                 done[entry.json()["task"]] = entry.json()
         start = page.next
     followed = answerers.logs(replica=0, wait=5)["text"]

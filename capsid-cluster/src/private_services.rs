@@ -126,9 +126,13 @@ impl RouteTable {
         // A ledger's sequencer sends to its replicas, and the workers of the
         // sandboxes that bind it call the sequencer.
         for route in &routes.ledgers {
-            let peers = iter::once(route.sequencer)
-                .chain(route.replicas.iter().copied())
-                .chain(route.previous.iter().copied());
+            let sequences = route.sequencer == node;
+            let peers = iter::once(route.sequencer).chain(
+                sequences
+                    .then(|| route.replicas.iter().chain(&route.previous).copied())
+                    .into_iter()
+                    .flatten(),
+            );
             for peer in peers {
                 if let Some(address) = workers.get(&peer) {
                     ingress.insert(peer, *address);
@@ -409,14 +413,7 @@ where
     T: Stream + 'static,
 {
     let member = load_membership(&root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|c| c.first())
-        .ok_or_else(|| Error::denied("private source worker certificate required"))?;
-    let source_node =
-        capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
+    let source_node = peer_worker(&root, &stream, "a private call")?;
     // A worker without routes has nothing to read a call for.
     RouteTable::require(&root)?;
     let call: Call = capsid_host::with_deadline(
@@ -494,4 +491,25 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
         }
         Ok(())
     })
+}
+
+// The worker at the other end of a connection, from its certificate; `what`
+// names the connection for the refusal.
+pub(crate) fn peer_worker<T>(
+    root: &StateRoot,
+    stream: &server::TlsStream<T>,
+    what: &str,
+) -> Result<NodeId> {
+    let member = load_membership(root, Role::Worker)?;
+    let certificate = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|certificates| certificates.first())
+        .ok_or_else(|| Error::denied(format!("{what} needs a worker certificate")))?;
+    Ok(capsid_identity::member_node(
+        member.cluster.id,
+        Role::Worker,
+        certificate.as_ref(),
+    )?)
 }

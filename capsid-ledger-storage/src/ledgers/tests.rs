@@ -487,15 +487,18 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
     assert_eq!(page.next, 2);
     assert_eq!(bodies, vec![b"kept".to_vec()]);
 
+    // A ledger with no sequencer keeps its entries; one with no route at all
+    // is gone.
     let directory = fixture.roots[1].ledger(fixture.ledger);
     assert!(directory.exists());
-    let removed = Routes {
-        removed_ledgers: vec![fixture.ledger],
+    let held = Routes {
+        held_ledgers: vec![fixture.ledger],
         ..Routes::default()
     };
-    fixture
-        .ledgers(fixture.nodes[1])?
-        .route(fixture.nodes[1], &removed)?;
+    let ledgers = fixture.ledgers(fixture.nodes[1])?;
+    ledgers.route(fixture.nodes[1], &held)?;
+    assert!(directory.exists());
+    ledgers.route(fixture.nodes[1], &Routes::default())?;
     assert!(!directory.exists());
     Ok(())
 }

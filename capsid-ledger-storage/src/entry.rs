@@ -2,6 +2,7 @@
 // big-endian `u32`, the stamp as JSON, then the entry's bytes. The segment
 // log records the index and the generation itself.
 
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId,
@@ -79,7 +80,7 @@ pub(crate) fn decode(entry: &Entry) -> Result<(EntryHeader, Vec<u8>)> {
             writer: stamp.writer,
             request: stamp.request,
             committed_ms: stamp.committed_ms,
-            size_bytes: capsid_core::len_u64(data.len()),
+            size_bytes: len_u64(data.len()),
         },
         data.to_vec(),
     ))

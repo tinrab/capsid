@@ -6,8 +6,7 @@ use capsid_core::{ErrorReport as _, diagnostic, len_u64, units::MIB};
 use capsid_durable_storage::{Peers, Reply, Request, Sending, Shards};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
-use capsid_membership::load_membership;
-use capsid_model::{DurableClassId, NodeId, cluster::Role, durable::MAX_STORAGE_MIB};
+use capsid_model::{DurableClassId, NodeId, durable::MAX_STORAGE_MIB};
 use capsid_protocol::forwarding;
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
@@ -80,14 +79,7 @@ pub(crate) async fn incoming<T>(
 where
     T: Stream + 'static,
 {
-    let member = load_membership(&root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| Error::denied("a replica request needs a worker certificate"))?;
-    let from = capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
+    let from = private_services::peer_worker(&root, &stream, "a replica request")?;
     let message = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "replica request",

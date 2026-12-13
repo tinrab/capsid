@@ -1,11 +1,11 @@
 use std::sync::atomic::AtomicUsize;
 
-use capsid_core::{testing::Result, uuid::Uuid};
+use capsid_core::{Category, testing::Result, uuid::Uuid};
 use tokio::io::duplex;
 
 use super::*;
 
-const MAX: u64 = 1024 * 1024;
+const MAX: u64 = MIB;
 
 fn node() -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(7))

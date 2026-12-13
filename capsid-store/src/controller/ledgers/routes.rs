@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use capsid_core::units::{KIB, MIB};
 use capsid_database::{Result, records};
 use capsid_model::{
@@ -39,42 +37,39 @@ const CLIENTS: &str = "
         AND json_extract(instances.record, '$.worker') IS NOT NULL
     ORDER BY 1";
 
-const REMOVED: &str = "
-    SELECT id FROM ledgers
-    WHERE json_extract(record, '$.state') = 'removed'
-    ORDER BY rowid";
-
 // The routes of the ledgers `node` sequences or keeps; marked as only for
-// calling, those its sandboxes bind; and the removed ledgers.
+// calling, those its sandboxes bind; and the ledgers it keeps that have no
+// sequencer, and so no route.
 pub(crate) fn ledger_routes(
     connection: &Connection,
     node: NodeId,
 ) -> Result<(Vec<LedgerRoute>, Vec<LedgerId>)> {
     let bound: Vec<LedgerId> = records::values(connection, NODE_BOUND, [node])?;
-    let mut routes: BTreeMap<LedgerId, LedgerRoute> = BTreeMap::new();
+    let mut routes = Vec::new();
+    let mut held = Vec::new();
     for ledger in active(connection)? {
-        let keeps = ledger.replicas.contains(&node) || ledger.previous.contains(&node);
-        if !keeps && !bound.contains(&ledger.id) {
-            continue;
-        }
-
-        if let Some(route) = route(connection, &ledger, !keeps)? {
-            routes.insert(ledger.id, route);
+        let keeps = ledger.keeps(node);
+        match ledger.sequencer {
+            Some(sequencer) if keeps || bound.contains(&ledger.id) => {
+                routes.push(route(connection, &ledger, sequencer, !keeps)?);
+            }
+            None if keeps => held.push(ledger.id),
+            _ => {}
         }
     }
-
-    let removed = records::values(connection, REMOVED, [])?;
-    Ok((routes.into_values().collect(), removed))
+    Ok((routes, held))
 }
 
-fn route(connection: &Connection, ledger: &Ledger, call_only: bool) -> Result<Option<LedgerRoute>> {
-    let Some(sequencer) = ledger.sequencer else {
-        return Ok(None);
-    };
+fn route(
+    connection: &Connection,
+    ledger: &Ledger,
+    sequencer: NodeId,
+    call_only: bool,
+) -> Result<LedgerRoute> {
     let terms = projects::terms(connection, ledger.project)?;
     let limit = |ceiling| terms.ledger_limit(ceiling);
     let spent = spent(connection, &terms)?;
-    Ok(Some(LedgerRoute {
+    Ok(LedgerRoute {
         ledger: ledger.id,
         project: ledger.project,
         generation: ledger.generation,
@@ -91,7 +86,7 @@ fn route(connection: &Connection, ledger: &Ledger, call_only: bool) -> Result<Op
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,
-    }))
+    })
 }
 
 // Why a budget that the ledger's appends draw on was used up at the last

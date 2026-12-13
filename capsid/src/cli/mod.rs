@@ -514,7 +514,14 @@ mod tests {
     #[test]
     fn test_ledger_commands_parse() -> Result {
         for args in [
-            &["create", "events", "--max-mib", "64", "--spread", "zone"][..],
+            &[
+                "create",
+                "events",
+                "--max-size",
+                "64MiB",
+                "--spread",
+                "zone",
+            ][..],
             &[
                 "append",
                 "events",

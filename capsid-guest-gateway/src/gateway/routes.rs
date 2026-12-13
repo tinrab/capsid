@@ -59,8 +59,8 @@ use crate::{
         authority, durables, storage,
     },
     ledgers::{
-        AppendQuery, ClaimQuery, EpochQuery, Ledger, MAX_APPEND_BODY, ReadQuery, TailQuery,
-        TrimQuery, snapshot_index,
+        AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,
+        snapshot_index,
     },
 };
 
@@ -911,11 +911,10 @@ async fn exec_status(
     command_result(&context, &name, query.replica, request, status, deadline).await
 }
 
-// The ledger a sandbox binds as `name`, as it writes to it; a write needs
-// append access.
-fn ledger(context: &Context, name: &str, writes: bool) -> Result<Ledger> {
+// The ledger a sandbox binds as `name`, if the binding gives `access`.
+fn ledger(context: &Context, name: &str, access: Access) -> Result<Ledger> {
     let binding = binding(context, name)?;
-    if writes && binding.access != Access::Append {
+    if access == Access::Append && binding.access != Access::Append {
         return Err(Error::denied("this sandbox binds the ledger read-only"));
     }
 
@@ -939,11 +938,8 @@ async fn append(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, true)?;
+    let ledger = ledger(&context, &name, Access::Append)?;
     let request = request_id(&headers)?;
-    let body = body::to_bytes(body, MAX_APPEND_BODY)
-        .await
-        .map_err(|error| Error::invalid("an append exceeds 1 MiB").with_source(error))?;
     Ok(ledger
         .append(request, parameters(query)?, &headers, body)
         .await)
@@ -954,7 +950,7 @@ async fn read(
     Path(name): Path<String>,
     query: Parameters<ReadQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, false)?
+    Ok(ledger(&context, &name, Access::Read)?
         .read(parameters(query)?)
         .await)
 }
@@ -964,7 +960,7 @@ async fn tail(
     Path(name): Path<String>,
     query: Parameters<TailQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, false)?
+    Ok(ledger(&context, &name, Access::Read)?
         .tail(parameters(query)?)
         .await)
 }
@@ -975,7 +971,7 @@ async fn claim(
     query: Parameters<ClaimQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, true)?;
+    let ledger = ledger(&context, &name, Access::Append)?;
     Ok(ledger
         .claim(request_id(&headers)?, parameters(query)?)
         .await)
@@ -987,7 +983,7 @@ async fn release(
     query: Parameters<EpochQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, true)?;
+    let ledger = ledger(&context, &name, Access::Append)?;
     Ok(ledger
         .release(request_id(&headers)?, parameters(query)?)
         .await)
@@ -999,7 +995,7 @@ async fn trim(
     query: Parameters<TrimQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, true)?;
+    let ledger = ledger(&context, &name, Access::Append)?;
     Ok(ledger.trim(request_id(&headers)?, parameters(query)?).await)
 }
 
@@ -1010,7 +1006,7 @@ async fn put_snapshot(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, true)?;
+    let ledger = ledger(&context, &name, Access::Append)?;
     Ok(ledger
         .put_snapshot(request_id(&headers)?, index, parameters(query)?, body)
         .await)
@@ -1021,7 +1017,9 @@ async fn get_snapshot(
     Path((name, index)): Path<(String, String)>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
-    Ok(ledger(&context, &name, false)?.get_snapshot(index).await)
+    Ok(ledger(&context, &name, Access::Read)?
+        .get_snapshot(index)
+        .await)
 }
 
 #[derive(Deserialize)]

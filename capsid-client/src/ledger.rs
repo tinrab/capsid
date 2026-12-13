@@ -4,7 +4,7 @@ use capsid_core::len_u64;
 use capsid_host::with_deadline;
 use capsid_model::{RequestId, ledger::SnapshotRef};
 use capsid_protocol::{
-    entries,
+    ContentDigest, Hasher, entries,
     guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
 };
 use futures_util::TryStreamExt;
@@ -22,7 +22,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     Client, Error, Result,
-    client::{EXPORT_STALL_TIMEOUT, LEDGER_SNAPSHOT_TIMEOUT, header_error},
+    client::{BODY_STALL_TIMEOUT, LEDGER_SNAPSHOT_TIMEOUT, header_error},
     exchange,
 };
 
@@ -56,11 +56,7 @@ impl Client {
         request: RequestId,
         batch: &[Vec<u8>],
     ) -> Result<Vec<u8>> {
-        let body = if batch.is_empty() {
-            Vec::new()
-        } else {
-            entries::encode(batch)?
-        };
+        let body = entries::encode(batch)?;
         let headers = headers(request, entries::CONTENT_TYPE)?;
         Ok(self
             .send_buffered(Method::POST, path, Bytes::from(body), headers)
@@ -92,7 +88,8 @@ impl Client {
         Ok(serde_json::from_slice(&sent.result?.bytes)?)
     }
 
-    // Writes the snapshot at `path` to `destination` as it arrives.
+    // Writes the snapshot at `path` to `destination` as it arrives, and checks
+    // it against its digest at the end.
     pub async fn ledger_get_snapshot(
         &self,
         path: &str,
@@ -121,21 +118,31 @@ impl Client {
             Error::internal("a ledger snapshot's index is not a number").with_source(error)
         })?;
         let digest = header(SNAPSHOT_DIGEST_HEADER)?;
+        let expected: ContentDigest = digest.parse().map_err(|error| {
+            Error::internal("a ledger snapshot's digest is malformed").with_source(error)
+        })?;
+        let mut hasher = Hasher::default();
         let mut size_bytes = 0;
         let mut body = reply.response.into_body();
         while let Some(frame) =
-            with_deadline(EXPORT_STALL_TIMEOUT, "ledger snapshot body", body.frame()).await?
+            with_deadline(BODY_STALL_TIMEOUT, "ledger snapshot body", body.frame()).await?
         {
             let frame = frame.map_err(|error| {
                 Error::internal("ledger snapshot body failed").with_source(error)
             })?;
             if let Ok(data) = frame.into_data() {
+                hasher.update(&data);
                 destination.write_all(&data).await?;
                 size_bytes += len_u64(data.len());
             }
         }
 
         destination.flush().await?;
+        if hasher.digest() != expected {
+            return Err(Error::conflict(
+                "the ledger snapshot differs from its digest",
+            ));
+        }
         Ok(Snapshot {
             index,
             digest,

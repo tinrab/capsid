@@ -120,7 +120,7 @@ fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
+fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
     records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
 }
 
@@ -141,9 +141,9 @@ pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
 
 // Whether the ledgers of the project, or of the subtree of a level above it,
 // hold as much as that level's `ledger_mib` quota, so appends and claims are
-// refused. Sequencers report sizes about every 2 seconds, so a project can go
-// over by what it appends in that time.
-pub(crate) fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
+// refused. Sizes come from the sequencers' reports, so a project can go over
+// by what it appends between two of them.
+fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
     let terms = projects::terms(connection, project)?;
     for (level, at) in terms.levels.iter().enumerate() {
         if let Some(bound) = terms.level_limit(level, Limit::LedgerMib)
@@ -155,7 +155,7 @@ pub(crate) fn storage_full(connection: &Connection, project: ProjectId) -> Resul
     Ok(false)
 }
 
-pub(crate) fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
+fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::update(
         connection,
         UPDATE_LEDGER,
@@ -223,7 +223,7 @@ impl ControllerStore {
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
-        records::list(&self.connection, LIST_LEDGERS, [self.scope.glob()])
+        in_scope(&self.connection, self.scope)
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger> {
@@ -237,7 +237,7 @@ impl ControllerStore {
     }
 
     // Removes a ledger that nothing binds; its workers delete its entries
-    // once their routes name it as removed.
+    // once their routes no longer name it.
     pub fn remove_ledger(
         &mut self,
         target: impl Into<Target<LedgerId>>,

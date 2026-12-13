@@ -21,6 +21,7 @@ use capsid_model::{
     usage::{MILLI, Meter},
     workload::UpdatePhase,
 };
+use capsid_placement::replicas::{majority, same_set};
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -358,16 +359,6 @@ impl Workers {
 }
 
 // As a shard's replicas acknowledge a commit and accept a claim.
-fn majority(replicas: usize) -> usize {
-    replicas / 2 + 1
-}
-
-fn same_set(a: &[NodeId], b: &[NodeId]) -> bool {
-    let a: BTreeSet<NodeId> = a.iter().copied().collect();
-    let b: BTreeSet<NodeId> = b.iter().copied().collect();
-    a == b
-}
-
 // The project's script hosts that may own shards, each as its current
 // attempt: they serve, run on live workers, and are not being replaced.
 fn hosts(connection: &Connection, project: ProjectId, workers: &Workers) -> Result<Vec<Endpoint>> {

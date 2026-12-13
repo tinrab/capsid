@@ -141,7 +141,7 @@ pub(crate) struct WorkerReport {
     pub traffic: Option<Traffic>,
     // Shards that the worker claimed and copied to their new replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settled: Vec<Settled>,
+    pub shards_settled: Vec<Settled>,
     // The durable sandboxes here that requests reached since the last report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub durables: Vec<Activity>,
@@ -762,7 +762,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             store.report_traffic(traffic, now.wall)?;
         }
 
-        store.settle_durable_shards(node, &request.settled)?;
+        store.settle_durable_shards(node, &request.shards_settled)?;
         store.report_durable_activity(node, &request.durables, &request.alarms, now.wall)?;
         if let Some(shards) = &request.shards {
             shards.validate()?;

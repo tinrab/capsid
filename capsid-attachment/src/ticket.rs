@@ -144,8 +144,7 @@ pub enum Operation {
         exec_id: String,
         offset: u64,
     },
-    // Calls to a ledger the worker sequences, as the operator makes them,
-    // one after another on the channel.
+    // One call to a ledger the worker sequences, as the operator makes it.
     Ledger {
         ledger: LedgerId,
     },

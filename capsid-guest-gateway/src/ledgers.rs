@@ -12,16 +12,16 @@ use std::{
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::{self, Body},
     http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
-use capsid_core::{Category, len_u64};
+use capsid_core::{Category, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     LedgerId, RequestId,
     ledger::{
-        Answer, Call, MAX_BATCH_ENTRIES, MAX_BATCH_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS, PageHeader,
+        Answer, Call, MAX_BATCH_ENTRIES, MAX_BATCH_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS,
         SNAPSHOT_PART_BYTES, SnapshotRef, Writer,
     },
 };
@@ -160,9 +160,9 @@ impl Ledger {
         request: RequestId,
         query: AppendQuery,
         headers: &HeaderMap,
-        body: Bytes,
+        body: Body,
     ) -> Response {
-        let batch = match batch(headers, &body) {
+        let batch = match read_batch(headers, body).await {
             Ok(batch) => batch,
             Err(error) => return error.into_response(),
         };
@@ -235,7 +235,6 @@ impl Ledger {
             async move {
                 let from = next?;
                 match ledger.page(from, limit, MAX_WAIT_MS, true).await {
-                    Ok((encoded, next)) if encoded.is_empty() => Some((Ok(encoded), Some(next))),
                     Ok((encoded, next)) => Some((Ok(encoded), Some(next))),
                     Err(error) => Some((Err(error), None)),
                 }
@@ -271,7 +270,7 @@ impl Ledger {
         if follow && header.entries.is_empty() && header.snapshot.is_none() {
             return Ok((Vec::new(), next));
         }
-        Ok((page(&header, &bodies)?, next))
+        Ok((entries::encode_message(&header, &bodies)?, next))
     }
 
     // Takes a snapshot's bytes from `body` in parts, and answers once a
@@ -381,9 +380,7 @@ impl Ledger {
             CONTENT_TYPE,
             HeaderValue::from_static("application/octet-stream"),
         );
-        if let Ok(value) = HeaderValue::from_str(&snapshot.index.to_string()) {
-            headers.insert(SNAPSHOT_INDEX_HEADER, value);
-        }
+        headers.insert(SNAPSHOT_INDEX_HEADER, HeaderValue::from(snapshot.index));
 
         if let Ok(value) = HeaderValue::from_str(&snapshot.digest) {
             headers.insert(SNAPSHOT_DIGEST_HEADER, value);
@@ -413,17 +410,20 @@ fn frames(encoded: Vec<u8>) -> Response {
     response
 }
 
-// A page as frames: its header as JSON, then each entry's bytes.
-pub fn page(header: &PageHeader, bodies: &[Vec<u8>]) -> Result<Vec<u8>> {
-    let mut frames = Vec::with_capacity(bodies.len() + 1);
-    frames.push(serde_json::to_vec(header)?);
-    frames.extend(bodies.iter().cloned());
-    Ok(entries::encode(&frames)?)
+// The entries of an append, read from its body.
+async fn read_batch(headers: &HeaderMap, body: Body) -> Result<Vec<Vec<u8>>> {
+    let body = body::to_bytes(body, MAX_APPEND_BODY)
+        .await
+        .map_err(|error| {
+            Error::invalid(format!("an append holds at most {MAX_APPEND_BODY} bytes"))
+                .with_source(error)
+        })?;
+    batch(headers, &body)
 }
 
 // The entries of an append: frames, or with any other content type the
 // whole body as one entry.
-pub fn batch(headers: &HeaderMap, body: &[u8]) -> Result<Vec<Vec<u8>>> {
+pub(crate) fn batch(headers: &HeaderMap, body: &[u8]) -> Result<Vec<Vec<u8>>> {
     let framed = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -432,7 +432,7 @@ pub fn batch(headers: &HeaderMap, body: &[u8]) -> Result<Vec<Vec<u8>>> {
         return Ok(vec![body.to_vec()]);
     }
 
-    let batch = entries::decode(body, MAX_BATCH_ENTRIES, u64::from(MAX_BATCH_KIB) * 1024)?;
+    let batch = entries::decode(body, MAX_BATCH_ENTRIES, u64::from(MAX_BATCH_KIB) * KIB)?;
     if batch.is_empty() {
         return Err(Error::invalid("an append holds at least one entry"));
     }

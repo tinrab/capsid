@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use capsid_database::Result;
 use capsid_model::{
@@ -7,7 +7,7 @@ use capsid_model::{
     ledger::{LEDGER_GONE_MS, Ledger, LedgerSettled, REPLICAS, Segment, SegmentReason},
     time::UnixMillis,
 };
-use capsid_placement::replicas::{self, Holder};
+use capsid_placement::replicas::{self, Candidate, majority, same_set};
 use rusqlite::Connection;
 
 use crate::controller::{
@@ -42,7 +42,7 @@ impl Reach {
 struct Workers {
     reach: BTreeMap<NodeId, Reach>,
 
-    holders: Vec<Holder>,
+    candidates: Vec<Candidate>,
 }
 
 impl Workers {
@@ -55,7 +55,7 @@ impl Workers {
         }
 
         let mut reach = BTreeMap::new();
-        let mut holders = Vec::new();
+        let mut candidates = Vec::new();
         for contact in contacts {
             let state = if failure::lost(connection, contact.node)? {
                 Reach::Silent(u64::MAX)
@@ -68,14 +68,14 @@ impl Workers {
             };
             reach.insert(contact.node, state);
             if state == Reach::Live {
-                holders.push(Holder {
+                candidates.push(Candidate {
                     node: contact.node,
                     load: load.get(&contact.node).copied().unwrap_or_default(),
                     labels: contact.labels.clone(),
                 });
             }
         }
-        Ok(Self { reach, holders })
+        Ok(Self { reach, candidates })
     }
 
     // A worker the leader has no report of counts as just gone silent.
@@ -83,12 +83,19 @@ impl Workers {
         self.reach.get(&node).copied().unwrap_or(Reach::Silent(0))
     }
 
-    fn quorum(&self, nodes: &[NodeId]) -> bool {
-        let reachable = nodes
+    // Whether a majority of `replicas` answer the leader, or there are none.
+    fn quorum(&self, replicas: &[NodeId]) -> bool {
+        let reachable = replicas
             .iter()
             .filter(|node| self.reach(**node).reachable())
             .count();
-        nodes.is_empty() || reachable > nodes.len() / 2
+        replicas.is_empty() || reachable >= majority(replicas.len())
+    }
+
+    // Silent, but not yet for long enough to be replaced.
+    fn within_grace(&self, node: NodeId) -> bool {
+        let reach = self.reach(node);
+        !reach.reachable() && !reach.gone()
     }
 
     // The replicas a ledger should have: the live ones it has, the
@@ -104,11 +111,10 @@ impl Workers {
             .copied()
             .filter(|node| matches!(self.reach(*node), Reach::Live))
             .collect();
-        let mut chosen = replicas::choose(&keep, &self.holders, ledger.spread.as_deref(), REPLICAS);
+        let mut chosen =
+            replicas::choose(&keep, &self.candidates, ledger.spread.as_deref(), REPLICAS);
         for node in &ledger.replicas {
-            let reach = self.reach(*node);
-            let stays = matches!(reach, Reach::Silent(_)) && !reach.gone();
-            if chosen.len() < REPLICAS && stays && !chosen.contains(node) {
+            if chosen.len() < REPLICAS && self.within_grace(*node) && !chosen.contains(node) {
                 chosen.push(*node);
             }
         }
@@ -154,7 +160,7 @@ impl Workers {
 
         let mut ordered = vec![sequencer];
         ordered.extend(chosen.iter().copied().filter(|node| *node != sequencer));
-        if current == Some(sequencer) && same(&ordered, &ledger.replicas) {
+        if current == Some(sequencer) && same_set(&ordered, &ledger.replicas) {
             if settled(ledger) {
                 ledger.waiting = None;
             }
@@ -184,7 +190,9 @@ impl Workers {
             return;
         }
 
-        if ledger.previous.is_empty() && ledger.generation > 0 && !same(&ordered, &ledger.replicas)
+        if ledger.previous.is_empty()
+            && ledger.generation > 0
+            && !same_set(&ordered, &ledger.replicas)
         {
             ledger.previous.clone_from(&ledger.replicas);
         }
@@ -195,12 +203,6 @@ impl Workers {
         ledger.moved_at = now;
         ledger.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
     }
-}
-
-fn same(a: &[NodeId], b: &[NodeId]) -> bool {
-    let a: BTreeSet<NodeId> = a.iter().copied().collect();
-    let b: BTreeSet<NodeId> = b.iter().copied().collect();
-    a == b
 }
 
 fn list(nodes: &[NodeId]) -> String {
@@ -240,14 +242,16 @@ impl ControllerStore {
             workers.assign(&mut ledger, now);
             if ledger != before {
                 for node in &before.replicas {
-                    if let Some(holder) = workers.holders.iter_mut().find(|h| h.node == *node) {
-                        holder.load = holder.load.saturating_sub(1);
+                    if let Some(candidate) = workers.candidates.iter_mut().find(|c| c.node == *node)
+                    {
+                        candidate.load = candidate.load.saturating_sub(1);
                     }
                 }
 
                 for node in &ledger.replicas {
-                    if let Some(holder) = workers.holders.iter_mut().find(|h| h.node == *node) {
-                        holder.load += 1;
+                    if let Some(candidate) = workers.candidates.iter_mut().find(|c| c.node == *node)
+                    {
+                        candidate.load += 1;
                     }
                 }
 
@@ -301,7 +305,7 @@ impl ControllerStore {
 }
 
 // Closes the open segment at `end` and opens the newest generation's.
-pub(crate) fn settle(ledger: &mut Ledger, node: NodeId, end: u64) {
+fn settle(ledger: &mut Ledger, node: NodeId, end: u64) {
     if ledger
         .segments
         .last()

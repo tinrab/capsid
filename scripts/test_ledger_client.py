@@ -23,7 +23,7 @@ import capsid.ledger  # noqa: E402
 import session  # noqa: E402
 import swarm  # noqa: E402
 
-ENTRIES = "application/x-capsid-entries"
+ENTRIES = capsid.ledger.ENTRIES
 
 
 class Raw:

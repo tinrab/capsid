@@ -4,11 +4,11 @@
 // A message on the wire is its request ID and length as two big-endian
 // `u64`s, then its bytes; an answer's bytes start with 0 and the reply, or
 // with 1 and the failure as JSON. A p2p stream has a deadline and a byte budget
-// (`capsid-p2p`'s `operation_timeout_ms` and `stream_bytes`), so a
-// connection takes no new requests after `MAX_AGE` or `MAX_BYTES`; the next
-// request opens another while the old one finishes what it carries. A
-// connection that fails fails every request on it, and the next request
-// connects again.
+// for both directions (`capsid-p2p`'s `operation_timeout_ms` and
+// `stream_bytes`), so a connection takes no new requests after `MAX_AGE` or
+// once its requests and answers reach `MAX_BYTES`; the next request opens
+// another while the old one finishes what it carries. A connection that fails
+// fails every request on it, and the next request connects again.
 
 use std::{
     collections::BTreeMap,
@@ -23,11 +23,12 @@ use std::{
     time::Duration,
 };
 
+use capsid_attachment::Failure;
 use capsid_client::Stream;
-use capsid_core::{Category, ErrorReport as _, len_u64, sync::lock};
+use capsid_core::{len_u64, sync::lock, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::NodeId;
-use serde::{Deserialize, Serialize};
+use capsid_protocol::reason;
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     sync::{Semaphore, mpsc, oneshot},
@@ -41,9 +42,9 @@ const IN_FLIGHT: usize = 64;
 const MAX_AGE: Duration = Duration::from_secs(240);
 
 // How many bytes a connection carries before it takes no new requests.
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_BYTES: u64 = 128 * MIB;
 
-// How long a connection may sit without a request before it closes.
+// How long a connection may sit with no request in flight before it closes.
 const IDLE_CLOSE: Duration = Duration::from_secs(60);
 
 pub(crate) type Connecting = Pin<Box<dyn Future<Output = Result<Box<dyn Stream>>> + Send>>;
@@ -61,7 +62,7 @@ struct Connection {
 
     born: Instant,
 
-    bytes: AtomicU64,
+    bytes: Arc<AtomicU64>,
 
     closed: Arc<AtomicBool>,
 
@@ -112,6 +113,15 @@ impl PeerConnections {
         let id = connection.next.fetch_add(1, Ordering::AcqRel);
         let (answer, reply) = oneshot::channel();
         lock(&connection.pending).insert(id, answer);
+        // A connection that failed meanwhile has already failed what was
+        // pending, and nothing would answer this request.
+        if connection.closed.load(Ordering::Acquire) {
+            lock(&connection.pending).remove(&id);
+            return Err(Error::busy(format!(
+                "the connection to worker {node} closed"
+            )));
+        }
+
         connection
             .bytes
             .fetch_add(len_u64(message.len()), Ordering::AcqRel);
@@ -157,6 +167,7 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
     let (outgoing, mut queued) = mpsc::channel::<(u64, Vec<u8>)>(IN_FLIGHT);
     let pending: Arc<Mutex<BTreeMap<u64, Answer>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let closed = Arc::new(AtomicBool::new(false));
+    let bytes = Arc::new(AtomicU64::new(0));
 
     let close = {
         let pending = Arc::clone(&pending);
@@ -171,15 +182,24 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
     };
 
     let write_close = close.clone();
+    let write_pending = Arc::clone(&pending);
+    let write_closed = Arc::clone(&closed);
     tokio::spawn(async move {
         let mut writer = writer;
         loop {
-            let next = time::timeout(IDLE_CLOSE, queued.recv()).await;
-            let Ok(Some((id, message))) = next else {
-                write_close(&Error::busy("the connection was idle"));
-                let _ = writer.shutdown().await;
-                return;
+            let (id, message) = match time::timeout(IDLE_CLOSE, queued.recv()).await {
+                Ok(Some(queued)) => queued,
+                Err(_) if !lock(&write_pending).is_empty() => continue,
+                _ => {
+                    write_close(&Error::busy("the connection was idle"));
+                    let _ = writer.shutdown().await;
+                    return;
+                }
             };
+            if write_closed.load(Ordering::Acquire) {
+                return;
+            }
+
             if let Err(error) = write_message(&mut writer, id, &message).await {
                 write_close(&error);
                 return;
@@ -188,11 +208,13 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
     });
 
     let read_pending = Arc::clone(&pending);
+    let read_bytes = Arc::clone(&bytes);
     tokio::spawn(async move {
         let mut reader = reader;
         loop {
             match read_message(&mut reader, max_message).await {
                 Ok((id, message)) => {
+                    read_bytes.fetch_add(len_u64(message.len()), Ordering::AcqRel);
                     let answer = lock(&read_pending).remove(&id);
                     if let Some(answer) = answer {
                         let _ = answer.send(answered(&message));
@@ -211,13 +233,13 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
         pending,
         permits: Arc::new(Semaphore::new(IN_FLIGHT)),
         born: Instant::now(),
-        bytes: AtomicU64::new(0),
+        bytes,
         closed,
         next: AtomicU64::new(1),
     }
 }
 
-pub(crate) async fn write_message(
+async fn write_message(
     writer: &mut (impl AsyncWrite + Unpin),
     id: u64,
     message: &[u8],
@@ -231,7 +253,7 @@ pub(crate) async fn write_message(
     Ok(())
 }
 
-pub(crate) async fn read_message(
+async fn read_message(
     reader: &mut (impl AsyncRead + Unpin),
     max_message: u64,
 ) -> Result<(u64, Vec<u8>)> {
@@ -283,42 +305,37 @@ where
         let answers = answers.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let reply = handler(message).await;
-            let _ = answers.send((id, answer(reply))).await;
+            // Only a failure that doesn't serialize goes unanswered; its
+            // request then fails with the connection.
+            if let Ok(encoded) = answer(handler(message).await) {
+                let _ = answers.send((id, encoded)).await;
+            }
         });
     };
     drop(answers);
-    let _ = writing.await;
+    let written = writing.await?;
     match result {
-        Err(error) if is_end(&error) => Ok(()),
+        Err(error) if is_end(&error) => written,
         other => other,
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Failed {
-    category: Category,
-
-    message: String,
-}
-
-fn answer(reply: Result<Vec<u8>>) -> Vec<u8> {
+fn answer(reply: Result<Vec<u8>>) -> Result<Vec<u8>> {
     match reply {
         Ok(reply) => {
             let mut encoded = Vec::with_capacity(reply.len() + 1);
             encoded.push(0);
             encoded.extend_from_slice(&reply);
-            encoded
+            Ok(encoded)
         }
         Err(error) => {
-            let failed = Failed {
+            let failure = Failure {
                 category: error.category(),
-                message: error.report().to_string(),
+                message: reason::of(&error),
             };
             let mut encoded = vec![1];
-            encoded.extend(serde_json::to_vec(&failed).unwrap_or_default());
-            encoded
+            encoded.extend(serde_json::to_vec(&failure)?);
+            Ok(encoded)
         }
     }
 }
@@ -326,10 +343,7 @@ fn answer(reply: Result<Vec<u8>>) -> Vec<u8> {
 fn answered(message: &[u8]) -> Result<Vec<u8>> {
     match message.split_first() {
         Some((0, reply)) => Ok(reply.to_vec()),
-        Some((1, failed)) => {
-            let failed: Failed = serde_json::from_slice(failed)?;
-            Err(Error::failure(failed.category, failed.message))
-        }
+        Some((1, failure)) => Err(serde_json::from_slice::<Failure>(failure)?.error()),
         _ => Err(Error::invalid("a peer answer starts with its status")),
     }
 }
