@@ -1,4 +1,5 @@
 pub mod node;
+pub mod replicas;
 pub mod reservation;
 mod score;
 

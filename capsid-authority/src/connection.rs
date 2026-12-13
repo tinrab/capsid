@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
     sync::{
@@ -10,7 +10,6 @@ use std::{
 
 use capsid_core::{ErrorReport as _, diagnostic, sync};
 use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
-use capsid_model::LedgerId;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, TransactionBehavior,
@@ -234,7 +233,6 @@ impl ReplicatedConnection {
             replica: &self.replica,
             database: self.database,
             projection: &self.projection,
-            appended: RefCell::new(BTreeSet::new()),
             secrets: Cell::new(false),
             _permit: permit,
             _writer: writer,
@@ -305,7 +303,6 @@ pub struct Transaction<'a> {
     replica: &'a Replica,
     database: Database,
     projection: &'a Sqlite,
-    appended: RefCell<BTreeSet<LedgerId>>,
     secrets: Cell<bool>,
     _permit: MutationPermit,
     // Held until the changeset is applied, so no writer starts from older state.
@@ -313,10 +310,6 @@ pub struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
-    pub fn ledger_appended(&self, ledger: LedgerId) {
-        self.appended.borrow_mut().insert(ledger);
-    }
-
     pub fn secret_changed(&self) {
         self.secrets.set(true);
     }
@@ -328,7 +321,6 @@ impl Transaction<'_> {
             replica,
             database,
             projection,
-            appended,
             secrets,
             _permit,
             _writer,
@@ -364,10 +356,6 @@ impl Transaction<'_> {
             {
                 diagnostic::error!("changes for workers: {}", error.report());
                 replica.commits.forget();
-            }
-
-            for ledger in appended.into_inner() {
-                replica.commits.committed(ledger);
             }
 
             if secrets.get() {

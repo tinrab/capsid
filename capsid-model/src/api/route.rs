@@ -278,8 +278,12 @@ routes! {
 
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
-        LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);
         LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);
+        LEDGER_TAIL, ledger_tail = "/v1/ledgers/{target}/tail" (target);
+        LEDGER_CLAIM, ledger_claim = "/v1/ledgers/{target}/claim" (target);
+        LEDGER_RELEASE, ledger_release = "/v1/ledgers/{target}/release" (target);
+        LEDGER_TRIM, ledger_trim = "/v1/ledgers/{target}/trim" (target);
+        LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshots/{index}" (target, index);
 
         EGRESS_GRANT, egress_grant = "/v1/egress/grants/{id}" (id);
         EGRESS_GRANT_INSPECTION, egress_grant_inspection = "/v1/egress/grants/{id}/inspection" (id);

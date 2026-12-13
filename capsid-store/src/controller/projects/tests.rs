@@ -435,7 +435,8 @@ fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     let spec = || ledger::Spec {
         name: testing::valid_name("tasks"),
-        limits: Default::default(),
+        max_mib: None,
+        spread: None,
     };
     let reused = RequestId::new();
     // A cluster admin who selected every project creates in `default`.
@@ -523,7 +524,8 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
 fn ledger(name: &str) -> Result<Valid<ledger::Spec>> {
     Ok(Valid::create(ledger::Spec {
         name: testing::valid_name(name),
-        limits: Default::default(),
+        max_mib: None,
+        spread: None,
     })?)
 }
 
@@ -740,7 +742,8 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: testing::valid_name("tasks"),
-            limits: ledger::Limits::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     store.create_private_network(
@@ -805,7 +808,8 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: testing::valid_name("tasks"),
-            limits: ledger::Limits::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let bound = InstanceSpec {

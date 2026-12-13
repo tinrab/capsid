@@ -134,6 +134,7 @@ fn silent(node: NodeId) -> WorkerContact {
         node,
         online: false,
         silent_ms: 3_600_000,
+        labels: Default::default(),
     }
 }
 
@@ -142,6 +143,7 @@ fn online(node: NodeId) -> WorkerContact {
         node,
         online: true,
         silent_ms: 0,
+        labels: Default::default(),
     }
 }
 

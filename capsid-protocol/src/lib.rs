@@ -9,6 +9,7 @@ mod conversion;
 pub mod copy;
 mod digest;
 pub mod durable;
+pub mod entries;
 mod error;
 pub mod forwarding;
 mod frame;

@@ -3,10 +3,11 @@ use std::{collections::BTreeMap, net::Ipv4Addr, num::NonZeroU16};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DurableClassId, InstanceId, ServiceId, WorkloadId,
+    DurableClassId, InstanceId, LedgerId, ServiceId, WorkloadId,
     error::{Error, Result},
     private_network::{
-        CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, Routes, Seat, ServeRoute,
+        CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute, Routes, Seat,
+        ServeRoute,
     },
 };
 
@@ -35,6 +36,12 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seats: Vec<Seat>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ledgers: Vec<LedgerRoute>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed_ledgers: Vec<LedgerId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +158,8 @@ impl From<Routes> for Packed {
             durables: routes.durables,
             removed_durables: routes.removed_durables,
             seats: routes.seats,
+            ledgers: routes.ledgers,
+            removed_ledgers: routes.removed_ledgers,
         }
     }
 }
@@ -204,6 +213,8 @@ impl TryFrom<Packed> for Routes {
             durables: packed.durables,
             removed_durables: packed.removed_durables,
             seats: packed.seats,
+            ledgers: packed.ledgers,
+            removed_ledgers: packed.removed_ledgers,
         })
     }
 }
@@ -285,6 +296,24 @@ mod tests {
                 shard: Some(3),
                 limits: Limits::default(),
             }],
+            ledgers: vec![LedgerRoute {
+                ledger: LedgerId::new(),
+                project: ProjectId::DEFAULT,
+                generation: 5,
+                sequencer: backends[0].node,
+                replicas: vec![backends[0].node],
+                previous: Vec::new(),
+                clients: vec![backends[0].node],
+                max_bytes: 1 << 30,
+                batch_bytes: 1 << 20,
+                append_rate: 200,
+                snapshot_bytes: 1 << 28,
+                storage_full: false,
+                holder: None,
+                settled: true,
+                call_only: false,
+            }],
+            removed_ledgers: vec![LedgerId::new()],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);
@@ -313,6 +342,8 @@ mod tests {
             durables: Vec::new(),
             removed_durables: Vec::new(),
             seats: Vec::new(),
+            ledgers: Vec::new(),
+            removed_ledgers: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

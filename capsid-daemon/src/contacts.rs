@@ -31,6 +31,12 @@ impl Contacts {
                 node: node.id,
                 online,
                 silent_ms,
+                labels: node
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.scheduling.as_ref())
+                    .map(|scheduling| scheduling.labels.clone())
+                    .unwrap_or_default(),
             });
         }
 

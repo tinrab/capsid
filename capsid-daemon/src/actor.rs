@@ -282,6 +282,7 @@ impl Actor {
                 advance_durables(&mut context, contacts),
             );
             report("durable shards", assign_shards(&mut context, contacts));
+            report("ledger segments", assign_ledgers(&mut context, contacts));
         }
 
         if purged.due() {
@@ -322,6 +323,16 @@ fn assign_shards(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<(
     Ok(context
         .store
         .assign_durable_shards(context.wall, &contacts)?)
+}
+
+// Gives ledgers sequencers and replicas, and moves them off workers that are
+// gone or draining.
+fn assign_ledgers(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
+    let Some((_, nodes)) = worker_inventory(context.root, context.store)? else {
+        return Ok(());
+    };
+    let contacts = contacts.observe(&nodes, context.now);
+    Ok(context.store.assign_ledgers(context.wall, &contacts)?)
 }
 
 // Starts, stops, and replaces durable sandboxes, and starts elsewhere those

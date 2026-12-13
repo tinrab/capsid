@@ -1,0 +1,31 @@
+[package]
+name = "capsid-ledger-storage"
+description = "Ledgers on Capsid workers: the sequencer of each ledger, its claims, epochs, retries, and snapshots, over the segment log's replicas."
+version = "0.1.0-alpha.3"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-ledger-storage"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "log", "replication"]
+categories = ["database"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+capsid-segment-log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

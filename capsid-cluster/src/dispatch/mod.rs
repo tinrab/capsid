@@ -25,6 +25,7 @@ use capsid_model::{
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
     durable::{Activity, KeyAlarm, Settled, ShardReport},
+    ledger::{LedgerReport, LedgerSettled},
     edge::Traffic,
     execution::{Command, Observation, Receipt},
     load::{Calls, Usage},
@@ -150,6 +151,12 @@ pub(crate) struct WorkerReport {
     // What the durable shards here hold and did since the last report taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shards: Option<ShardReport>,
+    // Ledgers whose new sequencer here aligned their replicas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers_settled: Vec<LedgerSettled>,
+    // Where the ledgers sequenced here stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledgers: Option<LedgerReport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -679,7 +686,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
 
         // Every worker may own or keep durable shards, or run durable
         // sandboxes, whether or not it serves private networks.
-        routed |= store.has_durable_routes()?;
+        routed |= store.has_durable_routes()? || store.has_ledger_routes()?;
         let routes = RouteTable::compile(store, &nodes, node)?;
         match routes.digest() {
             Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
@@ -760,6 +767,11 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         if let Some(shards) = &request.shards {
             shards.validate()?;
             store.report_durable_shards(node, shards, now.wall)?;
+        }
+
+        store.settle_ledgers(node, &request.ledgers_settled)?;
+        if let Some(ledgers) = &request.ledgers {
+            store.report_ledgers(node, ledgers, now.wall)?;
         }
 
         let (commits, now) = (store.commits(), Instant::now());

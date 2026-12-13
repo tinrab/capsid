@@ -39,7 +39,8 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -127,7 +128,8 @@ fn test_children_run_on_their_parents_runtime() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
@@ -146,7 +148,8 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent(&mut store, None)?;
@@ -166,7 +169,8 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -208,7 +212,8 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget_of(4, 4096)))?;
@@ -272,7 +277,8 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
@@ -336,7 +342,8 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -367,7 +374,8 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
         RequestId::new(),
         Valid::create(ledger::Spec {
             name: valid_name("results"),
-            limits: Default::default(),
+            max_mib: None,
+            spread: None,
         })?,
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;

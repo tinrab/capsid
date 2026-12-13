@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, DesiredState, DurableClassId, Instance, InstanceId, Name, NetworkId, NodeId,
     ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
-    WorkloadId, durable,
+    LedgerId, WorkloadId, durable, ledger,
     error::{Error, Result},
     name::NameRule,
 };
@@ -681,6 +681,67 @@ impl DurableRoute {
     }
 }
 
+// One ledger that a worker sequences, keeps a replica of, or calls for a
+// sandbox that binds it: who sequences it at which generation, and the
+// limits its sequencer checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerRoute {
+    pub ledger: LedgerId,
+
+    pub project: ProjectId,
+
+    pub generation: u64,
+
+    pub sequencer: NodeId,
+
+    // The workers that keep the ledger's entries, the sequencer's first.
+    pub replicas: Vec<NodeId>,
+
+    // The replicas before the newest generation, until its sequencer has
+    // aligned the new ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+
+    // The workers with a sandbox that binds the ledger, which the sequencer
+    // takes calls from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<NodeId>,
+
+    pub max_bytes: u64,
+
+    pub batch_bytes: u64,
+
+    pub append_rate: u32,
+
+    pub snapshot_bytes: u64,
+
+    // The project's ledgers hold more than its `ledger_mib` quota, so
+    // appends and claims are refused.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub storage_full: bool,
+
+    // The holder of the ledger's claim, as the controller last saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<ledger::Holder>,
+
+    // The controller recorded the segment this generation starts and
+    // dropped `previous`, so the sequencer serves.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub settled: bool,
+
+    // The worker keeps none of the ledger's entries, and has the route only
+    // to send its sandboxes' calls to the sequencer.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub call_only: bool,
+}
+
+impl LedgerRoute {
+    pub fn keeps(&self, node: NodeId) -> bool {
+        self.replicas.contains(&node) || self.previous.contains(&node)
+    }
+}
+
 // The sandbox of a durable key that runs on the worker, at the key's
 // generation, which its storage and requests check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -735,9 +796,18 @@ pub struct Routes {
 
     // The durable sandboxes that run on the worker.
     pub seats: Vec<Seat>,
+
+    pub ledgers: Vec<LedgerRoute>,
+
+    // Removed ledgers, whose entries workers delete.
+    pub removed_ledgers: Vec<LedgerId>,
 }
 
 impl Routes {
+    pub fn ledger(&self, ledger: LedgerId) -> Option<&LedgerRoute> {
+        self.ledgers.iter().find(|route| route.ledger == ledger)
+    }
+
     pub fn durable(&self, class: DurableClassId, shard: u16) -> Option<&DurableRoute> {
         self.durables
             .iter()

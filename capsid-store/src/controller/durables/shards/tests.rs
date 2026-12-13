@@ -103,6 +103,7 @@ fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
             node: *node,
             online: true,
             silent_ms: 0,
+            labels: Default::default(),
         })
         .collect()
 }
@@ -112,6 +113,7 @@ fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
         node,
         online: false,
         silent_ms,
+        labels: Default::default(),
     }
 }
 
@@ -546,7 +548,7 @@ fn test_a_silent_workers_shards_move_after_its_lease_and_a_margin() -> Result {
     // Until the first worker's lease and the margin pass, its shards wait,
     // and say why; its host still counts as serving.
     for silence in [0, 5_000, 19_999] {
-        let contacts = [silent(a, silence), online(&[b])[0], online(&[c])[0]];
+        let contacts = [silent(a, silence), online(&[b])[0].clone(), online(&[c])[0].clone()];
         store.assign_durable_shards(UnixMillis::from_ms(20), &contacts)?;
         let waiting = store.list_durable_shards("rooms")?;
         for (old, new) in before.iter().zip(&waiting) {
@@ -562,7 +564,7 @@ fn test_a_silent_workers_shards_move_after_its_lease_and_a_margin() -> Result {
     }
 
     // Without a majority of the replicas reachable, they still wait.
-    let contacts = [silent(a, 20_000), online(&[b])[0], silent(c, 20_000)];
+    let contacts = [silent(a, 20_000), online(&[b])[0].clone(), silent(c, 20_000)];
     store.assign_durable_shards(UnixMillis::from_ms(30), &contacts)?;
     for shard in store.list_durable_shards("rooms")? {
         assert_eq!(shard.owner, Some(endpoint(&first)));
@@ -578,9 +580,9 @@ fn test_a_silent_workers_shards_move_after_its_lease_and_a_margin() -> Result {
     // lost worker's no longer is, and a fourth worker replaces it.
     let contacts = [
         silent(a, 20_000),
-        online(&[b])[0],
-        online(&[c])[0],
-        online(&[d])[0],
+        online(&[b])[0].clone(),
+        online(&[c])[0].clone(),
+        online(&[d])[0].clone(),
     ];
     store.assign_durable_shards(UnixMillis::from_ms(40), &contacts)?;
     for (old, new) in before.iter().zip(store.list_durable_shards("rooms")?) {

@@ -1506,6 +1506,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-ledger-storage"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "capsid-segment-log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "capsid-membership"
 version = "0.1.0-alpha.3"
 dependencies = [

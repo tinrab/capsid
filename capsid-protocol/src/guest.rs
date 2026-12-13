@@ -6,7 +6,10 @@ pub const PATH_PREFIX: &str = "/v1";
 
 pub const REQUEST_HEADER: &str = "x-capsid-request-id";
 
-pub const LEASE_HEADER: &str = "x-capsid-lease";
+// A ledger snapshot's index and digest, beside its bytes.
+pub const SNAPSHOT_INDEX_HEADER: &str = "x-capsid-snapshot-index";
+
+pub const SNAPSHOT_DIGEST_HEADER: &str = "x-capsid-snapshot-digest";
 
 pub const MAX_CONNECTIONS: usize = 64;
 

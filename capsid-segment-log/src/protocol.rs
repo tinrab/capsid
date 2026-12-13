@@ -260,7 +260,7 @@ fn split<T: for<'de> Deserialize<'de>>(encoded: &[u8]) -> Result<(T, &[u8])> {
 }
 
 // Entries as index, generation, length, and bytes, one after another.
-pub fn encode_entries(entries: &[Entry]) -> Vec<u8> {
+pub(crate) fn encode_entries(entries: &[Entry]) -> Vec<u8> {
     let size: usize = entries.iter().map(|entry| 20 + entry.data.len()).sum();
     let mut body = Vec::with_capacity(size);
     for entry in entries {
@@ -273,7 +273,7 @@ pub fn encode_entries(entries: &[Entry]) -> Vec<u8> {
     body
 }
 
-pub fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
+pub(crate) fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     while !body.is_empty() {
         let damaged = || Error::invalid("a segment log message holds a damaged entry");

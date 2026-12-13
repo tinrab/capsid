@@ -236,10 +236,7 @@ const KINDS: [Kind; 19] = [
     },
     Kind {
         expired: "SELECT id FROM ledgers WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[
-            "DELETE FROM ledger_entries WHERE ledger = ?1",
-            "DELETE FROM ledger_snapshots WHERE ledger = ?1",
-        ],
+        children: &[],
         parent: "DELETE FROM ledgers WHERE id = ?1",
     },
     // Its service addresses are free again once the network is gone.

@@ -201,7 +201,7 @@ fn save(connection: &Connection, shard: &Shard) -> Result<()> {
 }
 
 // What the leader knows of a worker's contact with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerContact {
     pub node: NodeId,
 
@@ -210,6 +210,9 @@ pub struct WorkerContact {
     // How long the leader has gone without hearing from it, at least; zero
     // while it is online.
     pub silent_ms: u64,
+
+    // Its labels, as it last reported them.
+    pub labels: Labels,
 }
 
 // Whether a worker is lost, or has been out of contact past its lease and a

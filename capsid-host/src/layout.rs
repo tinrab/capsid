@@ -7,8 +7,8 @@ use std::{
 };
 
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, PreparationId,
-    ProjectId, VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
+    AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId,
+    PreparationId, ProjectId, VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -105,6 +105,8 @@ directory! {
         // The storage of durables: a directory for each class, with one for
         // each shard this worker keeps.
         durables = "durables";
+        // The entries of the ledgers this worker keeps, a directory each.
+        ledgers = "ledgers";
         storage_options = "storage.json";
         snapshots = "snapshots";
         disk_leases = "disk-leases";
@@ -355,6 +357,10 @@ impl StateRoot {
 
     pub fn checkpoint(&self, id: CheckpointId) -> CheckpointDir {
         CheckpointDir(self.checkpoints().join(id.to_string()))
+    }
+
+    pub fn ledger(&self, ledger: LedgerId) -> PathBuf {
+        self.ledgers().join(ledger.to_string())
     }
 
     pub fn durable_class(&self, class: DurableClassId) -> PathBuf {

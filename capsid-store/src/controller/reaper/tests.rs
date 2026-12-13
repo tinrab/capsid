@@ -4,7 +4,7 @@ use capsid_core::testing::Result;
 use capsid_database::records;
 use capsid_model::{
     Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid,
-    ledger::{Limits, Spec},
+    ledger::Spec,
     private_network::NetworkSpec,
 };
 
@@ -77,7 +77,8 @@ fn test_a_removed_ledger_is_deleted_after_a_day() -> Result {
     let mut store = testing::store()?;
     let spec = Spec {
         name: valid_name("tasks"),
-        limits: Limits::default(),
+        max_mib: None,
+        spread: None,
     };
     let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
     store.remove_ledger(ledger.id, RequestId::new())?;

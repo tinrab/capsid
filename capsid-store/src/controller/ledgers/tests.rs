@@ -1,12 +1,13 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    IdempotentRequest, InstanceSpec, RequestId, Runtime,
-    ledger::{Limits, MAX_ENTRY_BYTES, SnapshotRequest},
+    InstanceSpec, LedgerId, NodeId, RequestId, Runtime,
+    cluster::Labels,
+    ledger::{Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, Writer},
     time::UnixMillis,
 };
-use serde_json::{Value, json};
 
 use crate::{
+    ControllerStore, WorkerContact,
     controller::ledgers::*,
     testing::{self, new_instance, valid_name},
 };
@@ -14,17 +15,64 @@ use crate::{
 fn spec(name: &str) -> Spec {
     Spec {
         name: valid_name(name),
-        limits: Limits::default(),
+        max_mib: None,
+        spread: None,
     }
 }
 
-fn append(data: Value) -> AppendRequest {
-    AppendRequest {
-        request_id: RequestId::new(),
-        data,
-        expected_next: None,
-        lease: None,
+fn now() -> UnixMillis {
+    UnixMillis::from_ms(1_000)
+}
+
+fn workers(count: usize) -> Vec<NodeId> {
+    let mut nodes: Vec<NodeId> = (0..count).map(|_| NodeId::new()).collect();
+    nodes.sort();
+    nodes
+}
+
+fn contact(node: NodeId, zone: Option<&str>) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: true,
+        silent_ms: 0,
+        labels: zone
+            .map(|zone| format!("zone={zone}").parse())
+            .transpose()
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
     }
+}
+
+fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
+    nodes.iter().map(|node| contact(*node, None)).collect()
+}
+
+fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: false,
+        silent_ms,
+        labels: Labels::default(),
+    }
+}
+
+fn create(store: &mut ControllerStore, name: &str) -> Result<Ledger> {
+    Ok(store.create_ledger(RequestId::new(), Valid::create(spec(name))?)?)
+}
+
+fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Ledger> {
+    let current = store.find_ledger(ledger.to_string())?;
+    let sequencer = current.sequencer.ok_or("no sequencer")?;
+    store.settle_ledgers(
+        sequencer,
+        &[LedgerSettled {
+            ledger,
+            generation: current.generation,
+            end,
+        }],
+    )?;
+    Ok(store.find_ledger(ledger.to_string())?)
 }
 
 #[test]
@@ -32,6 +80,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     let mut store = testing::store()?;
     let request = RequestId::new();
     let ledger = store.create_ledger(request, Valid::create(spec("tasks"))?)?;
+    assert_eq!(ledger.max_mib, DEFAULT_MAX_MIB);
     assert_eq!(
         store.create_ledger(request, Valid::create(spec("tasks"))?)?,
         ledger
@@ -45,177 +94,156 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_ledger("tasks")?, ledger);
-    assert_eq!(store.find_ledger(ledger.id.to_string())?, ledger);
 
-    let removal = IdempotentRequest {
-        request_id: RequestId::new(),
-    };
-    let removed = store.remove_ledger("tasks", removal.request_id)?;
+    let removal = RequestId::new();
+    let removed = store.remove_ledger("tasks", removal)?;
     assert_eq!(removed.state, State::Removed);
-    assert_eq!(store.remove_ledger("tasks", removal.request_id)?, removed);
-    assert!(matches!(
-        store.find_ledger("tasks"),
-        Err(ref error) if error.is_not_found()
-    ));
-    // The name is released; the identity is not reused.
-    assert_ne!(
-        store
-            .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
-            .id,
-        ledger.id
-    );
+    assert_eq!(store.remove_ledger("tasks", removal)?, removed);
+    assert!(store.find_ledger("tasks").is_err());
+    assert_ne!(create(&mut store, "tasks")?.id, ledger.id);
     Ok(())
 }
 
 #[test]
-fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
+fn test_a_ledger_gets_up_to_three_replicas_with_the_sequencer_first() -> Result {
     let mut store = testing::store()?;
-    let ledger = store
-        .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
-        .id;
-    let first = append(json!({"task": 1}));
-    assert_eq!(
-        store
-            .append_ledger(ledger, Writer::Operator, &first, UnixMillis::from_ms(10))?
-            .index,
-        1
-    );
-    assert_eq!(
-        store
-            .append_ledger(
-                ledger,
-                Writer::Operator,
-                &append(json!({"task": 2})),
-                UnixMillis::from_ms(11)
-            )?
-            .index,
-        2
-    );
-    // A retry after a lost response commits nothing new.
-    assert_eq!(
-        store
-            .append_ledger(ledger, Writer::Operator, &first, UnixMillis::from_ms(12))?
-            .index,
-        1
-    );
-    let mut changed = first.clone();
-    changed.data = json!({"task": 3});
-    assert!(matches!(
-        store.append_ledger(ledger, Writer::Operator, &changed, UnixMillis::from_ms(12)),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    let page = store.read_ledger(ledger, Query::default())?;
-    assert_eq!(
-        page.entries
-            .iter()
-            .map(|entry| entry.index)
-            .collect::<Vec<_>>(),
-        vec![1, 2]
-    );
-    assert_eq!(page.entries[0].data, json!({"task": 1}));
-    assert_eq!((page.next, page.tail), (3, 3));
-    let rest = store.read_ledger(ledger, Query { from: 3, limit: 10 })?;
-    assert_eq!(rest.entries, []);
-    assert_eq!(rest.next, 3);
-    Ok(())
-}
+    let ledger = create(&mut store, "tasks")?.id;
+    store.assign_ledgers(now(), &[])?;
+    let waiting = store.find_ledger("tasks")?;
+    assert_eq!(waiting.generation, 0);
+    assert!(waiting.waiting.is_some_and(|reason| reason.contains("no live worker")));
 
-#[test]
-fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
-    let mut store = testing::store()?;
-    let ledger = store
-        .create_ledger(RequestId::new(), Valid::create(spec("claims"))?)?
-        .id;
-    let mut first = append(json!({"claim": "a"}));
-    first.expected_next = Some(1);
-    let mut second = append(json!({"claim": "b"}));
-    second.expected_next = Some(1);
-    assert_eq!(
-        store
-            .append_ledger(ledger, Writer::Operator, &first, UnixMillis::from_ms(1))?
-            .index,
-        1
-    );
-    assert!(matches!(
-        store.append_ledger(ledger, Writer::Operator, &second, UnixMillis::from_ms(1)),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    assert_eq!(
-        store.read_ledger(ledger, Query::default())?.entries.len(),
-        1
-    );
-    Ok(())
-}
-
-#[test]
-fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
-    let mut store = testing::store()?;
-    let ledger = store
-        .create_ledger(
-            RequestId::new(),
-            Valid::create(Spec {
-                name: valid_name("small"),
-                limits: Limits {
-                    entries: 2,
-                    bytes: Limits::default().bytes,
-                },
-            })?,
-        )?
-        .id;
-    for value in 0..2 {
-        store.append_ledger(
-            ledger,
-            Writer::Operator,
-            &append(json!(value)),
-            UnixMillis::from_ms(1),
-        )?;
+    for count in 1..=4 {
+        let mut store = testing::store()?;
+        let ledger = create(&mut store, "tasks")?.id;
+        let nodes = workers(count);
+        store.assign_ledgers(now(), &online(&nodes))?;
+        let assigned = store.find_ledger(ledger.to_string())?;
+        assert_eq!(assigned.generation, 1);
+        assert_eq!(assigned.replicas.len(), count.min(3));
+        assert_eq!(assigned.sequencer, assigned.replicas.first().copied());
+        assert!(assigned.previous.is_empty());
+        let settled = settle(&mut store, ledger, 0)?;
+        assert_eq!(settled.waiting, None);
+        assert_eq!(settled.segments.len(), 1);
+        assert_eq!(settled.segments[0].first, 1);
+        // Nothing changes while the workers do not.
+        store.assign_ledgers(now(), &online(&nodes))?;
+        assert_eq!(store.find_ledger(ledger.to_string())?, settled);
     }
-    assert!(matches!(
-        store.append_ledger(
-            ledger,
-            Writer::Operator,
-            &append(json!(2)),
-            UnixMillis::from_ms(1)
-        ),
-        Err(ref error) if error.category() == Category::QuotaExceeded
-    ));
-    let oversized = append(json!("x".repeat(MAX_ENTRY_BYTES)));
-    assert!(
-        store
-            .append_ledger(ledger, Writer::Operator, &oversized, UnixMillis::from_ms(1))
-            .is_err()
-    );
-    let current = store.find_ledger("small")?;
-    assert_eq!((current.next, current.entries()), (3, 2));
+    let _ = ledger;
     Ok(())
 }
 
 #[test]
-fn test_reads_are_bounded_and_resume_without_gaps() -> Result {
+fn test_replicas_spread_over_zones() -> Result {
     let mut store = testing::store()?;
-    let ledger = store
-        .create_ledger(RequestId::new(), Valid::create(spec("bulk"))?)?
-        .id;
-    for value in 0..300 {
-        store.append_ledger(
+    store.create_ledger(
+        RequestId::new(),
+        Valid::create(Spec {
+            spread: Some("zone".to_owned()),
+            ..spec("tasks")
+        })?,
+    )?;
+    let nodes = workers(5);
+    let zones = ["a", "a", "b", "b", "c"];
+    let contacts: Vec<WorkerContact> = nodes
+        .iter()
+        .zip(zones)
+        .map(|(node, zone)| contact(*node, Some(zone)))
+        .collect();
+    store.assign_ledgers(now(), &contacts)?;
+    let ledger = store.find_ledger("tasks")?;
+    let mut chosen: Vec<&str> = ledger
+        .replicas
+        .iter()
+        .filter_map(|node| nodes.iter().position(|known| known == node))
+        .map(|position| zones[position])
+        .collect();
+    chosen.sort_unstable();
+    assert_eq!(chosen, ["a", "b", "c"]);
+    Ok(())
+}
+
+#[test]
+fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(4);
+    store.assign_ledgers(now(), &online(&nodes[..3]))?;
+    let first = settle(&mut store, ledger, 0)?;
+    let sequencer = first.sequencer.ok_or("no sequencer")?;
+
+    let mut contacts: Vec<WorkerContact> = online(&nodes)
+        .into_iter()
+        .filter(|contact| contact.node != sequencer)
+        .collect();
+    contacts.push(silent(sequencer, LEDGER_GONE_MS - 1));
+    store.assign_ledgers(now(), &contacts)?;
+    let held = store.find_ledger("tasks")?;
+    assert_eq!(held.generation, 1);
+    assert!(held.waiting.is_some_and(|reason| reason.contains("out of contact")));
+
+    contacts.pop();
+    contacts.push(silent(sequencer, LEDGER_GONE_MS));
+    store.assign_ledgers(now(), &contacts)?;
+    let moved = store.find_ledger("tasks")?;
+    assert_eq!(moved.generation, 2);
+    assert_ne!(moved.sequencer, Some(sequencer));
+    assert!(!moved.replicas.contains(&sequencer));
+    assert_eq!(moved.replicas.len(), 3);
+    assert_eq!(moved.previous, first.replicas);
+
+    // A settle for the old generation changes nothing.
+    store.settle_ledgers(
+        sequencer,
+        &[LedgerSettled {
             ledger,
-            Writer::Operator,
-            &append(json!(value)),
-            UnixMillis::from_ms(1),
-        )?;
+            generation: 1,
+            end: 9,
+        }],
+    )?;
+    assert_eq!(store.find_ledger("tasks")?, moved);
+
+    let settled = settle(&mut store, ledger, 7)?;
+    assert!(settled.previous.is_empty());
+    assert_eq!(settled.segments.len(), 2);
+    assert_eq!(settled.segments[0].end, Some(7));
+    assert_eq!(settled.segments[1].first, 8);
+    assert_eq!(settled.segments[1].generation, 2);
+    Ok(())
+}
+
+#[test]
+fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(4);
+    store.assign_ledgers(now(), &online(&nodes[..3]))?;
+    let first = settle(&mut store, ledger, 0)?;
+    let mut contacts = vec![contact(nodes[3], None)];
+    for node in &first.replicas[1..] {
+        contacts.push(silent(*node, LEDGER_GONE_MS));
     }
-    let mut seen = Vec::new();
-    let mut from = 1;
-    loop {
-        let page = store.read_ledger(ledger, Query { from, limit: 1000 })?;
-        assert!(page.entries.len() <= MAX_READ_ENTRIES);
-        if page.entries.is_empty() {
-            break;
-        }
-        seen.extend(page.entries.iter().map(|entry| entry.index));
-        from = page.next;
-    }
-    assert_eq!(seen, (1..=300).collect::<Vec<_>>());
+    contacts.push(contact(first.replicas[0], None));
+    store.assign_ledgers(now(), &contacts)?;
+    let waiting = store.find_ledger("tasks")?;
+    assert_eq!(waiting.generation, 1);
+    assert!(waiting.waiting.is_some_and(|reason| reason.contains("majority")));
+    Ok(())
+}
+
+#[test]
+fn test_forget_drops_a_worker_from_every_ledger() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(3);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let tx = store.connection.write()?;
+    forget(&tx, nodes[1])?;
+    tx.commit()?;
+    let forgotten = store.find_ledger(ledger.to_string())?;
+    assert!(!forgotten.replicas.contains(&nodes[1]));
     Ok(())
 }
 
@@ -265,7 +293,7 @@ fn binding(name: &str, access: Access) -> Binding {
 #[test]
 fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() -> Result {
     let mut store = testing::store()?;
-    store.create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?;
+    create(&mut store, "tasks")?;
     assert!(matches!(
         store.create_instance(new_instance(
             RequestId::new(),
@@ -284,110 +312,66 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
     Ok(())
 }
 
-fn snapshot_request(index: u64, data: Value) -> SnapshotRequest {
-    SnapshotRequest {
-        request_id: RequestId::new(),
-        index,
-        data,
-        lease: None,
-    }
-}
-
 #[test]
-fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Result {
+fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
     let mut store = testing::store()?;
-    let ledger = store
-        .create_ledger(RequestId::new(), Valid::create(spec("events"))?)?
-        .id;
-    for value in 1..=5 {
-        store.append_ledger(
-            ledger,
-            Writer::Operator,
-            &append(json!(value)),
-            UnixMillis::from_ms(1),
-        )?;
-    }
-    assert!(matches!(
-        store.snapshot_ledger(
-            ledger,
-            Writer::Operator,
-            &snapshot_request(6, json!(0)),
-            UnixMillis::from_ms(2)
-        ),
-        Err(ref error) if error.category() == Category::InvalidInput
-    ));
-    let request = snapshot_request(3, json!({"sum": 6}));
-    let snapshot =
-        store.snapshot_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(2))?;
-    assert_eq!(
-        store.snapshot_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(3))?,
-        snapshot
-    );
-    let current = store.find_ledger("events")?;
-    assert_eq!((current.first, current.next, current.entries()), (4, 6, 2));
+    let ledger = create(&mut store, "tasks")?.id;
+    let client = testing::node();
+    let mut nodes = workers(3);
+    nodes.retain(|node| *node != client);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let assigned = settle(&mut store, ledger, 0)?;
+    let instance = store
+        .create_instance(new_instance(
+            RequestId::new(),
+            bound_spec("agent", vec![binding("tasks", Access::Append)]),
+        ))?
+        .instance;
+    assert_eq!(instance.worker, client);
 
-    // A reader behind the truncation point receives the snapshot, then the rest.
-    let page = store.read_ledger(ledger, Query::default())?;
-    assert_eq!(page.snapshot.as_ref().map(|value| value.index), Some(3));
-    assert_eq!(
-        page.entries
-            .iter()
-            .map(|entry| entry.index)
-            .collect::<Vec<_>>(),
-        vec![4, 5]
-    );
-    // A reader at or after the first retained entry receives no snapshot.
-    assert!(
-        store
-            .read_ledger(ledger, Query { from: 4, limit: 10 })?
-            .snapshot
-            .is_none()
-    );
-    // Snapshots never move backwards, and indexes are never reused.
-    assert!(matches!(
-        store.snapshot_ledger(
-            ledger,
-            Writer::Operator,
-            &snapshot_request(2, json!(0)),
-            UnixMillis::from_ms(4)
-        ),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    assert_eq!(
-        store
-            .append_ledger(
-                ledger,
-                Writer::Operator,
-                &append(json!(6)),
-                UnixMillis::from_ms(5)
-            )?
-            .index,
-        6
-    );
-    Ok(())
-}
+    let tx = store.connection.write()?;
+    let (keeper, _) = ledger_routes(&tx, assigned.replicas[0])?;
+    assert_eq!(keeper.len(), 1);
+    assert!(!keeper[0].call_only);
+    assert!(keeper[0].settled);
+    assert_eq!(keeper[0].clients, vec![client]);
+    let (caller, _) = ledger_routes(&tx, client)?;
+    assert_eq!(caller.len(), 1);
+    assert!(caller[0].call_only);
+    let (stranger, removed) = ledger_routes(&tx, NodeId::new())?;
+    assert!(stranger.is_empty());
+    assert!(removed.is_empty());
+    drop(tx);
 
-#[test]
-fn test_an_accepted_append_signals_its_ledger_and_every_change_watch() -> Result {
-    let mut store = testing::store()?;
-    let tasks = store
-        .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
-        .id;
-    let other = store
-        .create_ledger(RequestId::new(), Valid::create(spec("other"))?)?
-        .id;
-    let commits = store.commits();
-    let (appended, untouched) = (commits.ledger(tasks), commits.ledger(other));
-    let mut changes = commits.changes();
-    changes.mark_unchanged();
-    store.append_ledger(
-        tasks,
-        Writer::Operator,
-        &append(json!(1)),
-        UnixMillis::from_ms(1),
-    )?;
-    assert!(appended.has_changed()?);
-    assert!(!untouched.has_changed()?);
-    assert!(changes.has_changed()?);
+    // A report from the sequencer names the holder, which routes carry.
+    let sequencer = assigned.sequencer.ok_or("no sequencer")?;
+    let holder = Writer::Attempt {
+        instance: instance.id,
+        attempt: instance.attempt,
+    };
+    let report = LedgerReport {
+        sequence: 1,
+        ledgers: vec![LedgerUse {
+            ledger,
+            generation: assigned.generation,
+            first: 1,
+            next: 4,
+            epoch: 1,
+            holder: Some(holder),
+            stored_bytes: 100,
+            snapshot: None,
+            appends: 3,
+            append_bytes: 30,
+        }],
+    };
+    store.report_ledgers(sequencer, &report, now())?;
+    let reported = store.find_ledger("tasks")?;
+    assert_eq!(reported.stored_bytes(), 100);
+    // Another worker's word, or the same report again, is not taken.
+    store.report_ledgers(nodes[2], &report, now())?;
+    assert_eq!(store.find_ledger("tasks")?, reported);
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, client)?;
+    assert_eq!(routes[0].holder.map(|holder| holder.writer), Some(holder));
     Ok(())
 }

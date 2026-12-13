@@ -1,0 +1,476 @@
+use std::{collections::BTreeMap, sync::Mutex};
+
+use capsid_core::{Category, testing::Result};
+use capsid_model::{
+    AttemptId, InstanceId, RequestId,
+    ledger::{Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryKind, PageHeader, Trimmed},
+};
+use capsid_segment_log::Sending;
+use tokio::time::Instant;
+
+use super::*;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+// Workers that reach each other's `Ledgers` directly, through the encoded
+// messages, unless a test took one down.
+#[derive(Default)]
+struct Network {
+    workers: Mutex<BTreeMap<NodeId, Ledgers>>,
+
+    down: Mutex<BTreeSet<NodeId>>,
+}
+
+struct Link {
+    from: NodeId,
+
+    network: Arc<Network>,
+}
+
+impl Peers for Link {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+        Box::pin(async move {
+            if lock(&self.network.down).contains(&node) || lock(&self.network.down).contains(&self.from) {
+                return Err(Error::busy(format!("worker {node} is down")));
+            }
+
+            let target = lock(&self.network.workers)
+                .get(&node)
+                .cloned()
+                .ok_or_else(|| Error::not_found("no such worker"))?;
+            let reply = target.serve(self.from, Request::decode(&request.encode()?)?).await?;
+            Reply::decode(&reply.encode()?)
+        })
+    }
+}
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+
+    network: Arc<Network>,
+
+    nodes: Vec<NodeId>,
+
+    roots: Vec<StateRoot>,
+
+    ledger: LedgerId,
+
+    route: LedgerRoute,
+}
+
+fn writer() -> Writer {
+    Writer::Attempt {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+    }
+}
+
+impl Fixture {
+    fn create(count: usize) -> Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let network = Arc::new(Network::default());
+        let mut nodes: Vec<NodeId> = (0..count).map(|_| NodeId::new()).collect();
+        nodes.sort();
+        let mut roots = Vec::new();
+        for (position, node) in nodes.iter().enumerate() {
+            let root = StateRoot::new(directory.path().join(position.to_string()));
+            let ledgers = Ledgers::new(
+                root.clone(),
+                Arc::new(Link {
+                    from: *node,
+                    network: Arc::clone(&network),
+                }),
+            );
+            lock(&network.workers).insert(*node, ledgers);
+            roots.push(root);
+        }
+
+        let ledger = LedgerId::new();
+        let route = LedgerRoute {
+            ledger,
+            project: capsid_model::ProjectId::DEFAULT,
+            generation: 1,
+            sequencer: nodes[0],
+            replicas: nodes.iter().copied().take(3).collect(),
+            previous: Vec::new(),
+            clients: Vec::new(),
+            max_bytes: 1 << 30,
+            batch_bytes: 1 << 20,
+            append_rate: DEFAULT_APPEND_RATE,
+            snapshot_bytes: 1 << 28,
+            storage_full: false,
+            holder: None,
+            settled: false,
+            call_only: false,
+        };
+        Ok(Self {
+            _directory: directory,
+            network,
+            nodes,
+            roots,
+            ledger,
+            route,
+        })
+    }
+
+    fn ledgers(&self, node: NodeId) -> Result<Ledgers> {
+        Ok(lock(&self.network.workers)
+            .get(&node)
+            .cloned()
+            .ok_or("no such worker")?)
+    }
+
+    // Gives every worker the route, as the controller would.
+    fn publish(&self, route: &LedgerRoute) -> Result {
+        for node in &self.nodes {
+            let routes = Routes {
+                ledgers: vec![LedgerRoute {
+                    call_only: !route.keeps(*node),
+                    ..route.clone()
+                }],
+                ..Routes::default()
+            };
+            self.ledgers(*node)?.route(*node, &routes)?;
+        }
+        Ok(())
+    }
+
+    // Publishes the route, waits for its sequencer to report itself started,
+    // and publishes it as settled.
+    async fn settle(&mut self, route: LedgerRoute) -> Result<u64> {
+        self.route = route;
+        self.route.settled = false;
+        self.publish(&self.route.clone())?;
+        let sequencer = self.ledgers(self.route.sequencer)?;
+        let deadline = Instant::now() + WAIT;
+        let end = loop {
+            if let Some(settled) = sequencer
+                .settled()
+                .into_iter()
+                .find(|settled| settled.generation == self.route.generation)
+            {
+                break settled.end;
+            }
+
+            if Instant::now() >= deadline {
+                return Err("the sequencer did not start".into());
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        };
+        self.route.previous.clear();
+        self.route.settled = true;
+        self.publish(&self.route.clone())?;
+        Ok(end)
+    }
+
+    async fn call(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<(Answer, Vec<Vec<u8>>)> {
+        let node = self.route.sequencer;
+        Ok(self.ledgers(node)?.call(node, self.ledger, call, bodies).await?)
+    }
+
+    async fn append(&self, writer: Writer, epoch: Option<u64>, entries: &[&str]) -> Result<Appended> {
+        let bodies = entries.iter().map(|entry| entry.as_bytes().to_vec()).collect();
+        let call = Call::Append {
+            writer,
+            request: RequestId::new(),
+            epoch,
+            expect_next: None,
+        };
+        match self.call(call, bodies).await? {
+            (Answer::Appended(appended), _) => Ok(appended),
+            (other, _) => Err(format!("unexpected answer {other:?}").into()),
+        }
+    }
+
+    async fn read(&self, from: u64) -> Result<(PageHeader, Vec<Vec<u8>>)> {
+        let call = Call::Read {
+            from,
+            limit: 1000,
+            wait_ms: 0,
+        };
+        match self.call(call, Vec::new()).await? {
+            (Answer::Page(page), bodies) => Ok((page, bodies)),
+            (other, _) => Err(format!("unexpected answer {other:?}").into()),
+        }
+    }
+
+    async fn claim(&self, writer: Writer, expect_next: Option<u64>) -> Result<Claimed> {
+        let call = Call::Claim {
+            writer,
+            request: RequestId::new(),
+            expect_next,
+        };
+        match self.call(call, Vec::new()).await? {
+            (Answer::Claimed(claimed), _) => Ok(claimed),
+            (other, _) => Err(format!("unexpected answer {other:?}").into()),
+        }
+    }
+}
+
+fn category<T: std::fmt::Debug>(result: Result<T>) -> Option<Category> {
+    match result {
+        Ok(_) => None,
+        Err(error) => error
+            .downcast_ref::<Error>()
+            .map(Error::category),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_an_append_is_acknowledged_at_a_majority_and_read_back() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    lock(&fixture.network.down).insert(fixture.nodes[2]);
+    let appended = fixture.append(Writer::Operator, None, &["one", "two"]).await?;
+    assert_eq!((appended.start, appended.end, appended.epoch), (1, 2, 0));
+    let (page, bodies) = fixture.read(1).await?;
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[1].kind, EntryKind::Data);
+    assert_eq!(bodies, vec![b"one".to_vec(), b"two".to_vec()]);
+    assert_eq!(page.next, 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_calls_wait_for_the_sequencer_to_settle_and_follow_the_route() -> Result {
+    let fixture = Fixture::create(3)?;
+    fixture.publish(&fixture.route)?;
+    let refused = fixture.append(Writer::Operator, None, &["early"]).await;
+    assert_eq!(category(refused), Some(Category::Busy));
+    let other = fixture.nodes[1];
+    let refused = fixture
+        .ledgers(other)?
+        .call(
+            other,
+            fixture.ledger,
+            Call::Tail {
+                linearizable: false,
+            },
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(category(refused.map_err(Into::into)), Some(Category::Busy));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let (first, second) = (writer(), writer());
+    fixture.append(first, None, &["unclaimed"]).await?;
+    assert_eq!(
+        category(fixture.claim(first, Some(5)).await),
+        Some(Category::Conflict)
+    );
+    let claimed = fixture.claim(first, Some(2)).await?;
+    assert_eq!((claimed.epoch, claimed.index), (1, 2));
+    assert_eq!(
+        category(fixture.append(first, None, &["no epoch"]).await),
+        Some(Category::Conflict)
+    );
+    assert_eq!(
+        category(fixture.append(second, Some(1), &["not the holder"]).await),
+        Some(Category::Conflict)
+    );
+    fixture.append(first, Some(1), &["held"]).await?;
+
+    let taken = fixture.claim(second, None).await?;
+    assert_eq!(taken.epoch, 2);
+    assert_eq!(
+        category(fixture.append(first, Some(1), &["stale"]).await),
+        Some(Category::Conflict)
+    );
+    let release = Call::Release {
+        writer: second,
+        request: RequestId::new(),
+        epoch: 2,
+    };
+    let (released, _) = fixture.call(release, Vec::new()).await?;
+    assert_eq!(released, Answer::Claimed(Claimed { epoch: 3, index: 5 }));
+    assert_eq!(
+        category(fixture.append(second, Some(3), &["released"]).await),
+        Some(Category::Conflict)
+    );
+    assert_eq!(
+        category(fixture.append(second, None, &["released"]).await),
+        Some(Category::Conflict)
+    );
+
+    let (page, _) = fixture.read(1).await?;
+    let kinds: Vec<EntryKind> = page.entries.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EntryKind::Data,
+            EntryKind::Claim,
+            EntryKind::Data,
+            EntryKind::Claim,
+            EntryKind::Release
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_retry_is_answered_from_the_window_even_after_failover() -> Result {
+    let mut fixture = Fixture::create(4)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let request = RequestId::new();
+    let call = |body: &str| {
+        (
+            Call::Append {
+                writer: Writer::Operator,
+                request,
+                epoch: None,
+                expect_next: None,
+            },
+            vec![body.as_bytes().to_vec()],
+        )
+    };
+    let (call_a, body_a) = call("a");
+    let (first, _) = fixture.call(call_a.clone(), body_a.clone()).await?;
+    let (again, _) = fixture.call(call_a.clone(), body_a.clone()).await?;
+    assert_eq!(
+        (first.clone(), again),
+        (
+            Answer::Appended(Appended {
+                start: 1,
+                end: 1,
+                tail: 2,
+                epoch: 0
+            }),
+            Answer::Appended(Appended {
+                start: 1,
+                end: 1,
+                tail: 2,
+                epoch: 0
+            })
+        )
+    );
+    let (call_b, body_b) = call("b");
+    assert_eq!(
+        category(fixture.call(call_b, body_b).await),
+        Some(Category::Conflict)
+    );
+
+    // The sequencer's worker is lost; a new sequencer reads the window back.
+    let old = fixture.route.sequencer;
+    lock(&fixture.network.down).insert(old);
+    let mut moved = fixture.route.clone();
+    moved.generation = 2;
+    moved.sequencer = fixture.nodes[1];
+    moved.previous = moved.replicas.clone();
+    moved.replicas = vec![fixture.nodes[1], fixture.nodes[2], fixture.nodes[3]];
+    let end = fixture.settle(moved).await?;
+    assert_eq!(end, 1);
+    let (retried, _) = fixture.call(call_a, body_a).await?;
+    assert!(matches!(retried, Answer::Appended(Appended { start: 1, end: 1, .. })));
+    let (page, _) = fixture.read(1).await?;
+    assert_eq!(page.entries.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    for value in ["1", "2", "3", "4"] {
+        fixture.append(Writer::Operator, None, &[value]).await?;
+    }
+    assert_eq!(
+        category(
+            fixture
+                .call(
+                    Call::Trim {
+                        writer: Writer::Operator,
+                        request: RequestId::new(),
+                        epoch: None,
+                        through: 2,
+                    },
+                    Vec::new()
+                )
+                .await
+        ),
+        Some(Category::Conflict)
+    );
+
+    let request = RequestId::new();
+    let part = |offset: u64, last: bool| Call::PutSnapshot {
+        writer: Writer::Operator,
+        request,
+        epoch: None,
+        index: 3,
+        offset,
+        last,
+    };
+    let (answer, _) = fixture.call(part(0, false), vec![b"sum=".to_vec()]).await?;
+    assert_eq!(answer, Answer::Part { offset: 4 });
+    let (answer, _) = fixture.call(part(4, true), vec![b"6".to_vec()]).await?;
+    let Answer::Snapshot(snapshot) = answer else {
+        return Err("the snapshot was not stored".into());
+    };
+    assert_eq!((snapshot.index, snapshot.size_bytes), (3, 5));
+
+    let (trimmed, _) = fixture
+        .call(
+            Call::Trim {
+                writer: Writer::Operator,
+                request: RequestId::new(),
+                epoch: None,
+                through: 3,
+            },
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(trimmed, Answer::Trimmed(Trimmed { first: 4 }));
+    let (page, bodies) = fixture.read(1).await?;
+    assert_eq!(page.snapshot.map(|snapshot| snapshot.index), Some(3));
+    assert_eq!(bodies, vec![b"4".to_vec()]);
+    let (answer, bodies) = fixture
+        .call(
+            Call::GetSnapshot {
+                index: None,
+                offset: 0,
+            },
+            Vec::new(),
+        )
+        .await?;
+    assert!(matches!(answer, Answer::SnapshotPart { offset: 0, .. }));
+    assert_eq!(bodies, vec![b"sum=6".to_vec()]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_deleted() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    fixture.append(Writer::Operator, None, &["kept"]).await?;
+
+    // The sequencer's worker restarts with what its files hold.
+    let node = fixture.route.sequencer;
+    let restarted = Ledgers::new(
+        fixture.roots[0].clone(),
+        Arc::new(Link {
+            from: node,
+            network: Arc::clone(&fixture.network),
+        }),
+    );
+    lock(&fixture.network.workers).insert(node, restarted);
+    let mut again = fixture.route.clone();
+    again.generation = 2;
+    fixture.settle(again).await?;
+    let (page, bodies) = fixture.read(1).await?;
+    assert_eq!(page.next, 2);
+    assert_eq!(bodies, vec![b"kept".to_vec()]);
+
+    let directory = fixture.roots[1].ledger(fixture.ledger);
+    assert!(directory.exists());
+    let removed = Routes {
+        removed_ledgers: vec![fixture.ledger],
+        ..Routes::default()
+    };
+    fixture.ledgers(fixture.nodes[1])?.route(fixture.nodes[1], &removed)?;
+    assert!(!directory.exists());
+    Ok(())
+}

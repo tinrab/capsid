@@ -18,7 +18,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, durables, projects::quota},
+    controller::{ControllerStore, durables, ledgers, projects::quota},
     conversion::to_u16,
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -607,6 +607,7 @@ impl ControllerStore {
 
         (routes.durables, routes.removed_durables, routes.seats) =
             durables::durable_routes(&self.connection, node)?;
+        (routes.ledgers, routes.removed_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
         Ok(routes)
     }
 

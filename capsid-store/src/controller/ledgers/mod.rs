@@ -1,21 +1,20 @@
-use capsid_core::{len_u64, range};
+mod reports;
+mod routes;
+mod segments;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, Instance, LeaseToken, LedgerId, ProjectId, RequestId, Valid,
-    ledger::{
-        Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, Ledger,
-        LedgerOperation, LedgerReply, MAX_LEASE_MS, MAX_READ_BYTES, MAX_READ_ENTRIES, Page, Query,
-        Snapshot, SnapshotRequest, Spec, State, Writer,
-    },
+    LedgerId, ProjectId, RequestId, Valid,
+    ledger::{Binding, DEFAULT_MAX_MIB, Ledger, Spec, State},
     project::Limit,
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, Hasher};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::{routes::ledger_routes, segments::forget};
 use crate::{
-    controller::{ControllerStore, instances, projects::quota},
+    controller::{ControllerStore, projects::quota},
     named::{self, Named},
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -39,33 +38,16 @@ const LIST_LEDGERS: &str = concat!(
     ORDER BY name"
 );
 
+const ACTIVE_LEDGERS: &str = "
+    SELECT record FROM ledgers
+    WHERE json_extract(record, '$.state') = 'active'
+    ORDER BY rowid";
+
+const ANY_LEDGER: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
+
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
 
 const RELEASE_NAME: &str = "UPDATE ledgers SET name = NULL, record = ?2 WHERE id = ?1";
-
-const RELEASED_THROUGH: &str =
-    "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position <= ?2";
-
-const DELETE_THROUGH: &str = "DELETE FROM ledger_entries WHERE ledger = ?1 AND position <= ?2";
-
-const DELETE_ENTRIES: &str = "DELETE FROM ledger_entries WHERE ledger = ?1";
-
-const DELETE_SNAPSHOT: &str = "DELETE FROM ledger_snapshots WHERE ledger = ?1";
-
-const SNAPSHOT: &str = "SELECT record FROM ledger_snapshots WHERE ledger = ?1";
-
-const INSERT_ENTRY: &str =
-    "INSERT INTO ledger_entries (ledger, position, bytes, record) VALUES (?1, ?2, ?3, ?4)";
-
-const PUT_SNAPSHOT: &str = "
-    INSERT INTO ledger_snapshots (ledger, record) VALUES (?1, ?2)
-    ON CONFLICT(ledger) DO UPDATE SET record = excluded.record";
-
-const READ_ENTRIES: &str = "
-    SELECT bytes, record FROM ledger_entries
-    WHERE ledger = ?1 AND position >= ?2
-    ORDER BY position
-    LIMIT ?3";
 
 const BINDINGS: &str = "
     SELECT
@@ -106,6 +88,14 @@ impl Named for Ledger {
     );
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Receipt {
+    Create { spec: Spec, ledger: Ledger },
+
+    Remove { target: String, ledger: Ledger },
+}
+
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::execute(
         connection,
@@ -115,45 +105,15 @@ fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Receipt {
-    Create {
-        spec: Spec,
-        ledger: Ledger,
-    },
-    Remove {
-        target: String,
-        ledger: Ledger,
-    },
-    Append {
-        ledger: LedgerId,
-        writer: Writer,
-        input: ContentDigest,
-        index: u64,
-    },
-    Snapshot {
-        ledger: LedgerId,
-        writer: Writer,
-        input: ContentDigest,
-        snapshot: Snapshot,
-    },
-}
-
-fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
+pub(crate) fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
     records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
 }
 
-// A removed ledger keeps its record for receipts but is gone for every reader.
-fn load_active(connection: &Connection, id: LedgerId) -> Result<Ledger> {
-    let ledger = load(connection, id)?;
-    if ledger.state != State::Active {
-        return Err(StoreError::missing(Resource::Ledger, id.to_string()));
-    }
-    Ok(ledger)
+pub(crate) fn active(connection: &Connection) -> Result<Vec<Ledger>> {
+    records::list(connection, ACTIVE_LEDGERS, [])
 }
 
-fn update_ledger(connection: &Connection, ledger: &Ledger) -> Result<()> {
+pub(crate) fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::update(
         connection,
         UPDATE_LEDGER,
@@ -161,14 +121,6 @@ fn update_ledger(connection: &Connection, ledger: &Ledger) -> Result<()> {
         Resource::Ledger,
         ledger.id,
     )
-}
-
-// What a write request carries, so a replay with other content is refused.
-fn input_digest(index: u64, data: &[u8]) -> ContentDigest {
-    let mut hasher = Hasher::default();
-    hasher.update(&index.to_be_bytes());
-    hasher.update(data);
-    hasher.digest()
 }
 
 impl ControllerStore {
@@ -194,17 +146,22 @@ impl ControllerStore {
         }
 
         quota::admit_record(&tx, self.home, project, Limit::Ledgers)?;
-
         let ledger = Ledger {
             id: LedgerId::new(),
             project,
             name: spec.name.clone(),
-            limits: spec.limits,
-            first: 1,
-            next: 1,
-            bytes: 0,
+            max_mib: spec.max_mib.unwrap_or(DEFAULT_MAX_MIB),
+            spread: spec.spread.clone(),
             state: State::Active,
-            lease: None,
+            generation: 0,
+            sequencer: None,
+            replicas: Vec::new(),
+            previous: Vec::new(),
+            segments: Vec::new(),
+            snapshot: None,
+            reported: None,
+            waiting: Some("the leader has not yet chosen its workers".to_owned()),
+            moved_at: UnixMillis::from_ms(0),
         };
         insert(&tx, &ledger)?;
         receipts::insert(
@@ -229,6 +186,14 @@ impl ControllerStore {
         named::find_named(&self.connection, self.scope, target)
     }
 
+    // Whether a worker's routes may come to name a ledger, so that a change
+    // to them answers its poll.
+    pub fn has_ledger_routes(&self) -> Result<bool> {
+        records::exists(&self.connection, ANY_LEDGER, [])
+    }
+
+    // Removes a ledger that nothing binds; its workers delete its entries
+    // once their routes name it as removed.
     pub fn remove_ledger(
         &mut self,
         target: impl Into<Target<LedgerId>>,
@@ -259,12 +224,11 @@ impl ControllerStore {
             ));
         }
 
-        records::execute(&tx, DELETE_ENTRIES, [ledger.id])?;
-        records::execute(&tx, DELETE_SNAPSHOT, [ledger.id])?;
         ledger.state = State::Removed;
-        ledger.first = ledger.next;
-        ledger.bytes = 0;
-        ledger.lease = None;
+        ledger.sequencer = None;
+        ledger.replicas.clear();
+        ledger.previous.clear();
+        ledger.waiting = None;
         records::update(
             &tx,
             RELEASE_NAME,
@@ -285,318 +249,6 @@ impl ControllerStore {
         tx.commit()?;
         Ok(ledger)
     }
-
-    pub fn append_ledger(
-        &mut self,
-        ledger: LedgerId,
-        writer: Writer,
-        request: &AppendRequest,
-        now: UnixMillis,
-    ) -> Result<Appended> {
-        let data = request.encoded()?;
-        let input = input_digest(request.expected_next.unwrap_or(0), &data);
-        let tx = self.connection.write()?;
-        let replayed = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request.request_id,
-            |old: Receipt| match old {
-                Receipt::Append {
-                    ledger: old,
-                    writer: old_writer,
-                    input: old_input,
-                    index,
-                } if old == ledger && old_writer == writer && old_input == input => Some(index),
-                _ => None,
-            },
-        )?;
-        if let Some(index) = replayed {
-            return Ok(Appended { ledger, index });
-        }
-
-        let mut current = load_active(&tx, ledger)?;
-        check_lease(&current, request.lease, now)?;
-        if let Some(expected) = request.expected_next
-            && expected != current.next
-        {
-            return Err(StoreError::conflict(format!(
-                "ledger next index is {}, not {expected}",
-                current.next
-            )));
-        }
-
-        let size = len_u64(data.len());
-        if current.entries() >= current.limits.entries
-            || current.bytes + size > current.limits.bytes
-        {
-            return Err(StoreError::quota_exceeded(
-                "ledger is full; snapshot and truncate it",
-            ));
-        }
-
-        let entry = Entry {
-            index: current.next,
-            writer,
-            request: request.request_id,
-            committed_ms: now.as_ms(),
-            data: request.data.clone(),
-        };
-        records::execute(
-            &tx,
-            INSERT_ENTRY,
-            params![ledger, entry.index, size, records::encode(&entry)?],
-        )?;
-        tx.ledger_appended(ledger);
-        current.next += 1;
-        current.bytes += size;
-        update_ledger(&tx, &current)?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request.request_id,
-            &Receipt::Append {
-                ledger,
-                writer,
-                input,
-                index: entry.index,
-            },
-        )?;
-        tx.commit()?;
-        Ok(Appended {
-            ledger,
-            index: entry.index,
-        })
-    }
-
-    pub fn ledger_guest(
-        &mut self,
-        instance: &Instance,
-        ledger: LedgerId,
-        operation: &LedgerOperation,
-        now: UnixMillis,
-    ) -> Result<LedgerReply> {
-        let binding = instance
-            .spec
-            .ledgers
-            .iter()
-            .find(|binding| binding.ledger == Some(ledger))
-            .ok_or_else(|| StoreError::denied("sandbox does not bind this ledger"))?;
-        let writer = Writer::Attempt {
-            instance: instance.id,
-            attempt: instance.attempt,
-        };
-        match operation {
-            LedgerOperation::Append(append) => {
-                if binding.access != Access::Append {
-                    return Err(StoreError::denied("ledger binding is read-only"));
-                }
-                self.append_ledger(ledger, writer, append, now)
-                    .map(LedgerReply::Appended)
-            }
-            LedgerOperation::Read { query, .. } => {
-                self.read_ledger(ledger, *query).map(LedgerReply::Page)
-            }
-            LedgerOperation::Snapshot(snapshot) => {
-                if binding.access != Access::Append {
-                    return Err(StoreError::denied("ledger binding is read-only"));
-                }
-                self.snapshot_ledger(ledger, writer, snapshot, now)
-                    .map(LedgerReply::Snapshot)
-            }
-            LedgerOperation::Lease(lease) => {
-                if binding.access != Access::Append {
-                    return Err(StoreError::denied("ledger binding is read-only"));
-                }
-                self.lease_ledger(ledger, writer, *lease, now)
-                    .map(LedgerReply::Lease)
-            }
-        }
-    }
-
-    pub fn snapshot_ledger(
-        &mut self,
-        ledger: LedgerId,
-        writer: Writer,
-        request: &SnapshotRequest,
-        now: UnixMillis,
-    ) -> Result<Snapshot> {
-        let data = request.encoded()?;
-        let input = input_digest(request.index, &data);
-        let tx = self.connection.write()?;
-        let replayed = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request.request_id,
-            |old: Receipt| match old {
-                Receipt::Snapshot {
-                    ledger: old,
-                    writer: old_writer,
-                    input: old_input,
-                    snapshot,
-                } if old == ledger && old_writer == writer && old_input == input => Some(snapshot),
-                _ => None,
-            },
-        )?;
-        if let Some(snapshot) = replayed {
-            return Ok(snapshot);
-        }
-
-        let mut current = load_active(&tx, ledger)?;
-        check_lease(&current, request.lease, now)?;
-        if request.index == 0 || request.index >= current.next {
-            return Err(StoreError::invalid(format!(
-                "snapshot index must name a committed entry below {}",
-                current.next
-            )));
-        }
-
-        if snapshot(&tx, ledger)?.is_some_and(|old| request.index < old.index) {
-            return Err(StoreError::conflict(
-                "snapshot index is older than the current snapshot",
-            ));
-        }
-
-        let released: u64 = records::one(&tx, RELEASED_THROUGH, params![ledger, request.index])?;
-        records::execute(&tx, DELETE_THROUGH, params![ledger, request.index])?;
-        let snapshot = Snapshot {
-            index: request.index,
-            writer,
-            committed_ms: now.as_ms(),
-            data: request.data.clone(),
-        };
-        records::execute(
-            &tx,
-            PUT_SNAPSHOT,
-            params![ledger, records::encode(&snapshot)?],
-        )?;
-        current.first = current.first.max(request.index + 1);
-        current.bytes = current.bytes.saturating_sub(released);
-        update_ledger(&tx, &current)?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request.request_id,
-            &Receipt::Snapshot {
-                ledger,
-                writer,
-                input,
-                snapshot: snapshot.clone(),
-            },
-        )?;
-        tx.commit()?;
-        Ok(snapshot)
-    }
-
-    pub fn lease_ledger(
-        &mut self,
-        ledger: LedgerId,
-        holder: Writer,
-        request: LeaseRequest,
-        now: UnixMillis,
-    ) -> Result<Option<Lease>> {
-        if !request.release {
-            range::check("ttl_ms", request.ttl_ms, 1..=MAX_LEASE_MS)?;
-        }
-
-        let tx = self.connection.write()?;
-        let mut current = load_active(&tx, ledger)?;
-        let held = match current.lease {
-            Some(lease) if now < lease.expires_at && holds(&tx, lease.holder)? => Some(lease),
-            _ => None,
-        };
-        let next = match (held, request.release) {
-            (Some(lease), _) if lease.holder != holder => {
-                return Err(StoreError::conflict(
-                    "ledger lease is held by another writer",
-                ));
-            }
-            (_, true) => None,
-            (held, false) => Some(Lease {
-                holder,
-                token: held.map_or_else(LeaseToken::new, |lease| lease.token),
-                expires_at: now.after(request.ttl_ms),
-            }),
-        };
-        current.lease = next;
-        update_ledger(&tx, &current)?;
-        tx.commit()?;
-        Ok(next)
-    }
-
-    pub fn read_ledger(&self, ledger: LedgerId, query: Query) -> Result<Page> {
-        let current = load_active(&self.connection, ledger)?;
-        let mut from = query.from.max(1);
-        let mut covered = None;
-        if from < current.first {
-            covered = Some(snapshot(&self.connection, ledger)?.ok_or_else(|| {
-                StoreError::conflict(format!(
-                    "ledger entries before {} were truncated",
-                    current.first
-                ))
-            })?);
-            from = current.first;
-        }
-
-        let limit = query.limit.clamp(1, MAX_READ_ENTRIES);
-        // No entry lies past the tail, so a later start reads nothing either way.
-        let start = from.min(current.next);
-        let rows = records::rows(
-            &self.connection,
-            READ_ENTRIES,
-            params![ledger, start, limit],
-            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
-        )?;
-        let mut entries = Vec::new();
-        let mut bytes = 0;
-        for (size, record) in rows {
-            if !entries.is_empty() && bytes + size > len_u64(MAX_READ_BYTES) {
-                break;
-            }
-
-            bytes += size;
-            entries.push(records::decode::<Entry>(&record)?);
-        }
-
-        let next = entries
-            .last()
-            .map_or_else(|| from.min(current.next), |entry| entry.index + 1);
-        Ok(Page {
-            snapshot: covered,
-            entries,
-            next,
-            tail: current.next,
-        })
-    }
-}
-
-fn snapshot(connection: &Connection, ledger: LedgerId) -> Result<Option<Snapshot>> {
-    records::get(connection, SNAPSHOT, [ledger])
-}
-
-fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now: UnixMillis) -> Result<()> {
-    let held = ledger.lease.filter(|lease| now < lease.expires_at);
-    match (held, token) {
-        (Some(lease), Some(token)) if lease.token == token => Ok(()),
-        (Some(_), _) => Err(StoreError::conflict(
-            "ledger lease is held by another writer",
-        )),
-        (None, Some(_)) => Err(StoreError::conflict("ledger lease expired")),
-        (None, None) => Ok(()),
-    }
-}
-
-fn holds(connection: &Connection, holder: Writer) -> Result<bool> {
-    Ok(match holder {
-        Writer::Operator => true,
-        Writer::Attempt { instance, attempt } => {
-            let instance = instances::find(connection, instance)?;
-            instance.attempt == attempt && instance.desired == DesiredState::Running
-        }
-    })
 }
 
 pub(crate) fn pin(
