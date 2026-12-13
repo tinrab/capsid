@@ -1,3 +1,47 @@
+// How a log is kept on several workers, and why an acknowledged entry
+// survives the loss of its sequencer's worker.
+//
+// - Generations. The controller gives each log a generation, a sequencer,
+//   and up to three replicas, the sequencer's worker first, and raises the
+//   generation on every change of either. Until the new sequencer has
+//   aligned the new replicas, the route also names the replicas before the
+//   change, `previous`. A replica takes a request only at the generation its
+//   own routes name, from that generation's sequencer, and never at an
+//   older one than it accepted.
+// - Appends. The sequencer numbers entries from the last index on, writes
+//   them to its own replica, and sends them to the others in order, each
+//   with the position of the entry before it (`prev`). An entry is
+//   acknowledged once a majority of the replicas (1 of 1, 2 of 2, 2 of 3)
+//   has fsynced it. The commit index rides on the next append, or on an
+//   empty one after `IDLE`.
+// - Log generations. Each replica records the generation whose sequencer
+//   last made its log a prefix of that sequencer's own: an append at the
+//   replica's log generation must follow its last entry; one at a newer
+//   generation must match the entry at `prev`, cuts everything after it,
+//   and gives the replica the new log generation once it holds the log the
+//   generation adopted through its end. A partial copy keeps the old one.
+// - Claims. Before it serves, a new sequencer claims its generation at a
+//   majority of the replicas and of `previous`, which raises each one's
+//   accepted generation, so the old sequencer can never again reach a
+//   majority. It adopts the log with the greatest (log generation, last
+//   index), copies what it lacks of it, and aligns a majority of the new
+//   replicas to it, from each one's commit index. The whole adopted log is
+//   then committed.
+// - Why nothing acknowledged is lost. An entry acknowledged at generation g
+//   is on a majority of g's replicas, all at log generation g. A later claim
+//   reaches a majority of the same replicas, or of `previous` while a change
+//   is unsettled, so it finds a log of log generation g or newer that holds
+//   the entry, and every newer log generation was given only to replicas
+//   holding a whole adopted log that held it. Comparing the generation of
+//   the last entry instead lets a claim adopt a suffix an older generation
+//   left over one a later generation served; the highest index alone adopts
+//   a longer unacknowledged suffix over an acknowledged one. The simulation
+//   in `tests.rs` fails under both.
+// - Snapshots and trims. A snapshot is an application's bytes at a
+//   committed index; the sequencer sends it to every replica in parts, and a
+//   replica whose log doesn't reach it starts its log after it. A replica
+//   trims only up to its own snapshot.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
