@@ -81,7 +81,13 @@ impl Client {
         self.seek_leader().await?;
         let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
         let sent = self
-            .send_with_headers(Method::PUT, path, body, length, headers(request, OCTET_STREAM)?)
+            .send_with_headers(
+                Method::PUT,
+                path,
+                body,
+                length,
+                headers(request, OCTET_STREAM)?,
+            )
             .await;
         Ok(serde_json::from_slice(&sent.result?.bytes)?)
     }
@@ -111,17 +117,18 @@ impl Client {
                 .map(str::to_owned)
                 .ok_or_else(|| Error::internal(format!("a ledger snapshot has no {name} header")))
         };
-        let index = header(SNAPSHOT_INDEX_HEADER)?
-            .parse()
-            .map_err(|error| Error::internal("a ledger snapshot's index is not a number").with_source(error))?;
+        let index = header(SNAPSHOT_INDEX_HEADER)?.parse().map_err(|error| {
+            Error::internal("a ledger snapshot's index is not a number").with_source(error)
+        })?;
         let digest = header(SNAPSHOT_DIGEST_HEADER)?;
         let mut size_bytes = 0;
         let mut body = reply.response.into_body();
         while let Some(frame) =
             with_deadline(EXPORT_STALL_TIMEOUT, "ledger snapshot body", body.frame()).await?
         {
-            let frame = frame
-                .map_err(|error| Error::internal("ledger snapshot body failed").with_source(error))?;
+            let frame = frame.map_err(|error| {
+                Error::internal("ledger snapshot body failed").with_source(error)
+            })?;
             if let Ok(data) = frame.into_data() {
                 destination.write_all(&data).await?;
                 size_bytes += len_u64(data.len());

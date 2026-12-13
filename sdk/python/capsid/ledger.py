@@ -288,7 +288,9 @@ class Ledger:
             snapshot=_snapshot(reply.get("snapshot")),
         )
 
-    def claim(self, expect_next: int | None = None, request_id: str | None = None) -> int:
+    def claim(
+        self, expect_next: int | None = None, request_id: str | None = None
+    ) -> int:
         """Become the ledger's only writer and return the new epoch.
 
         With `expect_next`, the claim succeeds only at that index, so of
@@ -308,7 +310,9 @@ class Ledger:
         self.epoch = None
         return reply["epoch"]
 
-    def holding(self, expect_next: int | None = None) -> contextlib.AbstractContextManager[int]:
+    def holding(
+        self, expect_next: int | None = None
+    ) -> contextlib.AbstractContextManager[int]:
         """Hold a claim for a `with` block; the claim is released on exit and
         when the process gets SIGTERM."""
         return _Holding(self, expect_next)

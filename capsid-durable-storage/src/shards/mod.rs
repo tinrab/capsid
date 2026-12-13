@@ -866,13 +866,7 @@ impl Shards {
             Fencing::Shard => route.generation,
             Fencing::Key => 0,
         };
-        let round = ClaimRound::new(
-            Some(local),
-            stamp,
-            0,
-            &route.replicas,
-            &route.previous,
-        );
+        let round = ClaimRound::new(Some(local), stamp, 0, &route.replicas, &route.previous);
         let round = self.ask(route, round, None).await?;
         for transfer in round.plan()? {
             self.spread(route, &round, &transfer, Some(local)).await?;

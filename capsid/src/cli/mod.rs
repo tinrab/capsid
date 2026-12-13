@@ -515,16 +515,36 @@ mod tests {
     fn test_ledger_commands_parse() -> Result {
         for args in [
             &["create", "events", "--max-mib", "64", "--spread", "zone"][..],
-            &["append", "events", "--lines", "--expect-next", "6", "--epoch", "2"],
+            &[
+                "append",
+                "events",
+                "--lines",
+                "--expect-next",
+                "6",
+                "--epoch",
+                "2",
+            ],
             &["read", "events", "--from", "5", "--limit", "10", "--follow"],
             &["tail", "events", "--linearizable"],
             &["claim", "events", "--expect-next", "9"],
             &["release", "events", "--epoch", "2"],
             &["trim", "events", "--through", "8", "--epoch", "2"],
             &["snapshot", "put", "events", "--index", "8", "state.bin"],
-            &["snapshot", "get", "events", "--index", "8", "-o", "state.bin"],
+            &[
+                "snapshot",
+                "get",
+                "events",
+                "--index",
+                "8",
+                "-o",
+                "state.bin",
+            ],
         ] {
-            Cli::try_parse_from(iter::once("capsid").chain(["ledger"]).chain(args.iter().copied()))?;
+            Cli::try_parse_from(
+                iter::once("capsid")
+                    .chain(["ledger"])
+                    .chain(args.iter().copied()),
+            )?;
         }
         assert!(Cli::try_parse_from(["capsid", "ledger", "release", "events"]).is_err());
         assert!(Cli::try_parse_from(["capsid", "ledger", "trim", "events"]).is_err());

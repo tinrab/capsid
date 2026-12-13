@@ -237,7 +237,9 @@ impl Ledgers {
         let Some(route) = self.route_of(ledger) else {
             return Ok(Reply::Stale { generation: 0 });
         };
-        let node = self.node().ok_or_else(|| Error::busy("the worker has no routes yet"))?;
+        let node = self
+            .node()
+            .ok_or_else(|| Error::busy("the worker has no routes yet"))?;
         if !route.keeps(node) {
             return Ok(Reply::Stale {
                 generation: route.generation,
@@ -262,7 +264,9 @@ impl Ledgers {
         call: Call,
         bodies: Vec<Vec<u8>>,
     ) -> Result<(Answer, Vec<Vec<u8>>)> {
-        let node = self.node().ok_or_else(|| Error::busy("the worker has no routes yet"))?;
+        let node = self
+            .node()
+            .ok_or_else(|| Error::busy("the worker has no routes yet"))?;
         let route = self.route_of(ledger).ok_or_else(|| {
             Error::busy(format!("worker {node} has no route for ledger {ledger}"))
         })?;
@@ -281,7 +285,9 @@ impl Ledgers {
             }
 
             if writer(&call) == Some(Writer::Operator) {
-                return Err(Error::denied("another worker may not write as the operator"));
+                return Err(Error::denied(
+                    "another worker may not write as the operator",
+                ));
             }
         }
 
@@ -378,7 +384,10 @@ fn on_disk(root: &StateRoot) -> Result<Vec<LedgerId>> {
         let name = entry?.file_name();
         match name.to_str().and_then(|name| name.parse().ok()) {
             Some(ledger) => ledgers.push(ledger),
-            None => diagnostic::warning!("{} holds an unknown entry {name:?}", root.ledgers().display()),
+            None => diagnostic::warning!(
+                "{} holds an unknown entry {name:?}",
+                root.ledgers().display()
+            ),
         }
     }
     Ok(ledgers)

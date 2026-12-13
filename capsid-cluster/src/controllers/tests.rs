@@ -1,8 +1,4 @@
-use std::{
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
@@ -190,7 +186,10 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     wait(|| Ok(a.running()?.connections.idle() == 2)).await?;
     let expected = chain(a.store_mut()?, "sha256:00".to_owned())?;
     assert_eq!(expected.segments.len(), 1);
-    assert_eq!(expected.snapshot.as_ref().map(|snapshot| snapshot.index), Some(3));
+    assert_eq!(
+        expected.snapshot.as_ref().map(|snapshot| snapshot.index),
+        Some(3)
+    );
     for follower in [&b, &c] {
         wait(|| Ok(ledger(follower.store()?).is_ok_and(|seen| seen == expected))).await?;
         // Followers refuse changes instead of diverging.
@@ -199,7 +198,11 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
 
     a.stop().await;
     wait(|| Ok(b.store()?.is_leader() || c.store()?.is_leader())).await?;
-    let leader = if b.store()?.is_leader() { &mut b } else { &mut c };
+    let leader = if b.store()?.is_leader() {
+        &mut b
+    } else {
+        &mut c
+    };
     assert!(leader.store()?.controllers().term > 1);
     assert_eq!(ledger(leader.store()?)?, expected);
 

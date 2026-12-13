@@ -472,8 +472,12 @@ def ledgers(report, state, args):
         """Keep the replicas' logs and the workload of a failed run."""
         if report.passed or session.daemon is None or session.daemon.poll() is not None:
             return
-        inspected = session.execute("--json", "workload", "inspect", "kv", expected=None)
-        (report.directory / "workload.json").write_text(inspected.stdout + inspected.stderr)
+        inspected = session.execute(
+            "--json", "workload", "inspect", "kv", expected=None
+        )
+        (report.directory / "workload.json").write_text(
+            inspected.stdout + inspected.stderr
+        )
         for instance in session.json("ps", expected=None) or []:
             logs = session.execute("logs", instance["id"], expected=None)
             path = report.directory / f"{instance['id']}.log"

@@ -62,4 +62,3 @@ impl Request for Remove {
         Ok(context.store.remove_ledger(&self.target, self.request_id)?)
     }
 }
-

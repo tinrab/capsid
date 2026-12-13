@@ -9,8 +9,8 @@ use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    CallId, NodeId, ProjectId, TicketId, WorkspaceGrantId, api::AttachmentUsage, cluster::WorkerSession,
-    function::MAX_STREAM_BYTES,
+    CallId, NodeId, ProjectId, TicketId, WorkspaceGrantId, api::AttachmentUsage,
+    cluster::WorkerSession, function::MAX_STREAM_BYTES,
 };
 use capsid_placement::node::Report;
 use capsid_protocol::GuestResult;
@@ -22,9 +22,10 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    Access, Channel, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES, MAX_STREAMS,
-    MAX_STREAMS_PER_NODE, MAX_STREAMS_PER_PROJECT, MAX_TICKET_BYTES, OFFER_INTERVAL, Operation,
-    PENDING_TTL, PREPARE_TTL, Registration, Destination, Target, Ticket, direct::Grant, ticket::MAX_OFFER_BYTES,
+    Access, Channel, Destination, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES,
+    MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_STREAMS_PER_PROJECT, MAX_TICKET_BYTES, OFFER_INTERVAL,
+    Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket, direct::Grant,
+    ticket::MAX_OFFER_BYTES,
 };
 
 // How long a worker may take to answer a guest request once its attachment is open.

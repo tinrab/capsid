@@ -111,7 +111,11 @@ class FakeLedgers:
                     "generation": 1,
                     "epoch": ledger["epoch"],
                     "kind": kind,
-                    "writer": {"kind": "attempt", "instance": writer, "attempt": writer},
+                    "writer": {
+                        "kind": "attempt",
+                        "instance": writer,
+                        "attempt": writer,
+                    },
                     "request": request,
                     "committed_ms": int(time.time() * 1000),
                     "size_bytes": len(data),
@@ -129,7 +133,9 @@ class FakeLedgers:
         if key in ledger["receipts"]:
             seen, answer = ledger["receipts"][key]
             if seen != content:
-                return self.conflict(ledger, "the request ID was used for another write")
+                return self.conflict(
+                    ledger, "the request ID was used for another write"
+                )
             return 200, answer
         status, answer = write()
         if status == 200:
@@ -160,7 +166,10 @@ class FakeLedgers:
                     expected = query.get("expect_next")
                     if expected is not None and int(expected) != self.next(ledger):
                         return self.conflict(ledger, "the ledger's next index moved")
-                    indexes = [self.add(ledger, "data", writer, request, data) for data in batch]
+                    indexes = [
+                        self.add(ledger, "data", writer, request, data)
+                        for data in batch
+                    ]
                     return 200, {
                         "start": indexes[0],
                         "end": indexes[-1],
@@ -213,9 +222,13 @@ class FakeLedgers:
                     refused = self.fenced(ledger, writer, query)
                     if refused:
                         return refused
-                    latest = ledger["snapshot"]["ref"]["index"] if ledger["snapshot"] else 0
+                    latest = (
+                        ledger["snapshot"]["ref"]["index"] if ledger["snapshot"] else 0
+                    )
                     if not latest < index < self.next(ledger):
-                        return self.error(400, "invalid_input", "the snapshot index is out of range")
+                        return self.error(
+                            400, "invalid_input", "the snapshot index is out of range"
+                        )
                     ref = {
                         "index": index,
                         "size_bytes": len(body),
@@ -225,11 +238,18 @@ class FakeLedgers:
                     ledger["snapshot"] = {"ref": ref, "data": body}
                     return 200, ref
 
-                return self.once(ledger, writer, request, ("snapshot", index, body), put)
+                return self.once(
+                    ledger, writer, request, ("snapshot", index, body), put
+                )
             if method == "GET" and action == "snapshots":
                 snapshot = ledger["snapshot"]
-                if snapshot is None or path[1] not in ("latest", str(snapshot["ref"]["index"])):
-                    return self.error(404, "not_found", "the replicas hold no such snapshot")
+                if snapshot is None or path[1] not in (
+                    "latest",
+                    str(snapshot["ref"]["index"]),
+                ):
+                    return self.error(
+                        404, "not_found", "the replicas hold no such snapshot"
+                    )
                 return 200, Raw(
                     snapshot["data"],
                     "application/octet-stream",
@@ -245,9 +265,13 @@ class FakeLedgers:
                     refused = self.fenced(ledger, writer, query)
                     if refused:
                         return refused
-                    latest = ledger["snapshot"]["ref"]["index"] if ledger["snapshot"] else 0
+                    latest = (
+                        ledger["snapshot"]["ref"]["index"] if ledger["snapshot"] else 0
+                    )
                     if through > latest:
-                        return self.conflict(ledger, "a trim goes no further than the latest snapshot")
+                        return self.conflict(
+                            ledger, "a trim goes no further than the latest snapshot"
+                        )
                     ledger["entries"] = [
                         e for e in ledger["entries"] if e["header"]["index"] > through
                     ]
@@ -390,7 +414,11 @@ def serve(state, path):
             else:
                 status, reply = state.error(404, "not_found", "unknown endpoint")
             if isinstance(reply, Raw):
-                payload, content_type, extra = reply.data, reply.content_type, reply.headers
+                payload, content_type, extra = (
+                    reply.data,
+                    reply.content_type,
+                    reply.headers,
+                )
             else:
                 payload, content_type, extra = (
                     json.dumps(reply).encode(),
@@ -570,7 +598,9 @@ class LedgerClientTest(unittest.TestCase):
             )
 
         directory = Path(self.directory.name)
-        first = capsid.LedgerReplica(self.ledger("tasks"), str(directory / "a.db"), apply)
+        first = capsid.LedgerReplica(
+            self.ledger("tasks"), str(directory / "a.db"), apply
+        )
         first.db.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
         first.propose(json.dumps({"key": "a", "value": "1"}))
         first.propose(json.dumps({"key": "b", "value": "2"}))
@@ -582,7 +612,9 @@ class LedgerClientTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             first.catch_up()
         self.assertEqual(first.last_applied, 2)
-        self.assertIsNone(first.db.execute("SELECT value FROM kv WHERE key = 'c'").fetchone())
+        self.assertIsNone(
+            first.db.execute("SELECT value FROM kv WHERE key = 'c'").fetchone()
+        )
         tasks = self.ledger("tasks")
         stored = first.snapshot()
         self.assertEqual(stored.index, 2)

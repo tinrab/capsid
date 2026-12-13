@@ -108,7 +108,7 @@ impl Attachment {
             Err(error) => {
                 diagnostic::error!(
                     "remote attachment {target}: preparation report: {}",
-                                        error.report()
+                    error.report()
                 );
                 let _ = response.send(Err(Error::busy(
                         "worker attachment closed before preparation was reported; command outcome may be uncertain",
@@ -133,10 +133,7 @@ impl Attachment {
         };
         if let Err(error) = result {
             cancel.cancel();
-            diagnostic::error!(
-                "remote attachment {target}: {}",
-                                error.report()
-            );
+            diagnostic::error!("remote attachment {target}: {}", error.report());
         }
     }
 

@@ -60,7 +60,10 @@ impl ControllerStore {
                 let owner = owner(&ledger);
                 let mib = used.append_bytes.saturating_mul(MILLI).div_ceil(MIB);
                 let appends = used.appends.saturating_mul(MILLI);
-                for (meter, amount) in [(Meter::LedgerAppends, appends), (Meter::LedgerAppendMib, mib)] {
+                for (meter, amount) in [
+                    (Meter::LedgerAppends, appends),
+                    (Meter::LedgerAppendMib, mib),
+                ] {
                     meters.add(&owner, meter.into(), now, amount)?;
                 }
             }

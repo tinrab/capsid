@@ -6,12 +6,12 @@ use capsid_database::{
 use capsid_model::{
     Instance, InstanceId, ObservedState, ProjectId, RequestId, RevisionId,
     durable::{Durable, DurableClass},
-    ledger::Ledger,
     edge::Route,
     event::{Change, Detail, Event, Kind, MAX_EVENTS, MAX_SHARE, Page, Phase, RETENTION_MS},
     function::Function,
     issuer::Credential,
     job::{self, Run, group::Group},
+    ledger::Ledger,
     pool::Pool,
     run::{self, RunIntent},
     time::UnixMillis,

@@ -3,8 +3,7 @@ use std::net::Ipv4Addr;
 use capsid_core::testing::Result;
 use capsid_database::records;
 use capsid_model::{
-    Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid,
-    ledger::Spec,
+    Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid, ledger::Spec,
     private_network::NetworkSpec,
 };
 

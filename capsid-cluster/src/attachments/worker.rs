@@ -18,11 +18,11 @@ use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated,
 use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::Streams;
-use capsid_ledger_storage::Ledgers;
 use capsid_host::{
     AttemptDir, StateRoot,
     net::{self, write_frame},
 };
+use capsid_ledger_storage::Ledgers;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
     AttemptId, CallId, DesiredState, Instance, LedgerId, NodeId, ObservedState, ProjectId,
@@ -549,7 +549,8 @@ async fn serve(
 // and for a serial class waits for the key's turn, which it holds while it
 // is open.
 async fn enter(shards: &Shards, ticket: &Ticket) -> Result<Option<Turn>> {
-    let (Operation::Tcp { port }, Destination::Attempt(target)) = (&ticket.operation, &ticket.target)
+    let (Operation::Tcp { port }, Destination::Attempt(target)) =
+        (&ticket.operation, &ticket.target)
     else {
         return Ok(None);
     };
@@ -617,7 +618,9 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
                 .route_of(ledger)
                 .is_some_and(|route| route.project != project)
             {
-                Err(Error::not_found(format!("ledger {ledger} is not in this project")))
+                Err(Error::not_found(format!(
+                    "ledger {ledger} is not in this project"
+                )))
             } else {
                 ledgers.call(node, ledger, call, bodies).await
             };

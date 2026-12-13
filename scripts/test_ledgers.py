@@ -204,7 +204,9 @@ def single(args):
         ledger("append", "events", "later")
         followed = follower.stdout.readline().strip()
         follower.kill()
-        report.check("a follower sees an entry appended after it started", followed == "later")
+        report.check(
+            "a follower sees an entry appended after it started", followed == "later"
+        )
 
         tail = ledger("tail", "events", "--linearizable")
         report.check(
@@ -212,7 +214,13 @@ def single(args):
             tail["next"] == 6 and tail["epoch"] == 0 and "holder" not in tail,
         )
         session.refused(
-            "ledger", "append", "events", "late", "--expect-next", 3, contains="next index is 6"
+            "ledger",
+            "append",
+            "events",
+            "late",
+            "--expect-next",
+            3,
+            contains="next index is 6",
         )
         expected = ledger("append", "events", "on time", "--expect-next", 6)
         report.check("an append at the expected index goes in", expected["start"] == 6)
@@ -269,7 +277,14 @@ def single(args):
             "snapshot", "put", "events", "--index", 8, state, "--epoch", epoch
         )
         session.refused(
-            "ledger", "trim", "events", "--through", 9, "--epoch", epoch, contains="snapshot"
+            "ledger",
+            "trim",
+            "events",
+            "--through",
+            9,
+            "--epoch",
+            epoch,
+            contains="snapshot",
         )
         trimmed = ledger("trim", "events", "--through", 8, "--epoch", epoch)
         below = entries()
@@ -371,7 +386,8 @@ def single(args):
         listed = ledger("ls")
         report.check(
             "a removed ledger leaves the list",
-            removed["name"] == "events" and not any(
+            removed["name"] == "events"
+            and not any(
                 entry["name"] == "events" and entry["state"] == "active"
                 for entry in listed
             ),
@@ -505,7 +521,9 @@ def cluster_suite(args):
         drained = next(node for node in again["replicas"] if node != again["sequencer"])
         session.command("cluster", "drain", drained, "--timeout", "300s", "-d")
         session.wait(
-            lambda: session.json("cluster", "drain-status", drained)["phase"] == "drained",
+            lambda: (
+                session.json("cluster", "drain-status", drained)["phase"] == "drained"
+            ),
             timeout=120,
             description="a drain that waits for the ledger to move",
         )
@@ -513,7 +531,9 @@ def cluster_suite(args):
         sequencer = ledger("inspect", "events")["sequencer"]
         session.command("cluster", "drain", sequencer, "--timeout", "300s", "-d")
         session.wait(
-            lambda: session.json("cluster", "drain-status", sequencer)["phase"] == "drained",
+            lambda: (
+                session.json("cluster", "drain-status", sequencer)["phase"] == "drained"
+            ),
             timeout=120,
             description="the sequencer's worker drained",
         )

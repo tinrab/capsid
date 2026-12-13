@@ -207,7 +207,9 @@ def forever(work, name: str) -> None:
 
 def serve() -> None:
     store = Store()
-    threading.Thread(target=forever, args=(store.replica.run, "apply"), daemon=True).start()
+    threading.Thread(
+        target=forever, args=(store.replica.run, "apply"), daemon=True
+    ).start()
     threading.Thread(target=forever, args=(store.lead, "lead"), daemon=True).start()
     Handler.store = store
     server = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
@@ -242,7 +244,9 @@ def main() -> int:
     elif command == "fill":
         prefix, count = arguments
         for number in range(int(count)):
-            status, body = call("PUT", f"/{prefix}{number}", f"{prefix}{number}".encode())
+            status, body = call(
+                "PUT", f"/{prefix}{number}", f"{prefix}{number}".encode()
+            )
             if status >= 300:
                 break
     elif command == "role":

@@ -58,7 +58,7 @@ The layers, from the bottom:
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
-5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-durable-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
+5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, and `capsid-edge`.
 7. The worker: `capsid-worker`.
 8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
@@ -128,6 +128,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, what a worker removes to make room, and the new versions that sandboxes wrote.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
 - `capsid-durable-storage`: the storage of durables on a worker: the database files of each shard's objects under `durables/<class>/<shard>/`, which it writes without SQLite, the replica protocol with its commit and claim rounds and a deterministic simulation of them, the worker's shard routes and lease, the requests, serial turns, and alarms of its durable sandboxes, and the meters it reports to the leader.
+- `capsid-segment-log`: a log kept on up to three workers: a replica's append-only chunk files and snapshots, the sequencer that numbers entries and acknowledges them at a majority, generations and log generations, the claim round that adopts the log a new sequencer serves, trims, and a simulation with mutations that checks no acknowledged entry is lost.
+- `capsid-ledger-storage`: ledgers on a worker, built on `capsid-segment-log`: the replicas under `ledgers/<id>/` and the sequencers a worker runs from its routes, claims and epochs, the window that answers retries by request ID, limits on size, batches, and rate, snapshots, and the report to the leader.
 - `capsid-network`: per-attempt network namespaces, their uplinks, nftables egress and protection rules, and the daemons inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
@@ -144,7 +146,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-cluster-registry`: the controller's record of members: enrollment tokens, certificates, peer bindings, worker sessions, relays, and the placement helpers that read them.
 - `capsid-egress-authority`: the egress authority service a worker runs: the local socket its egress gateway asks for grants, accounting, and credentials, which it forwards to the controller.
   The controller's half is in `capsid-cluster`.
-- `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, and direct grants with the `Delegator`.
+- `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct grants with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
 - `capsid-edge`: the HTTP edge: routes by host and path, API keys, TLS certificates, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, and requests to the owners of durable shards.
 
@@ -160,9 +162,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-relocation`: checkpoint capture, automatic restarts, and sandbox moves.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
-- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, and the gateway each worker runs.
+- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, and the gateway each worker runs.
   Its `durables` module has the `Owners` trait that reaches a shard's owner, which `capsid-cluster` implements.
-- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
+- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 

@@ -50,7 +50,10 @@ impl Claimed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     // Accept the generation and describe the log held.
-    Claim { log: String, generation: u64 },
+    Claim {
+        log: String,
+        generation: u64,
+    },
 
     // Take entries that follow `prev`; with none, only learn `committed`.
     // `end` is where the log the generation adopted ends.
@@ -71,7 +74,10 @@ pub enum Request {
     },
 
     // Answer whether the generation is still the newest accepted.
-    Confirm { log: String, generation: u64 },
+    Confirm {
+        log: String,
+        generation: u64,
+    },
 
     // Take part of a snapshot at `offset`; the last part finishes it.
     Install {
@@ -130,7 +136,9 @@ pub enum Reply {
     Claimed(Claimed),
 
     // The replica's log is a prefix of the sequencer's through `through`.
-    Appended { through: u64 },
+    Appended {
+        through: u64,
+    },
 
     // The append doesn't follow the replica's log; the sequencer sends again
     // from after `last` when `log_generation` is its own, else from after
@@ -141,7 +149,9 @@ pub enum Reply {
         log_generation: u64,
     },
 
-    Entries { entries: Vec<Entry> },
+    Entries {
+        entries: Vec<Entry>,
+    },
 
     Confirmed,
 
@@ -153,16 +163,22 @@ pub enum Reply {
         data: Vec<u8>,
     },
 
-    Trimmed { first: u64 },
+    Trimmed {
+        first: u64,
+    },
 
     // The replica doesn't hold what was asked for.
     Missing,
 
     // The replica accepted, or is routed at, a newer generation.
-    Refused { generation: u64 },
+    Refused {
+        generation: u64,
+    },
 
     // The replica's routes are older than the request.
-    Stale { generation: u64 },
+    Stale {
+        generation: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -294,10 +310,7 @@ pub(crate) fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
 }
 
 pub fn entries_bytes(entries: &[Entry]) -> u64 {
-    entries
-        .iter()
-        .map(|entry| len_u64(entry.data.len()))
-        .sum()
+    entries.iter().map(|entry| len_u64(entry.data.len())).sum()
 }
 
 impl Request {

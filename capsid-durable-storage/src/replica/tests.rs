@@ -1524,11 +1524,7 @@ fn test_messages_round_trip() -> Result {
 // serves (1, 1), and generation 4 claims B and C.
 #[test]
 fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
-    let [a, b, c] = [
-        node_id(1 - 1),
-        node_id(2 - 1),
-        node_id(3 - 1),
-    ];
+    let [a, b, c] = [node_id(1 - 1), node_id(2 - 1), node_id(3 - 1)];
     let replicas = [a, b, c];
     let name = object_name("alpha");
     let claimed = |objects: &[(&str, Version)]| Reply::Claimed {

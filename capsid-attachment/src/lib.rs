@@ -1,8 +1,8 @@
 mod authorization;
 mod broker;
 mod channel;
-pub mod ledger;
 pub mod direct;
+pub mod ledger;
 pub mod selection;
 mod ticket;
 pub mod workspace;
@@ -16,8 +16,8 @@ pub(crate) use broker::{ClaimState, Delegated, Entry, at_capacity};
 pub use channel::Channel;
 pub(crate) use channel::Registration;
 pub use ticket::{
-    Access, AttachmentPoll, Destination, Failure, MAX_LOG_WAIT, MAX_TICKET_BYTES, Operation, Target,
-    Ticket,
+    Access, AttachmentPoll, Destination, Failure, MAX_LOG_WAIT, MAX_TICKET_BYTES, Operation,
+    Target, Ticket,
 };
 
 // Open attachments, such as commands and log streams, in the whole cluster.

@@ -624,9 +624,8 @@ impl ClaimRound {
                 .copied()
                 .filter(|node| held(node) == Some(&stamped))
                 .collect();
-            let newest_at = |node: &NodeId| {
-                held(node).is_some_and(|held| *held == stamped || *held == version)
-            };
+            let newest_at =
+                |node: &NodeId| held(node).is_some_and(|held| *held == stamped || *held == version);
             let source = match self.local {
                 Some(local) if newest_at(&local) => local,
                 _ => {

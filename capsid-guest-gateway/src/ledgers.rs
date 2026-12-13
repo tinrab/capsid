@@ -120,7 +120,15 @@ impl Ledger {
             return error.into_response();
         }
 
-        match self.ask(Call::Tail { linearizable: false }, Vec::new()).await {
+        match self
+            .ask(
+                Call::Tail {
+                    linearizable: false,
+                },
+                Vec::new(),
+            )
+            .await
+        {
             Ok((Answer::Tail(tail), _)) => (
                 StatusCode::CONFLICT,
                 Json(Refused {
@@ -311,7 +319,9 @@ impl Ledger {
                 offset,
                 last,
             };
-            let (answer, _) = self.ask(call, vec![std::mem::replace(&mut part, rest)]).await?;
+            let (answer, _) = self
+                .ask(call, vec![std::mem::replace(&mut part, rest)])
+                .await?;
             match answer {
                 Answer::Snapshot(snapshot) => return Ok(snapshot),
                 Answer::Part { offset: taken } if !last && taken == offset + size => {
@@ -325,12 +335,16 @@ impl Ledger {
     // The bytes of the snapshot at `index`, or the latest, as they stream
     // from the sequencer in parts.
     pub async fn get_snapshot(&self, index: Option<u64>) -> Response {
-        let first = self.ask(Call::GetSnapshot { index, offset: 0 }, Vec::new()).await;
+        let first = self
+            .ask(Call::GetSnapshot { index, offset: 0 }, Vec::new())
+            .await;
         let (snapshot, data) = match first {
             Ok((Answer::SnapshotPart { snapshot, .. }, mut bodies)) if bodies.len() == 1 => {
                 (snapshot, bodies.remove(0))
             }
-            Ok(_) => return Error::internal("a snapshot read answered something else").into_response(),
+            Ok(_) => {
+                return Error::internal("a snapshot read answered something else").into_response();
+            }
             Err(error) => return error.into_response(),
         };
         let (size, at) = (snapshot.size_bytes, snapshot.index);
@@ -428,8 +442,7 @@ pub fn snapshot_index(index: &str) -> Result<Option<u64>> {
         return Ok(None);
     }
 
-    index
-        .parse()
-        .map(Some)
-        .map_err(|error| Error::invalid("a snapshot's index is a number or latest").with_source(error))
+    index.parse().map(Some).map_err(|error| {
+        Error::invalid("a snapshot's index is a number or latest").with_source(error)
+    })
 }

@@ -32,9 +32,9 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
-        STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
-        STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
+        DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH, STORAGE_ALARMS_PATH,
+        STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH, STORAGE_OBJECT_STATES_PATH,
+        STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
     },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
@@ -1000,9 +1000,7 @@ async fn trim(
     headers: HeaderMap,
 ) -> Result<Response> {
     let ledger = ledger(&context, &name, true)?;
-    Ok(ledger
-        .trim(request_id(&headers)?, parameters(query)?)
-        .await)
+    Ok(ledger.trim(request_id(&headers)?, parameters(query)?).await)
 }
 
 async fn put_snapshot(
@@ -1023,9 +1021,7 @@ async fn get_snapshot(
     Path((name, index)): Path<(String, String)>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
-    Ok(ledger(&context, &name, false)?
-        .get_snapshot(index)
-        .await)
+    Ok(ledger(&context, &name, false)?.get_snapshot(index).await)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

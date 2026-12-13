@@ -1,8 +1,7 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ObservedState, ProjectId,
-    ledger::State, management::Desired,
-    time::UnixMillis, workspace::client_ready,
+    ledger::State, management::Desired, time::UnixMillis, workspace::client_ready,
 };
 use capsid_store::ControllerStore;
 
@@ -41,7 +40,12 @@ fn ready_attempt(
     Ok(true)
 }
 
-pub fn check(store: &ControllerStore, target: &Target, access: Access, now: UnixMillis) -> Result<()> {
+pub fn check(
+    store: &ControllerStore,
+    target: &Target,
+    access: Access,
+    now: UnixMillis,
+) -> Result<()> {
     accepted(ready_attempt(store, target, access, now)?)
 }
 

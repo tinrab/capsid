@@ -31,8 +31,8 @@ pub fn encode(frames: &[impl AsRef<[u8]>]) -> Result<Vec<u8>> {
 }
 
 fn push(encoded: &mut Vec<u8>, frame: &[u8]) -> Result<()> {
-    let length = u32::try_from(frame.len())
-        .map_err(|_| Error::invalid("a frame holds less than 4 GiB"))?;
+    let length =
+        u32::try_from(frame.len()).map_err(|_| Error::invalid("a frame holds less than 4 GiB"))?;
     encoded.extend_from_slice(&length.to_be_bytes());
     encoded.extend_from_slice(frame);
     Ok(())
@@ -61,8 +61,8 @@ pub fn decode(mut body: &[u8], max_frames: usize, max_bytes: u64) -> Result<Vec<
             )));
         }
 
-        let length = usize::try_from(length)
-            .map_err(|_| Error::invalid("a frame is longer than memory"))?;
+        let length =
+            usize::try_from(length).map_err(|_| Error::invalid("a frame is longer than memory"))?;
         if rest.len() < length {
             return Err(Error::invalid("a body ends inside a frame"));
         }

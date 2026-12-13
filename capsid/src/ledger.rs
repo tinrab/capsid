@@ -42,7 +42,10 @@ pub(crate) enum Command {
         #[arg(long, help = "What the ledger may store, snapshots included")]
         max_mib: Option<u32>,
 
-        #[arg(long, help = "A worker label key whose values the replicas spread over")]
+        #[arg(
+            long,
+            help = "A worker label key whose values the replicas spread over"
+        )]
         spread: Option<String>,
 
         #[command(flatten)]
@@ -175,12 +178,19 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             max_mib,
             spread,
             request,
-        } => create(client, Spec {
-            name: name.parse()?,
-            max_mib,
-            spread,
-        }, request, output)
-        .await?,
+        } => {
+            create(
+                client,
+                Spec {
+                    name: name.parse()?,
+                    max_mib,
+                    spread,
+                },
+                request,
+                output,
+            )
+            .await?
+        }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
             let ledger: Ledger = client.get(&route::ledger(&args.target)).await?;
@@ -216,7 +226,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             target,
             linearizable,
         } => {
-            let path = format!("{}?linearizable={linearizable}", route::ledger_tail(&target));
+            let path = format!(
+                "{}?linearizable={linearizable}",
+                route::ledger_tail(&target)
+            );
             let tail: Tail = client.get(&path).await?;
             output.describe(&tail)?;
         }
@@ -225,7 +238,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             expect_next,
             request,
         } => {
-            let path = with_query(&route::ledger_claim(&target), &[("expect_next", expect_next)]);
+            let path = with_query(
+                &route::ledger_claim(&target),
+                &[("expect_next", expect_next)],
+            );
             let id = request.announce("ledger claim", output);
             let claimed: Claimed = write(client, &path, id, &[]).await?;
             output.show(&claimed, |out| writeln!(out, "epoch {}", claimed.epoch))?;
@@ -496,7 +512,11 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
                     file.sync_all().await?;
                     snapshot
                 }
-                None => client.ledger_get_snapshot(&path, &mut tokio::io::stdout()).await?,
+                None => {
+                    client
+                        .ledger_get_snapshot(&path, &mut tokio::io::stdout())
+                        .await?
+                }
             };
             if destination.is_some() {
                 output.progress(format_args!(

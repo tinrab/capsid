@@ -306,7 +306,10 @@ fn test_records_roll_over_into_new_chunks_and_trim_drops_whole_ones() -> Result 
     let store = SegmentStore::open(directory.path())?;
     assert_eq!(store.first(), 7);
     assert_eq!(store.last(), position(8, 1));
-    assert_eq!(store.read(7, 8, usize::MAX, u64::MAX)?, vec![big(7), big(8)]);
+    assert_eq!(
+        store.read(7, 8, usize::MAX, u64::MAX)?,
+        vec![big(7), big(8)]
+    );
     assert!(store.directory().exists());
     Ok(())
 }

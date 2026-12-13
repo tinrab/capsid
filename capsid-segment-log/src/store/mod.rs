@@ -213,7 +213,9 @@ impl SegmentStore {
             return None;
         }
         let offset = usize::try_from(index.checked_sub(self.start)?).ok()?;
-        self.locations.get(offset).map(|location| location.generation)
+        self.locations
+            .get(offset)
+            .map(|location| location.generation)
     }
 
     pub fn stored_bytes(&self) -> u64 {
@@ -375,7 +377,9 @@ impl SegmentStore {
     }
 
     pub fn snapshot_path(&self, index: u64) -> PathBuf {
-        self.directory.join(SNAPSHOTS).join(format!("{index:020}.bin"))
+        self.directory
+            .join(SNAPSHOTS)
+            .join(format!("{index:020}.bin"))
     }
 
     // Writes part of a snapshot that is on its way, at `offset`; the first

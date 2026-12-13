@@ -210,9 +210,7 @@ pub enum FunctionOperation {
 impl GuestOperation {
     pub fn wait(&self) -> Duration {
         match self {
-            Self::Service { wait_ms, .. } => {
-                Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT)
-            }
+            Self::Service { wait_ms, .. } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
             Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
             Self::Credentials(request) => {
                 Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)

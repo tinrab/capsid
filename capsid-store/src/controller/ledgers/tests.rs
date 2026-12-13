@@ -7,14 +7,14 @@ use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Runtime,
     cluster::Labels,
     drain::{Blocker, DrainRequest},
-    profile::{Ceiling, LimitsUpdate},
-    project::Limit,
-    usage::{Meter, Query},
     event::{Detail, Kind},
     ledger::{
         Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, SegmentReason, Writer,
     },
+    profile::{Ceiling, LimitsUpdate},
+    project::Limit,
     time::UnixMillis,
+    usage::{Meter, Query},
 };
 
 use crate::{
@@ -123,7 +123,11 @@ fn test_a_ledger_gets_up_to_three_replicas_with_the_sequencer_first() -> Result 
     store.assign_ledgers(now(), &[])?;
     let waiting = store.find_ledger("tasks")?;
     assert_eq!(waiting.generation, 0);
-    assert!(waiting.waiting.is_some_and(|reason| reason.contains("no live worker")));
+    assert!(
+        waiting
+            .waiting
+            .is_some_and(|reason| reason.contains("no live worker"))
+    );
 
     for count in 1..=4 {
         let mut store = testing::store()?;
@@ -194,7 +198,10 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
     store.assign_ledgers(now(), &contacts)?;
     let held = store.find_ledger("tasks")?;
     assert_eq!(held.generation, 1);
-    assert!(held.waiting.is_some_and(|reason| reason.contains("out of contact")));
+    assert!(
+        held.waiting
+            .is_some_and(|reason| reason.contains("out of contact"))
+    );
 
     contacts.pop();
     contacts.push(silent(sequencer, LEDGER_GONE_MS));
@@ -241,7 +248,11 @@ fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
     store.assign_ledgers(now(), &contacts)?;
     let waiting = store.find_ledger("tasks")?;
     assert_eq!(waiting.generation, 1);
-    assert!(waiting.waiting.is_some_and(|reason| reason.contains("majority")));
+    assert!(
+        waiting
+            .waiting
+            .is_some_and(|reason| reason.contains("majority"))
+    );
     Ok(())
 }
 
@@ -471,7 +482,10 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
             ..spec("big")
         })?,
     );
-    assert_eq!(refused.err().map(|error| error.category()), Some(Category::PermissionDenied));
+    assert_eq!(
+        refused.err().map(|error| error.category()),
+        Some(Category::PermissionDenied)
+    );
     let created = create(&mut store, "tasks")?;
     assert_eq!(created.max_mib, 512);
 
@@ -500,7 +514,10 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
     assert_eq!(store.project_usage(team.id)?.ledger_mib, 1);
     let measures = store.measures(Scope::All)?;
     assert_eq!(
-        (measures.ledgers[0].appends, measures.ledgers[0].append_bytes),
+        (
+            measures.ledgers[0].appends,
+            measures.ledgers[0].append_bytes
+        ),
         (4, 2 * MIB)
     );
     let totals = store.usage_totals(Scope::Project(team.id), &Query::default())?;
@@ -538,6 +555,11 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
     store.sample_usage(now(), &std::collections::BTreeMap::new())?;
     let tx = store.connection.write()?;
     let (routes, _) = ledger_routes(&tx, sequencer)?;
-    assert!(routes[0].spent.as_deref().is_some_and(|reason| reason.contains("ledger_appends")));
+    assert!(
+        routes[0]
+            .spent
+            .as_deref()
+            .is_some_and(|reason| reason.contains("ledger_appends"))
+    );
     Ok(())
 }

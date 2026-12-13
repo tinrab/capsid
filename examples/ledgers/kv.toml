@@ -15,10 +15,7 @@ replicas = 3
 restart = "on_failure"
 egress = "none"
 argv = ["python", "/app/kv.py", "serve"]
-ledgers = [
-    { name = "kv", access = "append" },
-    { name = "kv-requests", access = "append" },
-]
+ledgers = [{ name = "kv", access = "append" }, { name = "kv-requests", access = "append" }]
 
 [resources]
 vcpus = 1

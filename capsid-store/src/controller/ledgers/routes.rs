@@ -106,13 +106,17 @@ fn spent(connection: &Connection, terms: &Terms) -> Result<Option<String>> {
     for level in &terms.levels {
         let prices = prices::list(connection, Some(level.project))?;
         priced.push(
-            [Meter::LedgerMibSeconds, Meter::LedgerAppendMib, Meter::LedgerAppends]
-                .into_iter()
-                .any(|meter| {
-                    prices
-                        .price(&meter.into(), hour_of(at))
-                        .is_some_and(|price| price.parts() > 0)
-                }),
+            [
+                Meter::LedgerMibSeconds,
+                Meter::LedgerAppendMib,
+                Meter::LedgerAppends,
+            ]
+            .into_iter()
+            .any(|meter| {
+                prices
+                    .price(&meter.into(), hour_of(at))
+                    .is_some_and(|price| price.parts() > 0)
+            }),
         );
     }
 
@@ -125,7 +129,11 @@ fn spent(connection: &Connection, terms: &Terms) -> Result<Option<String>> {
 // The holder of the ledger's claim as the sequencer last reported it, and
 // whether its attempt still runs.
 fn holder(connection: &Connection, ledger: &Ledger) -> Result<Option<Holder>> {
-    let Some(writer) = ledger.reported.as_ref().and_then(|reported| reported.holder) else {
+    let Some(writer) = ledger
+        .reported
+        .as_ref()
+        .and_then(|reported| reported.holder)
+    else {
         return Ok(None);
     };
     let state = match writer {

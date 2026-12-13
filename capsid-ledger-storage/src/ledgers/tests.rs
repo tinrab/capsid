@@ -30,7 +30,9 @@ struct Link {
 impl Peers for Link {
     fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
         Box::pin(async move {
-            if lock(&self.network.down).contains(&node) || lock(&self.network.down).contains(&self.from) {
+            if lock(&self.network.down).contains(&node)
+                || lock(&self.network.down).contains(&self.from)
+            {
                 return Err(Error::busy(format!("worker {node} is down")));
             }
 
@@ -38,7 +40,9 @@ impl Peers for Link {
                 .get(&node)
                 .cloned()
                 .ok_or_else(|| Error::not_found("no such worker"))?;
-            let reply = target.serve(self.from, Request::decode(&request.encode()?)?).await?;
+            let reply = target
+                .serve(self.from, Request::decode(&request.encode()?)?)
+                .await?;
             Reply::decode(&reply.encode()?)
         })
     }
@@ -166,11 +170,22 @@ impl Fixture {
 
     async fn call(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<(Answer, Vec<Vec<u8>>)> {
         let node = self.route.sequencer;
-        Ok(self.ledgers(node)?.call(node, self.ledger, call, bodies).await?)
+        Ok(self
+            .ledgers(node)?
+            .call(node, self.ledger, call, bodies)
+            .await?)
     }
 
-    async fn append(&self, writer: Writer, epoch: Option<u64>, entries: &[&str]) -> Result<Appended> {
-        let bodies = entries.iter().map(|entry| entry.as_bytes().to_vec()).collect();
+    async fn append(
+        &self,
+        writer: Writer,
+        epoch: Option<u64>,
+        entries: &[&str],
+    ) -> Result<Appended> {
+        let bodies = entries
+            .iter()
+            .map(|entry| entry.as_bytes().to_vec())
+            .collect();
         let call = Call::Append {
             writer,
             request: RequestId::new(),
@@ -211,9 +226,7 @@ impl Fixture {
 fn category<T: std::fmt::Debug>(result: Result<T>) -> Option<Category> {
     match result {
         Ok(_) => None,
-        Err(error) => error
-            .downcast_ref::<Error>()
-            .map(Error::category),
+        Err(error) => error.downcast_ref::<Error>().map(Error::category),
     }
 }
 
@@ -222,7 +235,9 @@ async fn test_an_append_is_acknowledged_at_a_majority_and_read_back() -> Result 
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;
     lock(&fixture.network.down).insert(fixture.nodes[2]);
-    let appended = fixture.append(Writer::Operator, None, &["one", "two"]).await?;
+    let appended = fixture
+        .append(Writer::Operator, None, &["one", "two"])
+        .await?;
     assert_eq!((appended.start, appended.end, appended.epoch), (1, 2, 0));
     let (page, bodies) = fixture.read(1).await?;
     assert_eq!(page.entries.len(), 2);
@@ -366,7 +381,14 @@ async fn test_a_retry_is_answered_from_the_window_even_after_failover() -> Resul
     let end = fixture.settle(moved).await?;
     assert_eq!(end, 1);
     let (retried, _) = fixture.call(call_a, body_a).await?;
-    assert!(matches!(retried, Answer::Appended(Appended { start: 1, end: 1, .. })));
+    assert!(matches!(
+        retried,
+        Answer::Appended(Appended {
+            start: 1,
+            end: 1,
+            ..
+        })
+    ));
     let (page, _) = fixture.read(1).await?;
     assert_eq!(page.entries.len(), 1);
     Ok(())
@@ -471,7 +493,9 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
         removed_ledgers: vec![fixture.ledger],
         ..Routes::default()
     };
-    fixture.ledgers(fixture.nodes[1])?.route(fixture.nodes[1], &removed)?;
+    fixture
+        .ledgers(fixture.nodes[1])?
+        .route(fixture.nodes[1], &removed)?;
     assert!(!directory.exists());
     Ok(())
 }

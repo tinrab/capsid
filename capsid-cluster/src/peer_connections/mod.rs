@@ -160,9 +160,7 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
         move |error: &Error| {
             closed.store(true, Ordering::Release);
             for (_, answer) in std::mem::take(&mut *lock(&pending)) {
-                let _ = answer.send(Err(Error::busy(format!(
-                    "the connection failed: {error}"
-                ))));
+                let _ = answer.send(Err(Error::busy(format!("the connection failed: {error}"))));
             }
         }
     };

@@ -220,7 +220,8 @@ fn check_store(world: &Shared, node: NodeId, store: &SegmentStore, upto: u64, wh
                 world,
                 format!(
                     "{when}: worker {node} lost acknowledged entry {index}: holds {:?}",
-                    held.get(index).map(|data| String::from_utf8_lossy(data).into_owned())
+                    held.get(index)
+                        .map(|data| String::from_utf8_lossy(data).into_owned())
                 ),
             );
         }
@@ -281,11 +282,20 @@ fn start_sequencer(world: &Shared, route: SegmentRoute) {
                             &format!("generation {} served", route.generation),
                         );
                     }
-                    let newest = lock(&shared).acknowledged.last_key_value().map(|(index, _)| *index);
+                    let newest = lock(&shared)
+                        .acknowledged
+                        .last_key_value()
+                        .map(|(index, _)| *index);
                     if let Some(index) = newest
                         && index > started.end
                     {
-                        violation(&shared, format!("generation {} served from {} after {index} was acknowledged", route.generation, started.end));
+                        violation(
+                            &shared,
+                            format!(
+                                "generation {} served from {} after {index} was acknowledged",
+                                route.generation, started.end
+                            ),
+                        );
                     }
                     let mut world = lock(&shared);
                     world.stats.served += 1;
@@ -422,8 +432,7 @@ fn move_log(world: &Shared) {
         if up.is_empty() {
             return;
         }
-        let sequencer = up[usize::try_from(world.rng.below(len_u64(up.len())))
-            .unwrap_or_default()];
+        let sequencer = up[usize::try_from(world.rng.below(len_u64(up.len()))).unwrap_or_default()];
         let mut replicas = vec![sequencer];
         let mut others: Vec<NodeId> = world
             .workers
@@ -432,8 +441,7 @@ fn move_log(world: &Shared) {
             .filter(|node| *node != sequencer)
             .collect();
         while replicas.len() < 3 && !others.is_empty() {
-            let pick = usize::try_from(world.rng.below(len_u64(others.len())))
-                .unwrap_or_default();
+            let pick = usize::try_from(world.rng.below(len_u64(others.len()))).unwrap_or_default();
             replicas.push(others.remove(pick));
         }
         let old = world.leader.clone();
@@ -798,4 +806,3 @@ fn test_messages_round_trip() -> Result {
     }
     Ok(())
 }
-

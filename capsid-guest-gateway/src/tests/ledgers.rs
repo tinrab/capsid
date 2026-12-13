@@ -77,7 +77,11 @@ impl LedgerCalls for Fake {
                         snapshot: snapshot(6),
                         offset,
                     },
-                    vec![if offset == 0 { b"abc".to_vec() } else { b"def".to_vec() }],
+                    vec![if offset == 0 {
+                        b"abc".to_vec()
+                    } else {
+                        b"def".to_vec()
+                    }],
                 ),
                 other => return Err(Error::internal(format!("unexpected call {other:?}"))),
             })
@@ -144,7 +148,10 @@ async fn test_a_refused_write_names_the_next_index_and_epoch() -> Result {
         .await;
     let (status, body) = json(response).await?;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!((body["next"].as_u64(), body["epoch"].as_u64()), (Some(7), Some(2)));
+    assert_eq!(
+        (body["next"].as_u64(), body["epoch"].as_u64()),
+        (Some(7), Some(2))
+    );
 
     let fake = Arc::new(Fake::default());
     let response = ledger(&fake)
@@ -207,7 +214,10 @@ async fn test_snapshots_stream_in_parts() -> Result {
         .await;
     let (status, body) = json(response).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["size_bytes"].as_u64(), Some(capsid_core::len_u64(size)));
+    assert_eq!(
+        body["size_bytes"].as_u64(),
+        Some(capsid_core::len_u64(size))
+    );
     let parts: Vec<(u64, bool, usize)> = lock(&fake.calls)
         .iter()
         .filter_map(|(call, bodies)| match call {

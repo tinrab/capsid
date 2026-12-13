@@ -231,7 +231,11 @@ impl Sequencing {
         *lock(&self.claim)
     }
 
-    pub(crate) async fn call(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<(Answer, Vec<Vec<u8>>)> {
+    pub(crate) async fn call(
+        &self,
+        call: Call,
+        bodies: Vec<Vec<u8>>,
+    ) -> Result<(Answer, Vec<Vec<u8>>)> {
         let now = UnixMillis::now();
         match call {
             Call::Append {
@@ -241,7 +245,15 @@ impl Sequencing {
                 expect_next,
             } => {
                 let written = self
-                    .write(writer, request, EntryKind::Data, bodies, epoch, expect_next, now)
+                    .write(
+                        writer,
+                        request,
+                        EntryKind::Data,
+                        bodies,
+                        epoch,
+                        expect_next,
+                        now,
+                    )
                     .await?;
                 Ok((
                     Answer::Appended(Appended {
@@ -306,7 +318,9 @@ impl Sequencing {
                 limit,
                 wait_ms,
             } => self.read(from, limit, wait_ms).await,
-            Call::Tail { linearizable } => Ok((Answer::Tail(self.tail(linearizable).await?), Vec::new())),
+            Call::Tail { linearizable } => {
+                Ok((Answer::Tail(self.tail(linearizable).await?), Vec::new()))
+            }
             Call::PutSnapshot {
                 writer,
                 request,
@@ -394,8 +408,17 @@ impl Sequencing {
             Some(written) => written,
             None => {
                 self.admit(&route, kind, bytes)?;
-                self.append(writer, request, kind, entries, epoch, expect_next, now, digest)
-                    .await?
+                self.append(
+                    writer,
+                    request,
+                    kind,
+                    entries,
+                    epoch,
+                    expect_next,
+                    now,
+                    digest,
+                )
+                .await?
             }
         };
         self.sequencer
@@ -531,12 +554,7 @@ impl Sequencing {
         Ok(written)
     }
 
-    async fn read(
-        &self,
-        from: u64,
-        limit: usize,
-        wait_ms: u64,
-    ) -> Result<(Answer, Vec<Vec<u8>>)> {
+    async fn read(&self, from: u64, limit: usize, wait_ms: u64) -> Result<(Answer, Vec<Vec<u8>>)> {
         let deadline = Instant::now() + Duration::from_millis(wait_ms.min(MAX_WAIT_MS));
         let from = from.max(1);
         let mut committed = self.sequencer.subscribe();
@@ -546,7 +564,10 @@ impl Sequencing {
                 break;
             }
 
-            if time::timeout_at(deadline, committed.changed()).await.is_err() {
+            if time::timeout_at(deadline, committed.changed())
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -557,7 +578,9 @@ impl Sequencing {
         let (header, bodies) = task::spawn_blocking(move || {
             let store = lock(&store);
             let first = store.first();
-            let snapshot = (from < first).then(|| store.snapshot().map(reference)).flatten();
+            let snapshot = (from < first)
+                .then(|| store.snapshot().map(reference))
+                .flatten();
             let start = from.max(first);
             let entries = if start <= committed {
                 store.read(start, committed, limit, MAX_PAGE_BYTES)?
@@ -571,7 +594,9 @@ impl Sequencing {
                 headers.push(header);
                 bodies.push(data);
             }
-            let next = entries.last().map_or(start.min(committed + 1), |last| last.index + 1);
+            let next = entries
+                .last()
+                .map_or(start.min(committed + 1), |last| last.index + 1);
             Ok::<_, Error>((
                 PageHeader {
                     next,
@@ -667,7 +692,9 @@ impl Sequencing {
         }
 
         let Some(current) = upload.as_mut() else {
-            return Err(Error::conflict("no snapshot upload is on its way; start at offset 0"));
+            return Err(Error::conflict(
+                "no snapshot upload is on its way; start at offset 0",
+            ));
         };
         if current.request != request || current.index != index || current.received != offset {
             return Err(Error::conflict(format!(

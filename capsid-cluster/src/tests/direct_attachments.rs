@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{Broker, Destination, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*};
+use capsid_attachment::{
+    Broker, Destination, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*,
+};
 use capsid_cluster_protocol::{Binding, relay::Plan};
 use capsid_core::{Category, testing::Result};
 use capsid_host::net::{read_frame, write_frame};

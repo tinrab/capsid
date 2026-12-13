@@ -184,9 +184,7 @@ impl Workers {
             return;
         }
 
-        if ledger.previous.is_empty()
-            && ledger.generation > 0
-            && !same(&ordered, &ledger.replicas)
+        if ledger.previous.is_empty() && ledger.generation > 0 && !same(&ordered, &ledger.replicas)
         {
             ledger.previous.clone_from(&ledger.replicas);
         }

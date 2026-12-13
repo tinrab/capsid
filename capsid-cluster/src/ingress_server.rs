@@ -10,10 +10,10 @@ use capsid_cluster_protocol::{
     DURABLE_ALPN, EDGE_ALPN, LEDGER_ALPN, PRIVATE_SERVICE_ALPN, REPLICA_ALPN, SEGMENT_ALPN,
 };
 use capsid_durable_storage::Shards;
-use capsid_ledger_storage::Ledgers;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
+use capsid_ledger_storage::Ledgers;
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
     cluster::{Endpoint, Role},
@@ -152,7 +152,13 @@ where
     let replica = protocol.as_deref() == Some(REPLICA_ALPN);
     let segment = protocol.as_deref() == Some(SEGMENT_ALPN);
     let ledger = protocol.as_deref() == Some(LEDGER_ALPN);
-    if edge || durable || replica || segment || ledger || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN) {
+    if edge
+        || durable
+        || replica
+        || segment
+        || ledger
+        || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN)
+    {
         if let Some(origin) = &origin {
             let certificate = stream
                 .get_ref()

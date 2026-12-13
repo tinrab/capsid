@@ -6,10 +6,10 @@ use capsid_cluster_protocol::{
 };
 use capsid_core::{Category, files, testing::Result};
 use capsid_durable_storage::Shards;
-use capsid_ledger_storage::Ledgers;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
+use capsid_ledger_storage::Ledgers;
 use capsid_membership::{
     p2p::{self, PeerTraffic, install_peer_profile},
     peers,
@@ -23,8 +23,8 @@ use crate::{
     Service,
     edge::Shares,
     ingress_server::{self, Serving},
-    private_calls::CallCounter,
     ledgers::SegmentPeers,
+    private_calls::CallCounter,
     replicas::ReplicaPeers,
     testing,
 };

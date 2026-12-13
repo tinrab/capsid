@@ -29,8 +29,8 @@ use tokio::time;
 use tokio_rustls::client::TlsStream;
 
 use crate::{
-    Access, Broker, ClaimState, Delegated, Destination, Entry, Failure, MAX_TICKET_BYTES, Operation,
-    Target, Ticket, at_capacity,
+    Access, Broker, ClaimState, Delegated, Destination, Entry, Failure, MAX_TICKET_BYTES,
+    Operation, Target, Ticket, at_capacity,
 };
 
 pub const ALPN: &[u8] = b"capsid-attachment-v3";

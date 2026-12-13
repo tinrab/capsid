@@ -49,9 +49,9 @@ impl Operator {
                 target: ledger.to_string(),
             })
             .await?;
-        let node = found.sequencer.ok_or_else(|| {
-            Error::busy(format!("ledger {} has no sequencer yet", found.name))
-        })?;
+        let node = found
+            .sequencer
+            .ok_or_else(|| Error::busy(format!("ledger {} has no sequencer yet", found.name)))?;
         let mut channel = self
             .state
             .cluster

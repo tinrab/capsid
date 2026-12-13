@@ -169,7 +169,9 @@ where
         let ledgers = ledgers.clone();
         async move {
             let (called, bodies): (Called, _) = entries::decode_message(&message)?;
-            let (answer, bodies) = ledgers.call(from, called.ledger, called.call, bodies).await?;
+            let (answer, bodies) = ledgers
+                .call(from, called.ledger, called.call, bodies)
+                .await?;
             Ok(entries::encode_message(&answer, &bodies)?)
         }
     })

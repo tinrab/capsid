@@ -9,7 +9,6 @@ use std::{
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_durable_storage::Shards;
-use capsid_ledger_storage::Ledgers;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{Streams, gateway as guest};
@@ -17,6 +16,7 @@ use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
 };
+use capsid_ledger_storage::Ledgers;
 use capsid_membership::{
     self as membership, MemberLink, Renewer, load_membership,
     p2p::{Network, PeerTraffic},
@@ -46,10 +46,11 @@ use crate::{
     attachments::worker::{Attachments, Handles},
     delivery::Delivery,
     durables::ShardOwners,
-    ledgers::{LedgerClient, SegmentPeers},
     edge::{Replicas, Shares},
     enrolled::Enrolled,
-    ingress_server, log_export,
+    ingress_server,
+    ledgers::{LedgerClient, SegmentPeers},
+    log_export,
     private_calls::CallCounter,
     private_services,
     replicas::{self, ReplicaPeers},

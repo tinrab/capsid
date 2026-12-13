@@ -21,7 +21,9 @@ use hyper_util::{
 use tokio::{net::UnixStream, sync::watch};
 
 use crate::{
-    GuestCall, GuestOperation, GuestReply, Streams, calls::GuestCallRequest, durables::Owners,
+    GuestCall, GuestOperation, GuestReply, Streams,
+    calls::GuestCallRequest,
+    durables::Owners,
     ledgers::{LedgerCalls, MAX_APPEND_BODY},
 };
 

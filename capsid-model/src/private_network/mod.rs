@@ -15,10 +15,11 @@ use capsid_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, DesiredState, DurableClassId, Instance, InstanceId, Name, NetworkId, NodeId,
-    ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
-    LedgerId, WorkloadId, durable, ledger,
+    AttemptId, DesiredState, DurableClassId, Instance, InstanceId, LedgerId, Name, NetworkId,
+    NodeId, ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
+    WorkloadId, durable,
     error::{Error, Result},
+    ledger,
     name::NameRule,
 };
 

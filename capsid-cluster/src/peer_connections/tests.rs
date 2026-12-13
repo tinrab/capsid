@@ -86,9 +86,11 @@ async fn test_a_dropped_connection_fails_its_requests_and_the_next_reconnects() 
                     drop(server);
                 });
             } else {
-                tokio::spawn(serve(server, MAX, |message: Vec<u8>| async move {
-                    Ok(message)
-                }));
+                tokio::spawn(serve(
+                    server,
+                    MAX,
+                    |message: Vec<u8>| async move { Ok(message) },
+                ));
             }
             Ok(Box::new(client) as Box<dyn Stream>)
         })
