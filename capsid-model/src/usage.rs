@@ -54,6 +54,12 @@ named_enum! {
         // Requests, alarms, and socket messages that reached durables of
         // either backing.
         DurableRequests = "durable_requests",
+        // What ledgers store, snapshots included, from the sizes their
+        // sequencers' workers report.
+        LedgerMibSeconds = "ledger_mib_seconds",
+        // The bytes and the batches appended to ledgers.
+        LedgerAppendMib = "ledger_append_mib",
+        LedgerAppends = "ledger_appends",
     }
 }
 

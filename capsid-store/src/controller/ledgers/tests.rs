@@ -1,8 +1,15 @@
-use capsid_core::{Category, testing::Result};
+use capsid_core::{
+    Category,
+    testing::Result,
+    units::{KIB, MIB},
+};
 use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Runtime,
     cluster::Labels,
     drain::{Blocker, DrainRequest},
+    profile::{Ceiling, LimitsUpdate},
+    project::Limit,
+    usage::{Meter, Query},
     event::{Detail, Kind},
     ledger::{
         Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, SegmentReason, Writer,
@@ -14,7 +21,7 @@ use crate::{
     ControllerStore, EventFilter, WorkerContact,
     controller::ledgers::*,
     scope::Scope,
-    testing::{self, new_instance, valid_name},
+    testing::{self, limited_project, new_instance, valid_name},
 };
 
 fn spec(name: &str) -> Spec {
@@ -438,5 +445,87 @@ fn test_new_generations_are_events_and_a_drain_waits_for_the_move() -> Result {
         moves,
         [(SegmentReason::Assign, 1), (SegmentReason::Drain, 2)]
     );
+    Ok(())
+}
+
+// A sequencer's reports meter appends and what the ledger stores, which the
+// project's `ledger_mib` quota counts and, past it, the routes say; the
+// profile's ceilings bound what a ledger may store and reach its routes.
+#[test]
+fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> Result {
+    let mut store = testing::store()?;
+    let team = limited_project(&mut store, "team", vec![(Limit::LedgerMib, Some(2))])?;
+    store.set_scope(Scope::Project(team.id));
+    store.restrict_project(&LimitsUpdate {
+        ceilings: vec![
+            (Ceiling::LedgerStorageMib, Some(512)),
+            (Ceiling::LedgerBatchKib, Some(64)),
+            (Ceiling::LedgerAppendRate, Some(5000)),
+        ],
+        ..LimitsUpdate::default()
+    })?;
+    let refused = store.create_ledger(
+        RequestId::new(),
+        Valid::create(Spec {
+            max_mib: Some(1024),
+            ..spec("big")
+        })?,
+    );
+    assert_eq!(refused.err().map(|error| error.category()), Some(Category::PermissionDenied));
+    let created = create(&mut store, "tasks")?;
+    assert_eq!(created.max_mib, 512);
+
+    let nodes = workers(1);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let ledger = settle(&mut store, created.id, 0)?;
+    let sequencer = ledger.sequencer.ok_or("no sequencer")?;
+    let report = |sequence, stored_bytes| LedgerReport {
+        sequence,
+        ledgers: vec![LedgerUse {
+            ledger: ledger.id,
+            generation: ledger.generation,
+            first: 1,
+            next: 5,
+            epoch: 0,
+            holder: None,
+            stored_bytes,
+            snapshot: None,
+            appends: 4,
+            append_bytes: 2 * MIB,
+        }],
+    };
+    store.report_ledgers(sequencer, &report(1, MIB), now())?;
+    // The same report again, as after a lost answer, counts nothing more.
+    store.report_ledgers(sequencer, &report(1, MIB), now())?;
+    assert_eq!(store.project_usage(team.id)?.ledger_mib, 1);
+    let measures = store.measures(Scope::All)?;
+    assert_eq!(
+        (measures.ledgers[0].appends, measures.ledgers[0].append_bytes),
+        (4, 2 * MIB)
+    );
+    let totals = store.usage_totals(Scope::Project(team.id), &Query::default())?;
+    let total = |meter| {
+        totals
+            .iter()
+            .find(|total| total.meter == meter)
+            .map(|total| total.milli)
+    };
+    assert_eq!(total(Meter::LedgerAppends), Some(4000));
+    assert_eq!(total(Meter::LedgerAppendMib), Some(2000));
+
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, sequencer)?;
+    assert!(!routes[0].storage_full);
+    assert_eq!(routes[0].max_bytes, 512 * MIB);
+    assert_eq!(routes[0].batch_bytes, 64 * KIB);
+    assert_eq!(routes[0].append_rate, 5000);
+    // A ceiling no level sets is Capsid's own value.
+    assert_eq!(routes[0].snapshot_bytes, 256 * MIB);
+    drop(tx);
+
+    store.report_ledgers(sequencer, &report(2, 2 * MIB), now())?;
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, sequencer)?;
+    assert!(routes[0].storage_full);
     Ok(())
 }

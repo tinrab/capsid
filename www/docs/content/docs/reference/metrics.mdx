@@ -1,6 +1,6 @@
 ---
 title: Metrics
-description: Every Prometheus metric of a Capsid daemon, for projects, functions, routes, durables, workers, and GPUs, with its labels.
+description: Every Prometheus metric of a Capsid daemon, for projects, functions, routes, durables, ledgers, workers, and GPUs, with its labels.
 ---
 
 There are two addresses, both in the text format of Prometheus:
@@ -69,6 +69,19 @@ Each has the labels `project` and `class`, and all but `capsid_durable_commit_se
 
 Workers report requests, commits, and sizes about every 30 seconds, and script hosts report theirs once a minute.
 A shard of an image class counts the requests that reach its sandboxes and the commits of their storage.
+
+## Ledgers
+
+Each has the labels `project` and `ledger`.
+
+| Metric                             | Meaning                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------- |
+| `capsid_ledger_appends_total`      | Appends that a majority of its replicas acknowledged, one for each batch   |
+| `capsid_ledger_append_bytes_total` | The bytes of the entries appended                                          |
+| `capsid_ledger_stored_bytes`       | What it stores, snapshots included, as its sequencer last reported         |
+| `capsid_ledger_generation`         | Its generation, which rises each time its sequencer or its replicas change |
+
+The sequencer's worker reports appends and sizes about every 2 seconds.
 
 ## Workers and GPUs
 

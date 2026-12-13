@@ -88,6 +88,11 @@ pub struct Quota {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub durable_mib: Option<u64>,
 
+    // What its ledgers store, snapshots included, as their sequencers'
+    // workers report it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ledger_mib: Option<u64>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scripts: Option<u32>,
 
@@ -195,6 +200,7 @@ impl Measure {
                     || needed.snapshot_mib > 0
                     || needed.dataset_mib > 0
                     || needed.durable_mib > 0
+                    || needed.ledger_mib > 0
             }
             Self::Item(Item { gpu: Some(_), .. }) => false,
             Self::Item(Item { meter, gpu: None }) => match meter {
@@ -212,6 +218,8 @@ impl Measure {
                 | Meter::RouteMib
                 | Meter::DurableRequests => false,
                 Meter::DurableMibSeconds => needed.durable_mib > 0,
+                Meter::LedgerMibSeconds => needed.ledger_mib > 0,
+                Meter::LedgerAppendMib | Meter::LedgerAppends => false,
             },
         }
     }
@@ -369,6 +377,7 @@ named_enum! {
         Functions = "functions",
         DurableClasses = "durable_classes",
         DurableMib = "durable_mib",
+        LedgerMib = "ledger_mib",
         Scripts = "scripts",
         Workloads = "workloads",
         JobGroups = "job_groups",
@@ -418,7 +427,8 @@ impl Limit {
             | Self::SnapshotMib
             | Self::DatasetMib
             | Self::LogMib
-            | Self::DurableMib => "MiB",
+            | Self::DurableMib
+            | Self::LedgerMib => "MiB",
             Self::Gpus => "GPUs",
             Self::Instances => "instances",
             Self::Sessions => "sessions",
@@ -460,6 +470,7 @@ impl Limit {
             Self::Functions => "functions",
             Self::DurableClasses => "durable-classes",
             Self::DurableMib => "durable-size",
+            Self::LedgerMib => "ledger-size",
             Self::Scripts => "scripts",
             Self::Workloads => "workloads",
             Self::JobGroups => "job-groups",
@@ -495,6 +506,7 @@ impl Limit {
             | Self::SnapshotMib
             | Self::DatasetMib
             | Self::DurableMib
+            | Self::LedgerMib
             | Self::Sessions => None,
         }
     }
@@ -530,6 +542,7 @@ impl Quota {
             Limit::Functions => self.functions.map(u64::from),
             Limit::DurableClasses => self.durable_classes.map(u64::from),
             Limit::DurableMib => self.durable_mib,
+            Limit::LedgerMib => self.ledger_mib,
             Limit::Scripts => self.scripts.map(u64::from),
             Limit::Workloads => self.workloads.map(u64::from),
             Limit::JobGroups => self.job_groups.map(u64::from),
@@ -583,6 +596,7 @@ impl Quota {
             Limit::Functions => self.functions = narrow(value)?,
             Limit::DurableClasses => self.durable_classes = narrow(value)?,
             Limit::DurableMib => self.durable_mib = value,
+            Limit::LedgerMib => self.ledger_mib = value,
             Limit::Scripts => self.scripts = narrow(value)?,
             Limit::Workloads => self.workloads = narrow(value)?,
             Limit::JobGroups => self.job_groups = narrow(value)?,
@@ -633,6 +647,8 @@ pub struct Usage {
 
     pub durable_mib: u64,
 
+    pub ledger_mib: u64,
+
     pub scripts: u64,
 
     pub workloads: u64,
@@ -667,6 +683,7 @@ impl Usage {
             Limit::Functions => &mut self.functions,
             Limit::DurableClasses => &mut self.durable_classes,
             Limit::DurableMib => &mut self.durable_mib,
+            Limit::LedgerMib => &mut self.ledger_mib,
             Limit::Scripts => &mut self.scripts,
             Limit::Workloads => &mut self.workloads,
             Limit::JobGroups => &mut self.job_groups,
@@ -700,6 +717,7 @@ impl Usage {
             Limit::Functions => self.functions,
             Limit::DurableClasses => self.durable_classes,
             Limit::DurableMib => self.durable_mib,
+            Limit::LedgerMib => self.ledger_mib,
             Limit::Scripts => self.scripts,
             Limit::Workloads => self.workloads,
             Limit::JobGroups => self.job_groups,

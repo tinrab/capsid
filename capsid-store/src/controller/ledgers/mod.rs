@@ -2,6 +2,7 @@ mod reports;
 mod routes;
 mod segments;
 
+use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     LedgerId, ProjectId, RequestId, Valid,
@@ -12,9 +13,12 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::{routes::ledger_routes, segments::forget};
+pub(crate) use self::{reports::owner, routes::ledger_routes, segments::forget};
 use crate::{
-    controller::{ControllerStore, projects::quota},
+    controller::{
+        ControllerStore, measures,
+        projects::{self, quota},
+    },
     named::{self, Named},
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -44,6 +48,17 @@ const ACTIVE_LEDGERS: &str = "
     ORDER BY rowid";
 
 const ANY_LEDGER: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
+
+// What the active ledgers of the projects in `?1` store, as their sequencers
+// last reported.
+const STORED: &str = concat!(
+    "
+    SELECT COALESCE(SUM(json_extract(record, '$.reported.stored_bytes')), 0) FROM ledgers
+    WHERE json_extract(record, '$.state') = 'active'
+        AND (",
+    in_scope!("?1"),
+    ")"
+);
 
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
 
@@ -109,8 +124,35 @@ pub(crate) fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
     records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
 }
 
+// The named ledgers of the projects in `scope`.
+pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Ledger>> {
+    records::list(connection, LIST_LEDGERS, [scope.glob()])
+}
+
 pub(crate) fn active(connection: &Connection) -> Result<Vec<Ledger>> {
     records::list(connection, ACTIVE_LEDGERS, [])
+}
+
+// What the ledgers of the projects in `scope` store.
+pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
+    let bytes: Option<u64> = records::value(connection, STORED, [scope.glob()])?;
+    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+}
+
+// Whether the ledgers of the project, or of the subtree of a level above it,
+// hold as much as that level's `ledger_mib` quota, so appends and claims are
+// refused. Sequencers report sizes about every 2 seconds, so a project can go
+// over by what it appends in that time.
+pub(crate) fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
+    let terms = projects::terms(connection, project)?;
+    for (level, at) in terms.levels.iter().enumerate() {
+        if let Some(bound) = terms.level_limit(level, Limit::LedgerMib)
+            && stored_mib(connection, Scope::Subtree(at.project))? >= bound.value
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
@@ -128,6 +170,8 @@ impl ControllerStore {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
+        let mut admitted = spec.clone();
+        projects::terms_for(&tx, project, self.home)?.admit_ledger(&mut admitted)?;
         if let Some(ledger) = receipts::replay(
             &tx,
             self.scope,
@@ -150,7 +194,7 @@ impl ControllerStore {
             id: LedgerId::new(),
             project,
             name: spec.name.clone(),
-            max_mib: spec.max_mib.unwrap_or(DEFAULT_MAX_MIB),
+            max_mib: admitted.max_mib.unwrap_or(DEFAULT_MAX_MIB),
             spread: spec.spread.clone(),
             state: State::Active,
             generation: 0,
@@ -246,6 +290,7 @@ impl ControllerStore {
                 ledger: ledger.clone(),
             },
         )?;
+        measures::forget(&tx, &ledger.id.to_string())?;
         tx.commit()?;
         Ok(ledger)
     }

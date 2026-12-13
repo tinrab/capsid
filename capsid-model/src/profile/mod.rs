@@ -10,7 +10,7 @@ use crate::{
     ProjectId, Runtime, Validate,
     cluster::Labels,
     conversion::{to_u16, to_u32},
-    durable,
+    durable, ledger,
     edge::Hosts,
     error::{Error, Result},
     function,
@@ -84,6 +84,14 @@ named_enum! {
         DurableAlarmMs = "durable_alarm_ms",
         // WebSockets that one script durable holds.
         DurableSockets = "durable_sockets",
+        // What one ledger may store, snapshots included.
+        LedgerStorageMib = "ledger_storage_mib",
+        // One append to a ledger.
+        LedgerBatchKib = "ledger_batch_kib",
+        // Appends a second to one ledger.
+        LedgerAppendRate = "ledger_append_rate",
+        // One snapshot of a ledger.
+        LedgerSnapshotMib = "ledger_snapshot_mib",
     }
 }
 
@@ -118,6 +126,10 @@ impl Ceiling {
             Self::DurableWaiting => len_u64(durable::MAX_WAITING),
             Self::DurableAlarmMs => durable::MAX_ALARM_MS,
             Self::DurableSockets => len_u64(durable::MAX_OBJECT_SOCKETS),
+            Self::LedgerStorageMib => u64::from(ledger::MAX_MAX_MIB),
+            Self::LedgerBatchKib => u64::from(ledger::MAX_BATCH_KIB),
+            Self::LedgerAppendRate => u64::from(ledger::MAX_APPEND_RATE),
+            Self::LedgerSnapshotMib => u64::from(ledger::MAX_SNAPSHOT_MIB),
         }
     }
 
@@ -152,7 +164,11 @@ impl Ceiling {
             | Self::ScriptWallMs
             | Self::DurableShards
             | Self::DurableStorageMib
-            | Self::DurableWaiting => 1,
+            | Self::DurableWaiting
+            | Self::LedgerStorageMib
+            | Self::LedgerBatchKib
+            | Self::LedgerAppendRate
+            | Self::LedgerSnapshotMib => 1,
         }
     }
 
@@ -181,6 +197,10 @@ impl Ceiling {
             Self::ScriptWaitUntilMs => Some(limits.wait_until_ms),
             Self::DurableShards => Some(u64::from(durable::DEFAULT_SHARDS)),
             Self::DurableStorageMib => Some(u64::from(durable::DEFAULT_STORAGE_MIB)),
+            Self::LedgerStorageMib => Some(u64::from(ledger::DEFAULT_MAX_MIB)),
+            Self::LedgerBatchKib => Some(u64::from(ledger::DEFAULT_BATCH_KIB)),
+            Self::LedgerAppendRate => Some(u64::from(ledger::DEFAULT_APPEND_RATE)),
+            Self::LedgerSnapshotMib => Some(u64::from(ledger::DEFAULT_SNAPSHOT_MIB)),
             _ => None,
         }
     }
@@ -198,6 +218,7 @@ impl Ceiling {
                 | Self::ScriptWaitUntilMs
                 | Self::DurableShards
                 | Self::DurableStorageMib
+                | Self::LedgerStorageMib
         )
     }
 }
@@ -951,6 +972,26 @@ impl Terms {
 
     pub fn check_function_sleep(&self, ms: u64) -> Result<()> {
         self.check(Ceiling::FunctionSleepMs, ms)
+    }
+
+    // Fills in what a ledger may store when its spec leaves it out, and
+    // refuses more than the ceiling.
+    pub fn admit_ledger(&self, spec: &mut ledger::Spec) -> Result<()> {
+        spec.max_mib = self
+            .resolve(Ceiling::LedgerStorageMib, spec.max_mib.map(u64::from))?
+            .map(|mib| to_u32(mib, "ledger storage MiB"))
+            .transpose()?;
+        Ok(())
+    }
+
+    // A limit that a ledger's workers apply: the ceiling a level sets, or
+    // Capsid's own value, which is below the highest a profile may set.
+    pub fn ledger_limit(&self, ceiling: Ceiling) -> u64 {
+        let bound = self.ceiling_from(ceiling);
+        match (bound.layer, ceiling.built_in_default()) {
+            (Layer::BuiltIn, Some(value)) => value,
+            _ => bound.value,
+        }
     }
 
     // Fills in the shards and the storage that a class with storage leaves

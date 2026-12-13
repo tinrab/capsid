@@ -95,6 +95,14 @@ struct QuotaArgs {
     )]
     durable_size: Option<u64>,
 
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        value_name = "SIZE",
+        help = "What its ledgers store together, snapshots included, such as 10GiB"
+    )]
+    ledger_size: Option<u64>,
+
     #[arg(long)]
     scripts: Option<u64>,
 
@@ -134,6 +142,7 @@ impl QuotaArgs {
             (Limit::Functions, self.functions),
             (Limit::DurableClasses, self.durable_classes),
             (Limit::DurableMib, self.durable_size),
+            (Limit::LedgerMib, self.ledger_size),
             (Limit::Scripts, self.scripts),
             (Limit::Workloads, self.workloads),
             (Limit::JobGroups, self.job_groups),

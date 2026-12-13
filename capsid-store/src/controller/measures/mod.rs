@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, durables, edge, functions, instances, projects},
+    controller::{ControllerStore, durables, edge, functions, instances, ledgers, projects},
     scope::{Scope, in_scope},
 };
 
@@ -53,6 +53,9 @@ named_enum! {
         DurableFailedAlarms = "durable_failed_alarms",
         // Of a durable class as a whole.
         DurableCommitTimes = "durable_commit_times",
+        // Of a ledger.
+        LedgerAppends = "ledger_appends",
+        LedgerAppendBytes = "ledger_append_bytes",
     }
 }
 
@@ -108,6 +111,8 @@ pub struct Measures {
     pub routes: Vec<RouteMeasures>,
 
     pub durables: Vec<DurableMeasures>,
+
+    pub ledgers: Vec<LedgerMeasures>,
 }
 
 #[derive(Debug, Default)]
@@ -172,6 +177,23 @@ pub struct DurableMeasures {
     pub shards: Vec<ShardMeasures>,
 
     pub commit_times: Times,
+}
+
+// One ledger: what was appended to it, and where it stands as its sequencer
+// last reported.
+#[derive(Debug, Default)]
+pub struct LedgerMeasures {
+    pub project: String,
+
+    pub name: String,
+
+    pub generation: u64,
+
+    pub appends: u64,
+
+    pub append_bytes: u64,
+
+    pub stored_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -372,10 +394,32 @@ impl ControllerStore {
                 commit_times: times(counted, Counter::DurableCommitTimes)?,
             });
         }
+        let mut kept = Vec::new();
+        for ledger in ledgers::in_scope(&tx, scope)? {
+            let counted = counted(ledger.project, ledger.id.to_string());
+            let count = |counter: Counter| {
+                counted
+                    .get(&(counter, String::new()))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            kept.push(LedgerMeasures {
+                project: path(ledger.project),
+                name: ledger.name.to_string(),
+                generation: ledger.generation,
+                appends: count(Counter::LedgerAppends),
+                append_bytes: count(Counter::LedgerAppendBytes),
+                stored_bytes: ledger
+                    .reported
+                    .as_ref()
+                    .map_or(0, |reported| reported.stored_bytes),
+            });
+        }
         Ok(Measures {
             functions: called,
             routes,
             durables: stored,
+            ledgers: kept,
             projects: by_project.into_values().collect(),
         })
     }

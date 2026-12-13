@@ -474,3 +474,43 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
     assert!(!directory.exists());
     Ok(())
 }
+
+// The limits in the route: a batch over its bytes is malformed, appends past
+// the rate wait, and a full project or ledger refuses appends while reads go
+// on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_the_route_limits_batches_the_rate_and_storage() -> Result {
+    let mut fixture = Fixture::create(1)?;
+    let mut route = fixture.route.clone();
+    route.batch_bytes = 8;
+    route.append_rate = 2;
+    fixture.settle(route).await?;
+    assert_eq!(
+        category(fixture.append(Writer::Operator, None, &["123456789"]).await),
+        Some(Category::InvalidInput)
+    );
+    fixture.append(Writer::Operator, None, &["one"]).await?;
+    fixture.append(Writer::Operator, None, &["two"]).await?;
+    assert_eq!(
+        category(fixture.append(Writer::Operator, None, &["three"]).await),
+        Some(Category::QuotaExceeded)
+    );
+
+    fixture.route.storage_full = true;
+    fixture.publish(&fixture.route.clone())?;
+    assert_eq!(
+        category(fixture.append(Writer::Operator, None, &["full"]).await),
+        Some(Category::StorageFull)
+    );
+    let (page, _) = fixture.read(1).await?;
+    assert_eq!(page.entries.len(), 2);
+
+    fixture.route.storage_full = false;
+    fixture.route.max_bytes = 1;
+    fixture.publish(&fixture.route.clone())?;
+    assert_eq!(
+        category(fixture.append(Writer::Operator, None, &["big"]).await),
+        Some(Category::StorageFull)
+    );
+    Ok(())
+}

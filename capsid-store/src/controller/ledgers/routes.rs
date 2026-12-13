@@ -4,17 +4,19 @@ use capsid_core::units::{KIB, MIB};
 use capsid_database::Result;
 use capsid_model::{
     DesiredState, LedgerId, NodeId, ObservedKind,
-    ledger::{
-        DEFAULT_APPEND_RATE, DEFAULT_BATCH_KIB, DEFAULT_SNAPSHOT_MIB, Holder, HolderState, Ledger,
-        Writer,
-    },
+    ledger::{Holder, HolderState, Ledger, Writer},
+    profile::Ceiling,
     private_network::LedgerRoute,
 };
 use rusqlite::Connection;
 
-use crate::controller::{
-    instances,
-    ledgers::{active, segments::settled},
+use crate::{
+    controller::{
+        instances,
+        ledgers::{active, segments::settled, storage_full},
+        projects,
+    },
+    conversion::to_u32,
 };
 use capsid_database::records;
 
@@ -67,6 +69,8 @@ fn route(connection: &Connection, ledger: &Ledger, call_only: bool) -> Result<Op
     let Some(sequencer) = ledger.sequencer else {
         return Ok(None);
     };
+    let terms = projects::terms(connection, ledger.project)?;
+    let limit = |ceiling| terms.ledger_limit(ceiling);
     Ok(Some(LedgerRoute {
         ledger: ledger.id,
         project: ledger.project,
@@ -76,10 +80,10 @@ fn route(connection: &Connection, ledger: &Ledger, call_only: bool) -> Result<Op
         previous: ledger.previous.clone(),
         clients: records::values(connection, CLIENTS, [ledger.id])?,
         max_bytes: ledger.max_bytes(),
-        batch_bytes: u64::from(DEFAULT_BATCH_KIB) * KIB,
-        append_rate: DEFAULT_APPEND_RATE,
-        snapshot_bytes: u64::from(DEFAULT_SNAPSHOT_MIB) * MIB,
-        storage_full: false,
+        batch_bytes: limit(Ceiling::LedgerBatchKib) * KIB,
+        append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
+        snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
+        storage_full: storage_full(connection, ledger.project)?,
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,

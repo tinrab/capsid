@@ -112,12 +112,12 @@ A retry after 60 seconds, or of a batch that was trimmed since, appends again.
 | Status | Means                                                                                                                           |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | 409    | A wrong `expect_next`, a stale `epoch`, a writer that isn't the holder, or a reused request ID. The body has `next` and `epoch` |
-| 429    | More than 200 appends a second to one ledger                                                                                    |
+| 429    | More appends a second to one ledger than the profile's `ledger_append_rate`, 200 unless it sets one                             |
 | 503    | The ledger has no worker that answers yet, as right after it's created. Nothing was appended; retry                             |
 | 504    | No majority answered in 30 seconds. The outcome is unknown; retry with the same ID                                              |
 | 507    | The ledger reached its `max_mib`. Snapshots, trims, reads, and releases still work                                              |
 
-A ledger stores 1 GiB unless it was created with `--max-mib`, snapshots included, and a snapshot can be 256 MiB.
+A ledger stores 1 GiB unless it was created with `--max-mib`, snapshots included, and a snapshot can be 256 MiB; [profiles](/docs/reference/profiles#ceilings) can change both, and the project's `--ledger-size` bounds what all its ledgers store.
 
 Outside a sandbox, `capsid ledger create`, `ls`, `inspect`, and `rm` manage ledgers, and `append`, `read`, `tail`, `claim`, `release`, `snapshot put`, `snapshot get`, and `trim` do what the requests above do.
 They write as the operator, which follows the same claim rules: after `capsid ledger claim`, pass its epoch with `--epoch`.

@@ -25,7 +25,7 @@ pub(crate) use intervals::{forget_worker, observe};
 pub(crate) use ledger::{Ledger, Owner};
 
 use crate::{
-    controller::{ControllerStore, datasets, durables},
+    controller::{ControllerStore, datasets, durables, ledgers},
     scope::Scope,
 };
 
@@ -130,6 +130,17 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
             stored.push((
                 durables::owner(&class),
                 Meter::DurableMibSeconds,
+                bytes.div_ceil(MIB),
+            ));
+        }
+    }
+
+    for ledger in ledgers::active(connection)? {
+        let bytes = ledger.reported.as_ref().map_or(0, |reported| reported.stored_bytes);
+        if bytes > 0 {
+            stored.push((
+                ledgers::owner(&ledger),
+                Meter::LedgerMibSeconds,
                 bytes.div_ceil(MIB),
             ));
         }

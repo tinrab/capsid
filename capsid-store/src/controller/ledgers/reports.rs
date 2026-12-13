@@ -1,15 +1,30 @@
+use capsid_core::units::MIB;
 use capsid_database::Result;
 use capsid_model::{
     NodeId,
-    ledger::{LedgerReport, Reported, State},
+    cluster::Labels,
+    ledger::{Ledger, LedgerReport, Reported, State},
     time::UnixMillis,
+    usage::{MILLI, Meter},
 };
 
 use crate::controller::{
     ControllerStore,
     ledgers::{load, save},
-    metering,
+    measures::{Counted, Counter},
+    metering::{self, Owner},
 };
+
+// Who a ledger's meters bill.
+pub(crate) fn owner(ledger: &Ledger) -> Owner {
+    Owner::new(
+        ledger.project,
+        "ledger",
+        ledger.id,
+        ledger.name.as_str(),
+        &Labels::default(),
+    )
+}
 
 impl ControllerStore {
     // Takes what worker `node` said of the ledgers it sequences: where each
@@ -27,10 +42,29 @@ impl ControllerStore {
             return Ok(());
         }
 
+        let mut meters = metering::Ledger::open(&tx)?;
         for used in &report.ledgers {
             let Ok(mut ledger) = load(&tx, used.ledger) else {
                 continue;
             };
+            // Appends are billed whoever sequenced them, unless the ledger
+            // was removed since.
+            if ledger.state == State::Active && used.appends > 0 {
+                let counted = Counted {
+                    connection: &tx,
+                    project: ledger.project,
+                    object: ledger.id.to_string(),
+                };
+                counted.add(Counter::LedgerAppends, "", used.appends)?;
+                counted.add(Counter::LedgerAppendBytes, "", used.append_bytes)?;
+                let owner = owner(&ledger);
+                let mib = used.append_bytes.saturating_mul(MILLI).div_ceil(MIB);
+                let appends = used.appends.saturating_mul(MILLI);
+                for (meter, amount) in [(Meter::LedgerAppends, appends), (Meter::LedgerAppendMib, mib)] {
+                    meters.add(&owner, meter.into(), now, amount)?;
+                }
+            }
+
             if ledger.state != State::Active
                 || ledger.sequencer != Some(node)
                 || ledger.generation != used.generation
@@ -73,6 +107,7 @@ impl ControllerStore {
             }
         }
 
+        meters.write(&tx)?;
         tx.commit()?;
         Ok(())
     }

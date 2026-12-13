@@ -40,6 +40,7 @@ How much a project can have at one time.
 | `--functions`       | Functions                                         | 128             |
 | `--durable-classes` | Durable classes                                   | 8               |
 | `--durable-size`    | What the durables of its classes store together   | No limit        |
+| `--ledger-size`     | What its ledgers store together, with snapshots   | No limit        |
 | `--scripts`         | Scripts                                           | 128             |
 | `--workloads`       | Workloads, without the jobs of job groups         | 512             |
 | `--job-groups`      | Job groups                                        | 16              |
@@ -54,6 +55,9 @@ The project named `default` can use all of it.
 
 `--durable-size` counts what the workers that keep each shard last reported, about every 30 seconds.
 Past it, commits that would make a durable bigger answer 507, as [Storage limits](/docs/reference/durable-class#storage-limits) describes.
+
+`--ledger-size` counts what each ledger's sequencer last reported, about every 2 seconds.
+Past it, appends and claims answer 507 while reads, snapshots, trims, and releases still work, so a project gets back under it by storing a snapshot and trimming.
 
 `--logs` doesn't refuse anything.
 When it's used up, the project's oldest logs go.
@@ -100,6 +104,10 @@ Without a value, `--ceiling NAME` clears it.
 | `durable_waiting`           | 128 requests waiting for one       |
 | `durable_alarm_ms`          | 900,000, 15 minutes, at least 1 s  |
 | `durable_sockets`           | 32,768 WebSockets to one object    |
+| `ledger_storage_mib`        | 16,384 for one ledger              |
+| `ledger_batch_kib`          | 1,024 for one append               |
+| `ledger_append_rate`        | 10,000 appends a second            |
+| `ledger_snapshot_mib`       | 4,096 for one snapshot             |
 
 A ceiling is checked when something is created or changed.
 `function_steps` and `function_sleep_ms` are checked when a call records a step or starts to sleep or wait, and `function_steps` also when a message is sent, against the messages the call holds.
@@ -109,6 +117,10 @@ Lowering one doesn't stop what's there, with three exceptions: a job's timeout i
 `durable_waiting` bounds the requests that wait for a script object or a serial sandbox.
 `durable_alarm_ms` is how long one alarm of a script object, or the `POST /__capsid/alarm` of a sandbox, can run.
 `durable_sockets` bounds the WebSockets a script object keeps.
+
+`ledger_storage_mib` is checked when a ledger is created, against its `--max-mib`.
+The other `ledger_` ceilings apply to every ledger of the project with the next routes its workers get, a few seconds later.
+Without them, a ledger takes appends of up to 1,024 KiB, 200 appends a second, and snapshots of up to 256 MiB.
 
 Some limits of durables are the same for every project:
 
@@ -127,7 +139,7 @@ Some limits of durables are the same for every project:
 ## Defaults
 
 `--default NAME=VALUE` fills in a value that a job, a script, or a durable class leaves out.
-It works for `job_timeout_ms`, the `script_` names above, `durable_shards`, whose default is 64, and `durable_storage_mib`, whose default is 1,024.
+It works for `job_timeout_ms`, the `script_` names above, `durable_shards`, whose default is 64, `durable_storage_mib`, whose default is 1,024, and `ledger_storage_mib`, whose default is 1,024.
 The `durable_storage_mib` default fills only script classes, since an image class without `storage_mib` has no storage.
 Ceilings of counts and sizes, such as `function_steps`, `durable_shards`, `durable_storage_mib`, and `durable_waiting`, are at least 1.
 
@@ -198,6 +210,9 @@ capsid profile set team \
 | `script_cpu_ms`        | CPU time of scripts                                                           |
 | `durable_mib_seconds`  | What durables store, as their workers report it                               |
 | `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables            |
+| `ledger_mib_seconds`   | What ledgers store, snapshots included, as their sequencers report it         |
+| `ledger_append_mib`    | The entries appended to ledgers                                               |
+| `ledger_appends`       | Appends to ledgers, one for each batch                                        |
 | `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-events#prices) |
 
 When a budget is used up, anything that would use more of it is refused.

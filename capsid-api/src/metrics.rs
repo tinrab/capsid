@@ -21,7 +21,8 @@ use capsid_model::{
     usage::MILLI,
 };
 use capsid_store::{
-    DurableMeasures, FunctionMeasures, Measures, ProjectMeasures, RouteMeasures, ShardMeasures,
+    DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
+    ShardMeasures,
 };
 
 use crate::{
@@ -364,11 +365,48 @@ fn durable_families(text: &mut Text, classes: &[DurableMeasures]) {
     );
 }
 
+fn ledger_families(text: &mut Text, ledgers: &[LedgerMeasures]) {
+    let of = |ledger: &LedgerMeasures, value: u64| {
+        vec![(
+            vec![
+                ("project", ledger.project.clone()),
+                ("ledger", ledger.name.clone()),
+            ],
+            value.to_string(),
+        )]
+    };
+    text.counters(
+        "capsid_ledger_appends_total",
+        "Appends that a majority of the ledger's replicas acknowledged.",
+        ledgers,
+        |ledger| of(ledger, ledger.appends),
+    );
+    text.counters(
+        "capsid_ledger_append_bytes_total",
+        "The bytes of the entries appended to the ledger.",
+        ledgers,
+        |ledger| of(ledger, ledger.append_bytes),
+    );
+    text.gauges(
+        "capsid_ledger_stored_bytes",
+        "What the ledger stores, snapshots included, as its sequencer last reported.",
+        ledgers,
+        |ledger| of(ledger, ledger.stored_bytes),
+    );
+    text.gauges(
+        "capsid_ledger_generation",
+        "The ledger's generation, which rises each time its sequencer or replicas change.",
+        ledgers,
+        |ledger| of(ledger, ledger.generation),
+    );
+}
+
 fn render(text: &mut Text, measures: &Measures, now: UnixMillis) {
     project_families(text, &measures.projects);
     function_families(text, &measures.functions, now);
     route_families(text, &measures.routes);
     durable_families(text, &measures.durables);
+    ledger_families(text, &measures.ledgers);
 }
 
 fn gpu_families(text: &mut Text, gpus: &[(NodeId, Gpu)]) {
@@ -558,6 +596,14 @@ mod tests {
                 }],
                 commit_times: times,
             }],
+            ledgers: vec![LedgerMeasures {
+                project: "acme".into(),
+                name: "events".into(),
+                generation: 3,
+                appends: 5,
+                append_bytes: 640,
+                stored_bytes: 4096,
+            }],
         };
         let mut gpu = testing::gpu("one", "l4-24gb");
         gpu.used = Some(Use {
@@ -588,6 +634,9 @@ mod tests {
             r#"capsid_durable_requests_total{project="acme",class="rooms",shard="3"} 7"#,
             r#"capsid_durable_stored_bytes{project="acme",class="rooms",shard="3"} 8192"#,
             r#"capsid_durable_commit_seconds_count{project="acme",class="rooms"} 2"#,
+            r#"capsid_ledger_appends_total{project="acme",ledger="events"} 5"#,
+            r#"capsid_ledger_stored_bytes{project="acme",ledger="events"} 4096"#,
+            r#"capsid_ledger_generation{project="acme",ledger="events"} 3"#,
             r#"capsid_gpu_waiting{kinds="any"} 4"#,
             r#"capsid_gpu_oldest_wait_seconds{kinds="any"} 20"#,
             r#"capsid_api_requests_total{route="/v1/instances",status="200"} 3"#,

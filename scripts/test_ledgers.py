@@ -113,6 +113,19 @@ def single(args):
             output = session.command("--json", "ledger", "read", "events", *argv)
             return [json.loads(line) for line in output.splitlines() if line.strip()]
 
+        session.command(
+            "profile",
+            "set",
+            "beta-plan",
+            "--ledger-size",
+            "1MiB",
+            "--ceiling",
+            "ledger_append_rate=2",
+        )
+        session.command("project", "create", "beta", "--profile", "beta-plan")
+        for name, size in (("small", ["--max-mib", 1]), ("other", [])):
+            session.json("--project", "beta", "ledger", "create", name, *size)
+
         created = ledger("create", "events", "--max-mib", 64)
         report.check(
             "a ledger is created with its limit",
@@ -271,11 +284,88 @@ def single(args):
             and fetched.read_bytes() == b"state through 8",
         )
 
-        session.command("project", "create", "beta")
         session.refused(
             "--project", "beta", "ledger", "inspect", "events", contains="not found"
         )
         report.check("another project cannot see the ledger", True)
+
+        def appended(*argv, input=None):
+            return session.execute(
+                "--project",
+                "beta",
+                "ledger",
+                "append",
+                *argv,
+                expected=None,
+                timeout=90,
+                input=input,
+            )
+
+        # Four appends at once against a rate of two a second.
+        racing = [
+            subprocess.Popen(
+                [
+                    str(session.capsid),
+                    "--socket",
+                    str(session.socket_path),
+                    "--project",
+                    "beta",
+                    "ledger",
+                    "append",
+                    "other",
+                    f"race-{number}",
+                ],
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for number in range(4)
+        ]
+        refusals = [process.communicate(timeout=90)[1] for process in racing]
+        report.check(
+            "appends past the profile's rate are refused",
+            any("appends a second" in refusal for refusal in refusals),
+        )
+
+        piece = "x" * (600 * 1024)
+        first_piece = appended("small", input=piece)
+        second_piece = appended("small", input=piece)
+        report.check(
+            "a ledger past its max_mib refuses appends",
+            first_piece.returncode == 0
+            and second_piece.returncode != 0
+            and "snapshot and trim to make room" in second_piece.stderr,
+        )
+        full = session.wait(
+            lambda: "ledger_mib quota" in appended("other", "more").stderr,
+            timeout=30,
+            description="the project's ledger_mib quota to refuse appends",
+        )
+        report.check(
+            "a project past its ledger_mib quota refuses appends while reads go on",
+            full
+            and session.command(
+                "--project", "beta", "ledger", "read", "other", "--limit", 1
+            ).strip()
+            != "",
+        )
+
+        def metered():
+            totals = {
+                total["meter"]: total["milli"]
+                for total in session.json("--project", "beta", "usage")
+            }
+            return (
+                totals
+                if totals.get("ledger_appends", 0) >= 3000
+                and totals.get("ledger_append_mib", 0) > 0
+                and totals.get("ledger_mib_seconds", 0) > 0
+                else None
+            )
+
+        report["meters"] = session.wait(
+            metered, timeout=150, description="the ledger meters in capsid usage"
+        )
+        report.check("appends and what ledgers store are metered", True)
 
         removed = ledger("rm", "events")
         listed = ledger("ls")

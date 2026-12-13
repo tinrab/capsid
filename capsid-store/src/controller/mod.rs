@@ -75,7 +75,8 @@ pub use keyring::NewSeal;
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
 pub use measures::{
-    DurableMeasures, FunctionMeasures, Measures, ProjectMeasures, RouteMeasures, ShardMeasures,
+    DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
+    ShardMeasures,
 };
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
