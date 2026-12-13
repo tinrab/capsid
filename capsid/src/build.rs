@@ -24,7 +24,7 @@ const OUTPUT: &str = "/out/image.tar";
 
 // The sandbox stops after this long, so a build whose client went away
 // doesn't hold its room.
-const BUILD_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const BUILD_LIFETIME: Duration = Duration::from_hours(1);
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -86,7 +86,7 @@ pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Res
     )?;
     let egress = match &args.egress_policy {
         Some(selector) => egress::selection(client, selector).await?,
-        None => args.egress.clone().unwrap_or_default(),
+        None => args.egress.unwrap_or_default(),
     };
     let context = client.import_bundle(&args.directory).await?;
     output.progress(format_args!("build context bundle {}", context.id));
@@ -159,9 +159,11 @@ async fn build(
     if let Some(target) = &args.target {
         option(format!("target={target}"));
     }
+
     for (name, value) in build_args {
         option(format!("build-arg:{name}={value}"));
     }
+
     argv.extend(["--output".to_owned(), format!("type=oci,dest={OUTPUT}")]);
     if exec::streamed(client, sandbox, argv, output).await? != ExitCode::SUCCESS {
         return Err(Error::invalid(

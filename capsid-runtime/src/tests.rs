@@ -50,9 +50,9 @@ fn test_a_worker_boots_only_its_own_kernel_and_runtime_disk() {
             .is_ok()
     );
     for (kernel, runtime) in [(b"other!", b"runtime"), (b"kernel", b"other!!")] {
-        let error = guest
-            .check(&artifact(kernel), &artifact(runtime))
-            .unwrap_err();
+        let Err(error) = guest.check(&artifact(kernel), &artifact(runtime)) else {
+            panic!("a foreign kernel or runtime disk was accepted");
+        };
         assert!(error.to_string().contains("prepare it again"), "{error}");
     }
 }

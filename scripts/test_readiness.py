@@ -17,9 +17,7 @@ from service_programs import PROGRAM
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "app", "assets", "diagnostic-unjailed"
-    )
+    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
     with suite(
         args,

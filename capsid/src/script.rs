@@ -340,11 +340,12 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
             .post(route::SCRIPTS, &read(path, request_id)?)
             .await?
     } else {
-        let reference: RegistryReference = args.source.parse().map_err(|_| {
+        let reference: RegistryReference = args.source.parse().map_err(|error| {
             Error::invalid(format!(
                 "{} is neither a file, a directory, nor a registry reference",
                 args.source
             ))
+            .with_source(error)
         })?;
         client
             .post(

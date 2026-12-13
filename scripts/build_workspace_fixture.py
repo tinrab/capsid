@@ -169,9 +169,7 @@ def main():
         "root:x:0:0:root:/:/bin/sh\nnobody:x:65534:65534:nobody:/data:/bin/false\n"
     )
     (tree / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
-    make_disk(
-        args.output / "application.ext4", tree, size_mib=256 if closure else 32
-    )
+    make_disk(args.output / "application.ext4", tree, size_mib=256 if closure else 32)
     if args.image:
         oci_archive(tree, args.output)
     shutil.rmtree(tree)

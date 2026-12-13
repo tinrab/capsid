@@ -186,7 +186,9 @@ def main():
 
         first_conversion = converted("reproducible")
         session.command("--json", "image", "prune", "--all", timeout=120)
-        pruned = not (root / "images" / first_conversion.removeprefix("sha256:")).exists()
+        pruned = not (
+            root / "images" / first_conversion.removeprefix("sha256:")
+        ).exists()
         second_conversion = converted("reproducible-again")
         report["conversions"] = [first_conversion, second_conversion]
         report.check(

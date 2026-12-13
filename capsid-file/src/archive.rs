@@ -308,8 +308,8 @@ fn parse_header(block: &[u8; BLOCK]) -> Result<Parsed> {
         return Err(Error::invalid(NOT_CANONICAL));
     }
 
-    let mode =
-        u32::try_from(parse_octal(&block[100..108])?).map_err(|_| Error::invalid(NOT_CANONICAL))?;
+    let mode = u32::try_from(parse_octal(&block[100..108])?)
+        .map_err(|error| Error::invalid(NOT_CANONICAL).with_source(error))?;
     Ok(Parsed {
         mode,
         size: parse_octal(&block[124..136])?,
@@ -380,6 +380,7 @@ fn pax_records(mut records: &[u8]) -> Result<PaxNames> {
             b"linkpath" => link = Some(value),
             _ => return Err(Error::invalid("bundle tar holds an unsupported PAX record")),
         }
+
         records = &records[length..];
     }
     Ok((path, link))

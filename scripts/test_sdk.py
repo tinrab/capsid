@@ -334,8 +334,8 @@ def fake(argv):
         print(state / "api.sock", flush=True)
         sys.stdin.read()
         return 0
-    if command == "bundle" and rest[0] == "push":
-        return push(state, Path(rest[1]))
+    if command == "bundle" and rest[0] == "import":
+        return import_bundle(state, Path(rest[1]))
     if command == "image" and rest[0] == "ls":
         print(json.dumps(images(state)))
         return 0
@@ -365,7 +365,7 @@ def images(state):
     return json.loads(path.read_text()) if path.exists() else []
 
 
-def push(state, source):
+def import_bundle(state, source):
     digest = hashlib.sha256()
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source).as_posix()

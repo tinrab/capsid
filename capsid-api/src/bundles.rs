@@ -43,11 +43,12 @@ async fn import(
             to_usize(bundle::MAX_ARCHIVE_BYTES, "bundle archive limit")?,
         )
         .await
-        .map_err(|_| {
+        .map_err(|error| {
             Error::quota_exceeded(format!(
                 "a bundle holds at most {} MiB; put data in a volume",
                 MAX_BYTES / MIB
             ))
+            .with_source(error)
         })?;
         let root = Arc::clone(&state.root);
         let bundle =

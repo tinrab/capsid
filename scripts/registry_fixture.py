@@ -271,7 +271,9 @@ class RegistryFixture:
                     self.reply(404)
                     return
                 state.uploads += 1
-                location = f"/uploads/{state.uploads}?state=fixture&repository={found[1]}"
+                location = (
+                    f"/uploads/{state.uploads}?state=fixture&repository={found[1]}"
+                )
                 self.reply(202, headers={"Location": location})
 
             def do_PUT(self):

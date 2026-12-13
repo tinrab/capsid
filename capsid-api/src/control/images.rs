@@ -247,12 +247,12 @@ impl Request for BuildImage {
     }
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
-        Ok(context.images.asset_image(
+        context.images.asset_image(
             AssetImage::Build,
             context.store.project(),
             Runtime::Firecracker,
             self.request_id,
-        )?)
+        )
     }
 }
 

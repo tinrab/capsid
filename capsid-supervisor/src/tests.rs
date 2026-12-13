@@ -6,7 +6,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_runtime::{Firecracker, Purpose, RuntimeConfig};
+use capsid_runtime::{Firecracker, Purpose, RuntimeConfig, firecracker::Guest};
 use capsid_store::testing::{image_id, valid_name};
 
 use crate::run;
@@ -68,7 +68,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         runtime: RuntimeConfig::Firecracker(Firecracker {
             firecracker: "/does/not/exist/firecracker".into(),
             jailer: "/does/not/exist/jailer".into(),
-            guest: capsid_runtime::firecracker::Guest {
+            guest: Guest {
                 kernel: ContentDigest::of(b"kernel"),
                 runtime: ContentDigest::of(b"runtime"),
             },

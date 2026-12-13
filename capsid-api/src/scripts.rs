@@ -1,7 +1,7 @@
 use std::{
     fs::{self, DirBuilder, File},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::Path as FilePath,
+    path::{Path as FilePath, PathBuf},
 };
 
 use axum::{
@@ -181,10 +181,7 @@ pub(crate) fn routes() -> Routes {
 
 // Writes the modules as files under `scratch` with fixed modes and returns the
 // canonical tar of that tree, with its digest and size.
-fn module_archive(
-    modules: &[Module],
-    scratch: &FilePath,
-) -> Result<(std::path::PathBuf, ContentDigest, u64)> {
+fn module_archive(modules: &[Module], scratch: &FilePath) -> Result<(PathBuf, ContentDigest, u64)> {
     let tree = scratch.join("modules");
     let mut directories = DirBuilder::new();
     directories.mode(DIRECTORY_MODE);
@@ -234,8 +231,9 @@ fn read_modules(
     snapshot.publish(&Root::open(&tree)?, b"/modules", None, Durability::Unsynced)?;
     let mut modules = Vec::new();
     for entry in &snapshot.tree().entries {
-        let name = String::from_utf8(entry.path.clone())
-            .map_err(|_| Error::invalid("a script module name is not UTF-8"))?;
+        let name = String::from_utf8(entry.path.clone()).map_err(|error| {
+            Error::invalid("a script module name is not UTF-8").with_source(error)
+        })?;
         match entry.node {
             Node::Directory { .. } => {}
             Node::File { .. } => {
@@ -243,7 +241,10 @@ fn read_modules(
                     Error::invalid(format!("script module {name:?} has no known extension"))
                 })?;
                 let source = String::from_utf8(fs::read(tree.join("modules").join(&name))?)
-                    .map_err(|_| Error::invalid(format!("script module {name:?} is not UTF-8")))?;
+                    .map_err(|error| {
+                        Error::invalid(format!("script module {name:?} is not UTF-8"))
+                            .with_source(error)
+                    })?;
                 modules.push(Module { name, kind, source });
             }
             Node::Symlink { .. } => {

@@ -12,9 +12,7 @@ from cli_session import CliSession
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "app", "assets", "diagnostic-unjailed"
-    )
+    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
     with suite(args, "capsid-vol-", host_kernel=os.uname().release) as report:
         root = report.root

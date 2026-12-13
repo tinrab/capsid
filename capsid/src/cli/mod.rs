@@ -480,7 +480,12 @@ mod tests {
     // two then share one value and fail to downcast when a command runs.
     #[test]
     fn test_no_argument_reuses_a_global_id() {
-        fn walk(command: &clap::Command, globals: &[String], path: &str, clashes: &mut Vec<String>) {
+        fn walk(
+            command: &clap::Command,
+            globals: &[String],
+            path: &str,
+            clashes: &mut Vec<String>,
+        ) {
             for argument in command.get_arguments() {
                 if globals.iter().any(|id| id == argument.get_id().as_str()) {
                     clashes.push(format!("{path} {}", argument.get_id()));
