@@ -577,7 +577,7 @@ impl Shards {
         self.lease()?;
         let route = self.sandbox_route(seat).await?;
         let name = object_name(&seat.key);
-        let round = ClaimRound::new(None, &route.replicas, &[]);
+        let round = ClaimRound::new(None, seat.generation, seat.since, &route.replicas, &[]);
         let object = ObjectClaim {
             key: seat.key.clone(),
             generation: seat.generation,
@@ -595,7 +595,7 @@ impl Shards {
             file = Some(self.fetch_any(&route, holders, &name, *version).await?);
         }
 
-        let version = newest.map(|(version, _)| version);
+        let version = newest.map(|(version, _)| round.stamp(version));
         let bytes = file.as_ref().map_or(0, |file| len_u64(file.data.len()));
         lock(&self.0.objects).insert(
             (seat.class, seat.key.clone()),
@@ -860,7 +860,19 @@ impl Shards {
     // that answered without it, until a majority hold it.
     async fn claim(&self, route: &DurableRoute) -> Result<()> {
         let local = self.node()?;
-        let round = ClaimRound::new(Some(local), &route.replicas, &route.previous);
+        // A key-fenced shard's versions carry their keys' generations, which
+        // the keeper's claim leaves as they are.
+        let stamp = match route.fencing {
+            Fencing::Shard => route.generation,
+            Fencing::Key => 0,
+        };
+        let round = ClaimRound::new(
+            Some(local),
+            stamp,
+            0,
+            &route.replicas,
+            &route.previous,
+        );
         let round = self.ask(route, round, None).await?;
         for transfer in round.plan()? {
             self.spread(route, &round, &transfer, Some(local)).await?;
@@ -878,9 +890,10 @@ impl Shards {
         transfer: &Transfer,
         local: Option<NodeId>,
     ) -> Result<ObjectFile> {
-        let copy = self
+        let mut copy = self
             .fetch(route, transfer.source, &transfer.name, transfer.version)
             .await?;
+        copy.version = transfer.stamped;
         let copy = Arc::new(copy);
         let mut copied = BTreeSet::new();
         for target in &transfer.targets {

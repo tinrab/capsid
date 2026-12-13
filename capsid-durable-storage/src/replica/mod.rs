@@ -25,8 +25,16 @@
 //   claim raises each replica's accepted generation, so the old owner can
 //   never again reach a majority. The claim's answers list each replica's
 //   objects and versions; the owner's worker takes the newest version of
-//   each object, copies it to itself and to every replica that answered
-//   without it, and serves only once a majority of the replicas hold it.
+//   each object, stamps it with the claim's generation (same content and
+//   sequence), copies it to itself and to every replica that answered
+//   without the stamped version, and serves only once a majority of the
+//   replicas hold it.
+// - Why the stamp. Without it, a version that a generation never
+//   acknowledged, left on one replica, could be copied and served by a later
+//   claim and then lose to a version an intermediate generation left on
+//   another replica, since versions order by generation first. Stamped, the
+//   served version outranks every version of the generations before the
+//   claim (`wip/repro/log_rule.py` checks both).
 //   When `previous` was named, the worker then tells the leader, which drops
 //   `previous`, and serves only after its routes no longer name it.
 // - Why nothing acknowledged is lost. A commit acknowledged at generation g
@@ -416,16 +424,22 @@ impl CommitRound {
 pub(crate) struct Transfer {
     pub(crate) name: String,
 
+    // The version `source` holds.
     pub(crate) version: Version,
 
-    // A replica that holds the version, this worker if it does.
+    // The newest version stamped with the claim's generation, which the
+    // copies carry.
+    pub(crate) stamped: Version,
+
+    // A replica that holds the newest version, stamped or not, this worker
+    // if it does.
     pub(crate) source: NodeId,
 
-    // The replicas that answered without the version, this worker first if
-    // it is one.
+    // The replicas that answered without the stamped version, this worker
+    // first if it is one.
     pub(crate) targets: Vec<NodeId>,
 
-    // Every replica that answered with the version.
+    // Every replica that answered with the stamped version.
     pub(crate) holders: BTreeSet<NodeId>,
 }
 
@@ -455,6 +469,13 @@ impl Transfer {
 pub(crate) struct ClaimRound {
     local: Option<NodeId>,
 
+    // The generation the claim stamps the newest versions with.
+    generation: u64,
+
+    // Versions of an older generation than this are a removed key's and are
+    // left as they are.
+    floor: u64,
+
     replicas: Vec<NodeId>,
 
     previous: Vec<NodeId>,
@@ -467,10 +488,18 @@ pub(crate) struct ClaimRound {
 }
 
 impl ClaimRound {
-    pub(crate) fn new(local: Option<NodeId>, replicas: &[NodeId], previous: &[NodeId]) -> Self {
+    pub(crate) fn new(
+        local: Option<NodeId>,
+        generation: u64,
+        floor: u64,
+        replicas: &[NodeId],
+        previous: &[NodeId],
+    ) -> Self {
         let pending = replicas.iter().chain(previous).copied().collect();
         Self {
             local,
+            generation,
+            floor,
             replicas: replicas.to_vec(),
             previous: previous.to_vec(),
             answers: BTreeMap::new(),
@@ -510,6 +539,17 @@ impl ClaimRound {
             .map(|(node, _)| *node)
             .collect();
         Some((version, holders))
+    }
+
+    // What `version` becomes once the claim copied it.
+    pub(crate) fn stamp(&self, version: Version) -> Version {
+        if version.generation < self.floor {
+            return version;
+        }
+        Version {
+            generation: version.generation.max(self.generation),
+            sequence: version.sequence,
+        }
     }
 
     pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) {
@@ -572,23 +612,35 @@ impl ClaimRound {
 
         let mut transfers = Vec::new();
         for (name, version) in newest {
-            let holds = |node: &NodeId| {
-                self.answers.get(node).and_then(|objects| objects.get(name)) == Some(&version)
-            };
+            if version.generation < self.floor {
+                continue;
+            }
+
+            let stamped = self.stamp(version);
+            let held = |node: &NodeId| self.answers.get(node).and_then(|objects| objects.get(name));
             let holders: BTreeSet<NodeId> = self
                 .answers
                 .keys()
                 .copied()
-                .filter(|node| holds(node))
+                .filter(|node| held(node) == Some(&stamped))
                 .collect();
+            let newest_at = |node: &NodeId| {
+                held(node).is_some_and(|held| *held == stamped || *held == version)
+            };
             let source = match self.local {
-                Some(local) if holders.contains(&local) => local,
+                Some(local) if newest_at(&local) => local,
                 _ => {
-                    let Some(source) = holders.first() else {
+                    let Some(source) = holders
+                        .first()
+                        .or_else(|| self.answers.keys().find(|node| newest_at(node)))
+                    else {
                         continue;
                     };
                     *source
                 }
+            };
+            let Some(source_version) = held(&source).copied() else {
+                continue;
             };
             let mut targets: Vec<NodeId> = self
                 .replicas
@@ -603,7 +655,8 @@ impl ClaimRound {
 
             transfers.push(Transfer {
                 name: name.to_owned(),
-                version,
+                version: source_version,
+                stamped,
                 source,
                 targets,
                 holders,

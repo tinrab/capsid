@@ -656,10 +656,11 @@ async fn test_new_replicas_get_a_copy_before_the_owner_serves() -> Result {
     fixture.route(replaced.clone())?;
     fixture.down(2, true);
     assert!(fixture.shards().claim_owned().await.is_empty());
+    // The copy carries the claim's generation.
     assert_eq!(
         fixture.version(3, &key)?,
         Some(Version {
-            generation: 2,
+            generation: 3,
             sequence: 2
         })
     );

@@ -511,9 +511,10 @@ impl World {
             Phase::Fetching(transfer) => {
                 let transfer = transfer.clone();
                 match reply {
-                    Some(Reply::Fetched { copy: Some(copy) })
-                        if copy.version == transfer.version =>
-                    {
+                    Some(Reply::Fetched {
+                        copy: Some(mut copy),
+                    }) if copy.version == transfer.version => {
+                        copy.version = transfer.stamped;
                         self.copy(job, node, &route, transfer, Arc::new(copy))
                     }
                     _ => {
@@ -595,7 +596,8 @@ impl World {
         if Some(transfer.source) == local {
             let copy = self.node(node)?.store.export(&transfer.name)?;
             return match copy {
-                Some(copy) if copy.version == transfer.version => {
+                Some(mut copy) if copy.version == transfer.version => {
+                    copy.version = transfer.stamped;
                     self.copy(job, node, &route, transfer, Arc::new(copy))
                 }
                 _ => {
@@ -644,6 +646,7 @@ impl World {
         let (node, object, route) = (*node, *object, route.clone());
         if let Some((key, generation)) = object {
             let newest = round.newest(&object_name(key)).map(|(version, _)| version);
+            let stamped = newest.map(|version| round.stamp(version));
             self.stats.claims += 1;
             let claimed = self.claimed_keys.entry(key).or_default();
             *claimed = (*claimed).max(generation);
@@ -657,7 +660,7 @@ impl World {
                     Held {
                         key_generation: generation,
                         shard_generation: route.generation,
-                        version: newest,
+                        version: stamped,
                     },
                 );
             }
@@ -684,12 +687,20 @@ impl World {
         for (key, versions) in self.acknowledged.clone() {
             let data = match self.node(node)?.store.export(&object_name(key))? {
                 Some(copy) => {
-                    // The index names the alarm of the version held.
+                    // The index names the alarm of the commit held, which a
+                    // claim's stamp leaves as its writer set it.
                     let indexed = alarms
                         .iter()
                         .find(|alarm| alarm.key == key)
                         .map(|alarm| alarm.due_at_ms);
-                    if indexed != Some(alarm_of(copy.version)) {
+                    let written = Version {
+                        generation: history(&copy.data)
+                            .get(&copy.version.sequence)
+                            .copied()
+                            .unwrap_or_default(),
+                        sequence: copy.version.sequence,
+                    };
+                    if indexed != Some(alarm_of(written)) {
                         return Err(format!(
                             "the alarm index has {indexed:?} for {key} at {:?}",
                             copy.version
@@ -827,7 +838,11 @@ impl World {
         if running || !keeps || self.node(id)?.claimed == Some(route.generation) {
             return Ok(());
         }
-        let round = ClaimRound::new(Some(id), &route.replicas, &route.previous);
+        let stamp = match self.fencing {
+            Fencing::Shard => route.generation,
+            Fencing::Key => 0,
+        };
+        let round = ClaimRound::new(Some(id), stamp, 0, &route.replicas, &route.previous);
         self.start_round(id, Some(id), None, route, round)
     }
 
@@ -848,7 +863,7 @@ impl World {
         if running || seat != id || current || !route.previous.is_empty() {
             return Ok(());
         }
-        let round = ClaimRound::new(None, &route.replicas, &[]);
+        let round = ClaimRound::new(None, generation, 0, &route.replicas, &[]);
         self.start_round(id, None, Some((key, generation)), route, round)
     }
 
@@ -1258,8 +1273,9 @@ fn run_all(fencing: Fencing) -> Result<Stats, String> {
 fn test_no_acknowledged_commit_is_lost_across_owner_changes_losses_and_restarts() -> Result {
     let totals = run_all(Fencing::Shard)?;
 
-    // The schedules reach the cases the test is for.
-    assert!(totals.acknowledged > 2000, "{totals:?}");
+    // The schedules reach the cases the test is for. Every claim copies its
+    // stamped versions, which leaves fewer steps for commits.
+    assert!(totals.acknowledged > 1500, "{totals:?}");
     assert!(totals.unacknowledged > 200, "{totals:?}");
     assert!(totals.copies > 200, "{totals:?}");
     assert!(totals.claims > 300, "{totals:?}");
@@ -1499,5 +1515,50 @@ fn test_messages_round_trip() -> Result {
     ] {
         assert_eq!(Reply::decode(&reply.encode()?)?, reply);
     }
+    Ok(())
+}
+
+// The schedule of `wip/repro/log_rule.py` that loses a served version
+// without the stamp: generation 1 leaves version (1, 1) on A alone,
+// generation 2 leaves (2, 1) on B alone, generation 3 claims A and C and
+// serves (1, 1), and generation 4 claims B and C.
+#[test]
+fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
+    let [a, b, c] = [
+        node_id(1 - 1),
+        node_id(2 - 1),
+        node_id(3 - 1),
+    ];
+    let replicas = [a, b, c];
+    let name = object_name("alpha");
+    let claimed = |objects: &[(&str, Version)]| Reply::Claimed {
+        objects: objects
+            .iter()
+            .map(|(name, version)| ((*name).to_owned(), *version))
+            .collect(),
+    };
+    let version = |generation, sequence| Version {
+        generation,
+        sequence,
+    };
+
+    let mut third = ClaimRound::new(Some(a), 3, 0, &replicas, &[]);
+    third.receive(a, Some(&claimed(&[(&name, version(1, 1))])));
+    third.receive(b, None);
+    third.receive(c, Some(&claimed(&[])));
+    let plan = third.plan()?;
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].version, version(1, 1));
+    assert_eq!(plan[0].stamped, version(3, 1));
+    assert_eq!(plan[0].targets, vec![a, c]);
+
+    let mut fourth = ClaimRound::new(Some(b), 4, 0, &replicas, &[]);
+    fourth.receive(a, None);
+    fourth.receive(b, Some(&claimed(&[(&name, version(2, 1))])));
+    fourth.receive(c, Some(&claimed(&[(&name, version(3, 1))])));
+    let plan = fourth.plan()?;
+    assert_eq!(plan[0].version, version(3, 1));
+    assert_eq!(plan[0].source, c);
+    assert_eq!(plan[0].stamped, version(4, 1));
     Ok(())
 }
