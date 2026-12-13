@@ -100,6 +100,7 @@ HOST = [
     ("example-batch", "images", "test_examples.py", ["batch"]),
     ("example-platform", "images", "test_examples.py", ["platform"]),
     ("example-rooms", "images", "test_examples.py", ["rooms"]),
+    ("example-ledgers", "images", "test_examples.py", ["ledgers"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",

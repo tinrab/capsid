@@ -210,7 +210,7 @@ impl Ledger {
         let limit = query.limit.unwrap_or(MAX_PAGE_ENTRIES);
         if !query.follow {
             let wait_ms = query.wait_ms.unwrap_or(0).min(MAX_WAIT_MS);
-            return match self.page(from, limit, wait_ms).await {
+            return match self.page(from, limit, wait_ms, false).await {
                 Ok(encoded) => frames(encoded.0),
                 Err(error) => error.into_response(),
             };
@@ -221,7 +221,7 @@ impl Ledger {
             let ledger = ledger.clone();
             async move {
                 let from = next?;
-                match ledger.page(from, limit, MAX_WAIT_MS).await {
+                match ledger.page(from, limit, MAX_WAIT_MS, true).await {
                     Ok((encoded, next)) if encoded.is_empty() => Some((Ok(encoded), Some(next))),
                     Ok((encoded, next)) => Some((Ok(encoded), Some(next))),
                     Err(error) => Some((Err(error), None)),
@@ -238,7 +238,13 @@ impl Ledger {
 
     // One page as frames, and where the next starts; nothing when a follow
     // found no new entries.
-    async fn page(&self, from: u64, limit: usize, wait_ms: u64) -> Result<(Vec<u8>, u64)> {
+    async fn page(
+        &self,
+        from: u64,
+        limit: usize,
+        wait_ms: u64,
+        follow: bool,
+    ) -> Result<(Vec<u8>, u64)> {
         let call = Call::Read {
             from,
             limit,
@@ -249,7 +255,7 @@ impl Ledger {
             return Err(Error::internal("a ledger read answered something else"));
         };
         let next = header.next;
-        if header.entries.is_empty() && header.snapshot.is_none() && wait_ms == MAX_WAIT_MS {
+        if follow && header.entries.is_empty() && header.snapshot.is_none() {
             return Ok((Vec::new(), next));
         }
         Ok((page(&header, &bodies)?, next))

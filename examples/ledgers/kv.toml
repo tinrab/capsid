@@ -1,0 +1,35 @@
+# A key-value store with three replicas, each following the `kv` ledger into
+# SQLite on its own volume; kv.py describes how writes reach the ledger.
+#
+# capsid ledger create kv
+# capsid ledger create kv-requests
+# capsid deploy kv.toml
+# capsid exec INSTANCE -- python /app/kv.py put greeting hello
+# capsid exec INSTANCE -- python /app/kv.py get greeting
+#
+# INSTANCE is any replica's, from `capsid workload inspect kv`.
+name = "kv"
+kind = "service"
+image = "ledger-examples"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/kv.py", "serve"]
+ledgers = [
+    { name = "kv", access = "append" },
+    { name = "kv-requests", access = "append" },
+]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[volumes.data]
+size_mib = 64
+path = "/data"

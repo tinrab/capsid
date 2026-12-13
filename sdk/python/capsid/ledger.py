@@ -417,9 +417,13 @@ class LedgerReplica:
     def catch_up(self, wait: float = 0) -> int:
         """Apply the next page of entries, waiting up to `wait` seconds for
         one, and return how many entries it held."""
+        start = self.last_applied + 1
+        # The read waits outside the lock, so queries go on meanwhile.
+        page = self.ledger.read(start, wait=wait)
         with self.lock:
-            start = self.last_applied + 1
-            page = self.ledger.read(start, wait=wait)
+            if self.last_applied + 1 != start:
+                # Another thread applied this page first.
+                return 0
             if page.snapshot is not None and page.snapshot.index >= start:
                 self._install(page.snapshot.index)
                 return 0

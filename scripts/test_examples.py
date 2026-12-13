@@ -7,6 +7,9 @@
 through an edge route, a room that sleeps and wakes, its history and the alarm
 that clears it, the rate limit of one API key, and the Python durable that
 counts a room's messages.
+`ledgers` runs the key-value store of `examples/ledgers/kv.py`: writes through
+each of its three replicas, a holder that crashes and another replica that
+takes its claim, and a replica that rebuilds from an empty volume.
 """
 
 import collections
@@ -44,7 +47,7 @@ def main():
     )
     args = parser.parse_args()
     # The chat rooms run in Firecracker, and the other examples under gVisor.
-    requires = prerequisites if args.example == "rooms" else runsc
+    requires = prerequisites if args.example in ("rooms", "ledgers") else runsc
     with suite(args, "cex", requires=requires, example=args.example) as report:
         os.environ["CAPSID_CONFIG_DIR"] = str(report.root / "client")
         state = report.root / "s"
@@ -459,7 +462,131 @@ def rooms(report, state, args):
     report.check("nothing_is_left_running")
 
 
-CHECKS = {"chat": chat, "batch": batch, "platform": platform, "rooms": rooms}
+def ledgers(report, state, args):
+    report.defer(lambda: stop_attempts(state))
+    session = create_session(report, state, args)
+    session.start()
+
+    @report.defer
+    def keep_logs():
+        """Keep the replicas' logs and the workload of a failed run."""
+        if report.passed or session.daemon is None or session.daemon.poll() is not None:
+            return
+        inspected = session.execute("--json", "workload", "inspect", "kv", expected=None)
+        (report.directory / "workload.json").write_text(inspected.stdout + inspected.stderr)
+        for instance in session.json("ps", expected=None) or []:
+            logs = session.execute("logs", instance["id"], expected=None)
+            path = report.directory / f"{instance['id']}.log"
+            path.write_text(logs.stdout + logs.stderr)
+
+    session.command(
+        "image",
+        "import",
+        "--name",
+        "ledger-examples",
+        FIXTURES / "oci/ledger.oci.tar",
+        timeout=600,
+    )
+    for name in ("kv", "kv-requests"):
+        session.command("ledger", "create", name)
+    # Snapshots every 20 entries, so the suite sees trims without writing
+    # thousands of keys.
+    manifest = (EXAMPLES / "ledgers/kv.toml").read_text()
+    manifest += '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'
+    path = report.root / "kv.toml"
+    path.write_text(manifest)
+    session.command("deploy", path, "-d", timeout=300)
+
+    def running(count=3):
+        live = {}
+        for entry in session.json("workload", "inspect", "kv")["replicas"]:
+            instance = entry.get("instance") or {}
+            observed = instance.get("observed", {})
+            if observed.get("kind") == "running" and observed.get("application_ready"):
+                live[entry["replica"]["ordinal"]] = instance["id"]
+        return live if len(live) == count else None
+
+    live = session.wait(running, timeout=600, description="three ready replicas")
+
+    def kv(ordinal, *argv, expected=0):
+        return session.execute(
+            "exec",
+            live[ordinal],
+            "--",
+            "python",
+            "/app/kv.py",
+            *argv,
+            expected=expected,
+            timeout=300,
+        ).stdout.strip()
+
+    def holder():
+        roles = {ordinal: kv(ordinal, "role") for ordinal in live}
+        holders = [ordinal for ordinal, role in roles.items() if role == "holder"]
+        # A tuple, since ordinal 0 is false.
+        return (holders[0],) if len(holders) == 1 else None
+
+    (first,) = session.wait(
+        holder, timeout=120, description="one replica holding the claim"
+    )
+    expected = {}
+    for ordinal in live:
+        kv(ordinal, "fill", f"r{ordinal}-", 15)
+        expected.update({f"r{ordinal}-{n}": f"r{ordinal}-{n}" for n in range(15)})
+    dumps = {ordinal: json.loads(kv(ordinal, "dump")) for ordinal in live}
+    report.check(
+        "writes through each replica are read back from every replica",
+        all(dump == expected for dump in dumps.values()),
+    )
+    trimmed = session.json("ledger", "inspect", "kv")
+    report.check(
+        "the holder stores snapshots and trims the ledger",
+        trimmed.get("snapshot") is not None and trimmed["reported"]["first"] > 1,
+    )
+
+    # The holder's process dies; the sandbox restarts it in a new attempt, so
+    # the claim's holder is stopped and a replica claims again.
+    epoch = session.json("ledger", "tail", "kv")["epoch"]
+    kv(first, "crash", expected=None)
+    session.wait(
+        lambda: session.json("ledger", "tail", "kv")["epoch"] > epoch,
+        timeout=180,
+        description="a new claim after the holder crashed",
+    )
+    live = session.wait(running, timeout=300, description="three ready replicas again")
+    (second,) = session.wait(
+        holder, timeout=120, description="a holder after the crash"
+    )
+    other = next(ordinal for ordinal in live if ordinal != second)
+    kv(other, "fill", "after-", 10)
+    expected.update({f"after-{n}": f"after-{n}" for n in range(10)})
+    report.check(
+        "another replica claims after the holder crashes and writes go on",
+        all(json.loads(kv(ordinal, "dump")) == expected for ordinal in live),
+    )
+
+    # The highest ordinal goes on scale-down and comes back with its volume,
+    # which the suite emptied first.
+    kv(2, "wipe", expected=None)
+    session.command("scale", "kv", "--replicas", "2", timeout=300)
+    session.wait(lambda: running(2), timeout=300, description="two replicas")
+    session.command("scale", "kv", "--replicas", "3", timeout=300)
+    live = session.wait(running, timeout=600, description="the third replica again")
+    report.check(
+        "a replica with an empty volume rebuilds from the snapshot and the entries after it",
+        json.loads(kv(2, "dump")) == expected,
+    )
+    session.command("workload", "rm", "kv", timeout=300)
+    session.wait(lambda: session.json("ps") == [], timeout=300)
+
+
+CHECKS = {
+    "chat": chat,
+    "batch": batch,
+    "platform": platform,
+    "rooms": rooms,
+    "ledgers": ledgers,
+}
 
 
 if __name__ == "__main__":

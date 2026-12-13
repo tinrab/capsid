@@ -9,7 +9,8 @@ use capsid_error::Error;
 use capsid_model::{
     LedgerId, RequestId,
     ledger::{
-        Answer, Appended, Call, PageHeader, SNAPSHOT_PART_BYTES, SnapshotRef, Tail, Writer,
+        Answer, Appended, Call, MAX_WAIT_MS, PageHeader, SNAPSHOT_PART_BYTES, SnapshotRef, Tail,
+        Writer,
     },
 };
 use capsid_protocol::entries;
@@ -170,20 +171,25 @@ async fn test_a_refused_write_names_the_next_index_and_epoch() -> Result {
     Ok(())
 }
 
+// A page has its header even when it holds no entries, also after the
+// longest wait.
 #[tokio::test]
 async fn test_a_page_is_its_header_then_its_entries() -> Result {
     let fake = Arc::new(Fake::default());
-    let response = ledger(&fake)
-        .read(ReadQuery {
-            from: Some(5),
-            ..ReadQuery::default()
-        })
-        .await;
-    let bytes = body::to_bytes(response.into_body(), usize::MAX).await?;
-    let frames = entries::decode(&bytes, 10, u64::MAX)?;
-    let header: PageHeader = serde_json::from_slice(&frames[0])?;
-    assert_eq!(header.next, 6);
-    assert_eq!(frames.len(), 1);
+    for wait_ms in [None, Some(MAX_WAIT_MS)] {
+        let response = ledger(&fake)
+            .read(ReadQuery {
+                from: Some(5),
+                wait_ms,
+                ..ReadQuery::default()
+            })
+            .await;
+        let bytes = body::to_bytes(response.into_body(), usize::MAX).await?;
+        let frames = entries::decode(&bytes, 10, u64::MAX)?;
+        let header: PageHeader = serde_json::from_slice(&frames[0])?;
+        assert_eq!(header.next, 6);
+        assert_eq!(frames.len(), 1);
+    }
     Ok(())
 }
 
