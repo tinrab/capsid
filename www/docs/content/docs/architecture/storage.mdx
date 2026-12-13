@@ -1,6 +1,6 @@
 ---
 title: Storage
-description: How Capsid creates disks, makes sure only one VM writes to each, backs up a volume that's in use, and copies disks between hosts.
+description: How Capsid creates disks, makes sure only one VM writes to each, backs up a volume that's in use, copies disks between hosts, and keeps the objects of buckets on the controllers.
 ---
 
 Every disk a VM sees is a file on the host.
@@ -80,6 +80,23 @@ So a half-copied disk never looks like a finished one.
 Workers don't send disks to each other directly.
 They upload to the controllers and download from them, which also means that the copy survives if the first worker dies.
 
+## Objects of buckets
+
+A [bucket](/docs/concepts/buckets) is rows in the controllers' database, one for each object, over files on every controller under `buckets/<project>/blobs/`, named by their SHA-256.
+A blob never changes, so a put writes the blob first and the row last, and no reader ever sees half an object.
+
+The CLI hashes a file first and sends it in 8 MiB pieces under its digest, so a broken put goes on where it stopped and bytes the controller holds aren't sent again.
+A sandbox's body goes to the leader in 1 MiB pieces under a new upload ID, and the leader names it by its digest at the end; an S3 multipart upload is one such upload for each part, which the leader joins into one blob when it completes.
+
+Before the row is written, the controller with the blob asks the others to hold it.
+Each one copies from it for up to 5 seconds and says whether it has the whole blob, and the controller asks again until a majority, itself included, has it, or a deadline of a minute and a second for each 4 MiB passes.
+Only then does the write reach the control actor, as a short call.
+The rest copy the blob in their background replication a few seconds later.
+A controller that is asked for an object it lacks, such as a new leader, copies it from a peer before it answers.
+
+A sweep removes a blob that no row names once it is a day old, and an upload that wasn't finished after the same day.
+It checks the age and deletes under the file's lock, and a put that finds the blob already there touches it under the same lock, so a put never names a blob that the sweep is deleting.
+
 ## Where the code is
 
 | Crate             | What it holds                            |
@@ -87,3 +104,5 @@ They upload to the controllers and download from them, which also means that the
 | `capsid-disk`     | Creating, formatting, and claiming disks |
 | `capsid-volume`   | Volumes, backups, and moves              |
 | `capsid-transfer` | Copying files in pieces                  |
+| `capsid-artifact` | Blobs of buckets, in its `blob` module   |
+| `capsid-cluster`  | Holding blobs on a majority, in `controllers::blobs` |

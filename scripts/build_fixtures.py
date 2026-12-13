@@ -27,6 +27,8 @@ LLAMA = "ghcr.io/ggml-org/llama.cpp@sha256:9dcc280118c4cf888cf9cdcf9c6ddfbcab19e
 WHEEL = "six==1.17.0"
 WHEEL_NAME = "six-1.17.0-py2.py3-none-any.whl"
 WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
+# Pure Python, so a sandbox of any Python 3 image imports it from a dataset.
+S3_CLIENTS = "boto3==1.44.23"
 
 
 def tree_digest(*roots):
@@ -174,6 +176,22 @@ def fixtures():
             lambda staging: run(["just", f"build-{name}-image", staging]),
         )
 
+    def s3_clients(staging):
+        staging.mkdir(parents=True)
+        run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--quiet",
+                "--python",
+                sys.executable,
+                "--target",
+                staging,
+                S3_CLIENTS,
+            ]
+        )
+
     def wheel(staging):
         staging.mkdir(parents=True)
         run(
@@ -236,6 +254,12 @@ def fixtures():
             FIXTURES / "models",
             lambda: {"script": script("example_models.py")},
             example_models.fetch,
+        ),
+        Fixture(
+            "s3-clients",
+            FIXTURES / "s3-clients",
+            lambda: {"requirement": S3_CLIENTS},
+            s3_clients,
         ),
         Fixture(
             "wheel",
