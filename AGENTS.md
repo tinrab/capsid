@@ -7,6 +7,10 @@ This is a greenfield project with no users to keep compatible with:
 - No legacy code paths.
 
 When an API, a message, or a stored format changes, update every caller in the same change and delete the old form.
+
+Functionality comes first while Capsid is young.
+Don't benchmark, profile, or tune: write the simple correct version, and leave performance work out of plans and changes unless a feature can't work without it.
+
 Code must keep the boundaries between the CLI, the host controller, workers, VM supervisors, and guests.
 
 Explore the relevant crates before changing them, and inspect the closest existing implementation before adding an API.

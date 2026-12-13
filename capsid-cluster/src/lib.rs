@@ -12,6 +12,7 @@ pub mod egress_authority;
 pub mod enrolled;
 pub mod ingress_server;
 mod log_export;
+mod peer_connections;
 mod polling;
 mod private_calls;
 pub mod private_services;

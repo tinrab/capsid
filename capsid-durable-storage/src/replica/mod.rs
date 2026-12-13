@@ -34,7 +34,7 @@
 //   claim and then lose to a version an intermediate generation left on
 //   another replica, since versions order by generation first. Stamped, the
 //   served version outranks every version of the generations before the
-//   claim (`wip/repro/log_rule.py` checks both).
+//   claim.
 //   When `previous` was named, the worker then tells the leader, which drops
 //   `previous`, and serves only after its routes no longer name it.
 // - Why nothing acknowledged is lost. A commit acknowledged at generation g

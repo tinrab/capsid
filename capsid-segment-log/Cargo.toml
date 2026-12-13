@@ -1,0 +1,31 @@
+[package]
+name = "capsid-segment-log"
+description = "Replicated logs on Capsid workers: a sequencer per generation, replicas that fsync every entry, claims that fence older generations, and catch-up by index range."
+version = "0.1.0-alpha.3"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-segment-log"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "log", "replication"]
+categories = ["database"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+crc32fast.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

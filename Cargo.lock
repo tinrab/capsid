@@ -1839,6 +1839,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-segment-log"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-protocol",
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "capsid-store"
 version = "0.1.0-alpha.3"
 dependencies = [
