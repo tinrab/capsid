@@ -79,6 +79,16 @@ A durable sandbox of an image class with `storage_mib` and no volume fails over 
 With a volume instead, the key waits for its worker, as anything with a volume does.
 [Durable storage](/docs/architecture/durable-storage) has the details.
 
+### Ledgers
+
+A ledger keeps its entries on up to three workers, and an append is answered once two of them have it.
+Six seconds after the last heartbeat of its sequencer's worker, the leader makes another replica the sequencer, at a newer generation, if a majority of the replicas answer.
+The new sequencer finds every answered append before it serves, and calls pause for about as long as the move takes.
+
+What you can lose: the answer to an append that was in flight, which a retry with the same request ID gets.
+With two workers, the ledger waits until the worker returns or you forget it.
+[The segment log](/docs/architecture/segment-log) has the details.
+
 ### When it isn't coming back
 
 Tell Capsid, with `capsid cluster forget NODE`.
@@ -94,6 +104,7 @@ After that:
 - sandboxes with a restart policy start again elsewhere;
 - volumes are restored from their newest backup;
 - the worker leaves the replicas of every durable shard, of script classes and of image classes with storage, and another worker gets a copy.
+- the worker leaves the replicas of every ledger, and another worker gets a copy.
 
 You lose what was written to a volume after its last backup, and the writable disks of the instances that were there.
 A volume without a backup is lost.

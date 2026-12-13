@@ -15,6 +15,7 @@
     "keep-sandboxes-warm",
     "start-sandboxes-from-an-agent",
     "keep-state-per-key",
+    "build-a-replicated-store-on-a-ledger",
     "---Services and jobs---",
     "deploy-a-web-service",
     "run-a-database",

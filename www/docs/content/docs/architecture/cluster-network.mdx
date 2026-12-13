@@ -59,6 +59,9 @@ A worker's requests share one HTTP/2 connection to the leader.
 Images, code, checkpoints, and volumes go over a second one, so a large copy doesn't delay a command.
 Terminals and other long streams each get a connection of their own.
 
+Workers that keep replicas of the same durable shard or [ledger](/docs/architecture/segment-log) connect to each other directly, with the same certificates, and keep the connection open.
+A sandbox's call to a ledger goes the same way, from its worker to the worker of the ledger's sequencer.
+
 Each worker has a session with the current leader.
 When another controller becomes the leader, the old sessions end and the workers start new ones.
 A late message from an old session is then easy to recognize, and is refused.

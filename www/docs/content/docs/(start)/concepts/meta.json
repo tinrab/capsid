@@ -13,6 +13,7 @@
     "networking",
     "routes",
     "durables",
+    "ledgers",
     "scripts",
     "clusters",
     "projects",

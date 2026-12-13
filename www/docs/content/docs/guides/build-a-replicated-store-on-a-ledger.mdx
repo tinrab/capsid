@@ -1,0 +1,236 @@
+---
+title: Build a replicated store on a ledger
+description: Run a key-value store whose three replicas apply one Capsid ledger to their own SQLite files, with one writer at a time, failover, and snapshots.
+---
+
+In this guide, you run a key-value store as a service with three replicas.
+Each replica keeps the store in SQLite on its own volume, and all three apply the same [ledger](/docs/concepts/ledgers) in the same order, so they hold the same data.
+Any replica takes writes, and when the replica that orders them stops, another one takes over.
+
+The program is `examples/ledgers/kv.py` in the repository, about 250 lines of Python on the [Python SDK](/docs/reference/python-sdk#ledgers).
+Run the commands from a checkout.
+
+## How writes flow
+
+The store uses two ledgers:
+
+- `kv-requests` takes every write from every replica, in whatever order they arrive.
+  No one claims it, so all three replicas append to it.
+- `kv` holds the writes in the order the store applies them.
+  One replica claims it and is the only one that appends.
+
+The replica that holds `kv` reads `kv-requests` and appends each write it hasn't seen to `kv`.
+Every replica, the holder included, follows `kv` into its database with `LedgerReplica`:
+
+```python title="kv.py"
+def apply(db: sqlite3.Connection, entry: capsid.Entry) -> None:
+    write = entry.json()
+    db.execute(
+        "INSERT INTO kv (key, value) VALUES (?, ?)"
+        " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (write["key"], write["value"]),
+    )
+    db.execute(
+        "INSERT OR REPLACE INTO requests (id, request) VALUES (?, ?)",
+        (write["id"], write["request"]),
+    )
+
+
+self.replica = capsid.LedgerReplica(self.log, DATABASE, apply)
+```
+
+`LedgerReplica` stores the index of the last entry it applied in the same transaction as the rows, so after a restart it goes on from the next entry and applies nothing twice.
+
+A write that a replica takes waits until that replica's own database has it, so the client that wrote can read its write back from the same replica.
+
+## Build the image
+
+The image has Python, the SDK, and the example programs:
+
+```sh
+docker buildx build --build-context sdk=sdk/python \
+    --output type=oci,dest=ledger.tar examples/ledgers
+capsid image import --name ledger-examples ledger.tar
+```
+
+## Create the ledgers and deploy
+
+A sandbox can use only ledgers that exist and that its manifest lists:
+
+```sh
+capsid ledger create kv
+capsid ledger create kv-requests
+capsid deploy examples/ledgers/kv.toml
+```
+
+The manifest gives each replica both ledgers and a volume:
+
+```toml title="kv.toml"
+name = "kv"
+kind = "service"
+image = "ledger-examples"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/kv.py", "serve"]
+ledgers = [
+    { name = "kv", access = "append" },
+    { name = "kv-requests", access = "append" },
+]
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[volumes.data]
+size_mib = 64
+path = "/data"
+```
+
+`restart = "on_failure"` starts a replica's process again after it crashes, which you rely on below.
+
+Keep the instance of each replica in a variable, in the order of their ordinals:
+
+```sh
+read R0 R1 R2 < <(capsid --json workload inspect kv \
+    | jq -r '[.workload.replicas[].state.instance] | join(" ")')
+```
+
+## Write and read
+
+Write through one replica and read through another:
+
+```sh
+capsid exec $R1 -- python /app/kv.py put greeting hello
+capsid exec $R2 -- python /app/kv.py get greeting   # hello
+```
+
+`get` waits until the replica has applied every entry that `kv` had when the read began, so it sees every write that finished before it.
+
+Ask each replica whether it holds the claim on `kv`:
+
+```sh
+capsid exec $R0 -- python /app/kv.py role   # holder
+capsid exec $R1 -- python /app/kv.py role   # follower
+capsid exec $R2 -- python /app/kv.py role   # follower
+```
+
+The first replica to start claimed `kv`.
+The ledger says the same:
+
+```sh
+capsid ledger tail kv
+```
+
+```yaml
+epoch: 1
+first: 1
+holder:
+  state: running
+  writer:
+    attempt: <attempt of R0>
+    instance: <R0>
+    kind: attempt
+next: 3
+```
+
+Read the entries:
+
+```sh
+capsid --json ledger read kv
+```
+
+```json
+{"index":1,"generation":1,"epoch":1,"kind":"claim","writer":{...},"size_bytes":0,"data":""}
+{"index":2,"generation":1,"epoch":1,"kind":"data","writer":{...},"size_bytes":97,"data":"{\"id\": \"08a02c3a-...\", \"key\": \"greeting\", \"value\": \"hello\", \"request\": 1}"}
+```
+
+Entry 1 is the claim, and entry 2 is the write, with the index it had in `kv-requests`.
+
+## Crash the holder
+
+```sh
+capsid exec $R0 -- python /app/kv.py crash
+```
+
+The command fails, because the replica's process ended before it answered.
+Capsid starts the process again in a new attempt of the same instance.
+The claim belongs to the old attempt, which has stopped, so the other replicas see that the holder is gone.
+Each tries to claim `kv` with `expect_next` set to the `next` it read, and the ledger accepts only the first:
+
+```sh
+capsid ledger tail kv
+```
+
+```yaml
+epoch: 2
+first: 1
+holder:
+  state: running
+  writer:
+    attempt: <attempt of R1>
+    instance: <R1>
+    kind: attempt
+next: 4
+```
+
+`R1` holds `kv` now, and `R0` came back as a follower.
+The new holder starts from the request after the last one in `kv`, so no write is lost or applied twice.
+Writes through the restarted replica work:
+
+```sh
+capsid exec $R0 -- python /app/kv.py put after crash
+capsid exec $R0 -- python /app/kv.py dump   # {"after": "crash", "greeting": "hello"}
+```
+
+If the old holder had kept running without knowing it lost the claim, its appends would name epoch 1, and the ledger would refuse them.
+
+## Snapshots and new replicas
+
+Every 1,000 entries, the holder stores its database as a snapshot of `kv` and trims the entries before it.
+Set `KV_SNAPSHOT_EVERY` in the manifest's `[environment]` to change the interval.
+`capsid ledger inspect kv` shows the snapshot and how many bytes the ledger stores:
+
+```sh
+capsid exec $R2 -- python /app/kv.py fill item 1500
+capsid ledger inspect kv
+```
+
+A replica whose volume is empty starts from the snapshot and applies the entries after it.
+To see that, empty the third replica's database, then scale down and up again.
+The highest ordinal goes on scale-down and comes back with the same volume:
+
+```sh
+capsid exec $R2 -- python /app/kv.py wipe
+capsid scale kv --replicas 2
+capsid scale kv --replicas 3
+```
+
+The third replica has a new instance.
+Ask it for every key:
+
+```sh
+R2=$(capsid --json workload inspect kv | jq -r '.workload.replicas[2].state.instance')
+capsid exec $R2 -- python /app/kv.py dump
+```
+
+It has every write, the ones before the snapshot included.
+
+## What the example leaves out
+
+- The store answers a write once one replica has applied it, and reads from other replicas wait for `kv`'s end at the time they start.
+  It doesn't offer transactions across keys.
+- A write that times out after 30 seconds may still apply later; the client sees a 504 and should read before it writes again.
+- `kv-requests` grows without bound.
+  A real store would trim it to the request that the last snapshot of `kv` includes.
+
+## Clean up
+
+```sh
+capsid workload rm kv
+capsid ledger rm kv
+capsid ledger rm kv-requests
+```
+
+The [ledger reference](/docs/reference/guest-api#ledgers) has every request, and [the segment log](/docs/architecture/segment-log) explains how a ledger keeps its entries when a worker fails.

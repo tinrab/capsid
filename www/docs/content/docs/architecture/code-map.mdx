@@ -41,6 +41,7 @@ flowchart TB
 | What happens inside the guest      | `capsid-agent`                                                         |
 | Scripts and their objects          | `capsid-isolate`, which runs in the script host                        |
 | Where durables keep their data     | `capsid-durable-sqlite` in guests, `capsid-durable-storage` on workers |
+| Where ledgers keep their entries   | `capsid-segment-log`, with `capsid-ledger-storage` on top              |
 | Firewall rules                     | `capsid-network/rules/`                                                |
 | These pages                        | `www/docs/content/docs/`                                               |
 

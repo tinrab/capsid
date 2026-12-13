@@ -56,6 +56,7 @@ Common reasons:
 - A volume that nothing uses couldn't be copied.
 - Someone has claimed a sandbox of a pool. It stays until its lease ends.
 - There's no room on other workers.
+- A ledger keeps a replica here, and its move is waiting, for example because fewer than a majority of its replicas answer. The line names the ledger and says why, and `capsid ledger inspect NAME` shows the same under `waiting`.
 
 Remove what you don't need, or move it with `capsid move`.
 A drain never kills something to get done.
@@ -97,6 +98,7 @@ Capsid now treats everything there as lost:
 - Jobs run again, if they may be retried.
 - Sandboxes with a restart policy start elsewhere.
 - Volumes are restored from their latest backup. Without one, the data is gone.
+- Ledgers drop the worker from their replicas, and another worker gets a copy.
 
 `capsid cluster nodes` shows the worker as `lost`.
 You can't bring it back under its old ID.

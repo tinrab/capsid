@@ -1,0 +1,68 @@
+---
+title: Ledgers
+description: An ordered list of binary entries that sandboxes share, kept on up to three workers, for building your own replicated state.
+---
+
+A **ledger** is an ordered list of entries that several sandboxes append to and read.
+Each entry is bytes with an index, and once an append is answered, every reader sees that entry at that index, in the same order, forever.
+
+```sh
+capsid ledger create events
+capsid ledger append events "first"
+capsid ledger read events
+```
+
+A sandbox uses the ledgers in its `ledgers` setting through the [guest API](/docs/reference/guest-api#ledgers), or from Python:
+
+```python
+import capsid
+
+events = capsid.Ledger("events")
+events.append("first", "second")
+for entry in events.follow():
+    print(entry.index, entry.text())
+```
+
+## When to use one
+
+| You have                                                                                   | Use                                  |
+| ------------------------------------------------------------------------------------------ | ------------------------------------ |
+| State of one key that one copy of your code serves                                         | A [durable](/docs/concepts/durables) |
+| Files that one instance writes                                                             | A [volume](/docs/concepts/storage)   |
+| Several sandboxes that must agree on an order of events, or a store you replicate yourself | A ledger                             |
+
+A ledger is the shared log underneath something you build: a queue of tasks that workers take in turn, the history an agent resumes from, or a key-value store whose replicas each apply the same entries to their own database.
+[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has all three.
+
+## One writer at a time
+
+Until someone claims a ledger, every sandbox that binds it for `append` can write.
+A **claim** makes one sandbox the holder at a new **epoch**, and from then on only the holder's writes go in, each naming that epoch.
+A later claim raises the epoch, so the old holder's writes are refused, even if it doesn't know yet that it lost.
+
+```python
+with events.holding():
+    events.append("only I write now")
+```
+
+A claim with `expect_next` succeeds only if the ledger ends where you expect, so when several sandboxes race for a ledger, one wins.
+`tail` says who holds it and whether that sandbox still runs, which tells the others when to take over.
+
+## Snapshots
+
+A ledger holds 1 GiB unless you give it more, snapshots included.
+To keep it small, store your state as a **snapshot** at an index and trim the entries before it.
+A reader that starts below the trim point gets the snapshot first, then the entries after it.
+
+## Where the entries are
+
+In a cluster, a ledger's entries are on up to three workers, and an append is answered once two of them have written it to disk.
+If a worker is lost, the ledger moves to the others about 6 seconds after the worker's last heartbeat, and every answered append is still there.
+An append that was in flight when the worker went may or may not be in; the SDK and the CLI retry it with the same request ID, and the ledger applies it once.
+On a single host, the entries have one copy.
+
+## Next
+
+- [Build a replicated store on a ledger](/docs/guides/build-a-replicated-store-on-a-ledger) runs a key-value store whose three replicas follow one ledger.
+- The [guest API](/docs/reference/guest-api#ledgers) and the [Python SDK](/docs/reference/python-sdk#ledgers) have every request and method.
+- [The segment log](/docs/architecture/segment-log) explains how a ledger stays correct when workers fail.

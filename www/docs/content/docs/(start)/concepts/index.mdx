@@ -21,6 +21,7 @@ Everything else is about running instances in different ways, or about what they
 | [Egress policy](/docs/concepts/networking)       | The hosts an instance may reach                                                     |
 | [Route](/docs/concepts/routes)                   | A host name that leads clients to a service, a function, a script, or a durable     |
 | [Durable](/docs/concepts/durables)               | One copy of your code per key, with its own database, started when someone calls it |
+| [Ledger](/docs/concepts/ledgers)                 | An ordered list of entries that sandboxes share, for building replicated state      |
 | [Script](/docs/concepts/scripts)                 | A JavaScript handler that runs without a VM of its own                              |
 | [Project](/docs/concepts/projects)               | A space for all of these, with its own limits and access                            |
 
@@ -30,6 +31,7 @@ Everything else is about running instances in different ways, or about what they
 - **Keep a server running:** a service.
 - **Run something until it's done, or every night:** a job.
 - **Keep state for each user or chat room:** durables.
+- **Share an order of events between sandboxes, or replicate your own store:** a ledger.
 - **Answer many small HTTP requests:** scripts.
 
 ## One host or many

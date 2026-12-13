@@ -19,6 +19,7 @@
     "scripts",
     "---On many hosts---",
     "durable-storage",
+    "segment-log",
     "replication",
     "cluster-network",
     "scheduling",

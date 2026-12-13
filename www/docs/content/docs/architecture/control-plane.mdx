@@ -30,6 +30,8 @@ In rough order:
 3. Move deploys, jobs, checkpoints, and sandbox moves one step further.
 4. Look at autoscaling, restarts, usage, and budgets.
 
+Every 250 milliseconds, it also gives durable shards and [ledgers](/docs/architecture/segment-log) their workers, and moves them off workers that have gone silent or are draining.
+
 A cluster can have thousands of workloads, and most of them just run.
 So a pass only looks at the ones that something happened to.
 After each write to the database, the loop knows which rows changed, and from them which workloads are concerned.
