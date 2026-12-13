@@ -247,6 +247,18 @@ impl Measure {
         }
     }
 
+    // Appends and what ledgers store have a price only if the operator sets
+    // one.
+    pub fn drawn_by_ledgers(&self, priced: bool) -> bool {
+        match self {
+            Self::Cost => priced,
+            Self::Item(item) => matches!(
+                item.meter,
+                Meter::LedgerMibSeconds | Meter::LedgerAppendMib | Meter::LedgerAppends
+            ),
+        }
+    }
+
     // Requests have a price only if the operator sets one.
     pub fn drawn_by_routes(&self, priced: bool) -> bool {
         match self {

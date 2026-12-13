@@ -109,13 +109,13 @@ The same request ID from the same sandbox within 60 seconds gets the first answe
 The same ID with other content gets 409.
 A retry after 60 seconds, or of a batch that was trimmed since, appends again.
 
-| Status | Means                                                                                                                           |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| 409    | A wrong `expect_next`, a stale `epoch`, a writer that isn't the holder, or a reused request ID. The body has `next` and `epoch` |
-| 429    | More appends a second to one ledger than the profile's `ledger_append_rate`, 200 unless it sets one                             |
-| 503    | The ledger has no worker that answers yet, as right after it's created. Nothing was appended; retry                             |
-| 504    | No majority answered in 30 seconds. The outcome is unknown; retry with the same ID                                              |
-| 507    | The ledger reached its `max_mib`. Snapshots, trims, reads, and releases still work                                              |
+| Status | Means                                                                                                                               |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 409    | A wrong `expect_next`, a stale `epoch`, a writer that isn't the holder, or a reused request ID. The body has `next` and `epoch`     |
+| 429    | More appends a second to one ledger than the profile's `ledger_append_rate`, 200 unless it sets one, or a used-up budget on ledgers |
+| 503    | The ledger has no worker that answers yet, as right after it's created. Nothing was appended; retry                                 |
+| 504    | No majority answered in 30 seconds. The outcome is unknown; retry with the same ID                                                  |
+| 507    | The ledger reached its `max_mib`. Snapshots, trims, reads, and releases still work                                                  |
 
 A ledger stores 1 GiB unless it was created with `--max-mib`, snapshots included, and a snapshot can be 256 MiB; [profiles](/docs/reference/profiles#ceilings) can change both, and the project's `--ledger-size` bounds what all its ledgers store.
 

@@ -99,6 +99,7 @@ impl Fixture {
             append_rate: DEFAULT_APPEND_RATE,
             snapshot_bytes: 1 << 28,
             storage_full: false,
+            spent: None,
             holder: None,
             settled: false,
             call_only: false,

@@ -5,8 +5,10 @@ use capsid_database::Result;
 use capsid_model::{
     DesiredState, LedgerId, NodeId, ObservedKind,
     ledger::{Holder, HolderState, Ledger, Writer},
-    profile::Ceiling,
     private_network::LedgerRoute,
+    profile::{Ceiling, Terms},
+    project::Overrun,
+    usage::{Meter, hour_of},
 };
 use rusqlite::Connection;
 
@@ -14,7 +16,8 @@ use crate::{
     controller::{
         instances,
         ledgers::{active, segments::settled, storage_full},
-        projects,
+        metering::{self, prices},
+        projects::{self, quota},
     },
     conversion::to_u32,
 };
@@ -71,6 +74,7 @@ fn route(connection: &Connection, ledger: &Ledger, call_only: bool) -> Result<Op
     };
     let terms = projects::terms(connection, ledger.project)?;
     let limit = |ceiling| terms.ledger_limit(ceiling);
+    let spent = spent(connection, &terms)?;
     Ok(Some(LedgerRoute {
         ledger: ledger.id,
         project: ledger.project,
@@ -84,10 +88,38 @@ fn route(connection: &Connection, ledger: &Ledger, call_only: bool) -> Result<Op
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
         storage_full: storage_full(connection, ledger.project)?,
+        spent,
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,
     }))
+}
+
+// Why a budget that the ledger's appends draw on was used up at the last
+// usage sample, if one was. A budget counts at the prices of the project that
+// has it, and `cost` counts only where a ledger meter has a price.
+fn spent(connection: &Connection, terms: &Terms) -> Result<Option<String>> {
+    let Some(at) = metering::sampled_at(connection)? else {
+        return Ok(None);
+    };
+    let mut priced = Vec::new();
+    for level in &terms.levels {
+        let prices = prices::list(connection, Some(level.project))?;
+        priced.push(
+            [Meter::LedgerMibSeconds, Meter::LedgerAppendMib, Meter::LedgerAppends]
+                .into_iter()
+                .any(|meter| {
+                    prices
+                        .price(&meter.into(), hour_of(at))
+                        .is_some_and(|price| price.parts() > 0)
+                }),
+        );
+    }
+
+    let spent = quota::spent(connection, terms, Overrun::Refuse, |level, measure| {
+        measure.drawn_by_ledgers(priced[level])
+    })?;
+    Ok(spent.map(|spent| spent.reason))
 }
 
 // The holder of the ledger's claim as the sequencer last reported it, and

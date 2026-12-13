@@ -411,6 +411,10 @@ impl Sequencing {
             return Ok(());
         }
 
+        if let Some(reason) = &route.spent {
+            return Err(Error::quota_exceeded(reason.clone()));
+        }
+
         if route.storage_full {
             return Err(Error::storage_full(
                 "the project's ledgers hold their ledger_mib quota; snapshot and trim to make room",

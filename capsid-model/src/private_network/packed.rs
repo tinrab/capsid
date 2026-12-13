@@ -309,6 +309,7 @@ mod tests {
                 append_rate: 200,
                 snapshot_bytes: 1 << 28,
                 storage_full: false,
+                spent: Some("the budget is used up".to_owned()),
                 holder: None,
                 settled: true,
                 call_only: false,

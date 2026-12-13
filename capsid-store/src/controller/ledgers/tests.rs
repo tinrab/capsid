@@ -527,5 +527,17 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
     let tx = store.connection.write()?;
     let (routes, _) = ledger_routes(&tx, sequencer)?;
     assert!(routes[0].storage_full);
+    assert!(routes[0].spent.is_none());
+    drop(tx);
+
+    // A budget on appends, used up at the last sample, refuses more.
+    store.restrict_project(&LimitsUpdate {
+        budgets: Some(vec!["ledger_appends=1/day".parse()?]),
+        ..LimitsUpdate::default()
+    })?;
+    store.sample_usage(now(), &std::collections::BTreeMap::new())?;
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, sequencer)?;
+    assert!(routes[0].spent.as_deref().is_some_and(|reason| reason.contains("ledger_appends")));
     Ok(())
 }

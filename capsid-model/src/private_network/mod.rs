@@ -721,6 +721,11 @@ pub struct LedgerRoute {
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub storage_full: bool,
 
+    // Why a budget that appends draw on is used up, so appends and claims
+    // are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<String>,
+
     // The holder of the ledger's claim, as the controller last saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<ledger::Holder>,
