@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, ops::RangeInclusive};
 
 use capsid_core::testing::Result;
 
@@ -12,12 +12,12 @@ fn entry(index: u64, generation: u64) -> Entry {
     }
 }
 
-fn entries(range: std::ops::RangeInclusive<u64>, generation: u64) -> Vec<Entry> {
+fn entries(range: RangeInclusive<u64>, generation: u64) -> Vec<Entry> {
     range.map(|index| entry(index, generation)).collect()
 }
 
-fn position(index: u64, generation: u64) -> Option<Position> {
-    Some(Position { index, generation })
+fn position(index: u64, generation: u64) -> Position {
+    Position { index, generation }
 }
 
 fn open(directory: &Path, generation: u64) -> Result<SegmentStore> {
@@ -43,14 +43,14 @@ fn test_appends_survive_a_reopen_and_read_back_in_order() -> Result {
         Appended::Through(3)
     );
     assert_eq!(
-        store.append(1, position(3, 1), &entries(4..=5, 1), 4, 0)?,
+        store.append(1, Some(position(3, 1)), &entries(4..=5, 1), 4, 0)?,
         Appended::Through(5)
     );
     store.save_commit()?;
     drop(store);
 
     let store = SegmentStore::open(directory.path())?;
-    assert_eq!(store.last(), position(5, 1));
+    assert_eq!(store.last(), Some(position(5, 1)));
     assert_eq!(store.state().committed, 4);
     assert_eq!(store.state().log_generation, 1);
     let read = store.read(2, 4, usize::MAX, u64::MAX)?;
@@ -71,7 +71,7 @@ fn test_a_torn_tail_is_cut_at_every_byte_of_the_last_record() -> Result {
     for cut in last_start..whole.len() {
         fs::write(&chunk, &whole[..cut])?;
         let store = SegmentStore::open(directory.path())?;
-        assert_eq!(store.last(), position(2, 1), "cut at {cut}");
+        assert_eq!(store.last(), Some(position(2, 1)), "cut at {cut}");
         assert_eq!(fs::metadata(&chunk)?.len(), u64::try_from(last_start)?);
     }
 
@@ -82,7 +82,7 @@ fn test_a_torn_tail_is_cut_at_every_byte_of_the_last_record() -> Result {
     }
     fs::write(&chunk, &damaged)?;
     let store = SegmentStore::open(directory.path())?;
-    assert_eq!(store.last(), position(2, 1));
+    assert_eq!(store.last(), Some(position(2, 1)));
     Ok(())
 }
 
@@ -95,7 +95,7 @@ fn test_an_append_of_a_newer_generation_drops_a_divergent_suffix() -> Result {
     // Generation 2's log holds 1 and 2 of generation 1, then its own 3.
     store.accept(2)?;
     assert_eq!(
-        store.append(2, position(2, 1), &entries(3..=3, 2), 2, 0)?,
+        store.append(2, Some(position(2, 1)), &entries(3..=3, 2), 2, 0)?,
         Appended::Through(3)
     );
     assert_eq!(indexes(&store)?, vec![(1, 1), (2, 1), (3, 2)]);
@@ -113,7 +113,7 @@ fn test_an_empty_aligning_append_only_drops_a_stale_suffix() -> Result {
     store.append(1, None, &entries(1..=3, 1), 1, 0)?;
     store.accept(3)?;
     assert_eq!(
-        store.append(3, position(1, 1), &[], 1, 0)?,
+        store.append(3, Some(position(1, 1)), &[], 1, 0)?,
         Appended::Through(1)
     );
     assert_eq!(indexes(&store)?, vec![(1, 1)]);
@@ -147,14 +147,14 @@ fn test_an_append_without_the_entry_before_it_diverges() -> Result {
 
     // A gap at the replica's own log generation.
     assert_eq!(
-        store.append(1, position(4, 1), &entries(5..=5, 1), 0, 0)?,
+        store.append(1, Some(position(4, 1)), &entries(5..=5, 1), 0, 0)?,
         Appended::Diverged
     );
 
     // Another generation's entry before the append.
     store.accept(2)?;
     assert_eq!(
-        store.append(2, position(2, 2), &entries(3..=3, 2), 0, 0)?,
+        store.append(2, Some(position(2, 2)), &entries(3..=3, 2), 0, 0)?,
         Appended::Diverged
     );
     assert_eq!(store.state().log_generation, 1);
@@ -176,7 +176,7 @@ fn test_entries_already_held_are_skipped() -> Result {
     let mut store = open(directory.path(), 1)?;
     store.append(1, None, &entries(1..=3, 1), 0, 0)?;
     assert_eq!(
-        store.append(1, position(1, 1), &entries(2..=5, 1), 0, 0)?,
+        store.append(1, Some(position(1, 1)), &entries(2..=5, 1), 0, 0)?,
         Appended::Through(5)
     );
     assert_eq!(indexes(&store)?.len(), 5);
@@ -217,13 +217,13 @@ fn test_a_trim_stops_at_the_snapshot_and_keeps_later_entries() -> Result {
 
     // An append after a trim still follows the last entry.
     assert_eq!(
-        store.append(1, position(6, 1), &entries(7..=7, 1), 7, 0)?,
+        store.append(1, Some(position(6, 1)), &entries(7..=7, 1), 7, 0)?,
         Appended::Through(7)
     );
     drop(store);
     let store = SegmentStore::open(directory.path())?;
     assert_eq!(store.first(), 4);
-    assert_eq!(store.last(), position(7, 1));
+    assert_eq!(store.last(), Some(position(7, 1)));
     assert_eq!(store.snapshot().map(|snapshot| snapshot.index), Some(3));
     Ok(())
 }
@@ -248,11 +248,11 @@ fn test_a_replica_behind_a_snapshot_starts_its_log_after_it() -> Result {
     store.write_snapshot_part(5, &data[5..])?;
     store.finish_snapshot(&meta)?;
     assert_eq!(store.first(), 11);
-    assert_eq!(store.last(), position(10, 1));
+    assert_eq!(store.last(), Some(position(10, 1)));
     // It takes generation 2 as its log generation with the next append.
     assert_eq!(store.state().log_generation, 1);
     assert_eq!(
-        store.append(2, position(10, 1), &entries(11..=11, 2), 11, 10)?,
+        store.append(2, Some(position(10, 1)), &entries(11..=11, 2), 11, 10)?,
         Appended::Through(11)
     );
     assert_eq!(store.state().log_generation, 2);
@@ -305,7 +305,7 @@ fn test_records_roll_over_into_new_chunks_and_trim_drops_whole_ones() -> Result 
     drop(store);
     let store = SegmentStore::open(directory.path())?;
     assert_eq!(store.first(), 7);
-    assert_eq!(store.last(), position(8, 1));
+    assert_eq!(store.last(), Some(position(8, 1)));
     assert_eq!(
         store.read(7, 8, usize::MAX, u64::MAX)?,
         vec![big(7), big(8)]
@@ -324,14 +324,14 @@ fn test_a_partial_copy_keeps_the_old_log_generation_until_it_reaches_the_end() -
     // part of the copy reaches 3.
     store.accept(3)?;
     assert_eq!(
-        store.append(3, position(1, 1), &entries(2..=3, 2), 1, 6)?,
+        store.append(3, Some(position(1, 1)), &entries(2..=3, 2), 1, 6)?,
         Appended::Through(3)
     );
     assert_eq!(store.state().log_generation, 1);
     assert_eq!(indexes(&store)?, vec![(1, 1), (2, 2), (3, 2)]);
 
     assert_eq!(
-        store.append(3, position(3, 2), &entries(4..=6, 2), 1, 6)?,
+        store.append(3, Some(position(3, 2)), &entries(4..=6, 2), 1, 6)?,
         Appended::Through(6)
     );
     assert_eq!(store.state().log_generation, 3);

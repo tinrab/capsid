@@ -1,8 +1,10 @@
 use std::{
+    fmt::Write as _,
     future::Future,
     io::{self, Read, Write},
     path::PathBuf,
     process::ExitCode,
+    str,
     time::{Duration, Instant},
 };
 
@@ -20,8 +22,8 @@ use capsid_model::{
 };
 use capsid_protocol::entries;
 use clap::Subcommand;
-use serde::Serialize;
-use tokio::{fs::File, time};
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{fs::File, io as async_io, time};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -189,7 +191,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 request,
                 output,
             )
-            .await?
+            .await?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
@@ -355,7 +357,7 @@ where
     }
 }
 
-async fn write<T: serde::de::DeserializeOwned>(
+async fn write<T: DeserializeOwned>(
     client: &Client,
     path: &str,
     request: RequestId,
@@ -434,7 +436,7 @@ async fn read(
     loop {
         let mut path = format!("{base}?from={from}&wait_ms={wait_ms}");
         if let Some(limit) = limit {
-            path.push_str(&format!("&limit={limit}"));
+            let _ = write!(path, "&limit={limit}");
         }
 
         let bytes = retried(|| client.get_bytes(&path)).await?;
@@ -458,7 +460,7 @@ async fn read(
 
         for (entry, data) in header.entries.iter().zip(frames) {
             if output.json {
-                let text = std::str::from_utf8(&data).ok();
+                let text = str::from_utf8(&data).ok();
                 let printed = Printed {
                     header: entry,
                     data: text,
@@ -489,7 +491,7 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             request,
         } => {
             let path = with_query(
-                &route::ledger_snapshot(&target, &index.to_string()),
+                &route::ledger_snapshot(&target, index.to_string()),
                 &[("epoch", epoch)],
             );
             let id = request.announce("ledger snapshot", output);
@@ -514,7 +516,7 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
                 }
                 None => {
                     client
-                        .ledger_get_snapshot(&path, &mut tokio::io::stdout())
+                        .ledger_get_snapshot(&path, &mut async_io::stdout())
                         .await?
                 }
             };

@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use axum::{
     body::{self, Body, Bytes},
     http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
+    response::Response,
 };
 use capsid_core::{sync::lock, testing::Result};
 use capsid_error::Error;
@@ -13,7 +14,7 @@ use capsid_model::{
         Writer,
     },
 };
-use capsid_protocol::entries;
+use capsid_protocol::{entries, guest::SNAPSHOT_INDEX_HEADER};
 use serde_json::Value;
 
 use crate::ledgers::{
@@ -107,7 +108,7 @@ fn ledger(fake: &Arc<Fake>) -> Ledger {
     }
 }
 
-async fn json(response: axum::response::Response) -> Result<(StatusCode, Value)> {
+async fn json(response: Response) -> Result<(StatusCode, Value)> {
     let status = response.status();
     let bytes = body::to_bytes(response.into_body(), usize::MAX).await?;
     Ok((status, serde_json::from_slice(&bytes)?))
@@ -238,7 +239,7 @@ async fn test_snapshots_stream_in_parts() -> Result {
     assert_eq!(
         response
             .headers()
-            .get(capsid_protocol::guest::SNAPSHOT_INDEX_HEADER)
+            .get(SNAPSHOT_INDEX_HEADER)
             .map(HeaderValue::as_bytes),
         Some(b"4".as_slice())
     );

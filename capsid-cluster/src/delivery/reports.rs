@@ -16,7 +16,7 @@ use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 
 use crate::{
-    delivery::{Loop, RETRY_INTERVAL, Status, usage::UsageSampler},
+    delivery::{Loop, RETRY_INTERVAL, Replicated, Status, usage::UsageSampler},
     dispatch::{Reported, WorkerReport},
     edge::Shares,
     enrolled::Signals,
@@ -87,8 +87,7 @@ impl Reports {
         signals: Signals,
         calls: CallCounter,
         shares: Shares,
-        shards: Shards,
-        ledgers: Ledgers,
+        Replicated { shards, ledgers }: Replicated,
         status: Status,
     ) -> Self {
         Self {

@@ -3,7 +3,12 @@
 // its answer becomes the response. Entries travel as frames
 // (`capsid_protocol::entries`); snapshots stream in parts.
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    future::{self, Future},
+    mem,
+    pin::Pin,
+    sync::Arc,
+};
 
 use axum::{
     Json,
@@ -236,7 +241,7 @@ impl Ledger {
                 }
             }
         })
-        .filter(|page| std::future::ready(!matches!(page, Ok(encoded) if encoded.is_empty())));
+        .filter(|page| future::ready(!matches!(page, Ok(encoded) if encoded.is_empty())));
         let mut response = Response::new(Body::from_stream(pages));
         response
             .headers_mut()
@@ -319,9 +324,7 @@ impl Ledger {
                 offset,
                 last,
             };
-            let (answer, _) = self
-                .ask(call, vec![std::mem::replace(&mut part, rest)])
-                .await?;
+            let (answer, _) = self.ask(call, vec![mem::replace(&mut part, rest)]).await?;
             match answer {
                 Answer::Snapshot(snapshot) => return Ok(snapshot),
                 Answer::Part { offset: taken } if !last && taken == offset + size => {
@@ -371,7 +374,7 @@ impl Ledger {
                 }
             }
         });
-        let body = stream::once(std::future::ready(Ok::<_, Error>(data))).chain(rest);
+        let body = stream::once(future::ready(Ok::<_, Error>(data))).chain(rest);
         let mut response = Response::new(Body::from_stream(body));
         let headers = response.headers_mut();
         headers.insert(

@@ -37,8 +37,7 @@ impl Contacts {
                     .report
                     .as_ref()
                     .and_then(|report| report.scheduling.as_ref())
-                    .map(|scheduling| scheduling.labels.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|scheduling| scheduling.labels.clone()),
             });
         }
 

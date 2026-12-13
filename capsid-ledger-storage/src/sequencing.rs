@@ -42,6 +42,7 @@ use capsid_protocol::{ContentDigest, Hasher};
 use capsid_segment_log::{SegmentStore, Sequencer, SnapshotMeta, read_part};
 use serde::{Deserialize, Serialize};
 use tokio::{
+    sync::Mutex as AsyncMutex,
     task,
     time::{self, Instant},
 };
@@ -168,7 +169,7 @@ pub(crate) struct Sequencing {
 
     rate: Mutex<Rate>,
 
-    upload: tokio::sync::Mutex<Option<Upload>>,
+    upload: AsyncMutex<Option<Upload>>,
 
     appends: AtomicU64,
 
@@ -209,7 +210,7 @@ impl Sequencing {
                 started: Instant::now(),
                 count: 0,
             }),
-            upload: tokio::sync::Mutex::new(None),
+            upload: AsyncMutex::new(None),
             appends: AtomicU64::new(0),
             append_bytes: AtomicU64::new(0),
         })
@@ -329,6 +330,7 @@ impl Sequencing {
                 offset,
                 last,
             } => {
+                // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
                 let [data] = <[Vec<u8>; 1]>::try_from(bodies)
                     .map_err(|_| Error::invalid("a snapshot part carries one body"))?;
                 self.put_snapshot(writer, request, epoch, index, offset, last, data)
@@ -404,22 +406,21 @@ impl Sequencing {
                 None => None,
             }
         };
-        let written = match written {
-            Some(written) => written,
-            None => {
-                self.admit(&route, kind, bytes)?;
-                self.append(
-                    writer,
-                    request,
-                    kind,
-                    entries,
-                    epoch,
-                    expect_next,
-                    now,
-                    digest,
-                )
-                .await?
-            }
+        let written = if let Some(written) = written {
+            written
+        } else {
+            self.admit(&route, kind, bytes)?;
+            self.append(
+                writer,
+                request,
+                kind,
+                entries,
+                epoch,
+                expect_next,
+                now,
+                digest,
+            )
+            .await?
         };
         self.sequencer
             .wait(written.last, Instant::now() + MAJORITY_TIMEOUT)
@@ -597,7 +598,7 @@ impl Sequencing {
 
             let next = entries
                 .last()
-                .map_or(start.min(committed + 1), |last| last.index + 1);
+                .map_or_else(|| start.min(committed + 1), |last| last.index + 1);
             Ok::<_, Error>((
                 PageHeader {
                     next,

@@ -1,6 +1,7 @@
 use std::{
     fs::File,
     io::{Read as _, Seek as _, SeekFrom},
+    path::Path,
 };
 
 use capsid_core::len_u64;
@@ -139,7 +140,7 @@ pub fn serve(
 }
 
 // At most `MAX_MESSAGE_DATA_BYTES` of the file at `path`, from `offset`.
-pub fn read_part(path: &std::path::Path, offset: u64) -> Result<Vec<u8>> {
+pub fn read_part(path: &Path, offset: u64) -> Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     if offset > size {

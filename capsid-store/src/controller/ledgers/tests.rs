@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use capsid_core::{
     Category,
     testing::Result,
@@ -11,6 +13,7 @@ use capsid_model::{
     ledger::{
         Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, SegmentReason, Writer,
     },
+    private_network::LedgerRoute,
     profile::{Ceiling, LimitsUpdate},
     project::Limit,
     time::UnixMillis,
@@ -138,7 +141,7 @@ fn test_a_ledger_gets_up_to_three_replicas_with_the_sequencer_first() -> Result 
         assert_eq!(assigned.generation, 1);
         assert_eq!(assigned.replicas.len(), count.min(3));
         assert_eq!(assigned.sequencer, assigned.replicas.first().copied());
-        assert!(assigned.previous.is_empty());
+        assert_eq!(assigned.previous, Vec::<NodeId>::new());
         let settled = settle(&mut store, ledger, 0)?;
         assert_eq!(settled.waiting, None);
         assert_eq!(settled.segments.len(), 1);
@@ -225,7 +228,7 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
     assert_eq!(store.find_ledger("tasks")?, moved);
 
     let settled = settle(&mut store, ledger, 7)?;
-    assert!(settled.previous.is_empty());
+    assert_eq!(settled.previous, Vec::<NodeId>::new());
     assert_eq!(settled.segments.len(), 2);
     assert_eq!(settled.segments[0].end, Some(7));
     assert_eq!(settled.segments[1].first, 8);
@@ -362,8 +365,8 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
     assert_eq!(caller.len(), 1);
     assert!(caller[0].call_only);
     let (stranger, removed) = ledger_routes(&tx, NodeId::new())?;
-    assert!(stranger.is_empty());
-    assert!(removed.is_empty());
+    assert_eq!(stranger, Vec::<LedgerRoute>::new());
+    assert_eq!(removed, [] as [capsid_model::LedgerId; 0]);
     drop(tx);
 
     // A report from the sequencer names the holder, which routes carry.
@@ -552,7 +555,7 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
         budgets: Some(vec!["ledger_appends=1/day".parse()?]),
         ..LimitsUpdate::default()
     })?;
-    store.sample_usage(now(), &std::collections::BTreeMap::new())?;
+    store.sample_usage(now(), &BTreeMap::new())?;
     let tx = store.connection.write()?;
     let (routes, _) = ledger_routes(&tx, sequencer)?;
     assert!(

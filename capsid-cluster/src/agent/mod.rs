@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     attachments::worker::{Attachments, Handles},
-    delivery::Delivery,
+    delivery::{Delivery, Replicated},
     durables::ShardOwners,
     edge::{Replicas, Shares},
     enrolled::Enrolled,
@@ -652,8 +652,10 @@ impl Services {
             worker.signals(),
             &calls,
             &shares,
-            &shards,
-            &ledgers,
+            &Replicated {
+                shards: shards.clone(),
+                ledgers: ledgers.clone(),
+            },
             matches!(reach, Reach::Controller),
         )?;
         let attachments = Attachments::start(

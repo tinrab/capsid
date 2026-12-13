@@ -10,7 +10,7 @@ use std::{
 
 use capsid_attachment::{
     self as attachment, AttachmentPoll, Destination, Failure, MAX_DATA_STREAMS_PER_NODE,
-    MAX_LOG_WAIT, Operation, Target, Ticket, direct::Handshake,
+    MAX_LOG_WAIT, Operation, Target, Ticket, direct::Handshake, ledger,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::Claim;
@@ -611,7 +611,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             node,
             ledger,
         } => {
-            let (call, bodies) = attachment::ledger::read_call(&mut channel).await?;
+            let (call, bodies) = ledger::read_call(&mut channel).await?;
             let ledgers = &handles.ledgers;
             // A worker that has no route yet answers busy from `call`.
             let answered = if ledgers
@@ -624,7 +624,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             } else {
                 ledgers.call(node, ledger, call, bodies).await
             };
-            attachment::ledger::answer(&mut channel, answered).await?;
+            ledger::answer(&mut channel, answered).await?;
         }
         Prepared::WorkspaceData(socket) => {
             let mut guest = TokioUnixStream::from_std(socket)?;

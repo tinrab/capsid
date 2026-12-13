@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap, fs, io, os::unix::net::UnixStream as StdUnixStream, time::Duration,
+    collections::BTreeMap, fs, io, iter, os::unix::net::UnixStream as StdUnixStream, time::Duration,
 };
 
 use capsid_attempt::private_network;
@@ -126,7 +126,7 @@ impl RouteTable {
         // A ledger's sequencer sends to its replicas, and the workers of the
         // sandboxes that bind it call the sequencer.
         for route in &routes.ledgers {
-            let peers = std::iter::once(route.sequencer)
+            let peers = iter::once(route.sequencer)
                 .chain(route.replicas.iter().copied())
                 .chain(route.previous.iter().copied());
             for peer in peers {

@@ -13,6 +13,8 @@
 use std::{
     collections::BTreeMap,
     future::Future,
+    io::ErrorKind,
+    mem,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -27,7 +29,7 @@ use capsid_error::{Error, Result};
 use capsid_model::NodeId;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    io::{self, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     sync::{Semaphore, mpsc, oneshot},
     time::{self, Instant},
 };
@@ -102,6 +104,7 @@ impl PeerConnections {
         }
 
         let connection = self.connection(node).await?;
+        // no-slop-allow: no-discarded-error -- a semaphore's error says only that it closed, which the message states
         let _permit = Arc::clone(&connection.permits)
             .acquire_owned()
             .await
@@ -150,7 +153,7 @@ impl PeerConnections {
 
 // Starts the tasks that write a connection's requests and read its answers.
 fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
-    let (reader, writer) = tokio::io::split(stream);
+    let (reader, writer) = io::split(stream);
     let (outgoing, mut queued) = mpsc::channel::<(u64, Vec<u8>)>(IN_FLIGHT);
     let pending: Arc<Mutex<BTreeMap<u64, Answer>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let closed = Arc::new(AtomicBool::new(false));
@@ -160,7 +163,8 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
         let closed = Arc::clone(&closed);
         move |error: &Error| {
             closed.store(true, Ordering::Release);
-            for (_, answer) in std::mem::take(&mut *lock(&pending)) {
+            let taken = mem::take(&mut *lock(&pending));
+            for (_, answer) in taken {
                 let _ = answer.send(Err(Error::busy(format!("the connection failed: {error}"))));
             }
         }
@@ -189,7 +193,8 @@ fn open(stream: Box<dyn Stream>, max_message: u64) -> Connection {
         loop {
             match read_message(&mut reader, max_message).await {
                 Ok((id, message)) => {
-                    if let Some(answer) = lock(&read_pending).remove(&id) {
+                    let answer = lock(&read_pending).remove(&id);
+                    if let Some(answer) = answer {
                         let _ = answer.send(answered(&message));
                     }
                 }
@@ -252,7 +257,7 @@ where
     H: Fn(Vec<u8>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<Vec<u8>>> + Send + 'static,
 {
-    let (mut reader, writer) = tokio::io::split(stream);
+    let (mut reader, writer) = io::split(stream);
     let (answers, mut ready) = mpsc::channel::<(u64, Vec<u8>)>(IN_FLIGHT);
     let writing = tokio::spawn(async move {
         let mut writer = writer;
@@ -330,7 +335,7 @@ fn answered(message: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn is_end(error: &Error) -> bool {
-    matches!(error, Error::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof)
+    matches!(error, Error::Io(io) if io.kind() == ErrorKind::UnexpectedEof)
 }
 
 #[cfg(test)]

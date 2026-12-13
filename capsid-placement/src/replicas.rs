@@ -70,22 +70,26 @@ pub fn choose(
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
 
-    fn holders(zones: &[(&str, usize)]) -> Vec<Holder> {
+    fn holders(zones: &[(&str, usize)]) -> Result<Vec<Holder>> {
         let mut nodes: Vec<NodeId> = zones.iter().map(|_| NodeId::new()).collect();
         nodes.sort();
         zones
             .iter()
             .zip(nodes)
-            .map(|((zone, load), node)| Holder {
-                node,
-                load: *load,
-                labels: if zone.is_empty() {
-                    Labels::default()
-                } else {
-                    format!("zone={zone}").parse().expect("valid labels")
-                },
+            .map(|((zone, load), node)| {
+                Ok(Holder {
+                    node,
+                    load: *load,
+                    labels: if zone.is_empty() {
+                        Labels::default()
+                    } else {
+                        format!("zone={zone}").parse()?
+                    },
+                })
             })
             .collect()
     }
@@ -106,24 +110,28 @@ mod tests {
     }
 
     #[test]
-    fn test_three_zones_get_one_replica_each() {
-        let candidates = holders(&[("a", 0), ("a", 0), ("b", 1), ("b", 0), ("c", 2)]);
+    fn test_three_zones_get_one_replica_each() -> Result {
+        let candidates = holders(&[("a", 0), ("a", 0), ("b", 1), ("b", 0), ("c", 2)])?;
         let chosen = choose(&[], &candidates, Some("zone"), 3);
         assert_eq!(zones(&chosen, &candidates), ["a", "b", "c"]);
+
+        Ok(())
     }
 
     #[test]
-    fn test_two_zones_get_two_replicas_and_one() {
-        let candidates = holders(&[("a", 0), ("a", 0), ("b", 0), ("b", 0)]);
+    fn test_two_zones_get_two_replicas_and_one() -> Result {
+        let candidates = holders(&[("a", 0), ("a", 0), ("b", 0), ("b", 0)])?;
         let chosen = choose(&[], &candidates, Some("zone"), 3);
         assert_eq!(chosen.len(), 3);
         let zones = zones(&chosen, &candidates);
         assert!(zones == ["a", "a", "b"] || zones == ["a", "b", "b"]);
+
+        Ok(())
     }
 
     #[test]
-    fn test_kept_replicas_stay_first_and_load_breaks_ties() {
-        let candidates = holders(&[("", 5), ("", 1), ("", 0), ("", 3)]);
+    fn test_kept_replicas_stay_first_and_load_breaks_ties() -> Result {
+        let candidates = holders(&[("", 5), ("", 1), ("", 0), ("", 3)])?;
         let keep = [candidates[0].node];
         let chosen = choose(&keep, &candidates, None, 3);
         assert_eq!(
@@ -131,6 +139,8 @@ mod tests {
             [candidates[0].node, candidates[2].node, candidates[1].node]
         );
         assert_eq!(choose(&[], &candidates[..1], None, 3).len(), 1);
-        assert!(choose(&[], &[], None, 3).is_empty());
+        assert_eq!(choose(&[], &[], None, 3), Vec::<NodeId>::new());
+
+        Ok(())
     }
 }

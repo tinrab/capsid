@@ -12,7 +12,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    mem,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -20,6 +21,7 @@ use std::{
 use capsid_core::{len_u64, sync::lock, testing::Result, uuid::Uuid};
 use capsid_protocol::ContentDigest;
 use tokio::{
+    runtime,
     task::{self, AbortHandle},
     time::{self, Instant},
 };
@@ -333,26 +335,24 @@ async fn append_one(world: &Shared, sequencer: &Sequencer) -> bool {
     let Ok((first, _, last)) = appended else {
         return false;
     };
-    match sequencer
+    if sequencer
         .wait(last, Instant::now() + Duration::from_secs(2))
         .await
+        .is_ok()
     {
-        Ok(()) => {
-            let mut world = lock(world);
-            world.stats.acknowledged += 1;
-            if let Some(before) = world.acknowledged.insert(first, data.clone())
-                && before != data
-            {
-                world
-                    .violations
-                    .push(format!("index {first} was acknowledged twice"));
-            }
-            true
+        let mut world = lock(world);
+        world.stats.acknowledged += 1;
+        if let Some(before) = world.acknowledged.insert(first, data.clone())
+            && before != data
+        {
+            world
+                .violations
+                .push(format!("index {first} was acknowledged twice"));
         }
-        Err(_) => {
-            lock(world).stats.failed += 1;
-            false
-        }
+        true
+    } else {
+        lock(world).stats.failed += 1;
+        false
     }
 }
 
@@ -569,7 +569,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     let mut workers = BTreeMap::new();
     for index in 0..WORKERS {
         // Memory, where it exists, since the simulation syncs every append.
-        let memory = std::path::Path::new("/dev/shm");
+        let memory = Path::new("/dev/shm");
         let directory = if memory.is_dir() {
             tempfile::tempdir_in(memory)?
         } else {
@@ -670,12 +670,15 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     if let Some(first) = world.violations.first() {
         return Err(format!("seed {seed}: {first}").into());
     }
-    Ok(std::mem::take(&mut world.stats))
+    let stats = mem::take(&mut world.stats);
+    drop(world);
+    drop(directories);
+    Ok(stats)
 }
 
 fn play(seed: u64, mutation: Mutation) -> Result<Stats> {
     mutation::set(mutation);
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
         .build()?;

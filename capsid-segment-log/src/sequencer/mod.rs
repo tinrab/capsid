@@ -50,6 +50,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
+use std::ptr;
+
 use capsid_core::{len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::NodeId;
@@ -156,7 +159,7 @@ impl ClaimRound {
 
         for set in [&route.replicas, &route.previous] {
             #[cfg(test)]
-            if mutated(Mutation::SkipPrevious) && std::ptr::eq(set, &route.previous) {
+            if mutated(Mutation::SkipPrevious) && ptr::eq(set, &raw const route.previous) {
                 continue;
             }
 
@@ -1035,25 +1038,21 @@ async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
                         generation,
                     })
                 };
-                let entries = match store.read(next, last, usize::MAX, MAX_MESSAGE_DATA_BYTES) {
-                    Ok(entries) => entries,
-                    Err(_) => Vec::new(),
-                };
+                let entries = store
+                    .read(next, last, usize::MAX, MAX_MESSAGE_DATA_BYTES)
+                    .unwrap_or_default();
                 (prev, entries, None)
             }
         };
 
         if let Some(snapshot) = behind {
-            match sequencer.install(node, &snapshot).await {
-                Ok(()) => {
-                    next = snapshot.index + 1;
-                    retry = RETRY;
-                }
-                Err(_) => {
-                    drop(sequencer);
-                    time::sleep(retry).await;
-                    retry = (retry * 2).min(MAX_RETRY);
-                }
+            if matches!(sequencer.install(node, &snapshot).await, Ok(())) {
+                next = snapshot.index + 1;
+                retry = RETRY;
+            } else {
+                drop(sequencer);
+                time::sleep(retry).await;
+                retry = (retry * 2).min(MAX_RETRY);
             }
 
             continue;

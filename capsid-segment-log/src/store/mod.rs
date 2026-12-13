@@ -267,15 +267,12 @@ impl SegmentStore {
         }
 
         let after = prev.map_or(0, |prev| prev.index);
-        let mut expected = after + 1;
-        for entry in entries {
+        for (expected, entry) in (after + 1..).zip(entries) {
             if entry.index != expected || entry.generation > generation {
                 return Err(Error::invalid(
                     "an append's entries follow its previous position in order",
                 ));
             }
-
-            expected += 1;
         }
 
         let matches = match prev {
@@ -437,7 +434,9 @@ impl SegmentStore {
 
         let previous = self.state.snapshot.replace(meta.clone());
         let covered = self.generation_at(meta.index) == Some(meta.generation);
-        if !covered {
+        if covered {
+            self.save()?;
+        } else {
             // The log doesn't reach the snapshot, or holds another entry at
             // its index: it starts after the snapshot. It keeps its log
             // generation until it holds the sequencer's log to its end.
@@ -454,8 +453,6 @@ impl SegmentStore {
             }
 
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
-        } else {
-            self.save()?;
         }
 
         if let Some(previous) = previous
@@ -595,24 +592,21 @@ impl SegmentStore {
             let bytes = fs::read(&path)?;
             let mut offset = 0;
             while offset < bytes.len() {
-                match parse_record(&bytes[offset..], expected) {
-                    Some((generation, length)) => {
-                        self.locations.push(Location {
-                            chunk,
-                            offset: len_u64(offset),
-                            generation,
-                            length,
-                        });
-                        offset += RECORD_HEADER_BYTES + usize::try_from(length)?;
-                        expected += 1;
-                    }
-                    None => {
-                        let file = OpenOptions::new().write(true).open(&path)?;
-                        file.set_len(len_u64(offset))?;
-                        file.sync_all()?;
-                        damaged = true;
-                        break;
-                    }
+                if let Some((generation, length)) = parse_record(&bytes[offset..], expected) {
+                    self.locations.push(Location {
+                        chunk,
+                        offset: len_u64(offset),
+                        generation,
+                        length,
+                    });
+                    offset += RECORD_HEADER_BYTES + usize::try_from(length)?;
+                    expected += 1;
+                } else {
+                    let file = OpenOptions::new().write(true).open(&path)?;
+                    file.set_len(len_u64(offset))?;
+                    file.sync_all()?;
+                    damaged = true;
+                    break;
                 }
             }
         }

@@ -294,8 +294,11 @@ pub(crate) fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
     while !body.is_empty() {
         let damaged = || Error::invalid("a segment log message holds a damaged entry");
         let header = body.get(..20).ok_or_else(damaged)?;
+        // no-slop-allow: no-discarded-error -- a slice of the wrong length is the damage the message states
         let index = u64::from_be_bytes(header[0..8].try_into().map_err(|_| damaged())?);
+        // no-slop-allow: no-discarded-error -- a slice of the wrong length is the damage the message states
         let generation = u64::from_be_bytes(header[8..16].try_into().map_err(|_| damaged())?);
+        // no-slop-allow: no-discarded-error -- a slice of the wrong length is the damage the message states
         let length = u32::from_be_bytes(header[16..20].try_into().map_err(|_| damaged())?);
         let length = usize::try_from(length)?;
         let data = body.get(20..20 + length).ok_or_else(damaged)?.to_vec();

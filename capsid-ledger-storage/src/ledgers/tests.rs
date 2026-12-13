@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{collections::BTreeMap, fmt::Debug, sync::Mutex};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
@@ -223,7 +223,7 @@ impl Fixture {
     }
 }
 
-fn category<T: std::fmt::Debug>(result: Result<T>) -> Option<Category> {
+fn category<T: Debug>(result: Result<T>) -> Option<Category> {
     match result {
         Ok(_) => None,
         Err(error) => error.downcast_ref::<Error>().map(Error::category),

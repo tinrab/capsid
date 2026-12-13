@@ -63,6 +63,14 @@ impl Status {
     }
 }
 
+// The stores this worker keeps replicas of, which commands and reports reach.
+#[derive(Clone)]
+pub(crate) struct Replicated {
+    pub(crate) shards: Shards,
+
+    pub(crate) ledgers: Ledgers,
+}
+
 // What passes between the leader and the worker's journal. Commands, reports,
 // and transfers have loops of their own, so none waits for another.
 pub(crate) struct Delivery {
@@ -79,8 +87,7 @@ impl Delivery {
         signals: &Signals,
         calls: &CallCounter,
         shares: &Shares,
-        shards: &Shards,
-        ledgers: &Ledgers,
+        replicated: &Replicated,
         beside_controller: bool,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
@@ -94,8 +101,7 @@ impl Delivery {
                     signals.clone(),
                     calls.clone(),
                     shares.clone(),
-                    shards.clone(),
-                    ledgers.clone(),
+                    replicated.clone(),
                     status.clone(),
                 ),
             ),
@@ -107,8 +113,7 @@ impl Delivery {
                     signals.clone(),
                     calls.clone(),
                     shares.clone(),
-                    shards.clone(),
-                    ledgers.clone(),
+                    replicated.clone(),
                     status.clone(),
                 ),
             ),
