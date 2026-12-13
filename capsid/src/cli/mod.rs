@@ -512,6 +512,26 @@ mod tests {
     }
 
     #[test]
+    fn test_ledger_commands_parse() -> Result {
+        for args in [
+            &["create", "events", "--max-mib", "64", "--spread", "zone"][..],
+            &["append", "events", "--lines", "--expect-next", "6", "--epoch", "2"],
+            &["read", "events", "--from", "5", "--limit", "10", "--follow"],
+            &["tail", "events", "--linearizable"],
+            &["claim", "events", "--expect-next", "9"],
+            &["release", "events", "--epoch", "2"],
+            &["trim", "events", "--through", "8", "--epoch", "2"],
+            &["snapshot", "put", "events", "--index", "8", "state.bin"],
+            &["snapshot", "get", "events", "--index", "8", "-o", "state.bin"],
+        ] {
+            Cli::try_parse_from(iter::once("capsid").chain(["ledger"]).chain(args.iter().copied()))?;
+        }
+        assert!(Cli::try_parse_from(["capsid", "ledger", "release", "events"]).is_err());
+        assert!(Cli::try_parse_from(["capsid", "ledger", "trim", "events"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_project_rm_waits_only_for_a_purge() -> Result {
         Cli::try_parse_from(["capsid", "project", "rm", "team"])?;
         Cli::try_parse_from(["capsid", "project", "rm", "team", "--purge", "--wait"])?;

@@ -139,6 +139,22 @@ fn test_application_output_and_guest_streams_need_their_own_verbs() {
             Some(Param::Record(ObjectKind::Ledger))
         ))
     );
+    let ledger = Some(Param::Record(ObjectKind::Ledger));
+    for (method, pattern, verb) in [
+        (Method::GET, route::LEDGER_TAIL, Verb::Read),
+        (Method::GET, route::LEDGER_SNAPSHOT, Verb::Read),
+        (Method::POST, route::LEDGER_ENTRIES, Verb::Write),
+        (Method::POST, route::LEDGER_CLAIM, Verb::Write),
+        (Method::POST, route::LEDGER_RELEASE, Verb::Write),
+        (Method::POST, route::LEDGER_TRIM, Verb::Write),
+        (Method::PUT, route::LEDGER_SNAPSHOT, Verb::Write),
+    ] {
+        assert_eq!(
+            rule(&method, pattern),
+            Some(act(ObjectKind::Ledger, verb, ledger)),
+            "{method} {pattern}"
+        );
+    }
     // A workload's declared actions, and their output, need `act` on the
     // workload rather than exec on its instances.
     let workload = Some(Param::Record(ObjectKind::Workload));

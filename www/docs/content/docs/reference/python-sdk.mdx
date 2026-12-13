@@ -425,8 +425,41 @@ These use the [guest API](/docs/reference/guest-api).
 
 A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
 
-A `Ledger` has `append(data)`, `read(start)`, `follow(start)`, and `snapshot(index, data)`.
-`with ledger.hold():` makes this sandbox the only writer for the block.
+### Ledgers
+
+A `Ledger` reads and writes a [ledger](/docs/reference/guest-api#ledgers) the sandbox binds.
+Entries are bytes; a `str` is sent as UTF-8.
+
+| Method                                         | Does                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `append(*entries, expect_next=, request_id=)`  | Appends the entries as one batch and returns `Appended` with `start`, `end`, `tail`, and `epoch` |
+| `read(start=1, limit=None, wait=0)`            | Returns a `Page` with `entries`, `next`, `tail`, and `snapshot` when `start` was trimmed         |
+| `follow(start=1)`                              | Yields a `SnapshotRef` if `start` was trimmed, then each `Entry` as it's appended                |
+| `tail(linearizable=False)`                     | Returns a `Tail` with `first`, `next`, `epoch`, `holder`, and `snapshot`                         |
+| `claim(expect_next=None)`, `release()`         | Takes or gives up the ledger; the `Ledger` keeps the epoch and sends it with later writes        |
+| `with ledger.holding(expect_next=None):`       | Claims for the block and releases at its end, or when the sandbox gets SIGTERM                   |
+| `put_snapshot(index, data)`, `snapshot(index)` | Stores or fetches the application's state at an index; `snapshot()` fetches the latest           |
+| `trim(through)`                                | Deletes entries up to the latest snapshot                                                        |
+
+An `Entry` has the header fields of the guest API, `data` as bytes, `text()`, and `json()`.
+
+Every write sends a request ID and retries a 503, a 504, or a dropped connection with it for 30 seconds.
+Then it raises `UnknownOutcome`: the write may or may not be in the ledger.
+Pass your own `request_id` to retry from another process, such as a restarted sandbox, within 60 seconds.
+A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `next` and `epoch`.
+
+`LedgerReplica(ledger, path, apply)` keeps an application's state in SQLite, built from the ledger.
+`apply(db, entry)` changes the database for one data entry; each page is applied in one transaction with the index it reached, so a crash never applies an entry twice.
+
+| Method              | Does                                                                          |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `catch_up(wait=0)`  | Applies the next page, waiting up to `wait` seconds for one                   |
+| `barrier()`         | Waits until the database has applied a linearizable tail; read after it       |
+| `propose(*entries)` | Appends, then returns once the database has applied the batch                 |
+| `snapshot()`        | Stores the database file as the ledger's snapshot at the index it has applied |
+| `run()`             | Applies entries as they come, forever; call it on a thread of its own         |
+
+A replica that starts behind the ledger's trim point installs the latest snapshot as its database first.
 
 ## Connection and errors
 
