@@ -82,6 +82,11 @@ pub struct Report {
 
     pub runtimes: BTreeSet<Runtime>,
 
+    // The fingerprint of the worker's guest asset bundle, which shows an
+    // operator when hosts run different guest code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_assets: Option<String>,
+
     pub diagnostic_unjailed: bool,
 
     pub capacity: Capacity,

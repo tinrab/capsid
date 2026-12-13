@@ -24,7 +24,7 @@ use capsid_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageFailure},
 };
-use capsid_runtime::{Drivers, ManagementRuntime};
+use capsid_runtime::Drivers;
 
 use crate::{
     assets::Assets,
@@ -55,13 +55,6 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub fn management_runtime(&self) -> Option<ManagementRuntime> {
-        self.assets.as_ref().map(|assets| ManagementRuntime {
-            kernel: assets.kernel.clone(),
-            runtime: assets.runtime.clone(),
-        })
-    }
-
     pub fn open(
         root: &StateRoot,
         mode: RuntimeMode,

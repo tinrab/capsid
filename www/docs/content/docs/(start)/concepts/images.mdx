@@ -17,6 +17,7 @@ A name without a registry, such as `alpine`, comes from Docker Hub, unless your 
 A VM needs a disk, and an image is a stack of compressed layers.
 So the first time you use an image, Capsid downloads it and builds a disk from it.
 After that, the disk is there and instances start from it right away.
+The VM boots that disk with the kernel and guest agent that came with Capsid on the host; an image can't bring its own.
 
 To do it ahead of time, use `capsid pull`:
 

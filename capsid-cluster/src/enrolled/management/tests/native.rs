@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use capsid_artifact::image::PreparedImage;
+use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
@@ -24,7 +24,7 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, copy};
-use capsid_runtime::{Channel, Drivers, Firecracker};
+use capsid_runtime::{Channel, Drivers, Firecracker, firecracker::Guest};
 use capsid_store::{ControllerStore, testing::new_instance};
 use capsid_worker::{Host, WorkerConfig};
 use tokio::{io::duplex, runtime};
@@ -32,7 +32,7 @@ use tokio_util::io::SyncIoBridge;
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
-    image, management, protocol,
+    management, protocol,
 };
 use crate::enrolled::Enrolled;
 
@@ -164,40 +164,6 @@ fn install(root: &StateRoot, prepared: &PreparedImage) -> Result<ContentDigest> 
     Ok(id)
 }
 
-fn variant(root: &StateRoot, original: &PreparedImage, assets: &Path) -> Result<ContentDigest> {
-    let bundle: serde_json::Value = capsid_host::read_json(assets)?;
-    let mut manifest: serde_json::Value = serde_json::from_slice(&original.transfer_manifest()?)?;
-    let directory = root.join("variant-input");
-    fs::create_dir(&directory)?;
-    for (field, artifact) in [("kernel", "vmlinux"), ("runtime", "runtime.ext4")] {
-        let asset = &bundle["artifacts"][artifact];
-        let name = asset["path"]
-            .as_str()
-            .ok_or("missing packaged asset path")?;
-        let source = assets.parent().ok_or("no assets directory")?.join(name);
-        let digest: ContentDigest = asset["digest"]
-            .as_str()
-            .ok_or("missing asset digest")?
-            .parse()?;
-        link_or_copy(&source, &directory.join(digest.hex()))?;
-        manifest[field] = serde_json::json!({
-            "path":digest.hex(), "digest":digest, "size_bytes":asset["size_bytes"]
-        });
-    }
-    link_or_copy(
-        &original.application.path,
-        &directory.join(original.application.digest.hex()),
-    )?;
-    fs::write(
-        directory.join("prepared.json"),
-        serde_json::to_vec(&manifest)?,
-    )?;
-    install(
-        root,
-        &PreparedImage::load(&directory.join("prepared.json"))?,
-    )
-}
-
 fn link_or_copy(source: &Path, target: &Path) -> io::Result<()> {
     match fs::hard_link(source, target) {
         Ok(()) => Ok(()),
@@ -213,7 +179,6 @@ fn begin(
     journal: &mut WorkerJournal,
     delivery: &mut Delivery,
     runtime: &Enrolled,
-    image: &ContentDigest,
     action: copy::Action,
 ) -> Result<Intent> {
     let parent = source.find_instance("managed")?;
@@ -226,8 +191,6 @@ fn begin(
         expected_attempt: parent.attempt,
         request: RequestId::new(),
         action,
-        runtime_image: Some(image.clone()),
-        temporary_bytes: copy::MAX_BYTES + 160 * 1024 * 1024,
         now: UnixMillis::now(),
     };
     let lease = source.begin_management(&request, &report)?;
@@ -241,16 +204,30 @@ fn running(journal: &WorkerJournal, id: InstanceId) -> bool {
         .is_ok_and(|instance| matches!(instance.observed, ObservedState::Running { .. }))
 }
 
-fn native_drivers() -> Result<Drivers> {
+// Drivers whose Firecracker guests boot the kernel and runtime disk of the
+// guest asset bundle at `assets`.
+fn native_drivers(assets: &Path) -> Result<Drivers> {
     let capsid = PathBuf::from(
         env::var_os("CAPSID_NATIVE_CAPSID").ok_or("CAPSID_NATIVE_CAPSID is required")?,
     );
     let find = |name: &str| find_executable(name).ok_or("missing Firecracker binary on PATH");
+    let bundle: serde_json::Value = capsid_host::read_json(assets)?;
+    let digest = |name: &str| -> Result<ContentDigest> {
+        Ok(bundle["artifacts"][name]["digest"]
+            .as_str()
+            .ok_or("missing asset digest")?
+            .parse()?)
+    };
     Ok(Drivers {
         executable: fs::canonicalize(capsid)?,
+        guest_assets: None,
         firecracker: Some(Firecracker {
             firecracker: find("firecracker")?,
             jailer: find("jailer")?,
+            guest: Guest {
+                kernel: digest("vmlinux")?,
+                runtime: digest("runtime.ext4")?,
+            },
         }),
         gvisor: None,
         docker: None,
@@ -326,13 +303,12 @@ fn download(
     journal: &mut WorkerJournal,
     delivery: &mut Delivery,
     runtime: &Enrolled,
-    image: &ContentDigest,
     cancel: CancellationToken,
 ) -> Result<(Intent, Session)> {
     let action = copy::Action::Download {
         path: b"/tmp/copied".to_vec(),
     };
-    let intent = begin(source, journal, delivery, runtime, image, action.clone())?;
+    let intent = begin(source, journal, delivery, runtime, action.clone())?;
     let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
@@ -362,7 +338,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let assets = PathBuf::from(
         env::var_os("CAPSID_NATIVE_ASSETS").ok_or("CAPSID_NATIVE_ASSETS is required")?,
     );
-    let drivers = native_drivers()?;
+    let drivers = native_drivers(&assets)?;
     drop(Worker::open(WorkerConfig::new(Host::new(
         worker_root.clone(),
         RuntimeMode::DiagnosticUnjailed,
@@ -372,7 +348,6 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hello/prepared.json"),
     )?;
     let image = install(&worker_root, &original)?;
-    let management_image = variant(&worker_root, &original, &assets)?;
     let mut source = ControllerStore::open(&Authority::isolated(&root.join("source.db"))?)?;
     let mut journal = WorkerJournal::open(&worker_root.worker_db())?;
     let node = journal.node_id()?;
@@ -452,7 +427,6 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &mut journal,
         &mut delivery,
         &runtime,
-        &management_image,
         action.clone(),
     )?;
     let request = copy::Request {
@@ -586,7 +560,6 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &mut journal,
         &mut delivery,
         &runtime,
-        &management_image,
         CancellationToken::new(),
     )?;
     let snapshot = owned.record(&worker_root, intent.id)?;
@@ -615,7 +588,6 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &mut journal,
         &mut delivery,
         &runtime,
-        &management_image,
         cancel.clone(),
     )?;
     let snapshot = owned.record(&worker_root, intent.id)?;
@@ -655,7 +627,6 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &mut journal,
         &mut delivery,
         &runtime,
-        &management_image,
         cancel.clone(),
     )?;
     let snapshot = owned.record(&worker_root, intent.id)?;

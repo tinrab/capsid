@@ -14,10 +14,8 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, InstanceId, ObservedState,
+    CheckpointId, DesiredState, InstanceId, ObservedState,
     cluster::{Role, WorkerSession},
-    management::Desired,
-    time::UnixMillis,
     volume::Volume,
 };
 use capsid_protocol::{ContentDigest, reason};
@@ -46,16 +44,13 @@ use crate::{
 // now exported it, is noticed this late.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-// The instance a download is for, and the management grant if it is for one;
-// the download stops once neither is wanted.
-type Wanted = (InstanceId, Option<AttemptId>);
-
 // One kind of transfer, which runs one at a time. Kinds have lanes of their
 // own, so an upload never waits for a download that waits for another worker.
 #[derive(Default)]
 struct Lane {
     running: JoinSet<Result<()>>,
-    wanted: Option<Wanted>,
+    // The instance a download is for; it stops once the instance isn't wanted.
+    wanted: Option<InstanceId>,
     error: Option<String>,
 }
 
@@ -79,7 +74,7 @@ impl Lane {
 
     fn start(
         &mut self,
-        wanted: Option<Wanted>,
+        wanted: Option<InstanceId>,
         work: impl Future<Output = Result<()>> + Send + 'static,
     ) {
         self.wanted = wanted;
@@ -97,14 +92,14 @@ impl Lane {
         self.wanted = None;
     }
 
-    // Stops a download whose instance or management grant is no longer wanted.
+    // Stops a download whose instance is no longer wanted.
     async fn prune(&mut self, root: &StateRoot) {
-        let Some((instance, management)) = self.wanted else {
+        let Some(instance) = self.wanted else {
             return;
         };
         let wanted = WorkerJournal::open(&root.worker_db())
             .map_err(Error::from)
-            .and_then(|journal| wanted(&journal, instance, management));
+            .and_then(|journal| wanted(&journal, instance));
         if !matches!(wanted, Ok(true)) {
             self.stop().await;
             self.error = None;
@@ -123,9 +118,6 @@ pub(crate) struct Transfers {
     beside_controller: bool,
     swept: Every,
     images: Lane,
-    // Whether the last image was for an application, so that the next may be
-    // for a management grant.
-    application: bool,
     bundles: Lane,
     // Versions of datasets that instances here read.
     datasets: Lane,
@@ -156,7 +148,6 @@ impl Transfers {
             beside_controller,
             swept: Every::new(bundle::SWEEP_INTERVAL),
             images: Lane::default(),
-            application: false,
             bundles: Lane::default(),
             datasets: Lane::default(),
             outputs: Lane::default(),
@@ -189,23 +180,14 @@ impl Transfers {
         }
     }
 
-    // Applications and management grants take turns.
     fn fetch_image(&mut self, session: WorkerSession) -> Result<()> {
         let journal = WorkerJournal::open(&self.root.worker_db())?;
-        let application =
-            missing_application_image(&self.root, &journal)?.map(|instance| (instance, None));
-        let management = missing_management_image(&self.root, &journal)?;
-        let next = if self.application {
-            management.or(application)
-        } else {
-            application.or(management)
-        };
-        if let Some((instance, management)) = next {
-            self.application = management.is_none();
+        if let Some(instance) = missing_image(&self.root, &journal)? {
             let leader = self.leader(session);
-            self.images.start(Some((instance, management)), async move {
-                leader.fetch_image(instance, management).await
-            });
+            self.images.start(
+                Some(instance),
+                async move { leader.fetch_image(instance).await },
+            );
         }
         Ok(())
     }
@@ -213,7 +195,7 @@ impl Transfers {
     fn fetch_bundle(&mut self, session: WorkerSession) -> Result<()> {
         if let Some((instance, id)) = missing_bundle(&self.root)? {
             let leader = self.leader(session);
-            self.bundles.start(Some((instance, None)), async move {
+            self.bundles.start(Some(instance), async move {
                 leader.fetch_bundle(instance, &id).await
             });
         }
@@ -224,7 +206,7 @@ impl Transfers {
         let journal = WorkerJournal::open(&self.root.worker_db())?;
         if let Some((instance, mib, key)) = missing_dataset(&self.root, &journal)? {
             let leader = self.leader(session);
-            self.datasets.start(Some((instance, None)), async move {
+            self.datasets.start(Some(instance), async move {
                 leader.fetch_dataset(instance, mib, &key).await
             });
         }
@@ -259,7 +241,7 @@ impl Transfers {
         if let Some((instance, id)) = missing.get(after).or_else(|| missing.first()).copied() {
             self.restored = Some(id);
             let leader = self.leader(session);
-            self.restores.start(Some((instance, None)), async move {
+            self.restores.start(Some(instance), async move {
                 leader.fetch_checkpoint(instance, id).await
             });
         }
@@ -418,25 +400,15 @@ fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
 
 // The images that instances here, stopped ones included, start from.
 fn used_images(journal: &WorkerJournal) -> Result<HashSet<ContentDigest>> {
-    let mut images: HashSet<_> = journal
+    Ok(journal
         .list_execution_instances()?
         .into_iter()
         .filter(|instance| instance.observed != ObservedState::Removed)
         .map(|instance| instance.spec.image)
-        .collect();
-    images.extend(
-        journal
-            .list_management_intents()?
-            .into_iter()
-            .filter_map(|intent| intent.runtime_image),
-    );
-    Ok(images)
+        .collect())
 }
 
-fn missing_application_image(
-    root: &StateRoot,
-    journal: &WorkerJournal,
-) -> Result<Option<InstanceId>> {
+fn missing_image(root: &StateRoot, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
     Ok(journal
         .list_execution_instances()?
         .into_iter()
@@ -444,21 +416,6 @@ fn missing_application_image(
             instance.desired == DesiredState::Running && !prepared(root, &instance.spec.image)
         })
         .map(|instance| instance.id))
-}
-
-fn missing_management_image(root: &StateRoot, journal: &WorkerJournal) -> Result<Option<Wanted>> {
-    for intent in journal.list_management_intents()? {
-        if intent.desired == Desired::Open
-            && intent
-                .runtime_image
-                .as_ref()
-                .is_some_and(|image| !prepared(root, image))
-            && wanted(journal, intent.instance, Some(intent.id))?
-        {
-            return Ok(Some((intent.instance, Some(intent.id))));
-        }
-    }
-    Ok(None)
 }
 
 fn missing_bundle(root: &StateRoot) -> Result<Option<(InstanceId, ContentDigest)>> {
@@ -535,11 +492,10 @@ struct Leader {
 }
 
 impl Leader {
-    async fn fetch_image(&self, instance: InstanceId, management: Option<AttemptId>) -> Result<()> {
+    async fn fetch_image(&self, instance: InstanceId) -> Result<()> {
         let request = ImageRequest {
             session: self.session,
             instance,
-            management,
         };
         // The instance may have stopped since.
         let Some(image) = self.link.call(&request).await? else {
@@ -560,7 +516,6 @@ impl Leader {
     async fn install(&self, image: &Image) -> Result<()> {
         artifacts::fetch_image(&self.root, &image.id, &image.manifest, |object, offset| {
             let request = Artifact::Image(Asset {
-                management: image.management,
                 session: self.session,
                 instance: image.instance,
                 image: image.id.clone(),
@@ -752,15 +707,8 @@ impl Leader {
 }
 
 fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
-    let expected = if let Some(id) = image.management {
-        journal
-            .get_management_intent(id)?
-            .filter(|intent| intent.instance == image.instance)
-            .and_then(|intent| intent.runtime_image)
-    } else {
-        Some(journal.find_execution_instance(image.instance)?.spec.image)
-    };
-    if expected.as_ref() != Some(&image.id) || !wanted(journal, image.instance, image.management)? {
+    let expected = journal.find_execution_instance(image.instance)?.spec.image;
+    if expected != image.id || !wanted(journal, image.instance)? {
         return Err(Error::denied(
             "artifact reply is outside accepted worker image ownership",
         ));
@@ -768,25 +716,8 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     Ok(())
 }
 
-fn wanted(
-    journal: &WorkerJournal,
-    instance: InstanceId,
-    management: Option<AttemptId>,
-) -> Result<bool> {
-    let Some(id) = management else {
-        return Ok(journal.find_execution_instance(instance)?.desired == DesiredState::Running);
-    };
-    let Some(intent) = journal
-        .get_management_intent(id)?
-        .filter(|intent| intent.instance == instance)
-    else {
-        return Ok(false);
-    };
-    Ok(intent.open_at(UnixMillis::now())
-        && journal
-            .list_management_observations(instance)?
-            .iter()
-            .any(|observation| observation.id == id && !observation.state.terminated()))
+fn wanted(journal: &WorkerJournal, instance: InstanceId) -> Result<bool> {
+    Ok(journal.find_execution_instance(instance)?.desired == DesiredState::Running)
 }
 
 #[cfg(test)]
@@ -825,7 +756,6 @@ mod tests {
             fs::hard_link(artifact, directory.join(digest.hex()))?;
             fs::write(directory.manifest(), &manifest)?;
             Ok(Image {
-                management: None,
                 instance: InstanceId::new(),
                 id,
                 manifest,

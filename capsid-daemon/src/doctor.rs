@@ -11,6 +11,7 @@ use std::{
 use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{effective_capabilities, find_executable};
 use capsid_model::{RuntimeMode, versions};
+use capsid_preparation as preparation;
 use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
 use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
@@ -30,6 +31,8 @@ pub struct DoctorOptions {
     pub runsc: Option<PathBuf>,
 
     pub host_runtime: bool,
+
+    pub guest_assets: Option<PathBuf>,
 }
 
 #[derive(Debug, Error)]
@@ -152,6 +155,16 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
 }
 
 fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
+    if let Some(assets) = &options.guest_assets {
+        report.checks.push(Check::from_result(
+            "guest_assets",
+            preparation::guest_assets(assets)
+                .map(|loaded| format!("fingerprint {}", loaded.fingerprint))
+                .map_err(failed("guest asset bundle")),
+            "Install the guest asset bundle of this Capsid release on every host, and pass its builder.json.",
+        ));
+    }
+
     if let Some(socket) = &options.docker_socket {
         inspect_docker(socket, report);
     }

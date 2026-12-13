@@ -31,7 +31,6 @@ mod measures;
 mod metering;
 mod placement;
 mod pools;
-mod prepared_images;
 mod private_network;
 mod profiles;
 mod projects;

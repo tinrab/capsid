@@ -144,21 +144,13 @@ fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
 
 fn boot_files(state: &StateRoot, config: &SupervisorConfig) -> Result<BootFiles> {
     let image = PreparedImage::open(state, &config.spec.image)?;
-    // A file-management boot runs its own kernel and runtime instead of the image's.
-    let (kernel, runtime) = match &config.purpose {
-        Purpose::Files {
-            runtime: Some(management),
-            ..
-        } => {
-            management.kernel.verify()?;
-            management.runtime.verify()?;
-            (management.kernel.clone(), management.runtime.clone())
-        }
-        _ => (image.kernel, image.runtime),
+    let RuntimeConfig::Firecracker(firecracker) = &config.runtime else {
+        return Err(Error::internal("a VM boot needs the firecracker runtime"));
     };
+    firecracker.guest.check(&image.kernel, &image.runtime)?;
     Ok(BootFiles {
-        kernel,
-        runtime,
+        kernel: image.kernel,
+        runtime: image.runtime,
         application: image.application,
         volumes: volume_backings(state, config),
     })

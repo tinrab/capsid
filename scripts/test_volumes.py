@@ -13,12 +13,11 @@ from cli_session import CliSession
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "prepared", "assets", "diagnostic-unjailed"
+        __doc__, "capsid", "app", "assets", "diagnostic-unjailed"
     )
     args = parser.parse_args()
     with suite(args, "capsid-vol-", host_kernel=os.uname().release) as report:
         root = report.root
-        report["prepared"] = json.loads(args.prepared.read_bytes())
         report["guest_assets"] = json.loads(args.assets.read_bytes())
         session = CliSession(
             args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
@@ -60,8 +59,7 @@ def main():
                 "-d",
                 "--name",
                 name,
-                "--prepared",
-                args.prepared,
+                "fixture",
                 "--memory-mib",
                 memory,
                 "--writable-mib",
@@ -91,6 +89,7 @@ def main():
             session.command("rm", name)
 
         session.start()
+        session.import_image(args.app, "fixture")
         request = str(uuid.uuid4())
         volume = create("data", request=request)
         report["first_volume"] = volume
@@ -119,8 +118,7 @@ def main():
                 "-d",
                 "--name",
                 "invalid",
-                "--prepared",
-                args.prepared,
+                "fixture",
                 "--mount",
                 value,
                 expected=2,
@@ -130,8 +128,7 @@ def main():
             "-d",
             "--name",
             "duplicate",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--mount",
             "volume=data,target=/data",
             "--mount",

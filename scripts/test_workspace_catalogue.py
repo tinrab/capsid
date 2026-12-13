@@ -9,10 +9,11 @@ import json
 import shutil
 import uuid
 
-from acceptance_arguments import WORKSPACE, suite_parser
+from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process
 from acceptance_suite import suite
 from cli_session import CliSession
+from guest_images import digest
 from node_observer import NodeObserver
 
 
@@ -27,7 +28,11 @@ def assert_pending_replay(actual, expected):
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=WORKSPACE
+        __doc__,
+        "capsid",
+        "assets",
+        "diagnostic-unjailed",
+        workspace_image=WORKSPACE_IMAGE,
     )
     args = parser.parse_args()
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
@@ -35,7 +40,7 @@ def main():
         args,
         "capsid-catalogue-",
         scope="local real-KVM quota volume and controller catalogue only; no workspace service or mount routing",
-        prepared=json.loads(args.prepared.read_bytes()),
+        workspace_image_sha256=digest(args.workspace_image),
     ) as report:
         root = report.root
         session = CliSession(
@@ -61,6 +66,7 @@ def main():
                     session.command("stop", instance["id"])
 
         session.start()
+        session.import_image(args.workspace_image, "workspace")
         session.execute(
             "volume",
             "create",
@@ -87,8 +93,7 @@ def main():
             "-d",
             "--name",
             "storage",
-            "--prepared",
-            args.prepared,
+            "workspace",
             "--memory-mib",
             512,
             "--mount",

@@ -13,7 +13,7 @@ pub mod pull;
 pub mod testing;
 mod turns;
 
-pub use assets::guest_agent;
+pub use assets::guest_assets;
 pub use builds::BuilderConcurrency;
 pub use catalog::Controller;
 pub use executor::run_executor;

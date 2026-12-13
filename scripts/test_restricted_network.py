@@ -20,6 +20,7 @@ import proxy_fixture as fixture
 import restricted_agents
 import restricted_scripts
 import restricted_workloads
+from acceptance_arguments import APP
 from acceptance_http import unused_port
 from acceptance_process import process as process_alive
 from acceptance_suite import REPO, suite
@@ -189,7 +190,7 @@ def native_guest(root, report, options):
     broker = options.broker
     enrolled = options.enrolled
     libp2p = options.libp2p
-    prepared = options.prepared
+    app = options.app
     python_agent = options.python_agent
     lifecycle = options.lifecycle
     workloads = options.workloads
@@ -206,7 +207,6 @@ def native_guest(root, report, options):
     cleanup_outage = options.cleanup_outage
     pressure = options.pressure
     brokered = options.brokered
-    prepared = prepared or REPO / "fixtures/hello/prepared.json"
     docker = options.runtime == "docker"
     container = options.runtime != "firecracker"
     mode = "jailed" if options.jailed else "diagnostic"
@@ -261,6 +261,8 @@ def native_guest(root, report, options):
                 REPO / "fixtures/oci/hello.oci.tar",
                 timeout=300,
             )
+        else:
+            session.import_image(app, "fixture")
         placement = []
         if enrolled:
             execution_state = root / "worker"
@@ -580,7 +582,7 @@ def native_guest(root, report, options):
                         "",
                     ]
                     if container
-                    else ["--prepared", prepared]
+                    else []
                 ),
                 "--egress-policy",
                 "brokered:native" if brokered else "native",
@@ -590,7 +592,7 @@ def native_guest(root, report, options):
                 "512",
                 "--writable-mib",
                 "128",
-                *(["hello"] if container else []),
+                "hello" if container else "fixture",
                 "--",
                 *argv,
             ],
@@ -1108,7 +1110,7 @@ def native_guest(root, report, options):
             "all_processes_ended": session.daemon.poll() is not None
             and (worker is None or worker.poll() is not None),
             "binary_sha256": digest(session.capsid),
-            "guest_manifest_sha256": digest(prepared),
+            "app_sha256": digest(app),
         }
     finally:
         if stalled is not None and stalled.poll() is None:
@@ -1526,7 +1528,12 @@ def main():
         action="store_true",
         help="force peer traffic through an explicit relay",
     )
-    parser.add_argument("--prepared", type=Path)
+    parser.add_argument(
+        "--app",
+        type=Path,
+        default=APP,
+        help="the OCI archive a Firecracker scenario imports and runs; --python-agent needs one with python3",
+    )
     parser.add_argument("--python-agent", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--workloads", action="store_true")
@@ -1595,8 +1602,8 @@ def main():
         parser.error("--relay requires --libp2p --workloads")
     if args.libp2p and not args.enrolled:
         parser.error("--libp2p requires --enrolled")
-    if args.python_agent and not (args.vm and args.broker and args.prepared):
-        parser.error("--python-agent requires --vm --broker --prepared")
+    if args.python_agent and not (args.vm and args.broker and args.app != APP):
+        parser.error("--python-agent requires --vm --broker and an --app with python3")
     if (
         args.brokered
         and not (args.vm and args.broker)
@@ -1652,8 +1659,7 @@ def main():
         parser.error("select one preparation fault")
     if args.workloads and (args.lifecycle or args.python_agent):
         parser.error("--workloads runs its own job/service lifecycle and application")
-    if args.prepared:
-        args.prepared = args.prepared.resolve(strict=True)
+    args.app = args.app.resolve(strict=True)
     if args.fixture:
         fixture.fixture(args.fixture)
     elif args.bridge:
@@ -1713,7 +1719,8 @@ def main():
                 *(["--enrolled"] if args.enrolled else []),
                 *(["--libp2p"] if args.libp2p else []),
                 *(["--relay"] if args.relay else []),
-                *(["--prepared", str(args.prepared)] if args.prepared else []),
+                "--app",
+                str(args.app),
                 *(["--python-agent"] if args.python_agent else []),
                 *(["--lifecycle"] if args.lifecycle else []),
                 *(["--workloads"] if args.workloads else []),

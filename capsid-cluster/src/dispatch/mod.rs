@@ -184,22 +184,17 @@ pub(crate) struct Refusal {
     pub reason: String,
 }
 
-// Asks for the manifest of an instance's image, or of the image that a
-// management grant runs.
+// Asks for the manifest of an instance's image.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImageRequest {
     pub session: WorkerSession,
     pub instance: InstanceId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management: Option<AttemptId>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Image {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management: Option<AttemptId>,
     pub instance: InstanceId,
     pub id: ContentDigest,
     #[serde(with = "capsid_core::encoding")]
@@ -327,8 +322,6 @@ pub(crate) enum DatasetChecked {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asset {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management: Option<AttemptId>,
     pub session: WorkerSession,
     pub instance: InstanceId,
     pub image: ContentDigest,

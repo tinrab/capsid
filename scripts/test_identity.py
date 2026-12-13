@@ -31,7 +31,7 @@ def kid(token):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
     with suite(args, "capsid-i-") as report:
@@ -44,6 +44,7 @@ def main():
             root,
             report.directory,
             args.diagnostic_unjailed,
+            guest_assets=args.assets,
             daemon_args=["--seal-file", key],
         )
         report.defer(session.stop_daemon)
@@ -86,6 +87,7 @@ def main():
             return read("aws.jwt") != previous
 
         session.start()
+        session.import_image(args.app, "fixture")
         session.wait(
             lambda: {("token", "active"), ("certificate", "active")} <= keys(), 60
         )
@@ -105,8 +107,7 @@ def main():
             "-d",
             "--name",
             "app",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",

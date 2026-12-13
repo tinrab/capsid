@@ -43,7 +43,7 @@ def main():
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument(
         "--mode",
-        choices=("hello", "identity", "private-network"),
+        choices=("hello", "app", "identity", "private-network"),
         default="hello",
     )
     args = parser.parse_args()
@@ -174,6 +174,11 @@ def main():
         "User": "0",
         "StopSignal": "SIGTERM",
     }
+    if args.mode == "app":
+        # The long-running fixture application, whose command a run replaces
+        # whole, as suites pass it after `--`.
+        del defaults["Entrypoint"]
+        defaults["Cmd"] = ["/app/hello", "long"]
     if args.mode == "identity":
         defaults.update(
             Entrypoint=["/bin/sh"],

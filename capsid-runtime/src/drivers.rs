@@ -5,12 +5,28 @@ use capsid_model::Runtime;
 use crate::{
     Error, Firecracker, Gvisor, Host, Result, RuntimeConfig,
     docker::{Docker, Engine},
+    firecracker::Guest,
 };
+
+// What a host takes from its guest asset bundle to run guests: the agent that
+// gVisor, Docker, and host instances mount, the kernel and runtime disk that
+// its Firecracker guests must boot, and the fingerprint it reports.
+#[derive(Debug, Clone)]
+pub struct GuestAssets {
+    pub agent: PathBuf,
+
+    pub guest: Guest,
+
+    pub fingerprint: String,
+}
 
 // The runtimes this process can drive and the executable it starts helpers from.
 #[derive(Clone)]
 pub struct Drivers {
     pub executable: PathBuf,
+
+    // The fingerprint of the guest asset bundle, when the host has one.
+    pub guest_assets: Option<String>,
 
     pub firecracker: Option<Firecracker>,
 
@@ -34,6 +50,7 @@ impl Drivers {
     // it.
     pub fn discover(
         executable: PathBuf,
+        assets: Option<&GuestAssets>,
         gvisor: Option<Gvisor>,
         docker: Option<Docker>,
         host: Option<Host>,
@@ -42,7 +59,14 @@ impl Drivers {
             Host::probe()?;
         }
 
-        let firecracker = match Firecracker::locate() {
+        let located = assets
+            .ok_or_else(|| {
+                Error::invalid(
+                    "the firecracker runtime needs a guest asset bundle; start the daemon with --guest-assets",
+                )
+            })
+            .and_then(|assets| Firecracker::locate(assets.guest.clone()));
+        let firecracker = match located {
             Ok(tools) => Some(tools),
             Err(error) if gvisor.is_none() && docker.is_none() && host.is_none() => {
                 return Err(error);
@@ -52,6 +76,7 @@ impl Drivers {
         let docker = docker.map(DockerDriver::connect).transpose()?;
         Ok(Self {
             executable,
+            guest_assets: assets.map(|assets| assets.fingerprint.clone()),
             firecracker,
             gvisor,
             docker,

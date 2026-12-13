@@ -16,7 +16,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore, ManagementLease,
-    testing::{enrolled_journal, image_id, new_instance, small_spec},
+    testing::{enrolled_journal, new_instance, small_spec},
 };
 
 pub struct Fixture {
@@ -83,6 +83,7 @@ impl Fixture {
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
+            guest_assets: None,
             diagnostic_unjailed: true,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
@@ -126,8 +127,6 @@ impl Fixture {
                 identity: capsid_protocol::ContentDigest::of(b"b"),
                 durable: true,
             },
-            runtime_image: Some(image_id('d')),
-            temporary_bytes: copy::MAX_BYTES,
             now: UnixMillis::from_ms(1000),
         }
     }

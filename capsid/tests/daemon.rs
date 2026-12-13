@@ -16,6 +16,7 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     // The tools let the actual daemon reach the socket-ownership boundary.
     let binaries = testing::tools(root.path())?;
+    let assets = testing::guest_assets(root.path())?;
     let socket = root.path().join("api.sock");
     fs::write(&socket, b"operator data")?;
     let inode = fs::metadata(&socket)?.ino();
@@ -25,6 +26,8 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
         .args(["daemon", "--state-dir"])
         .arg(root.path())
         .arg("--diagnostic-unjailed")
+        .arg("--guest-assets")
+        .arg(&assets)
         .env("PATH", &binaries)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

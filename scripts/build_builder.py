@@ -109,6 +109,18 @@ def isolate_archive(program, destination):
             archive.addfile(entry, io.BytesIO(files[name]))
 
 
+def sshfs_closure(sshfs):
+    """The Nix store paths sshfs needs at run time, itself included."""
+    result = subprocess.run(
+        ["nix-store", "--query", "--requisites", str(sshfs)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return [Path(line) for line in result.stdout.splitlines()]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/builder")
@@ -118,17 +130,20 @@ def main():
         "CAPSID_GUEST_BUSYBOX",
         "CAPSID_GUEST_UMOCI",
         "CAPSID_GUEST_MKE2FS",
+        "CAPSID_GUEST_SSHFS",
     )
     if not all(os.environ.get(key) for key in keys):
         parser.error("enter nix develop to select the pinned guest tools")
     binaries = build_guest_packages(REPO, ["capsid-builder", "capsid-agent"], TARGET)
     # Built alone, so that its features don't change the other programs'.
     isolate = build_guest_packages(REPO, ["capsid-isolate"], TARGET) / ISOLATE_PROGRAM
+    sshfs = Path(os.environ["CAPSID_GUEST_SSHFS"])
     sources = {
         "kernel": Path(os.environ["CAPSID_GUEST_KERNEL"]),
         "busybox": Path(os.environ["CAPSID_GUEST_BUSYBOX"]),
         "umoci": Path(os.environ["CAPSID_GUEST_UMOCI"]),
         "mke2fs": Path(os.environ["CAPSID_GUEST_MKE2FS"]),
+        "sshfs": sshfs / "bin/sshfs",
         "builder": binaries / "capsid-builder",
         "init": REPO / "guest/builder-init",
         "recipe": Path(__file__),
@@ -182,6 +197,9 @@ def main():
             shutil.copyfile(sources[key], tree / name)
             (tree / name).chmod(0o755)
         (tree / "bin/sh").symlink_to("busybox")
+        # The builder formats application disks with the trusted disks' settings.
+        shutil.copyfile(TRUSTED_DISK_CONFIG, tree / "etc/mke2fs.conf")
+        (tree / "etc/mke2fs.conf").chmod(0o644)
         make_disk(staging / "builder.ext4", tree, size_mib=96)
         runtime = staging / "application-runtime"
         for name in ("bin", "sbin", "dev", "proc", "sys", "run", "tmp", "app", "state"):
@@ -195,7 +213,16 @@ def main():
             shutil.copyfile(source, runtime / name)
             (runtime / name).chmod(0o755)
         (runtime / "bin/sh").symlink_to("busybox")
-        make_disk(staging / "runtime.ext4", runtime, size_mib=64)
+        # Every guest can mount workspaces: the agent offers them when it finds
+        # `/sbin/workspace-sshfs`.
+        for source in sshfs_closure(sshfs):
+            destination = runtime / source.relative_to("/")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, destination, symlinks=True)
+            for directory, _, _ in os.walk(destination):
+                Path(directory).chmod(0o755)
+        (runtime / "sbin/workspace-sshfs").symlink_to(sshfs / "bin/sshfs")
+        make_disk(staging / "runtime.ext4", runtime, size_mib=256)
         program = staging / ISOLATE_PROGRAM
         shutil.copyfile(sources["isolate"], program)
         subprocess.run(["strip", str(program)], check=True)

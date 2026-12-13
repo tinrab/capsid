@@ -163,6 +163,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         architecture: "x86_64".into(),
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
+        guest_assets: None,
         diagnostic_unjailed: true,
         settled_at: Default::default(),
         capacity: Capacity {

@@ -32,8 +32,6 @@ pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
 // Collection prefixes that clients match paths against; no route mounts them.
 pub const ARTIFACTS: &str = "/v1/artifacts";
 
-pub const PREPARED_IMAGES: &str = "/v1/images";
-
 pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
 
 routes! {
@@ -179,7 +177,6 @@ routes! {
         ARTIFACT, artifact = "/v1/artifacts/{id}" (id);
         BUNDLE, bundle = "/v1/bundles/{id}" (id);
         BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
-        PREPARED_IMAGE, prepared_image = "/v1/images/{id}" (id);
         CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
         TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);
 

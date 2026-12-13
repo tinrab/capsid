@@ -104,7 +104,7 @@ impl Request for Import {
     }
 
     // A digest alone grants nothing: the archive must be in the caller's own
-    // transfer, as a prepared image's artifacts must.
+    // transfer.
     fn run(self, context: Context<'_>) -> Result<Preparation> {
         let cache = ArtifactCache::open(context.root);
         let archive = &self.request.archive;
@@ -131,18 +131,6 @@ impl Request for Import {
 
 fn not_uploaded() -> Error {
     Error::not_found("upload the image archive in this transfer before importing it")
-}
-
-pub(crate) struct RecordPrepared {
-    pub image: ContentDigest,
-}
-
-impl Request for RecordPrepared {
-    type Reply = ();
-
-    fn run(self, context: Context<'_>) -> Result<()> {
-        Ok(context.store.record_prepared_image(&self.image)?)
-    }
 }
 
 pub(crate) struct List;

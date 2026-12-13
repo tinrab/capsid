@@ -48,6 +48,7 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Resu
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     // Catalogue administration launches no VM.
     let binaries = testing::tools(root.path())?;
+    let assets = testing::guest_assets(root.path())?;
     let state = root.path().join("node");
     let socket = root.path().join("api.sock");
     let log = root.path().join("daemon.log");
@@ -58,8 +59,9 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Resu
             .args(["daemon", "--state-dir"])
             .arg(&state)
             .arg("--diagnostic-unjailed")
+            .arg("--guest-assets")
+            .arg(&assets)
             .env("PATH", &binaries)
-            .env_remove("CAPSID_GUEST_ASSETS")
             .stdout(Stdio::null())
             .stderr(fs::File::create(&log)?)
             .spawn()?,

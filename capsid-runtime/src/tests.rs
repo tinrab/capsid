@@ -4,10 +4,10 @@ use capsid_core::testing::Result;
 use capsid_model::EgressPolicy;
 use capsid_protocol::{ContentDigest, boot::Network};
 
-use crate::{Artifact, guest_network};
+use crate::{Artifact, firecracker::Guest, guest_network};
 
 #[test]
-fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> Result {
+fn test_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> Result {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir_in("/dev/shm")?;
     assert_ne!(
@@ -35,4 +35,24 @@ fn test_egress_takes_the_default_route_and_private_services_alone_take_their_ran
     assert_eq!(guest_network(EgressPolicy::None, true), Network::Private);
     assert_eq!(guest_network(EgressPolicy::Public, false), Network::Egress);
     assert_eq!(guest_network(EgressPolicy::Public, true), Network::Egress);
+}
+
+#[test]
+fn test_a_worker_boots_only_its_own_kernel_and_runtime_disk() {
+    let artifact = |bytes: &[u8]| Artifact::cached(ContentDigest::of(bytes), 1);
+    let guest = Guest {
+        kernel: ContentDigest::of(b"kernel"),
+        runtime: ContentDigest::of(b"runtime"),
+    };
+    assert!(
+        guest
+            .check(&artifact(b"kernel"), &artifact(b"runtime"))
+            .is_ok()
+    );
+    for (kernel, runtime) in [(b"other!", b"runtime"), (b"kernel", b"other!!")] {
+        let error = guest
+            .check(&artifact(kernel), &artifact(runtime))
+            .unwrap_err();
+        assert!(error.to_string().contains("prepare it again"), "{error}");
+    }
 }

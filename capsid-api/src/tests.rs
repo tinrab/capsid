@@ -63,7 +63,6 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
                 request_id,
                 spec: spec.clone(),
             },
-            transfer: None,
         },
         &mut core,
     )?;
@@ -77,7 +76,6 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
                     request_id: RequestId::new(),
                     spec,
                 },
-                transfer: None,
             },
             &mut core,
         )
@@ -92,7 +90,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> Result {
 }
 
 #[test]
-fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -> Result {
+fn test_a_token_names_an_image_by_digest_only_when_its_project_sees_a_name_for_it() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = StateRoot::new(temporary.path().join("node"));
     let mut core = testing::core(&root)?;
@@ -106,9 +104,8 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
             request_id: RequestId::new(),
             spec: spec.clone(),
         },
-        transfer: None,
     };
-    let unpublished = format!("image {} not found", borrowed.image);
+    let unnamed = format!("image {} not found", borrowed.image);
     core.store.set_actor(Some(access::Principal::Token {
         id: capsid_model::TokenId::new(),
         name: "ci".into(),
@@ -117,12 +114,7 @@ fn test_a_token_names_an_image_by_digest_only_after_its_project_published_it() -
         .err()
         .ok_or("created")?;
     assert_eq!(refused.category(), Category::NotFound);
-    assert!(refused.to_string().contains(&unpublished), "{refused}");
-
-    core.store.record_prepared_image(&borrowed.image)?;
-    if let Err(error) = dispatch(create(&borrowed), &mut core) {
-        assert!(!error.to_string().contains(&unpublished), "{error}");
-    }
+    assert!(refused.to_string().contains(&unnamed), "{refused}");
 
     // The socket owner is trusted with any digest.
     core.store.set_actor(Some(access::Principal::Root));

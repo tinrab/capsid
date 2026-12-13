@@ -21,10 +21,6 @@ pub struct Request {
 
     pub action: copy::Action,
 
-    pub runtime_image: Option<ContentDigest>,
-
-    pub temporary_bytes: u64,
-
     pub now: UnixMillis,
 }
 
@@ -52,11 +48,6 @@ pub struct Intent {
     pub created_at: UnixMillis,
 
     pub expires_at: UnixMillis,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_image: Option<ContentDigest>,
-
-    pub temporary_bytes: u64,
 
     pub desired: Desired,
 }
@@ -158,13 +149,10 @@ impl Validate for Intent {
     fn validate(&self) -> Result<()> {
         if self.id == self.source_attempt
             || self.request.is_internal()
-            || self.temporary_bytes < copy::MAX_BYTES
             || self.expires_at <= self.created_at
             || self.expires_at.duration_since(self.created_at) > copy::DEADLINE
         {
-            return Err(Error::invalid(
-                "invalid management identity, assets, or expiry",
-            ));
+            return Err(Error::invalid("invalid management identity or expiry"));
         }
         Ok(())
     }

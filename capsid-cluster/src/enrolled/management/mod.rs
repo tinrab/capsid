@@ -5,17 +5,15 @@ use std::{
     time::Duration,
 };
 
-use capsid_artifact::image;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId,
     management::{self as protocol, Intent, Observation, State},
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, copy, reason};
-use capsid_runtime::{Channel, ManagementRuntime};
+use capsid_protocol::{copy, reason};
+use capsid_runtime::Channel;
 use capsid_worker::{
     Worker,
     management::{self, Controller},
@@ -325,12 +323,10 @@ impl Coordinator {
                     }
 
                     let instance = journal.find_execution_instance(intent.instance)?;
-                    let runtime = load_runtime(&worker.root, &intent)?;
                     worker.reserve_management(Some(self.jobs.reservations()?));
                     self.jobs.start_authorized(
                         &instance,
                         &intent,
-                        runtime,
                         worker,
                         &journal.list_execution_instances()?,
                     )?;
@@ -470,21 +466,6 @@ impl Coordinator {
         }
         Ok(())
     }
-}
-
-fn load_runtime(root: &StateRoot, intent: &Intent) -> Result<Option<ManagementRuntime>> {
-    let Some(id) = &intent.runtime_image else {
-        return Ok(None);
-    };
-    let directory = root.image(id);
-    let path = directory.manifest();
-    let bytes = image::read_manifest(&path)?;
-    if ContentDigest::of(&bytes) != *id {
-        return Err(Error::internal(
-            "management runtime manifest identity differs from its grant",
-        ));
-    }
-    Ok(Some(image::management_runtime(&directory, &bytes)?))
 }
 
 #[cfg(test)]

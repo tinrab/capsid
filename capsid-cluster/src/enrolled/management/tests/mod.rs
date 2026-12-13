@@ -72,8 +72,6 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         action_digest: protocol::action_digest(&action)?,
         created_at: now,
         expires_at: now.after(300_000),
-        runtime_image: None,
-        temporary_bytes: copy::MAX_BYTES,
         desired: Desired::Open,
     };
     delivery.command.sequence =

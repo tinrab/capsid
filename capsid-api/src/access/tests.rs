@@ -42,7 +42,6 @@ fn test_only_the_leader_serves_the_image_catalog() {
         (Method::POST, route::IMAGE_IMPORTS),
         (Method::GET, route::IMAGE_CATALOG),
         (Method::PUT, route::ARTIFACT),
-        (Method::POST, route::PREPARED_IMAGE),
         (Method::POST, route::CACHE_PRUNES),
         (Method::POST, route::INSTANCE_COMMIT),
     ] {

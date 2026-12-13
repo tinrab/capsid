@@ -18,7 +18,7 @@ pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
 use capsid_preparation as preparation;
 pub use capsid_runtime::gpu::{DEFAULT_HEADROOM_PERCENT, Version};
 use capsid_runtime::{
-    Drivers, Gvisor, Host as HostRuntime,
+    Drivers, GuestAssets, Gvisor, Host as HostRuntime,
     docker::Docker,
     gpu::{DriverList, Options},
 };
@@ -82,28 +82,32 @@ impl RuntimeOptions {
         }
 
         let guest_assets = self.guest_assets;
+        let loaded = guest_assets
+            .as_deref()
+            .map(preparation::guest_assets)
+            .transpose()?;
         let docker = self
             .docker_socket
             .map(|socket| {
-                let assets = guest_assets
-                    .as_deref()
+                let assets = loaded
+                    .as_ref()
                     .ok_or_else(|| Error::invalid("--docker-socket needs a guest asset bundle"))?;
                 Ok::<_, Error>(Docker {
                     socket,
-                    agent: preparation::guest_agent(assets)?,
+                    agent: assets.agent.clone(),
                 })
             })
             .transpose()?;
         let mode = RuntimeMode::selected(self.diagnostic_unjailed);
-        let gvisor = gvisor(self.runsc, guest_assets.as_deref(), mode)?;
+        let gvisor = gvisor(self.runsc, loaded.as_ref(), mode)?;
         let host_runtime = self
             .allow_host_runtime
             .then(|| {
-                let assets = guest_assets.as_deref().ok_or_else(|| {
+                let assets = loaded.as_ref().ok_or_else(|| {
                     Error::invalid("--allow-host-runtime needs a guest asset bundle")
                 })?;
                 Ok::<_, Error>(HostRuntime {
-                    agent: preparation::guest_agent(assets)?,
+                    agent: assets.agent.clone(),
                 })
             })
             .transpose()?;
@@ -113,6 +117,7 @@ impl RuntimeOptions {
                 mode,
                 drivers: Drivers::discover(
                     capsid_task::executable()?,
+                    loaded.as_ref(),
                     gvisor,
                     docker,
                     host_runtime,
@@ -154,7 +159,7 @@ fn gpus(list: Option<&Path>, accepted: Option<Version>, headroom_percent: u8) ->
 // named must work; one that was only found on PATH may be left out.
 fn gvisor(
     named: Option<PathBuf>,
-    assets: Option<&Path>,
+    assets: Option<&GuestAssets>,
     mode: RuntimeMode,
 ) -> Result<Option<Gvisor>> {
     let required = named.is_some();
@@ -171,7 +176,7 @@ fn gvisor(
     match Gvisor::probe(&runsc, mode) {
         Ok(_) => Ok(Some(Gvisor {
             runsc,
-            agent: preparation::guest_agent(assets)?,
+            agent: assets.agent.clone(),
         })),
         Err(error) if required => Err(error.into()),
         Err(error) => {

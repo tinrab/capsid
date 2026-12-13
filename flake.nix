@@ -20,7 +20,8 @@
         lib = pkgs.lib;
         gcc = pkgs.gcc15;
         llvmPkgs = pkgs.llvmPackages_20;
-        guestKernel = pkgs.fetchurl {
+        # Firecracker CI's kernel, used only for the configuration it embeds.
+        ciKernel = pkgs.fetchurl {
           url = "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261016-5732b8331e1e-0/x86_64/vmlinux-6.1.188";
           hash = "sha256-wWKIhUx5je1GxFs8yrS8hbgEFVKrUPiZ/sutVQpkHpI=";
         };
@@ -43,13 +44,14 @@
           (rustyV8Asset "src_binding_release_x86_64-unknown-linux-gnu.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
           (rustyV8Asset "src_binding_release_x86_64-unknown-linux-musl.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
         ];
-        workspaceKernelConfig =
-          pkgs.runCommand "capsid-workspace-kernel.config"
+        # The CI configuration with disk quotas, which workspaces need.
+        guestKernelConfig =
+          pkgs.runCommand "capsid-guest-kernel.config"
             {
               nativeBuildInputs = [ pkgs.python3 ];
             }
             ''
-              python3 - "${guestKernel}" "$out" <<'PY'
+              python3 - "${ciKernel}" "$out" <<'PY'
               import sys
               import zlib
               from pathlib import Path
@@ -62,8 +64,9 @@
               Path(sys.argv[2]).write_text(config)
               PY
             '';
-        workspaceKernel = pkgs.gcc14Stdenv.mkDerivation {
-          pname = "capsid-workspace-kernel";
+        # The one kernel every Firecracker guest boots.
+        guestKernel = pkgs.gcc14Stdenv.mkDerivation {
+          pname = "capsid-guest-kernel";
           version = "6.1.188";
           src = pkgs.fetchurl {
             url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.188.tar.xz";
@@ -81,9 +84,9 @@
           postPatch = "patchShebangs scripts";
           configurePhase = ''
             runHook preConfigure
-            cp ${workspaceKernelConfig} .config
+            cp ${guestKernelConfig} .config
             chmod u+w .config
-            scripts/config --set-str LOCALVERSION "-capsid-workspaces"
+            scripts/config --set-str LOCALVERSION "-capsid"
             scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
             scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
             make olddefconfig
@@ -107,6 +110,8 @@
         };
         guestUmoci = pkgs.pkgsStatic.umoci;
         # Keep mke2fs -d timestamps in the extended inode, including nanoseconds.
+        # Under fake time, atime and ctime take the mtime, so the time a tree
+        # was unpacked never reaches the disk.
         guestE2fsprogs = pkgs.pkgsStatic.e2fsprogs.overrideAttrs (old: {
           patches = (old.patches or [ ]) ++ [
             (pkgs.writeText "capsid-e2fsprogs-preserve-times.patch" ''
@@ -121,7 +126,7 @@
               +	memset(&inode, 0, sizeof(inode));
               +	retval = ext2fs_read_inode_full(fs, ino, (struct ext2_inode *)&inode,
               +				       sizeof(inode));
-              @@ -140,5 +142,21 @@
+              @@ -140,5 +142,26 @@
               -	ext2fs_inode_xtime_set(&inode, i_atime, clamped_time(fs, st->st_atime));
               -	ext2fs_inode_xtime_set(&inode, i_ctime, clamped_time(fs, st->st_ctime));
               -	ext2fs_inode_xtime_set(&inode, i_mtime, clamped_time(fs, st->st_mtime));
@@ -141,8 +146,13 @@
               +                inode.field = (__u32)clamp(seconds, INT32_MIN, INT32_MAX); \
               +        } \
               +} while (0)
-              +        COPY_XTIME(i_atime, st_atim);
-              +        COPY_XTIME(i_ctime, st_ctim);
+              +        if (fs->flags2 & EXT2_FLAG2_USE_FAKE_TIME) {
+              +                COPY_XTIME(i_atime, st_mtim);
+              +                COPY_XTIME(i_ctime, st_mtim);
+              +        } else {
+              +                COPY_XTIME(i_atime, st_atim);
+              +                COPY_XTIME(i_ctime, st_ctim);
+              +        }
               +        COPY_XTIME(i_mtime, st_mtim);
               +#undef COPY_XTIME
               +
@@ -195,7 +205,6 @@
         packages.workspace-sftp = pkgs.pkgsStatic.openssh;
         packages.workspace-nfs = pkgs.nfs-ganesha;
         packages.workspace-transport = pkgs.socat;
-        packages.workspace-kernel = workspaceKernel;
 
         devShells.default = (pkgs.mkShell.override { stdenv = pkgs.gcc15Stdenv; }) {
           name = "dev";
@@ -247,7 +256,8 @@
           ];
 
           LIBCLANG_PATH = "${lib.getLib llvmPkgs.libclang}/lib";
-          CAPSID_GUEST_KERNEL = "${guestKernel}";
+          CAPSID_GUEST_KERNEL = "${guestKernel}/vmlinux";
+          CAPSID_GUEST_SSHFS = "${pkgs.sshfs}";
           CAPSID_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
@@ -284,7 +294,8 @@
         specialArgs = {
           firecracker = self.packages.x86_64-linux.firecracker;
           guest = with self.packages.x86_64-linux; {
-            kernel = "${guest-kernel}";
+            kernel = "${guest-kernel}/vmlinux";
+            sshfs = "${workspace-sshfs}";
             busybox = "${guest-busybox}/bin/busybox";
             umoci = "${guest-umoci}/bin/umoci";
             mke2fs = "${guest-e2fsprogs}/bin/mke2fs";

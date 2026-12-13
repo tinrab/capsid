@@ -49,6 +49,10 @@ Docker gets the archive and unpacks it itself, and the host runtime unpacks the 
 A VM boots from three things: a kernel, a small disk with the guest agent, and the disk with your image's files.
 A prepared image names all three by hash, together with the image's default command, environment, and user.
 
+The kernel and the agent disk always come from the host's guest assets: the builder puts them in, and nothing else can make a prepared image.
+Before a VM boots, its worker checks that both are the ones in its own guest assets, and refuses the image otherwise.
+So after you install new guest assets, pull or import an image again to prepare it with them.
+
 The image's disk is read-only and shared by every VM that uses it.
 Each VM gets a private disk for its own changes, and the guest lays one over the other.
 So a hundred VMs from the same image store it once.

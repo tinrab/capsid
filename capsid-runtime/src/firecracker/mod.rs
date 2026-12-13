@@ -11,12 +11,15 @@ pub use api::{VmState, create_snapshot, listens, load_snapshot, set_state, state
 use capsid_core::files;
 use capsid_host::{StateRoot, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
-use capsid_protocol::boot::{Network, Platform};
+use capsid_protocol::{
+    ContentDigest,
+    boot::{Network, Platform},
+};
 pub use config::{Drive, VmConfig};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 
-use crate::{BootFiles, Error, LaunchSpec, Result, boot_config};
+use crate::{Artifact, BootFiles, Error, LaunchSpec, Result, boot_config};
 
 // The Firecracker release that prepared images and `capsid doctor` expect.
 pub const VERSION: &str = "1.17.0";
@@ -60,15 +63,41 @@ pub struct Firecracker {
     pub firecracker: PathBuf,
 
     pub jailer: PathBuf,
+
+    pub guest: Guest,
 }
 
 impl Firecracker {
     // Tools bundled with an installed release win over those on PATH.
-    pub(crate) fn locate() -> Result<Self> {
+    pub(crate) fn locate(guest: Guest) -> Result<Self> {
         Ok(Self {
             firecracker: executable("firecracker")?,
             jailer: executable("jailer")?,
+            guest,
         })
+    }
+}
+
+// The kernel and runtime disk of the host's own guest asset bundle: the only
+// ones its Firecracker guests boot, since the runtime disk holds the agent
+// that the host talks to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guest {
+    pub kernel: ContentDigest,
+
+    pub runtime: ContentDigest,
+}
+
+impl Guest {
+    pub fn check(&self, kernel: &Artifact, runtime: &Artifact) -> Result<()> {
+        if kernel.digest != self.kernel || runtime.digest != self.runtime {
+            return Err(Error::conflict(
+                "the image was prepared with other guest assets than this worker's; prepare it again",
+            ));
+        }
+
+        Ok(())
     }
 }
 

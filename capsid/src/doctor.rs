@@ -29,6 +29,13 @@ pub(crate) struct DoctorArgs {
         help = "Checks what the host runtime needs, as `daemon --allow-host-runtime`"
     )]
     host_runtime: bool,
+
+    #[arg(
+        long,
+        env = "CAPSID_GUEST_ASSETS",
+        help = "The guest asset bundle to verify and fingerprint, as the daemon's --guest-assets"
+    )]
+    guest_assets: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
@@ -38,6 +45,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
         docker_socket: args.docker_socket,
         runsc: args.runsc,
         host_runtime: args.host_runtime,
+        guest_assets: args.guest_assets,
     });
     output.show(&report, |out| {
         for check in &report.checks {

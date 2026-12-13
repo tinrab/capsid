@@ -60,6 +60,13 @@ capsid: rollout failed: replica 0 failed: image acquisition [content_unavailable
 A 404 means the name or tag doesn't exist.
 Some registries also answer 404 or 401 if you're [not logged in](/docs/concepts/images#private-registries).
 
+```txt
+the image was prepared with other guest assets than this worker's; prepare it again
+```
+
+The worker has other [guest assets](/docs/architecture/images#whats-in-a-prepared-image) than the controller that prepared the image.
+Install the same ones on every host, then pull or import the image again.
+
 ## The program exits
 
 ```sh

@@ -12,7 +12,7 @@ change replaces its replica with one that reads the new value.
 
 import subprocess
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import APP_READINESS, suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
 
@@ -29,7 +29,7 @@ PROGRAM = (
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "layout", "prepared", "diagnostic-unjailed"
+        __doc__, "capsid", "assets", "layout", "app", "diagnostic-unjailed"
     )
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
@@ -79,6 +79,7 @@ def main():
             return observed["kind"] == "running" and observed.get("application_ready")
 
         session.start()
+        session.import_image(args.app, "fixture")
         token = put("token", "first")
         config = put("config", "one")
 
@@ -87,8 +88,8 @@ def main():
             "-d",
             "--name",
             "app",
-            "--prepared",
-            args.prepared,
+            "fixture",
+            *APP_READINESS,
             *sizes,
             "--secret-env",
             "TOKEN=token",
@@ -136,8 +137,7 @@ def main():
         session.refused("secret", "rm", "token", contains="still used by instances app")
         session.refused(
             "run",
-            "--prepared",
-            args.prepared,
+            "fixture",
             *sizes,
             "--secret-env",
             "TOKEN=token:restart",
@@ -145,8 +145,7 @@ def main():
         )
         session.refused(
             "run",
-            "--prepared",
-            args.prepared,
+            "fixture",
             *sizes,
             "--secret-env",
             "TOKEN=absent",

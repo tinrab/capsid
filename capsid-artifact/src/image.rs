@@ -11,7 +11,7 @@ use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
 use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec};
 use capsid_protocol::{ContentDigest, ProcessSettings, read_bounded, validate_process_input};
-use capsid_runtime::{Artifact, ManagementRuntime, docker::ContainerImage, firecracker};
+use capsid_runtime::{Artifact, docker::ContainerImage, firecracker};
 use serde::{Deserialize, Serialize};
 
 use crate::{ManifestSpec, Writer};
@@ -99,13 +99,6 @@ pub struct PreparedImage {
 }
 
 impl PreparedImage {
-    pub fn with_management_runtime(&self, runtime: &ManagementRuntime) -> Self {
-        let mut image = self.clone();
-        image.kernel = runtime.kernel.clone();
-        image.runtime = runtime.runtime.clone();
-        image
-    }
-
     pub fn transfer_manifest(&self) -> Result<Vec<u8>, ImageError> {
         transfer_manifest(
             [&self.kernel, &self.runtime, &self.application],
@@ -260,19 +253,6 @@ fn cache_object(artifact: &Artifact) -> Result<ObjectSpec, ImageError> {
     Ok(object(artifact))
 }
 
-pub fn management_runtime(root: &Path, bytes: &[u8]) -> Result<ManagementRuntime, ImageError> {
-    let manifest = parse_manifest(bytes)?;
-    let root = fs::canonicalize(root).map_err(io_error(root))?;
-    let resolve = |artifact: &Artifact| {
-        cache_object(artifact)?;
-        Ok::<_, ImageError>(artifact.resolve(&root)?)
-    };
-    Ok(ManagementRuntime {
-        kernel: resolve(&manifest.kernel)?,
-        runtime: resolve(&manifest.runtime)?,
-    })
-}
-
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.schema_version != MANIFEST_SCHEMA
@@ -408,7 +388,7 @@ pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::symlink, path::PathBuf};
+    use std::path::PathBuf;
 
     use capsid_core::testing::Result;
     use capsid_model::TransferId;
@@ -529,64 +509,6 @@ mod tests {
         assert!(matches!(
             PreparedImage::load(&path),
             Err(ImageError::Artifact(ArtifactError::Io { .. }))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn test_management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = fixture(&StateRoot::new(root.path()))?;
-        let image = PreparedImage::load(&path)?;
-        let bytes = image.transfer_manifest()?;
-        fs::write(&path, &bytes)?;
-        fs::rename(
-            root.path().join("data"),
-            root.path().join(image.kernel.digest.hex()),
-        )?;
-        let runtime = management_runtime(root.path(), &bytes)?;
-        assert_eq!(runtime.kernel.digest, image.kernel.digest);
-        assert_eq!(runtime.kernel.size_bytes, image.kernel.size_bytes);
-        runtime.kernel.verify()?;
-        PreparedImage::load(&path)?;
-        fs::write(&runtime.kernel.path, b"changed test fixture")?;
-        management_runtime(root.path(), &bytes)?;
-        assert!(runtime.kernel.verify().is_err());
-        assert!(PreparedImage::load(&path).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_management_metadata_refuses_artifact_symlinks_outside_its_cached_directory() -> Result {
-        let root = tempfile::tempdir()?;
-        let outside = tempfile::tempdir()?;
-        let path = fixture(&StateRoot::new(root.path()))?;
-        let image = PreparedImage::load(&path)?;
-        let bytes = image.transfer_manifest()?;
-        fs::rename(root.path().join("data"), outside.path().join("data"))?;
-        symlink(
-            outside.path().join("data"),
-            root.path().join(image.kernel.digest.hex()),
-        )?;
-        assert!(matches!(
-            management_runtime(root.path(), &bytes),
-            Err(ImageError::Artifact(ArtifactError::Escape))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn test_management_metadata_rejects_paths_outside_the_named_content_identity() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = fixture(&StateRoot::new(root.path()))?;
-        let image = PreparedImage::load(&path)?;
-        fs::write(&path, image.transfer_manifest()?)?;
-        let mut manifest = parse_manifest(&read_manifest_file(&path)?)?;
-        manifest.kernel.path = "../data".into();
-        fs::write(&path, serde_json::to_vec(&manifest)?)?;
-        assert!(matches!(
-            management_runtime(root.path(), &serde_json::to_vec(&manifest)?),
-            Err(ImageError::Uncached)
         ));
         Ok(())
     }

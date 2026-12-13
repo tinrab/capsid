@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Build and atomically publish the trusted prepared hello application."""
+"""Build and atomically publish the prepared hello application.
+
+Its kernel and runtime disk are the guest asset bundle's, the only ones a
+worker boots; suites that start Firecracker without the daemon read it.
+"""
 
 import argparse
 import json
@@ -12,33 +16,33 @@ from guest_images import (
     FIXTURE_PROCESS,
     PROTOCOL_VERSION,
     TRUSTED_DISK_CONFIG,
-    build_guest_packages,
     digest,
     make_disk,
     trusted_formatter,
 )
 
 REPO = Path(__file__).resolve().parent.parent
-TARGET = "x86_64-unknown-linux-musl"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/hello")
+    parser.add_argument(
+        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
+    )
     args = parser.parse_args()
-    if not all(
-        os.environ.get(key) for key in ("CAPSID_GUEST_KERNEL", "CAPSID_GUEST_BUSYBOX")
-    ):
-        parser.error("enter nix develop to use the pinned kernel and static BusyBox")
-    kernel = Path(os.environ["CAPSID_GUEST_KERNEL"])
+    if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
+        parser.error("enter nix develop to use the pinned static BusyBox")
     busybox = Path(os.environ["CAPSID_GUEST_BUSYBOX"])
-    binaries = build_guest_packages(REPO, ["capsid-agent"], TARGET)
-    agent = binaries / "capsid-agent"
+    bundle = json.loads(args.assets.read_text())
+    kernel, runtime_disk = (
+        args.assets.parent / bundle["artifacts"][name]["path"]
+        for name in ("vmlinux", "runtime.ext4")
+    )
     sources = {
         "kernel": kernel,
+        "runtime": runtime_disk,
         "busybox": busybox,
-        "agent": agent,
-        "init": REPO / "guest/init",
         "application": REPO / "guest/hello",
         "recipe": Path(__file__),
         "image_helpers": REPO / "scripts/guest_images.py",
@@ -60,36 +64,19 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(scratch.mkdtemp(prefix=".capsid-fixture-", dir=output.parent))
     try:
-        runtime = staging / "runtime-tree"
         app = staging / "application-tree"
-        for path in (runtime, app):
-            for name in (
-                "bin",
-                "sbin",
-                "dev",
-                "proc",
-                "sys",
-                "run",
-                "tmp",
-                "app",
-                "state",
-            ):
-                (path / name).mkdir(parents=True)
-                (path / name).chmod(0o755)
-            shutil.copyfile(busybox, path / "bin/busybox")
-            (path / "bin/busybox").chmod(0o755)
-            for name in ("sh", "echo", "sleep", "mkdir", "cat", "touch"):
-                (path / "bin" / name).symlink_to("busybox")
-        shutil.copyfile(agent, runtime / "sbin/capsid-agent")
-        (runtime / "sbin/capsid-agent").chmod(0o755)
-        shutil.copyfile(sources["init"], runtime / "init")
-        (runtime / "init").chmod(0o755)
+        for name in ("bin", "sbin", "dev", "proc", "sys", "run", "tmp", "app", "state"):
+            (app / name).mkdir(parents=True)
+            (app / name).chmod(0o755)
+        shutil.copyfile(busybox, app / "bin/busybox")
+        (app / "bin/busybox").chmod(0o755)
+        for name in ("sh", "echo", "sleep", "mkdir", "cat", "touch"):
+            (app / "bin" / name).symlink_to("busybox")
         shutil.copyfile(sources["application"], app / "app/hello")
         (app / "app/hello").chmod(0o755)
         shutil.copyfile(kernel, staging / "vmlinux")
-        make_disk(staging / "runtime.ext4", runtime, size_mib=64)
+        shutil.copyfile(runtime_disk, staging / "runtime.ext4")
         make_disk(staging / "application.ext4", app)
-        shutil.rmtree(runtime)
         shutil.rmtree(app)
 
         def artifact(name):

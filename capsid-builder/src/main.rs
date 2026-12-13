@@ -13,7 +13,7 @@ use capsid_core::{Category, ErrorReport, Failure, io_category, units::MIB};
 use capsid_guest::{boot, transport::Transport};
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
-    AttemptId,
+    AttemptId, ContentDigest,
     builder::{
         Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MIN_OUTPUT_MIB, Outcome,
         PREPARER, Report, Resolution, VERSION,
@@ -41,6 +41,13 @@ const OUTPUT_SECTORS: &str = "/sys/class/block/vdd/size";
 const UMOCI: &str = "/sbin/umoci";
 
 const MKE2FS: &str = "/sbin/mke2fs";
+
+// 2100-01-01. The patched mke2fs copies each file's mtime into its atime and
+// ctime under fake time, and clamps times after it, so this clamps nothing an
+// image holds today.
+const FIXED_TIME: &str = "4102444800";
+
+const INODE_BYTES: &str = "256";
 
 const SECTOR_BYTES: u64 = 512;
 
@@ -166,27 +173,59 @@ fn materialize(image: &VerifiedImage, limits: &ImageLimits) -> Result<Outcome> {
         .checked_mul(SECTOR_BYTES)
         .ok_or_else(|| Error::internal("builder output capacity overflow"))?;
     let output_bytes = filesystem_size(count, data_bytes, capacity)?;
-    status(Command::new(MKE2FS).args([
-        "-q",
-        "-F",
-        "-t",
-        "ext4",
-        "-b",
-        &BLOCK_SIZE.to_string(),
-        "-N",
-        &(count + EXTRA_INODES).to_string(),
-        "-E",
-        "lazy_itable_init=0,lazy_journal_init=0",
-        "-d",
-        ROOTFS,
-        OUTPUT_DEVICE,
-        &(output_bytes / BLOCK_SIZE).to_string(),
-    ]))?;
+    // The same image gives the same disk: the UUID and hash seed come from
+    // the image, and fake time keeps the clock out of every timestamp.
+    let uuid = filesystem_uuid(&image.manifest);
+    status(
+        Command::new(MKE2FS)
+            .env("E2FSPROGS_FAKE_TIME", FIXED_TIME)
+            .env("SOURCE_DATE_EPOCH", FIXED_TIME)
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                &BLOCK_SIZE.to_string(),
+                "-I",
+                INODE_BYTES,
+                "-m",
+                "0",
+                "-o",
+                "Linux",
+                "-U",
+                &uuid,
+                "-N",
+                &(count + EXTRA_INODES).to_string(),
+                "-E",
+                &format!(
+                    "lazy_itable_init=0,lazy_journal_init=0,nodiscard,root_owner=0:0,hash_seed={uuid}"
+                ),
+                "-d",
+                ROOTFS,
+                OUTPUT_DEVICE,
+                &(output_bytes / BLOCK_SIZE).to_string(),
+            ]),
+    )?;
     File::open(OUTPUT_DEVICE)?.sync_all()?;
     Ok(Outcome::Materialized {
         output_bytes,
         files: count,
     })
+}
+
+// The UUID, in its usual form, made of the first 32 hex digits of the image's
+// manifest digest.
+fn filesystem_uuid(manifest: &ContentDigest) -> String {
+    let hex = manifest.hex();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 fn report(resolution: Resolution, outcome: Outcome) -> Result<()> {

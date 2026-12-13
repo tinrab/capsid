@@ -90,7 +90,6 @@ def fixtures():
     # assets follow the binary it produced.
     isolate = digest(build_guest_packages(REPO, ["capsid-isolate"]) / "capsid-isolate")
     builder = FIXTURES / "builder/builder.json"
-    hello = FIXTURES / "hello/prepared.json"
 
     def oci(mode):
         def build(staging):
@@ -150,8 +149,6 @@ def fixtures():
             FIXTURES / name,
             lambda: {
                 "script": script("build_workspace_fixture.py"),
-                "agent": agent,
-                "hello": digest(hello),
                 "builder": digest(builder),
                 "flags": list(map(str, flags)),
             },
@@ -217,19 +214,20 @@ def fixtures():
         Fixture(
             "hello",
             FIXTURES / "hello",
-            lambda: {"script": script("build_fixture.py"), "agent": agent},
+            lambda: {"script": script("build_fixture.py"), "builder": digest(builder)},
             lambda staging: run(
                 [*PYTHON, "scripts/build_fixture.py", "--output", staging]
             ),
         ),
         oci("hello"),
+        oci("app"),
         oci("identity"),
         oci("private-network"),
         fetched("postgres", POSTGRES),
         fetched("python", PYTHON_IMAGE),
         fetched("llama", LLAMA, large=True),
-        workspace("workspace", "--agent-mounts", "--builder-assets", builder),
-        workspace("workspace-sshfs"),
+        workspace("workspace", "--image"),
+        workspace("workspace-sshfs", "--sshfs"),
         image("ledger", "ledgers"),
         image("crawler", "crawler"),
         image("batch", "batch"),

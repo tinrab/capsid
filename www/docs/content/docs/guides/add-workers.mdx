@@ -67,6 +67,10 @@ sudo systemctl enable --now capsid-worker
 Open that port between your hosts.
 If nothing can connect to the worker, use `--control-only`.
 
+`--guest-assets` must name the same guest assets as on the controller.
+A worker boots VMs only from its own kernel and agent disk, so it refuses an image that the controller prepared with others.
+`capsid node inspect` shows each worker's `guest_assets` fingerprint.
+
 `--label` is optional.
 You can use labels later to say where something should run.
 

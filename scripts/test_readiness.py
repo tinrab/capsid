@@ -7,7 +7,7 @@ import subprocess
 import time
 import uuid
 
-from acceptance_arguments import HELLO, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember, wait_until
@@ -18,13 +18,12 @@ from service_programs import PROGRAM
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=HELLO
+        __doc__, "capsid", "app", "assets", "diagnostic-unjailed"
     )
     args = parser.parse_args()
     with suite(
         args,
         "capsid-health-",
-        prepared=json.loads(args.prepared.read_bytes()),
         guest_assets=json.loads(args.assets.read_bytes()),
     ) as report:
         root = report.root
@@ -74,7 +73,7 @@ def main():
                 else None
             )
 
-        def run(name, port, *, probe="8080:/health", source=None, options=()):
+        def run(name, port, *, probe="8080:/health", options=()):
             return session.command(
                 "run",
                 "-d",
@@ -89,8 +88,7 @@ def main():
                 "-p",
                 f"{port}:8080",
                 *options,
-                "--prepared",
-                args.prepared if source is None else source,
+                "fixture",
                 "--",
                 "/bin/sh",
                 "-c",
@@ -110,8 +108,7 @@ def main():
                 "run",
                 "--readiness-http",
                 value,
-                "--prepared",
-                args.prepared,
+                "fixture",
                 expected=1,
             )
             assert "readiness" in failed.stderr, failed.stderr
@@ -120,6 +117,7 @@ def main():
         report.check(
             "invalid_probe_input_fails_before_artifact_transfer_or_instance_creation"
         )
+        session.import_image(args.app, "fixture")
 
         port = unused_port()
         run("web", port, options=("--restart", "on_failure"))
@@ -232,8 +230,7 @@ def main():
             128,
             "--writable-mib",
             32,
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--",
             "/bin/sh",
             "-c",

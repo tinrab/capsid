@@ -44,7 +44,7 @@ def main():
                     report["cleanup"].append({"stopped": False, "error": str(error)})
 
         guest = Guest(report.root, args.prepared, args.diagnostic_unjailed, guests)
-        launch(guest, "workspace-kernel")
+        launch(guest, "guest-kernel")
         result = guest.execute(
             [
                 "/bin/sh",

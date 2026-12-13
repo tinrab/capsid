@@ -14,10 +14,18 @@ ASSETS = REPO / "fixtures/builder/builder.json"
 LAYOUT = REPO / "fixtures/oci/hello"
 PRIVATE_LAYOUT = REPO / "fixtures/oci/private-network"
 POSTGRES_LAYOUT = REPO / "fixtures/oci/postgres"
+# The long-running fixture application as an OCI archive, which a daemon
+# imports and prepares with its own guest assets.
+APP = REPO / "fixtures/oci/app.oci.tar"
+# The readiness probe of the fixture application, which writes /ready.
+APP_READINESS = ("--readiness-file", "/ready")
+# Prepared images for suites that boot Firecracker without a daemon; their
+# kernel and runtime disk are the guest asset bundle's.
 HELLO = REPO / "fixtures/hello/prepared.json"
 PYTHON_LAYOUT = REPO / "fixtures/oci/python"
 WORKSPACE = REPO / "fixtures/workspace/prepared.json"
 SSHFS = REPO / "fixtures/workspace-sshfs/prepared.json"
+WORKSPACE_IMAGE = REPO / "fixtures/workspace/application.oci.tar"
 WHEEL = REPO / "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"
 EGRESS_PROXY = REPO / "target/debug/examples/egress_proxy"
 
@@ -25,7 +33,7 @@ OPTIONS = {
     "capsid": {"type": Path, "default": CAPSID},
     "assets": {"type": Path, "default": ASSETS},
     "layout": {"type": Path, "default": LAYOUT},
-    "prepared": {"type": Path, "default": HELLO},
+    "app": {"type": Path, "default": APP},
     "wheel": {"type": Path, "default": WHEEL},
     "diagnostic-unjailed": {"action": "store_true"},
 }

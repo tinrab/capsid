@@ -13,9 +13,9 @@ mod process;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use artifact::{Artifact, ArtifactError, ManagementRuntime};
+pub use artifact::{Artifact, ArtifactError};
 pub use channel::{Channel, CopyOpening, DeadlineStream, attached, label};
-pub use drivers::{DockerDriver, Drivers};
+pub use drivers::{DockerDriver, Drivers, GuestAssets};
 pub use error::{Error, Result};
 pub use firecracker::Firecracker;
 pub use gvisor::Gvisor;

@@ -12,7 +12,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from acceptance_arguments import WORKSPACE, suite_parser
+from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process, resources, terminate_owned, wait_until
 from acceptance_suite import suite
 from cli_session import CliSession
@@ -114,7 +114,13 @@ class Budget:
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "diagnostic-unjailed", prepared=WORKSPACE)
+    parser = suite_parser(
+        __doc__,
+        "capsid",
+        "assets",
+        "diagnostic-unjailed",
+        workspace_image=WORKSPACE_IMAGE,
+    )
     parser.add_argument(
         "--fault-cases",
         action="store_true",
@@ -123,20 +129,13 @@ def main():
     args = parser.parse_args()
     if not args.diagnostic_unjailed:
         parser.error("requires explicit --diagnostic-unjailed")
-    guest_assets = args.prepared.parent / "workspace-builder.json"
-    job_layout = args.prepared.parent / "application.oci.tar"
-    if not guest_assets.is_file() or not job_layout.is_file():
-        parser.error(
-            "rebuild workspace fixtures with --agent-mounts --builder-assets to qualify initial jobs"
-        )
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     with suite(
         args,
         "capsid-ws-cli-",
         scope="CLI/controller-owned grants, authenticated VMM data routes, and guest-agent mounts; three VMs on one Linux host",
-        prepared_sha256=digest(args.prepared),
-        guest_assets_sha256=digest(guest_assets),
-        job_layout_sha256=digest(job_layout),
+        guest_assets_sha256=digest(args.assets),
+        workspace_image_sha256=digest(args.workspace_image),
         cleanup_errors=[],
         forced_cleanup=[],
         vm_limit=3,
@@ -146,7 +145,7 @@ def main():
         root = report.root
         report.defer(lambda: print(json.dumps(report, indent=2)))
         session = CliSession(
-            args.capsid, root, report.directory, True, guest_assets=guest_assets
+            args.capsid, root, report.directory, True, guest_assets=args.assets
         )
         observer = NodeObserver(session)
         budget = Budget([observer], root, report.directory)
@@ -278,6 +277,7 @@ def main():
                 Path(__file__).with_name("workspace_fault_cases.py")
             )
         session.start()
+        session.import_image(args.workspace_image, "workspace")
         session.command(
             "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4_quota"
         )
@@ -286,8 +286,7 @@ def main():
             "-d",
             "--name",
             "storage",
-            "--prepared",
-            args.prepared,
+            "workspace",
             "--memory-mib",
             512,
             "--writable-mib",
@@ -331,8 +330,7 @@ def main():
                 "-d",
                 "--name",
                 name,
-                "--prepared",
-                args.prepared,
+                "workspace",
                 "--memory-mib",
                 256,
                 "--writable-mib",
@@ -356,8 +354,7 @@ def main():
             "-d",
             "--name",
             "child",
-            "--prepared",
-            args.prepared,
+            "workspace",
             "--memory-mib",
             256,
             "--writable-mib",
@@ -561,15 +558,12 @@ def main():
             timeout=20,
         )
         assert execute("parent", "cat", "/workspaces/alpha/result") == "retained"
-        session.command(
-            "image", "import", job_layout, "--name", "workspace-job", timeout=300
-        )
         group = session.json(
             "job-group", "create", "workspace-jobs", "--concurrency", 1
         )["group"]["id"]
         job = args.report_dir / "workspace-job.toml"
         job.write_text(
-            'name="workspace-job"\nkind="job"\nimage="workspace-job"\negress="none"\n'
+            'name="workspace-job"\nkind="job"\nimage="workspace"\negress="none"\n'
             'entrypoint="/bin/sh"\nargv=["-c", "/bin/workspace-probe publish /workspaces/job/job-result job-first-write"]\n'
             '[[workspaces]]\nworkspace="shared"\ntarget="/workspaces/job"\naccess="read_write"\n'
             "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n"

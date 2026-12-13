@@ -186,9 +186,7 @@ pub(crate) fn reservations(
         .into_iter()
         .filter(|lease| lease.node == node)
     {
-        reserved.disk_bytes = reserved
-            .disk_bytes
-            .saturating_add(lease.intent.temporary_bytes);
+        reserved.disk_bytes = reserved.disk_bytes.saturating_add(copy::MAX_BYTES);
         if !lease.state.terminated() {
             let parent = instances::find(connection, lease.intent.instance)?;
             reserved.memory_mib = reserved
@@ -215,7 +213,7 @@ fn memory_delta(parent: &Instance, report: &Report) -> u64 {
     helper.saturating_sub(application)
 }
 
-fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64) -> Result<()> {
+fn admit(connection: &Connection, parent: &Instance, report: &Report) -> Result<()> {
     let node = parent.worker;
     if report.id != node
         || !report.has(Capability::Management)
@@ -261,7 +259,7 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report, bytes: u64
                 .saturating_sub(memory)
             || u64::from(protocol::MEMORY_MIB).saturating_add(overhead)
                 > report.capacity.memory_available_mib.saturating_sub(512))
-        || bytes
+        || copy::MAX_BYTES
             > report
                 .capacity
                 .storage_available_bytes
@@ -324,12 +322,10 @@ impl ControllerStore {
             action_digest: protocol::action_digest(&request.action)?,
             created_at: request.now,
             expires_at: request.now + copy::DEADLINE,
-            runtime_image: request.runtime_image.clone(),
-            temporary_bytes: request.temporary_bytes,
             desired: Desired::Open,
         };
         intent.validate()?;
-        admit(&tx, &parent, report, request.temporary_bytes)?;
+        admit(&tx, &parent, report)?;
         if matches!(request.action, copy::Action::Upload { .. }) {
             bind_copy_in(&tx, request.request, parent.id, &request.action)?;
         }
@@ -410,13 +406,6 @@ impl ControllerStore {
             }
         }
         Ok(None)
-    }
-
-    pub fn list_management_images(&self) -> Result<Vec<capsid_protocol::ContentDigest>> {
-        Ok(leases(&self.connection, None)?
-            .into_iter()
-            .filter_map(|lease| lease.intent.runtime_image)
-            .collect())
     }
 }
 

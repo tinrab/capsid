@@ -1,4 +1,3 @@
-pub mod staging;
 pub mod transfer;
 
 use std::{
@@ -24,17 +23,10 @@ use capsid_model::{
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::copy;
-use capsid_runtime::{Channel, Drivers, ManagementRuntime, Purpose, gvisor::Writable};
+use capsid_runtime::{Channel, Drivers, Purpose, gvisor::Writable};
 use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib};
-
-fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
-    copy::MAX_BYTES
-        + runtime.map_or(0, |runtime| {
-            runtime.kernel.size_bytes + runtime.runtime.size_bytes
-        })
-}
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -66,7 +58,6 @@ struct Boot {
     id: AttemptId,
     request: RequestId,
     expires_at: UnixMillis,
-    runtime: Option<ManagementRuntime>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -203,10 +194,6 @@ impl Controller {
         self.jobs
             .values()
             .try_fold(Reservations::default(), |sum, job| {
-                let runtime = match &job.config.purpose {
-                    Purpose::Files { runtime, .. } => runtime.as_ref(),
-                    Purpose::Application => None,
-                };
                 Ok(sum
                     + Reservations {
                         memory_mib: if job.terminated() {
@@ -214,7 +201,7 @@ impl Controller {
                         } else {
                             reserved_memory_mib(&job.config.spec)?
                         },
-                        disk_bytes: staging_bytes(runtime),
+                        disk_bytes: copy::MAX_BYTES,
                     })
             })
     }
@@ -223,7 +210,6 @@ impl Controller {
         &mut self,
         instance: &Instance,
         intent: &Intent,
-        runtime: Option<ManagementRuntime>,
         worker: &mut Worker,
         all: &[Instance],
     ) -> Result<AttemptId> {
@@ -232,7 +218,6 @@ impl Controller {
             || intent.source_attempt != instance.attempt
             || intent.desired != Desired::Open
             || UnixMillis::now() >= intent.expires_at
-            || staging_bytes(runtime.as_ref()) > intent.temporary_bytes
         {
             return Err(Error::denied(
                 "management boot differs from its live reservation",
@@ -244,7 +229,6 @@ impl Controller {
                 id: intent.id,
                 request: intent.request,
                 expires_at: intent.expires_at,
-                runtime,
             },
             worker,
             all,
@@ -289,11 +273,7 @@ impl Controller {
         spec.exposed_ports.clear();
         spec.resources.vcpus = 1;
         spec.resources.memory_mib = MEMORY_MIB;
-        worker.admit_management(
-            &spec,
-            all,
-            staging_bytes(boot.runtime.as_ref()).div_ceil(MIB),
-        )?;
+        worker.admit_management(&spec, all, copy::MAX_BYTES.div_ceil(MIB))?;
         let attempt = boot.id;
         if self.directory(attempt).try_exists()? || self.root.attempt(attempt).try_exists()? {
             return Err(Error::conflict(
@@ -315,7 +295,6 @@ impl Controller {
                 require_existing_disk: true,
                 purpose: Purpose::Files {
                     expires_at: boot.expires_at,
-                    runtime: boot.runtime,
                 },
                 network: Default::default(),
                 network_mib: instance.network_mib,

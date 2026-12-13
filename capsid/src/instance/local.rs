@@ -102,10 +102,7 @@ async fn serve(
     prepare_project(&admin).await?;
     let client = admin.in_project(Some(PROJECT.to_owned()));
     if let Some(layout) = args.layout.take() {
-        let image = args
-            .image
-            .clone()
-            .ok_or_else(|| Error::invalid("--layout needs the name to import it as"))?;
+        let image = args.image.clone();
         let import = image::Import {
             request_id: RequestId::new(),
             archive: layout,

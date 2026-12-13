@@ -28,8 +28,8 @@ The supervisor asks and the agent answers.
 Each message is a piece of JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
 
 The protocol has a version number, and the two sides must match exactly.
-A prepared image carries its agent with it, so after an upgrade an old image can have an old agent.
-That agent answers that it speaks another version, and you get an error that says so.
+A Firecracker guest boots the agent on the runtime disk of the host's guest assets, and the worker refuses an image prepared with other assets, so after an upgrade an old image has to be prepared again.
+A container mounts the agent from the host's guest assets directly.
 
 ## The guest API
 

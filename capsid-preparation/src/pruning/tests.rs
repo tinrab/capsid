@@ -161,6 +161,10 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             runtime: RuntimeConfig::Firecracker(Firecracker {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
+                guest: capsid_runtime::firecracker::Guest {
+                    kernel: ContentDigest::of(b"kernel"),
+                    runtime: ContentDigest::of(b"runtime"),
+                },
             }),
         },
     )?;

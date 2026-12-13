@@ -11,7 +11,7 @@ import sys
 import traceback
 import uuid
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import APP_READINESS, suite_parser
 from acceptance_process import process, terminate_owned
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
@@ -20,19 +20,23 @@ from node_observer import NodeObserver
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
     parser.add_argument("--readiness-file")
     args = parser.parse_args()
     with suite(
         args,
         "capsid-cli-",
         host_kernel=os.uname().release,
-        prepared_sha256=digest(args.prepared),
+        app_sha256=digest(args.app),
         observer_sha256=digest(REPO / "scripts/node_observer.py"),
     ) as report:
         root = report.root
         session = CliSession(
-            args.capsid, root, report.directory, args.diagnostic_unjailed
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            guest_assets=args.assets,
         )
         socket_path = session.socket_path
         command, wait, inspect = session.command, session.wait, session.inspect
@@ -75,10 +79,13 @@ def main():
                         shutil.copyfile(source, destination / name)
 
         readiness = (
-            ("--readiness-file", args.readiness_file) if args.readiness_file else ()
+            ("--readiness-file", args.readiness_file)
+            if args.readiness_file
+            else APP_READINESS
         )
 
         start()
+        session.import_image(args.app, "fixture")
         assert socket_path.stat().st_mode & 0o777 == 0o600
         report.check("protected_api_socket")
         request = str(uuid.uuid4())
@@ -87,8 +94,7 @@ def main():
             "-d",
             "--name",
             "hello",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -102,7 +108,7 @@ def main():
         assert command("exec", "hello", "--", "echo", "works") == "works\n"
         assert "CAPSID_APP_READY" in command("logs", "hello")
         wait(lambda: "CAPSID_AGENT_READY" in command("logs", "hello", "--serial"))
-        for name in ("prepared_import", "run", "inspect", "exec", "logs"):
+        for name in ("image_import", "run", "inspect", "exec", "logs"):
             report.check(name)
 
         follower = subprocess.Popen(
@@ -147,8 +153,7 @@ def main():
             "-d",
             "--name",
             "lost",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -263,8 +268,7 @@ def main():
             "run",
             "--name",
             "finite",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",

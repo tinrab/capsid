@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import APP_READINESS, suite_parser
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import enroll, free_endpoint
@@ -71,7 +71,7 @@ def listening(endpoint):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "prepared", "layout", "assets")
+    parser = suite_parser(__doc__, "capsid", "app", "layout", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-projects-") as report:
         root, output = report.root, report.directory
@@ -105,7 +105,6 @@ def main():
             ),
         )
         report.defer(session.stop_daemon)
-        prepared = args.prepared.resolve()
         worker = None
 
         @report.defer
@@ -149,8 +148,7 @@ def main():
                 "-d",
                 "--name",
                 name,
-                "--prepared",
-                prepared,
+                "fixture",
                 "--memory-mib",
                 128,
                 "--writable-mib",
@@ -161,6 +159,9 @@ def main():
             )
 
         session.start()
+        # Every project runs the one fixture image, which the cluster shares.
+        session.import_image(args.app, "fixture")
+        session.command("image", "share", "fixture", "--with", "cluster")
         worker, _ = enroll(session, root, root / "w", output)
         controller = session.json("whoami")["controller"]
         nodes = session.json("cluster", "nodes")
@@ -206,8 +207,8 @@ def main():
         )
 
         # Both projects use the same names; each sees only its own records.
-        run(alpha, "web", node=executor)
-        run(beta, "web", node=executor)
+        run(alpha, "web", *APP_READINESS, node=executor)
+        run(beta, "web", *APP_READINESS, node=executor)
         alpha.command("volume", "create", "data", "--size", "64MiB")
         beta.command("volume", "create", "data", "--size", "64MiB")
         alpha_web = alpha.json("inspect", "web")
@@ -237,8 +238,7 @@ def main():
             "-d",
             "--name",
             "borrow",
-            "--prepared",
-            prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -465,8 +465,7 @@ def main():
             "-d",
             "--name",
             "secretive",
-            "--prepared",
-            prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -488,8 +487,7 @@ def main():
             "-d",
             "--name",
             "bundled",
-            "--prepared",
-            prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -594,8 +592,7 @@ def main():
             "-d",
             "--name",
             "large",
-            "--prepared",
-            prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -642,8 +639,7 @@ def main():
                 "-d",
                 "--name",
                 "large",
-                "--prepared",
-                prepared,
+                "fixture",
                 "--writable-mib",
                 64,
                 *extra,
@@ -758,8 +754,7 @@ def main():
             "-d",
             "--name",
             "published",
-            "--prepared",
-            prepared,
+            "fixture",
             "-p",
             "8080:80",
             contains="does not allow published host ports",
@@ -778,7 +773,7 @@ def main():
 
         session.wait(lambda: observed("stopped"), 120)
         beta.refused(
-            "run", "-d", "--name", "late", "--prepared", prepared, contains="suspended"
+            "run", "-d", "--name", "late", "fixture", contains="suspended"
         )
         assert beta.json("ps"), "a suspended project's records are unreadable"
         resumed = session.json("project", "resume", "beta")
@@ -874,8 +869,7 @@ def main():
             "-d",
             "--name",
             "late",
-            "--prepared",
-            prepared,
+            "fixture",
             "--cpus",
             1,
             contains="a parent project has no room",
@@ -888,8 +882,7 @@ def main():
             "-d",
             "--name",
             "late",
-            "--prepared",
-            prepared,
+            "fixture",
             "--cpus",
             1,
             contains="counting the projects below it",
@@ -919,8 +912,7 @@ def main():
             "-d",
             "--name",
             "late",
-            "--prepared",
-            prepared,
+            "fixture",
             contains="suspended",
         )
         resumed = session.json("project", "resume", "x")

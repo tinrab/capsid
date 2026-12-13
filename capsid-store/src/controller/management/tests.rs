@@ -14,7 +14,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::{management::*, placement},
-    testing::{self, management::Fixture},
+    testing::management::Fixture,
 };
 
 #[test]
@@ -69,7 +69,6 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert_eq!(unchanged.attempt, original.attempt);
     assert_eq!(unchanged.observed, original.observed);
     assert_eq!(unchanged.spec.argv, ["/bin/application"]);
-    assert_eq!(f.source.list_management_images()?, [testing::image_id('d')]);
     f.source
         .request_operation(original.id, RequestId::new(), OperationKind::Start)?;
     f.deliver()?;
@@ -284,7 +283,6 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
         },
     })?;
     f.send_observation()?;
-    assert_eq!(f.source.list_management_images()?, []);
     let dropped = f.deliver()?;
     assert_eq!(dropped.management, []);
     assert_eq!(f.worker.list_management_intents()?, []);
@@ -354,7 +352,6 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
             _ => report.capacity.storage_available_bytes = 512 * 1024 * 1024,
         }
         assert!(f.source.begin_management(&request, &report).is_err());
-        assert_eq!(f.source.list_management_images()?, []);
         assert_eq!(
             f.source
                 .connection

@@ -33,6 +33,7 @@ sudo install target/release/capsid /usr/local/bin/
 ```
 
 Then the **guest assets**: the kernel and the programs that run inside every VM.
+A VM boots only the kernel and agent disk of its own host's guest assets, so install the same ones on every host.
 Stay in the `nix develop` shell for this:
 
 ```sh
@@ -62,10 +63,11 @@ sudo install "release-$version-x86_64/jailer-$version-x86_64" /usr/local/bin/jai
 ## Check the host
 
 ```sh
-sudo capsid doctor --storage-path /var/lib
+sudo capsid doctor --storage-path /var/lib --guest-assets /opt/capsid/guest/builder.json
 ```
 
 This checks that the host has everything, such as KVM and the right versions.
+It also verifies the guest assets and prints their fingerprint, which should be the same on every host.
 If something is missing, it tells you how to fix it.
 
 ## Run the daemon

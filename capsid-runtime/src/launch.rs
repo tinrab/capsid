@@ -8,7 +8,7 @@ use capsid_protocol::boot::{self, BootConfig, Network, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Artifact, Error, Firecracker, Gvisor, Host, ManagementRuntime, Result,
+    Artifact, Error, Firecracker, Gvisor, Host, Result,
     docker::{self, Docker},
     firecracker,
     gpu::Assignment,
@@ -22,8 +22,6 @@ pub enum Purpose {
 
     Files {
         expires_at: UnixMillis,
-
-        runtime: Option<ManagementRuntime>,
     },
 }
 

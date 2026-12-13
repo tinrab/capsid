@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
@@ -11,15 +7,26 @@ use capsid_protocol::{
     ContentDigest, builder,
     image::{FailureCategory, ImageFailure},
 };
-use capsid_runtime::{Artifact, firecracker};
+use capsid_runtime::{
+    Artifact, GuestAssets,
+    firecracker::{self, Guest},
+};
 use serde::{Deserialize, Serialize};
 
 const MAX_ASSET_BYTES: u64 = 512 * MIB;
 
 const SCRIPT_HOST_ARCHIVE: &str = "capsid-isolate.oci.tar";
 
-pub fn guest_agent(path: &Path) -> Result<PathBuf> {
-    Ok(Assets::load(path)?.agent.path)
+pub fn guest_assets(path: &Path) -> Result<GuestAssets> {
+    let assets = Assets::load(path)?;
+    Ok(GuestAssets {
+        guest: Guest {
+            kernel: assets.kernel.digest.clone(),
+            runtime: assets.runtime.digest.clone(),
+        },
+        fingerprint: assets.fingerprint(),
+        agent: assets.agent.path,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,13 +99,17 @@ impl Assets {
         })
     }
 
+    // Covers every file, so two hosts with the same fingerprint run the same
+    // guest code under every runtime.
     pub(crate) fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
-                "{}:{}:{}:builder-v1:guest-v{}",
+                "{}:{}:{}:{}:{}:builder-v1:guest-v{}",
                 self.kernel.digest.hex(),
                 self.builder.digest.hex(),
                 self.runtime.digest.hex(),
+                self.agent.digest.hex(),
+                self.script_host.digest.hex(),
                 capsid_protocol::VERSION,
             )
             .as_bytes(),

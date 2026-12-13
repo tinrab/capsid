@@ -40,6 +40,9 @@ Roles narrow that further, and [profiles](/docs/guides/build-a-platform) limit h
 Customers share hosts, so the wall between two customers is the runtime again.
 Allow only Firecracker or gVisor for them.
 
+A customer can't bring their own kernel or guest agent.
+Images come in only as OCI images, which the builder VM prepares with the host's own guest assets, and a worker boots a VM only from the kernel and agent disk of its own guest assets.
+
 Programs on the same CPU can sometimes learn about each other from timing.
 If that matters to you, give a customer workers of their own, with labels and taints.
 

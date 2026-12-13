@@ -284,7 +284,6 @@ fn roots(
         roots.images.insert(sandbox.image);
     }
 
-    roots.images.extend(store.list_management_images()?);
     roots.images.extend(store.list_workload_images()?);
     for instance in store.all_instances()? {
         roots.images.insert(instance.spec.image);

@@ -19,12 +19,16 @@ TOLERANCE_SECONDS = 75
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "prepared", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
     args = parser.parse_args()
     with suite(args, "capsid-usage-") as report:
         root = report.root
         session = CliSession(
-            args.capsid, root, report.directory, args.diagnostic_unjailed
+            args.capsid,
+            root,
+            report.directory,
+            args.diagnostic_unjailed,
+            guest_assets=args.assets,
         )
         report.defer(session.stop_daemon)
 
@@ -60,14 +64,14 @@ def main():
             "--label",
             "plan=trial",
         )
+        session.import_image(args.app, "fixture", *metered)
         session.command(
             *metered,
             "run",
             "-d",
             "--name",
             "app",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--writable-mib",
@@ -102,8 +106,7 @@ def main():
             "short",
             "--tag",
             "team=red",
-            "--prepared",
-            args.prepared,
+            "fixture",
             "--memory-mib",
             128,
             "--",
@@ -150,8 +153,7 @@ def main():
             "-d",
             "--name",
             "second",
-            "--prepared",
-            args.prepared,
+            "fixture",
             contains="budget",
         )
         assert observed("running"), "a budget that refuses stopped running work"

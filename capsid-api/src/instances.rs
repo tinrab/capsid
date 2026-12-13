@@ -55,11 +55,7 @@ const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
 
-async fn create(
-    state: ApiState,
-    headers: HeaderMap,
-    Json(mut request): Json<CreateRequest>,
-) -> Result<Json<Creation>> {
+async fn create(state: ApiState, Json(mut request): Json<CreateRequest>) -> Result<Json<Creation>> {
     let name = request.spec.name.to_string();
     request.spec = admission::admit(
         &state,
@@ -69,12 +65,7 @@ async fn create(
         request.spec,
     )
     .await?;
-    state
-        .reply(control::Create {
-            request,
-            transfer: state.transfer(&headers)?,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn run_status(state: ApiState, Path(id): Path<RequestId>) -> Result<Json<RunResponse>> {

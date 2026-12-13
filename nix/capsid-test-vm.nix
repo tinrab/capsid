@@ -93,5 +93,6 @@
     CAPSID_GUEST_BUSYBOX = guest.busybox;
     CAPSID_GUEST_UMOCI = guest.umoci;
     CAPSID_GUEST_MKE2FS = guest.mke2fs;
+    CAPSID_GUEST_SSHFS = guest.sshfs;
   };
 }

@@ -8,14 +8,13 @@ use capsid_dataset::{self as dataset, Key};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DesiredState, InstanceId, NodeId, RequestId, VolumeId,
+    BackupId, CheckpointId, DesiredState, InstanceId, NodeId, RequestId, VolumeId,
     checkpoint::{Checkpoint, Export, State},
     time::UnixMillis,
     volume::{self, Volume, backup::Backup},
 };
-use capsid_placement::node::{Capability, Report};
 use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, ManagementLease};
+use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 
@@ -126,8 +125,8 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
         Artifact::Volume(request) => request.session,
     };
     let node = session.node;
-    registry.with_execution(peer, session, epoch, now, |report| match request {
-        Artifact::Image(request) => image_object(store, node, report, request, now.wall),
+    registry.with_execution(peer, session, epoch, now, |_| match request {
+        Artifact::Image(request) => image_object(store, node, request),
         Artifact::Bundle(request) => bundle_chunk(store, node, request),
         Artifact::Dataset(request) => dataset_chunk(store, node, request),
         Artifact::Checkpoint(request) => checkpoint_chunk(root, store, node, request),
@@ -135,33 +134,9 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
     })
 }
 
-fn image_object(
-    store: &ControllerStore,
-    node: NodeId,
-    report: &Report,
-    request: Asset,
-    now: UnixMillis,
-) -> Result<ArtifactSource> {
+fn image_object(store: &ControllerStore, node: NodeId, request: Asset) -> Result<ArtifactSource> {
     let instance = store.find_instance(request.instance)?;
-    let allowed_image = match request.management {
-        Some(id) => {
-            if !report.has(Capability::Management) {
-                return Err(Error::denied(
-                    "worker has no management artifact capability",
-                ));
-            }
-
-            let lease = management_grant(store, node, id, now)?;
-            if lease.intent.instance != request.instance {
-                return Err(Error::denied(
-                    "management artifact belongs to another instance",
-                ));
-            }
-            lease.intent.runtime_image
-        }
-        None => Some(instance.spec.image),
-    };
-    if instance.worker != node || allowed_image.as_ref() != Some(&request.image) {
+    if instance.worker != node || instance.spec.image != request.image {
         return Err(Error::denied(
             "artifact does not belong to an assigned worker image",
         ));
@@ -455,41 +430,13 @@ pub(crate) fn image(worker: Worker<'_>, request: &ImageRequest) -> Result<Option
         now,
     } = worker;
     let node = request.session.node;
-    registry.with_execution(peer, request.session, epoch, now, |report| {
-        match request.management {
-            Some(id) => management_image(root, store, node, report, id, now.wall).map(Some),
-            None => instance_image(root, store, node, request.instance),
-        }
+    registry.with_execution(peer, request.session, epoch, now, |_| {
+        instance_image(root, store, node, request.instance)
     })
 }
 
 fn prepared_manifest(root: &StateRoot, id: &ContentDigest) -> Result<Vec<u8>> {
     Ok(fs::read(root.image(id).manifest())?)
-}
-
-fn management_image(
-    root: &StateRoot,
-    store: &ControllerStore,
-    node: NodeId,
-    report: &Report,
-    id: AttemptId,
-    now: UnixMillis,
-) -> Result<Image> {
-    if !report.has(Capability::Management) {
-        return Err(Error::denied("worker has no management image capability"));
-    }
-
-    let lease = management_grant(store, node, id, now)?;
-    let image = lease
-        .intent
-        .runtime_image
-        .ok_or_else(|| Error::denied("management grant has no runtime variant"))?;
-    Ok(Image {
-        management: Some(id),
-        instance: lease.intent.instance,
-        manifest: prepared_manifest(root, &image)?,
-        id: image,
-    })
 }
 
 fn instance_image(
@@ -507,34 +454,8 @@ fn instance_image(
         return Ok(None);
     }
     Ok(Some(Image {
-        management: None,
         instance: id,
         manifest: prepared_manifest(root, &instance.spec.image)?,
         id: instance.spec.image,
     }))
-}
-
-fn management_grant(
-    store: &ControllerStore,
-    node: NodeId,
-    id: AttemptId,
-    now: UnixMillis,
-) -> Result<ManagementLease> {
-    let lease = store.find_management_lease(id).map_err(|error| {
-        if error.is_not_found() {
-            Error::denied("management artifact has no accepted grant")
-        } else {
-            error.into()
-        }
-    })?;
-    if lease.node != node
-        || !lease.intent.open_at(now)
-        || lease.state.terminated()
-        || !store.management_accepted(id)?
-    {
-        return Err(Error::denied(
-            "management artifact requires a live accepted grant",
-        ));
-    }
-    Ok(lease)
 }

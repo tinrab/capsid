@@ -11,7 +11,7 @@ pub const KERNEL_ARGUMENT: &str = "capsid.builder";
 
 pub const BUNDLE_SCHEMA_VERSION: u32 = 11;
 
-pub const PREPARER: &str = "capsid-builder-0.1.0/umoci-0.6.0/ext4-9";
+pub const PREPARER: &str = "capsid-builder-0.1.0/umoci-0.6.0/ext4-10";
 
 pub const BLOCK_SIZE: u64 = 4096;
 

@@ -135,11 +135,3 @@ impl Artifact {
         }
     }
 }
-
-// The kernel and runtime disk a management boot uses in place of the image's.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ManagementRuntime {
-    pub kernel: Artifact,
-
-    pub runtime: Artifact,
-}

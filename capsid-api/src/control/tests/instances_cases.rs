@@ -21,7 +21,6 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     request_id: world.creation_request,
                     spec: spec("app"),
                 },
-                transfer: None,
             },
             &mut world.core,
         ),

@@ -1,6 +1,5 @@
 use std::num::NonZeroU16;
 
-use capsid_artifact::ArtifactCache;
 use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
@@ -15,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, Runtime, TransferId,
+    OperationKind, RequestId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     placement::Pending,
@@ -24,7 +23,7 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
 use capsid_store::NewInstance;
-use capsid_worker::{self as worker, UploadAllocation, management::staging};
+use capsid_worker::{self as worker, UploadAllocation};
 
 use crate::control::secrets::require_no_restart;
 
@@ -125,8 +124,6 @@ impl Request for CancelRun {
 
 pub(crate) struct Create {
     pub request: CreateRequest,
-
-    pub transfer: Option<TransferId>,
 }
 
 impl Request for Create {
@@ -139,7 +136,7 @@ impl Request for Create {
     }
 
     fn run(self, mut context: Context<'_>) -> Result<Creation> {
-        create(&mut context, self.request, self.transfer)
+        create(&mut context, self.request)
     }
 }
 
@@ -371,11 +368,7 @@ fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {
     runs::start(&mut context, request.request_id, request.run)
 }
 
-fn create(
-    context: &mut Context<'_>,
-    request: CreateRequest,
-    transfer: Option<TransferId>,
-) -> Result<Creation> {
+fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Creation> {
     let store = &*context.store;
     if let Some(creation) = store.replay_create_instance(request.request_id, &request.spec)? {
         return Ok(creation);
@@ -385,27 +378,20 @@ fn create(
     store.validate_private_attachment(spec.private_network.as_ref())?;
     require_no_restart(&spec.secrets)?;
     store.check_bindings(&spec.secrets)?;
-    // A token names an image by digest only when its project published it or
-    // sees a name for it; the digest alone grants nothing.
+    // A token names an image by digest only when its project sees a name for
+    // it; the digest alone grants nothing.
     if store.requires_references() {
-        let project = store.project();
         let image = &spec.image;
-        if !store.holds_prepared_image(project, image)?
-            && !context
-                .images
-                .names_image(&store.lineage(project)?, image)?
+        if !context
+            .images
+            .names_image(&store.lineage(store.project())?, image)?
         {
             return Err(Error::not_found(format!("image {image} not found")));
         }
     }
 
-    let mut guard = ArtifactCache::open(context.root).try_lock()?;
     worker::validate_image(context.root, spec)?;
-    let creation = context.create_instance(NewInstance::new(request.request_id, request.spec))?;
-    if let Some(transfer) = transfer {
-        guard.consume(transfer)?;
-    }
-    Ok(creation)
+    context.create_instance(NewInstance::new(request.request_id, request.spec))
 }
 
 pub(crate) fn start(
@@ -555,20 +541,12 @@ fn stopped_copy_target(
         });
     }
 
-    // Only a VM boots with a kernel and a guest runtime of its own.
-    let runtime = match instance.spec.runtime {
-        Runtime::Firecracker => context.images.management_runtime(),
-        Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
-    };
-    let prepared = staging::prepare(context.root, &instance.spec.image, runtime)?;
     let lease = context.store.begin_management(
         &remote::Request {
             instance: instance.id,
             expected_attempt: instance.attempt,
             request: request.request_id,
             action: request.action.clone(),
-            runtime_image: prepared.image.clone(),
-            temporary_bytes: prepared.temporary_bytes,
             now: context.wall,
         },
         &report,

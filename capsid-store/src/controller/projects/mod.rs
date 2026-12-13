@@ -161,7 +161,7 @@ const CONTENTS: [(&str, &str); 21] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 14] = [
+const LEFTOVERS: [&str; 13] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM counters WHERE project = ?1",
     "DELETE FROM log_sinks WHERE project = ?1",
@@ -176,7 +176,6 @@ const LEFTOVERS: [&str; 14] = [
         WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
     "DELETE FROM function_calls WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
-    "DELETE FROM prepared_images WHERE project = ?1",
     "DELETE FROM project_keys WHERE project = ?1",
 ];
 

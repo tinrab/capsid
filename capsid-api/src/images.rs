@@ -2,13 +2,13 @@ use std::{fs::File, sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::Body,
     extract::Path,
     http::{HeaderMap, HeaderValue, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use capsid_artifact::{Upload, WriterKind, image};
+use capsid_artifact::Upload;
 use capsid_error::{Error, Result};
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
 use capsid_model::{
@@ -260,52 +260,6 @@ async fn preparation(state: ApiState, Path(id): Path<PreparationId>) -> Result<J
     state.reply(control::GetPreparation { id }).await
 }
 
-#[derive(Serialize)]
-pub(crate) struct ImportReceipt {
-    image: ContentDigest,
-
-    transfer: TransferId,
-}
-
-async fn import(
-    state: ApiState,
-    Path(target): Path<ContentDigest>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<ImportReceipt>> {
-    let transfer = state.transfer(&headers)?.ok_or_else(|| {
-        Error::invalid("publishing a prepared image needs the transfer that uploaded it")
-    })?;
-    let response_id = target.clone();
-    let root = Arc::clone(&state.root);
-    let cache = state.cache.clone();
-    let permit = state.session(&state.uploads, "prepared image publish")?;
-    task::spawn_blocking(move || -> Result<()> {
-        let _permit = permit;
-        let (objects, manifest) = image::manifest_requirements(&target, &body)?;
-        if !cache.transfer_holds(transfer, &objects)? {
-            return Err(Error::not_found(
-                "upload the image's artifacts in this transfer before publishing it",
-            ));
-        }
-
-        let writer = cache.reserve(transfer, objects, Some(manifest), WriterKind::Transfer)?;
-        image::import_manifest(&root, &target, &body, &writer)?;
-        writer.finish()?;
-        Ok(())
-    })
-    .await??;
-    state
-        .call(control::RecordPrepared {
-            image: response_id.clone(),
-        })
-        .await?;
-    Ok(Json(ImportReceipt {
-        image: response_id,
-        transfer,
-    }))
-}
-
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(
@@ -363,10 +317,5 @@ pub(crate) fn routes() -> Routes {
             route::ARTIFACT,
             collection(ObjectKind::Artifact).on_leader(),
             put(upload),
-        )
-        .route(
-            route::PREPARED_IMAGE,
-            collection(ObjectKind::Image).on_leader(),
-            post(import),
         )
 }

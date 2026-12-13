@@ -58,8 +58,6 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 // How often a read that waits looks at the log.
 const LOG_INTERVAL: Duration = Duration::from_millis(50);
 
-const IMAGE_INTERVAL: Duration = Duration::from_millis(100);
-
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -590,7 +588,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             Error::failure(error.category(), "sending attachment handshake").with_source(error)
         })?;
     match prepared {
-        Ok(prepared) => transfer(root, prepared, channel, management, handles).await,
+        Ok(prepared) => transfer(prepared, channel, management, handles).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
             let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
@@ -600,7 +598,6 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
 }
 
 async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
-    root: &StateRoot,
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
@@ -639,7 +636,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             request,
             id,
             staging,
-        } => managed(root, request, id, staging, channel, management).await?,
+        } => managed(request, id, staging, channel, management).await?,
         Prepared::Result(bytes) => {
             channel.write_all(&bytes).await?;
             channel.shutdown().await?;
@@ -679,7 +676,6 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
 }
 
 async fn managed<T>(
-    root: &StateRoot,
     request: copy::Request,
     id: AttemptId,
     staging: PathBuf,
@@ -692,11 +688,8 @@ where
     let cancel = CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
     let acquiring = {
-        let (root, request, cancel) = (root.to_owned(), request.clone(), cancel.clone());
-        task::spawn_blocking(move || {
-            wait_management_image(&root, id, &cancel)?;
-            management.acquire(id, request, cancel)
-        })
+        let (request, cancel) = (request.clone(), cancel.clone());
+        task::spawn_blocking(move || management.acquire(id, request, cancel))
     };
     let owner = match acquiring.await? {
         Ok(owner) => owner,
@@ -722,43 +715,6 @@ where
             .await;
     result?;
     Ok(closed??)
-}
-
-fn wait_management_image(
-    root: &StateRoot,
-    id: AttemptId,
-    cancel: &CancellationToken,
-) -> Result<()> {
-    let journal = WorkerJournal::open(&root.worker_db())?;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(Error::busy("attachment was cancelled"));
-        }
-
-        let intent = journal.get_management_intent(id)?.ok_or_else(|| {
-            Error::not_found("management grant was retired before image installation")
-        })?;
-        if !intent.open_at(UnixMillis::now())
-            || journal
-                .list_management_observations(intent.instance)?
-                .iter()
-                .any(|observation| observation.id == id && observation.state.terminated())
-        {
-            return Err(Error::denied(
-                "management grant closed before image installation",
-            ));
-        }
-
-        if intent
-            .runtime_image
-            .as_ref()
-            .is_none_or(|image| root.image(image).manifest().is_file())
-        {
-            return Ok(());
-        }
-
-        thread::sleep(IMAGE_INTERVAL);
-    }
 }
 
 #[cfg(test)]

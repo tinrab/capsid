@@ -5,7 +5,7 @@ import json
 import shutil
 import uuid
 
-from acceptance_arguments import WORKSPACE, suite_parser
+from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process
 from acceptance_suite import suite
 from cli_session import CliSession
@@ -15,7 +15,11 @@ from node_observer import NodeObserver
 
 def main():
     parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", prepared=WORKSPACE
+        __doc__,
+        "capsid",
+        "assets",
+        "diagnostic-unjailed",
+        workspace_image=WORKSPACE_IMAGE,
     )
     args = parser.parse_args()
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
@@ -23,7 +27,7 @@ def main():
         args,
         "capsid-ws-control-",
         scope="controller/CLI storage RPCs on one local worker; client mounts and remote worker routing remain separate",
-        prepared_sha256=digest(args.prepared),
+        workspace_image_sha256=digest(args.workspace_image),
     ) as report:
         root = report.root
         session = CliSession(
@@ -62,6 +66,7 @@ def main():
             )
 
         session.start()
+        session.import_image(args.workspace_image, "workspace")
         session.command(
             "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4_quota"
         )
@@ -70,8 +75,7 @@ def main():
             "-d",
             "--name",
             "storage",
-            "--prepared",
-            args.prepared,
+            "workspace",
             "--memory-mib",
             512,
             "--mount",

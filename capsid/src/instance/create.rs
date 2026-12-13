@@ -2,20 +2,18 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     num::NonZeroU16,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     time::Duration,
 };
 
-use capsid_artifact::image::PreparedImage;
 use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, Name, ObservedState, PublishedPort,
-    PullPolicy, RequestId, Resources, RunSpec, Runtime, Selector, VolumeMount, VolumeMountRequest,
-    WorkspaceMount, WorkspaceMountRequest,
-    api::{CreateRequest, Creation, RunRequest, route},
+    EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
+    RequestId, Resources, RunSpec, Runtime, Selector, VolumeMountRequest, WorkspaceMountRequest,
+    api::{Creation, RunRequest, route},
     bundle,
     cluster::Labels,
     dataset, event, gpu,
@@ -25,10 +23,10 @@ use capsid_model::{
     project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
-    validate_secrets, volume, workspace,
+    validate_secrets,
 };
 use capsid_protocol::{
-    ContentDigest, Probe, Signal,
+    Probe, Signal,
     identity::{Delivery, TokenFile},
     lifecycle::InitStep,
     secrets,
@@ -57,7 +55,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["prepared", "node", "detach"],
+        conflicts_with_all = ["node", "detach"],
         help = "Run the image on this machine in the host runtime, through a daemon of its own that stops when the run ends. Nothing isolates the process: it shares this machine's network and runs as this user"
     )]
     pub(crate) local: bool,
@@ -84,13 +82,9 @@ pub(crate) struct RunArgs {
     )]
     pub(crate) guest_assets: Option<PathBuf>,
 
-    #[arg(long, required_unless_present = "image", conflicts_with = "image")]
-    prepared: Option<PathBuf>,
+    pub(crate) image: String,
 
-    #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
-    pub(crate) image: Option<String>,
-
-    #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
+    #[arg(long = "pull", default_value = "missing")]
     pull_policy: PullPolicy,
 
     #[arg(long)]
@@ -324,18 +318,7 @@ pub(crate) struct RunArgs {
     argv: Vec<String>,
 }
 
-enum Origin {
-    Prepared(PathBuf),
-
-    Image {
-        image: String,
-        pull_policy: PullPolicy,
-        entrypoint: Option<String>,
-    },
-}
-
-// The launch settings shared by a prepared image and an image reference,
-// validated before anything is uploaded.
+// The launch settings, validated before the run is sent.
 struct Settings {
     name: Name,
     auto_remove: bool,
@@ -375,28 +358,17 @@ struct Settings {
 pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let request_id = args.request.announce("run", output);
     let detach = args.detach;
-    let origin = origin(&args)?;
+    let image = args.image.clone();
+    let pull_policy = args.pull_policy;
+    let entrypoint = args.entrypoint.clone();
     let settings = settings(client, args, request_id).await?;
     let auto_remove = settings.auto_remove;
-    let creation = match origin {
-        Origin::Prepared(path) => {
-            let spec = prepared(client, &path, settings).await?;
-            let request = CreateRequest { request_id, spec };
-            client.post(route::INSTANCES, &request).await?
-        }
-        Origin::Image {
-            image,
-            pull_policy,
-            entrypoint,
-        } => {
-            let request = RunRequest {
-                request_id,
-                run: run_spec(settings, image, pull_policy, entrypoint),
-            };
-            let response: RunResponse = client.post(route::RUNS, &request).await?;
-            wait_run(client, request_id, response).await?
-        }
+    let request = RunRequest {
+        request_id,
+        run: run_spec(settings, image, pull_policy, entrypoint),
     };
+    let response: RunResponse = client.post(route::RUNS, &request).await?;
+    let creation = wait_run(client, request_id, response).await?;
     output.progress(format_args!(
         "instance {} attempt {} operation {}",
         creation.instance.id, creation.instance.attempt, creation.operation.id
@@ -438,23 +410,6 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
         wait_removed(client, creation.instance.id).await?;
     }
     Ok(outcome)
-}
-
-fn origin(args: &RunArgs) -> Result<Origin> {
-    match (&args.prepared, &args.image) {
-        (Some(_), _) if args.entrypoint.is_some() => {
-            Err(Error::invalid("--entrypoint applies to OCI image sources"))
-        }
-        (Some(path), None) => Ok(Origin::Prepared(path.clone())),
-        (None, Some(image)) => Ok(Origin::Image {
-            image: image.clone(),
-            pull_policy: args.pull_policy,
-            entrypoint: args.entrypoint.clone(),
-        }),
-        _ => Err(Error::invalid(
-            "select exactly one image or --prepared source",
-        )),
-    }
 }
 
 async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Result<Settings> {
@@ -612,123 +567,6 @@ fn run_spec(
             tags: settings.tags,
         },
     }
-}
-
-// Uploads a prepared image directory to the daemon, artifacts first.
-async fn import(client: &Client, path: &Path) -> Result<(ContentDigest, PreparedImage)> {
-    let image = PreparedImage::load(path)?;
-    for artifact in [&image.kernel, &image.runtime, &image.application] {
-        client
-            .upload_artifact(&artifact.digest, &artifact.path, artifact.size_bytes)
-            .await?;
-    }
-
-    let id = client
-        .publish_prepared_image(image.transfer_manifest()?)
-        .await?;
-    Ok((id, image))
-}
-
-// A prepared image carries its own process defaults; flags override them.
-async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<InstanceSpec> {
-    let (image, prepared) = import(client, path).await?;
-    let mut process = prepared.process;
-    if settings.readiness.is_some() {
-        process.readiness = settings.readiness;
-    }
-
-    if let Some(path) = settings.working_directory {
-        process.working_directory = path;
-    }
-
-    if let Some(user) = settings.user {
-        process.user = user;
-    }
-
-    if let Some(signal) = settings.stop_signal {
-        process.stop_signal = signal;
-    }
-
-    process.init = settings.init;
-    process.pre_stop = settings.pre_stop;
-    if let Some(grace) = settings.stop_grace_ms {
-        process.stop_grace_ms = grace;
-    }
-
-    process.validate()?;
-    let mut environment = prepared.env;
-    environment.retain(|name, _| !settings.secrets.environment.contains_key(name));
-    environment.extend(settings.environment);
-    Ok(InstanceSpec {
-        image_mib: 0,
-        workspaces: resolve_workspaces(client, &settings.workspaces).await?,
-        mounts: resolve_mounts(client, &settings.mounts).await?,
-        bundles: settings.bundles,
-        datasets: settings.datasets,
-        private_network: settings.private_network,
-        secrets: settings.secrets,
-        ledgers: settings.ledgers,
-        children: None,
-        restart: settings.restart,
-        lifetime_ms: settings.lifetime_ms,
-        auto_remove: settings.auto_remove,
-        egress: settings.egress,
-        published_ports: settings.published_ports,
-        exposed_ports: settings.exposed_ports,
-        events: settings.events,
-        functions: settings.functions,
-        durables: settings.durables,
-        name: settings.name,
-        image,
-        argv: if settings.argv.is_empty() {
-            prepared.argv
-        } else {
-            settings.argv
-        },
-        environment,
-        process,
-        resources: settings.resources,
-        runtime: settings.runtime,
-        identity: settings.identity,
-        placement: settings.placement,
-        priority: settings.priority,
-        preemptible: settings.preemptible,
-        tags: settings.tags,
-    })
-}
-
-async fn resolve_mounts(
-    client: &Client,
-    mounts: &[VolumeMountRequest],
-) -> Result<Vec<VolumeMount>> {
-    let mut selected = Vec::new();
-    for mount in mounts {
-        let selector: Selector = mount.volume.parse()?;
-        let inspection: volume::Inspection = client.get(&route::volume(&selector)).await?;
-        selected.push(VolumeMount {
-            volume: inspection.volume.id,
-            target: mount.target.clone(),
-            read_only: mount.read_only,
-        });
-    }
-    Ok(selected)
-}
-
-async fn resolve_workspaces(
-    client: &Client,
-    mounts: &[WorkspaceMountRequest],
-) -> Result<Vec<WorkspaceMount>> {
-    let mut selected = Vec::new();
-    for mount in mounts {
-        let selector: Selector = mount.workspace.parse()?;
-        let inspection: workspace::Inspection = client.get(&route::workspace(&selector)).await?;
-        selected.push(WorkspaceMount {
-            workspace: inspection.workspace.id,
-            target: mount.target.clone(),
-            access: mount.access,
-        });
-    }
-    Ok(selected)
 }
 
 // Starts an instance that a command drives afterwards, and waits until it runs.

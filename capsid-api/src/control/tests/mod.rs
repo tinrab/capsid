@@ -118,10 +118,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "content-addressed bytes, not a record; using them needs the transfer that carried them",
     ),
     (
-        route::PREPARED_IMAGE,
-        "publishes an image in the caller's project only after the transfer holds its artifacts",
-    ),
-    (
         route::BUNDLE,
         "a push carries the bytes, which capsid-bundle checks against the digest",
     ),

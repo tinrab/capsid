@@ -9,6 +9,7 @@ import socket
 import subprocess
 import time
 
+from acceptance_arguments import ASSETS
 from acceptance_process import wait_until
 
 
@@ -30,7 +31,7 @@ class CliSession:
         root,
         report_dir,
         diagnostic_unjailed,
-        guest_assets=None,
+        guest_assets=ASSETS,
         image_storage_mib=None,
         daemon_args=(),
         default_egress="none",
@@ -38,6 +39,10 @@ class CliSession:
         worker=True,
     ):
         self.environment = {**os.environ, **(environment or {})}
+        # Workers that the suite starts find the bundle here: a worker without
+        # one has no Firecracker runtime.
+        if guest_assets is not None:
+            self.environment["CAPSID_GUEST_ASSETS"] = str(guest_assets)
         if default_egress is None:
             self.environment.pop("CAPSID_EGRESS", None)
         else:
@@ -75,6 +80,12 @@ class CliSession:
         return self.execute(
             *argv, expected=expected, timeout=timeout, input=input
         ).stdout
+
+    def import_image(self, archive, name, *scope):
+        """Imports an OCI archive under `name`, in the project that `scope`
+        selects, such as `("--project", "alpha")`, and returns the name."""
+        self.command(*scope, "image", "import", archive, "--name", name, timeout=300)
+        return name
 
     def json(self, *argv, expected=0, timeout=60, input=None):
         """Runs a command with --json and parses its output."""

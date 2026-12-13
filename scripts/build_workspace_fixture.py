@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Build trusted SSHFS/SFTP feasibility assets without mounting disks on the host."""
+"""Build the workspace fixtures' application disks without mounting disks on the host.
+
+Their kernel and runtime disk are the guest asset bundle's; the runtime disk
+already holds sshfs for the agent's workspace mounts.
+"""
 
 import argparse
 import hashlib
@@ -9,7 +13,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from guest_images import build_guest_packages, digest, make_disk, trusted_archive
+from guest_images import (
+    FIXTURE_PROCESS,
+    PROTOCOL_VERSION,
+    build_guest_packages,
+    digest,
+    make_disk,
+    trusted_archive,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -87,34 +98,37 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--with-nfs", action="store_true")
     parser.add_argument(
-        "--kernel",
-        type=Path,
-        help="guest kernel; defaults to the flake's workspace kernel, which supports quotas",
-    )
-    parser.add_argument("--agent-mounts", action="store_true")
-    parser.add_argument(
-        "--builder-assets",
-        type=Path,
-        help="also build OCI job input and a workspace-capable builder manifest",
+        "--sshfs",
+        action="store_true",
+        help="put sshfs and its closure in the application disk",
     )
     parser.add_argument(
-        "--prepared", type=Path, default=REPO / "fixtures/hello/prepared.json"
+        "--image",
+        action="store_true",
+        help="also write the application tree as an OCI archive for the daemon",
+    )
+    parser.add_argument(
+        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
     args = parser.parse_args()
-    if args.builder_assets and not args.agent_mounts:
-        parser.error("--builder-assets requires --agent-mounts")
     args.output.mkdir(parents=True, exist_ok=False)
-    sshfs, sftp = package("sshfs"), package("sftp")
+    sftp = package("sftp")
     extra = (
         {name: package(name) for name in ("nfs", "transport")} if args.with_nfs else {}
     )
-    binaries = build_guest_packages(REPO, ["capsid-agent", "capsid-workspace"])
+    binaries = build_guest_packages(REPO, ["capsid-workspace"])
     build_guest_packages(REPO, ["capsid-workspace"], examples=["workspace-sftp-probe"])
     probe = binaries / "examples/workspace-sftp-probe"
     service = binaries / "capsid-workspace"
-    kernel = args.kernel or package("kernel") / "vmlinux"
+    sshfs = Path(os.environ["CAPSID_GUEST_SSHFS"]) if args.sshfs else None
     closure = subprocess.run(
-        ["nix-store", "--query", "--requisites", str(sshfs), *map(str, extra.values())],
+        [
+            "nix-store",
+            "--query",
+            "--requisites",
+            *([str(sshfs)] if sshfs else []),
+            *map(str, extra.values()),
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -123,16 +137,13 @@ def main():
     tree = args.output / "application-tree"
     tree.mkdir()
     inputs = {}
-    for source in map(Path, [] if args.agent_mounts else closure):
+    for source in map(Path, closure):
         destination = tree / source.relative_to("/")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, destination, symlinks=True)
         for directory, _, _ in os.walk(destination):
             Path(directory).chmod(0o755)
         inputs[str(source)] = "pinned Nix runtime closure"
-    manifest = json.loads(args.prepared.read_text())
-    # Only extract the known source tree we construct here. Existing application
-    # disks remain opaque and are never inspected with a host filesystem parser.
     busybox = Path(os.environ["CAPSID_GUEST_BUSYBOX"])
     for directory in ("bin", "app", "dev", "proc", "sys", "tmp", "state", "etc"):
         (tree / directory).mkdir(exist_ok=True)
@@ -149,7 +160,7 @@ def main():
         inputs[name] = digest(source)
     for name in ("sh", "echo", "sleep", "mkdir", "cat", "touch"):
         (tree / "bin" / name).symlink_to("busybox")
-    if not args.agent_mounts:
+    if sshfs:
         (tree / "bin/sshfs").symlink_to(sshfs / "bin/sshfs")
     for package_name, name in (("nfs", "ganesha.nfsd"), ("transport", "socat")):
         if package_name in extra:
@@ -159,87 +170,35 @@ def main():
     )
     (tree / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
     make_disk(
-        args.output / "application.ext4",
-        tree,
-        size_mib=32 if args.agent_mounts else 256,
+        args.output / "application.ext4", tree, size_mib=256 if closure else 32
     )
-    if args.builder_assets:
+    if args.image:
         oci_archive(tree, args.output)
     shutil.rmtree(tree)
-    for key in ("kernel", "runtime"):
-        if key == "runtime" and args.agent_mounts:
-            agent = binaries / "capsid-agent"
-            runtime = args.output / "runtime-tree"
-            for directory in ("bin", "sbin", "dev", "proc", "sys", "run", "tmp"):
-                (runtime / directory).mkdir(parents=True)
-            for source in map(Path, closure):
-                inputs[str(source)] = "pinned trusted runtime closure"
-                destination = runtime / source.relative_to("/")
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(source, destination, symlinks=True)
-                for directory, _, _ in os.walk(destination):
-                    Path(directory).chmod(0o755)
-            for source, name in (
-                (busybox, "bin/busybox"),
-                (agent, "sbin/capsid-agent"),
-                (REPO / "guest/init", "init"),
-            ):
-                shutil.copyfile(source, runtime / name)
-                (runtime / name).chmod(0o755)
-                inputs[name] = digest(source)
-            (runtime / "sbin/workspace-sshfs").symlink_to(sshfs / "bin/sshfs")
-            (runtime / "bin/sh").symlink_to("busybox")
-            make_disk(args.output / "runtime.ext4", runtime, size_mib=256)
-            shutil.rmtree(runtime)
-            manifest[key].update(
-                path="runtime.ext4",
-                digest=f"sha256:{digest(args.output / 'runtime.ext4')}",
-                size_bytes=(args.output / "runtime.ext4").stat().st_size,
-            )
-            continue
-        source = (
-            kernel if key == "kernel" else args.prepared.parent / manifest[key]["path"]
+    bundle = json.loads(args.assets.read_text())
+    manifest = {
+        "schema_version": 3,
+        "architecture": "x86_64",
+        "guest_protocol_version": PROTOCOL_VERSION,
+        "firecracker_version": "1.17.0",
+        "argv": ["/app/hello", "long"],
+        "env": {},
+        "process": FIXTURE_PROCESS,
+    }
+    for key, name in (("kernel", "vmlinux"), ("runtime", "runtime.ext4")):
+        source = (args.assets.parent / bundle["artifacts"][name]["path"]).resolve(
+            strict=True
         )
-        if key == "kernel":
-            manifest[key].update(
-                digest=f"sha256:{digest(source)}", size_bytes=source.stat().st_size
-            )
-        else:
-            assert f"sha256:{digest(source)}" == manifest[key]["digest"]
-        name = "vmlinux" if key == "kernel" else "runtime.ext4"
         shutil.copyfile(source, args.output / name)
-        manifest[key]["path"] = name
-    manifest["application"].update(
-        path="application.ext4",
-        digest=f"sha256:{digest(args.output / 'application.ext4')}",
-        size_bytes=(args.output / "application.ext4").stat().st_size,
-    )
+        manifest[key] = {**bundle["artifacts"][name], "path": name}
+    application = args.output / "application.ext4"
+    manifest["application"] = {
+        "path": "application.ext4",
+        "digest": f"sha256:{digest(application)}",
+        "size_bytes": application.stat().st_size,
+    }
+    inputs["guest_assets"] = digest(args.assets)
     (args.output / "prepared.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    if args.builder_assets:
-        bundle = json.loads(args.builder_assets.read_text())
-        copied = {}
-        for name in ("builder.ext4", "capsid-agent", "capsid-isolate.oci.tar"):
-            artifact = bundle["artifacts"][name]
-            source = (args.builder_assets.parent / artifact["path"]).resolve(
-                strict=True
-            )
-            assert (
-                source.stat().st_size == artifact["size_bytes"]
-                and f"sha256:{digest(source)}" == artifact["digest"]
-            )
-            shutil.copyfile(source, args.output / name)
-            copied[name] = {**artifact, "path": name}
-        bundle["artifacts"] = copied
-        for name, key in (("vmlinux", "kernel"), ("runtime.ext4", "runtime")):
-            value = manifest[key]
-            bundle["artifacts"][name] = value.copy()
-        bundle["inputs"]["workspace_runtime_manifest"] = digest(
-            args.output / "prepared.json"
-        )
-        bundle["inputs"]["base_builder_manifest"] = digest(args.builder_assets)
-        (args.output / "workspace-builder.json").write_text(
-            json.dumps(bundle, indent=2) + "\n"
-        )
     (args.output / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
     print(args.output / "prepared.json")
 

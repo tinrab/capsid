@@ -42,6 +42,7 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: Default::default(),
+            guest_assets: None,
             diagnostic_unjailed: true,
             settled_at: Default::default(),
             capacity: Capacity {

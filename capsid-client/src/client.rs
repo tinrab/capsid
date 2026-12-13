@@ -509,11 +509,10 @@ impl Client {
         headers: HeaderMap,
         refused_by_follower: &mut bool,
     ) -> Result<Buffered> {
-        // Artifact upload and manifest publication verify bounded image data.
-        // Give them the upload protocol's deadline rather than the short control
-        // RPC deadline; neither a timeout nor reconnect replays the mutation.
-        let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path)
-            || method == Method::POST && route::within(route::PREPARED_IMAGES, path);
+        // An artifact upload verifies bounded image data. Give it the upload
+        // protocol's deadline rather than the short control RPC deadline;
+        // neither a timeout nor reconnect replays the mutation.
+        let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path);
         let commit = method == Method::POST
             && (route::within(route::INSTANCES, path) && path.ends_with("/commit")
                 || path == route::IMAGE_PUSHES);
@@ -712,14 +711,6 @@ impl Client {
         self.send(Method::PUT, &route::artifact(digest), body, length)
             .await?;
         Ok(())
-    }
-
-    pub async fn publish_prepared_image(&self, manifest: Vec<u8>) -> Result<ContentDigest> {
-        let id = ContentDigest::of(&manifest);
-        let _: serde_json::Value = self
-            .post_bytes(&route::prepared_image(&id), manifest)
-            .await?;
-        Ok(id)
     }
 }
 

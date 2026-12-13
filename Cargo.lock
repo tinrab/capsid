@@ -617,7 +617,6 @@ name = "capsid"
 version = "0.1.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
- "capsid-artifact",
  "capsid-attachment",
  "capsid-authority",
  "capsid-client",
@@ -639,6 +638,7 @@ dependencies = [
  "capsid-protocol",
  "capsid-proxy",
  "capsid-recovery",
+ "capsid-runtime",
  "capsid-task",
  "clap",
  "futures-util",
