@@ -3,6 +3,7 @@ pub mod activity;
 pub mod admission;
 pub mod api;
 pub mod autoscale;
+pub mod bucket;
 pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
@@ -72,7 +73,7 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, ApiKeyId, BackupId, CallId, ClusterId, CredentialId, DatasetId,
+    AgentId, AgentTag, ApiKeyId, BackupId, BucketId, CallId, UploadId, ClusterId, CredentialId, DatasetId,
     DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId,
     LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId,
     ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,

@@ -37,6 +37,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         workspaces: Vec::new(),
         private_network: None,
         secrets: Default::default(),
+        buckets: Vec::new(),
         ledgers: Default::default(),
         children: None,
         restart: Default::default(),

@@ -54,6 +54,17 @@ struct QuotaArgs {
     ledgers: Option<u64>,
 
     #[arg(long)]
+    buckets: Option<u64>,
+
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        value_name = "SIZE",
+        help = "What buckets hold together, such as 500GiB"
+    )]
+    bucket_size: Option<u64>,
+
+    #[arg(long)]
     datasets: Option<u64>,
 
     #[arg(
@@ -135,6 +146,8 @@ impl QuotaArgs {
             (Limit::Routes, self.routes),
             (Limit::ApiKeys, self.api_keys),
             (Limit::Ledgers, self.ledgers),
+            (Limit::Buckets, self.buckets),
+            (Limit::BucketMib, self.bucket_size),
             (Limit::Datasets, self.datasets),
             (Limit::DatasetMib, self.dataset_size),
             (Limit::LogMib, self.logs),

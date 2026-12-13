@@ -11,6 +11,8 @@ named_enum! {
     pub enum Category {
         NotFound = "not_found",
         Conflict = "conflict",
+        // A condition of the request, such as `If-Match`, does not hold.
+        PreconditionFailed = "precondition_failed",
         Busy = "busy",
         QuotaExceeded = "quota_exceeded",
         StorageFull = "storage_full",
@@ -42,6 +44,7 @@ impl Category {
             Self::PermissionDenied => 403,
             Self::NotFound => 404,
             Self::Conflict => 409,
+            Self::PreconditionFailed => 412,
             Self::QuotaExceeded => 429,
             Self::Internal => 500,
             Self::Unsupported => 501,
@@ -58,6 +61,7 @@ impl Category {
             403 => Self::PermissionDenied,
             404 => Self::NotFound,
             409 => Self::Conflict,
+            412 => Self::PreconditionFailed,
             429 => Self::QuotaExceeded,
             501 => Self::Unsupported,
             421 | 503 => Self::Busy,
@@ -71,6 +75,7 @@ impl Category {
         match self {
             Self::NotFound => io::ErrorKind::NotFound,
             Self::Conflict => io::ErrorKind::AlreadyExists,
+            Self::PreconditionFailed => io::ErrorKind::Other,
             Self::Busy => io::ErrorKind::WouldBlock,
             Self::QuotaExceeded => io::ErrorKind::QuotaExceeded,
             Self::StorageFull => io::ErrorKind::StorageFull,
@@ -259,6 +264,12 @@ macro_rules! failure_constructors {
             message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
         ) -> Self {
             Self::failure($crate::Category::Unauthenticated, message)
+        }
+
+        $vis fn precondition_failed(
+            message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
+        ) -> Self {
+            Self::failure($crate::Category::PreconditionFailed, message)
         }
 
         $vis fn busy(message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>) -> Self {

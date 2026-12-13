@@ -1,4 +1,5 @@
 mod attachments;
+mod buckets;
 mod polls;
 mod transfers;
 mod workspaces;
@@ -99,6 +100,7 @@ pub(crate) async fn handle(
         Route::JoinController => json_reply(join(request, connection).await),
         Route::Raft => reply(raft(request, connection).await, JSON),
         Route::ControllerArtifact => reply(controller_artifact(request, connection).await, JSON),
+        Route::ControllerBlob => json_reply(buckets::hold(request, connection).await),
         Route::ControllerKeyring => reply(controller_keyring(request, connection).await, JSON),
         Route::EnrollHost => reply(enroll_host(request, connection).await, JSON),
         Route::Enroll => reply(enroll(request, connection).await, JSON),
@@ -136,6 +138,7 @@ pub(crate) async fn handle(
         Route::DatasetUpload => {
             json_reply(transfers::upload_dataset(request, peer, connection).await)
         }
+        Route::BucketBlob => json_reply(buckets::blob(request, peer, connection).await),
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => {
             worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")

@@ -287,6 +287,16 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
                 ")"
             ),
         ),
+        ObjectKind::Bucket => (
+            Resource::Bucket,
+            concat!(
+                "SELECT id, project, name FROM buckets
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
         ObjectKind::Dataset => (
             Resource::Dataset,
             concat!(

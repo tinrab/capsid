@@ -1,6 +1,7 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DurableClassId, FunctionId, NodeId,
+    DurableClassId, FunctionId, NodeId, ProjectId,
+    bucket::{Bucket, Listing, Object},
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
@@ -74,6 +75,19 @@ pub enum GuestReply {
 
     Receipt(Receipt),
 
+    Buckets(Vec<Bucket>),
+
+    // The project of a bucket the instance may use, and the most one of its
+    // objects may hold.
+    Admitted { project: ProjectId, most: u64 },
+
+    Object(Box<Object>),
+
+    // The object a delete removed, if there was one.
+    Deleted(Option<Box<Object>>),
+
+    Listing(Listing),
+
     Done,
 }
 
@@ -140,6 +154,10 @@ replies! {
     Step(value) => Option<Payload> = value;
     Slept(slept) => Slept = slept;
     Receipt(receipt) => Receipt = receipt;
+    Buckets(buckets) => Vec<Bucket> = buckets;
+    Object(object) => Object = *object;
+    Deleted(object) => Option<Object> = object.map(|object| *object);
+    Listing(listing) => Listing = listing;
 }
 
 impl TryFrom<GuestReply> for Next {

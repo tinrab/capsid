@@ -41,6 +41,9 @@ const MAX_IMAGE_MIB: u64 = 64 * KIB;
 // The largest version of a dataset, 16 TiB.
 const MAX_DATASET_MIB: u64 = 16 * MIB;
 
+// The largest object of a bucket, 1 TiB, as large as a file of a dataset.
+const MAX_OBJECT_MIB: u64 = MIB;
+
 pub const PROFILE_NAME: NameRule = NameRule::dns_label(
     "profile names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
 );
@@ -57,6 +60,8 @@ named_enum! {
         ImageMib = "image_mib",
         // One version of a dataset.
         DatasetMib = "dataset_mib",
+        // One object of a bucket.
+        ObjectMib = "object_mib",
         WorkloadReplicas = "workload_replicas",
         FunctionSandboxes = "function_sandboxes",
         FunctionValueMib = "function_value_mib",
@@ -107,6 +112,7 @@ impl Ceiling {
             Self::InstancePriority => u64::from(Priority::MAXIMUM),
             Self::ImageMib => MAX_IMAGE_MIB,
             Self::DatasetMib => MAX_DATASET_MIB,
+            Self::ObjectMib => MAX_OBJECT_MIB,
             Self::WorkloadReplicas => u64::from(workload::MAX_REPLICAS),
             Self::FunctionSandboxes | Self::FunctionWarm => u64::from(function::MAX_SANDBOXES),
             Self::FunctionValueMib => len_u64(function::MAX_PARTS),
@@ -155,6 +161,7 @@ impl Ceiling {
             Self::InstanceVcpus
             | Self::ImageMib
             | Self::DatasetMib
+            | Self::ObjectMib
             | Self::WorkloadReplicas
             | Self::FunctionSandboxes
             | Self::FunctionValueMib
@@ -950,6 +957,10 @@ impl Terms {
 
     pub fn check_dataset(&self, mib: u64) -> Result<()> {
         self.check(Ceiling::DatasetMib, mib)
+    }
+
+    pub fn check_object(&self, mib: u64) -> Result<()> {
+        self.check(Ceiling::ObjectMib, mib)
     }
 
     pub fn check_function(&self, spec: &function::Spec) -> Result<()> {

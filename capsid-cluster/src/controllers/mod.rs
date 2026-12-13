@@ -1,4 +1,5 @@
 pub mod artifacts;
+pub mod blobs;
 mod connections;
 pub mod keyring;
 

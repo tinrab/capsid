@@ -28,7 +28,7 @@ use rustix::fs::{self, Mode, OFlags};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     fs::{File, OpenOptions, hard_link, remove_file},
-    io::AsyncWriteExt,
+    io::{AsyncWrite, AsyncWriteExt},
     net::UnixStream,
     task, time,
 };
@@ -614,6 +614,50 @@ impl Client {
             .send_buffered(Method::GET, path, Bytes::new(), HeaderMap::new())
             .await?
             .bytes)
+    }
+
+    pub async fn delete<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
+        let reply = self
+            .send_buffered(Method::DELETE, path, Bytes::new(), HeaderMap::new())
+            .await?;
+        Ok(serde_json::from_slice(&reply.bytes)?)
+    }
+
+    // Streams the body of a GET into `sink` and returns the answer's status
+    // and headers; a 304 has no body.
+    pub async fn download(
+        &self,
+        path: &str,
+        headers: HeaderMap,
+        sink: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<(StatusCode, HeaderMap)> {
+        let mut request = exchange::build(
+            self.request(Method::GET, path),
+            Full::new(Bytes::new()),
+        )?;
+        request.headers_mut().extend(headers);
+        let reply = with_deadline(CONTROL_TIMEOUT, "download response", async {
+            self.exchange(request).await
+        })
+        .await??;
+        let status = reply.status();
+        if !status.is_success() && status != StatusCode::NOT_MODIFIED {
+            return Err(reply.rejection().await);
+        }
+
+        let answer = reply.response.headers().clone();
+        let mut body = reply.response.into_body();
+        while let Some(frame) =
+            with_deadline(BODY_STALL_TIMEOUT, "download body", body.frame()).await?
+        {
+            let frame =
+                frame.map_err(|error| Error::internal("download body failed").with_source(error))?;
+            if let Ok(data) = frame.into_data() {
+                sink.write_all(&data).await?;
+            }
+        }
+        sink.flush().await?;
+        Ok((status, answer))
     }
 
     // Every record of a list that comes in pages.

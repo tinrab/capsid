@@ -80,6 +80,8 @@ directory! {
         bundles = "bundles";
         // Versioned datasets, one directory for each project.
         datasets = "datasets";
+        // The blobs that objects of buckets name, one directory for each project.
+        buckets = "buckets";
         // New versions that sandboxes here wrote, until a controller has them.
         dataset_outputs = "dataset-outputs";
         dataset_options = "datasets.json";
@@ -229,6 +231,13 @@ directory! {
         ingress = "ingress";
     }
 
+    BucketsDir {
+        // Complete blobs, named by their digest.
+        blobs = "blobs";
+        // Blobs on their way in, named by their upload.
+        uploads = "uploads";
+    }
+
     DatasetsDir {
         // The content of files, named by its digest.
         objects = "objects";
@@ -316,6 +325,10 @@ impl StateRoot {
 
     pub fn bundle(&self, digest: &ContentDigest) -> PathBuf {
         self.bundles().join(digest.hex())
+    }
+
+    pub fn buckets_of(&self, project: ProjectId) -> BucketsDir {
+        BucketsDir(self.buckets().join(project.to_string()))
     }
 
     pub fn datasets_of(&self, project: ProjectId) -> DatasetsDir {

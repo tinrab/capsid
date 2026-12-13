@@ -6,6 +6,7 @@ mod autoscale_queue;
 mod bundles;
 mod checkpoints;
 mod children;
+mod buckets;
 mod datasets;
 mod dispatch;
 mod drain;
@@ -206,6 +207,10 @@ impl ControllerStore {
 
     pub fn peer_addresses(&self) -> Vec<String> {
         self.connection.peer_addresses()
+    }
+
+    pub fn own_address(&self) -> Option<String> {
+        self.connection.own_address()
     }
 }
 

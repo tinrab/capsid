@@ -46,6 +46,7 @@ named_enum! {
         // Keys for a project's routes, which open nothing in the API.
         ApiKey = "api_key",
         Ledger = "ledger",
+        Bucket = "bucket",
         Dataset = "dataset",
         Workspace = "workspace",
         Secret = "secret",
@@ -83,6 +84,7 @@ impl ObjectKind {
                 | Self::Checkpoint
                 | Self::Network
                 | Self::Ledger
+                | Self::Bucket
                 | Self::Dataset
                 | Self::Workspace
                 | Self::Secret
@@ -237,7 +239,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 20] = [
+const PROJECT_KINDS: [ObjectKind; 21] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -254,6 +256,7 @@ const PROJECT_KINDS: [ObjectKind; 20] = [
     ObjectKind::Network,
     ObjectKind::Route,
     ObjectKind::Ledger,
+    ObjectKind::Bucket,
     ObjectKind::Dataset,
     ObjectKind::Workspace,
     ObjectKind::Secret,

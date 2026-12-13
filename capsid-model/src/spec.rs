@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle,
     cluster::Labels,
     dataset,
     durable::MAX_CLASSES,
@@ -177,6 +177,9 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<Binding>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buckets: Vec<bucket::Binding>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,
 
@@ -254,6 +257,7 @@ impl Launch {
             private_network: None,
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
+            buckets: Vec::new(),
             children: None,
             identity: Delivery::default(),
             resources: Resources::default(),
@@ -315,6 +319,7 @@ impl Validate for Launch {
         }
 
         Binding::validate_all(&self.ledgers)?;
+        bucket::Binding::validate_all(&self.buckets)?;
         if let Some(budget) = &self.children {
             budget.validate()?;
         }
@@ -445,6 +450,7 @@ impl RunSpec {
             private_network: launch.private_network.clone(),
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
+            buckets: launch.buckets.clone(),
             children: launch.children.clone(),
             identity: launch.identity.clone(),
             resources: launch.resources.clone(),
@@ -541,6 +547,9 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<Binding>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buckets: Vec<bucket::Binding>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,

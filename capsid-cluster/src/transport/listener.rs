@@ -104,6 +104,7 @@ impl Listener {
         execution: Arc<OnceLock<ExecutionHandle>>,
         attachments: Arc<Broker>,
         keyring: Keyring,
+        connections: Arc<controllers::ControllerConnections>,
     ) -> Result<Self> {
         if let Some(expected) = identity.info.libp2p
             && capsid_p2p::Identity::load(&root.peer())?.peer_id() != expected
@@ -131,7 +132,6 @@ impl Listener {
                 .await?
         };
         let leadership = authority.leadership();
-        let connections = Arc::new(controllers::ControllerConnections::new(&root));
         let artifacts = {
             let (root, authority) = (root.as_ref().clone(), authority.clone());
             let connections = Arc::clone(&connections);
@@ -143,6 +143,7 @@ impl Listener {
         let unsealing = {
             let (root, authority, keyring) =
                 (root.as_ref().clone(), authority.clone(), keyring.clone());
+            let connections = Arc::clone(&connections);
             ServiceTask::spawn("keyring unsealing", move |_| async move {
                 controllers::keyring::run(root, authority, connections, keyring).await;
                 Ok(())
@@ -167,6 +168,7 @@ impl Listener {
                 execution,
                 attachments,
                 keyring,
+                controllers: connections,
                 transport_peer: None,
                 transport_protocol: None,
                 certificate: None,

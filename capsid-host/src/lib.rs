@@ -29,7 +29,7 @@ pub use files::{
     sync_parent,
 };
 pub use layout::{
-    AttemptDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir, FETCHED,
+    AttemptDir, BucketsDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir, FETCHED,
     IMAGE_MANIFEST, ImageDir, InstanceDir, MANIFEST, PeerDir, PreparationDir, PublisherDir,
     StateRoot, VolumeDir, VolumeExportDir,
 };

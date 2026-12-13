@@ -24,7 +24,7 @@ use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::{sync::Semaphore, task};
 
-use crate::{dispatch::Subject, egress_authority};
+use crate::{controllers::ControllerConnections, dispatch::Subject, egress_authority};
 
 pub use crate::transport::service::Service;
 
@@ -123,6 +123,7 @@ struct Connection {
     execution: Arc<OnceLock<ExecutionHandle>>,
     attachments: Arc<Broker>,
     keyring: Keyring,
+    controllers: Arc<ControllerConnections>,
     transport_peer: Option<control::Peer>,
     transport_protocol: Option<&'static str>,
     certificate: Option<Arc<Vec<u8>>>,

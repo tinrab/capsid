@@ -1,4 +1,5 @@
 mod authority;
+pub mod blobs;
 pub mod calls;
 pub mod children;
 pub mod durables;
@@ -10,7 +11,7 @@ mod streams;
 
 pub use authority::{answer, decide_waiting, execute};
 pub use operation::{
-    Broker, ChildOperation, FunctionOperation, GuestCall, GuestOperation, MAX_DECISION_WAIT,
+    Broker, BucketOperation, ChildOperation, FunctionOperation, GuestCall, GuestOperation, MAX_DECISION_WAIT,
     ScriptOperation,
 };
 pub use reply::{GuestReply, Reach};

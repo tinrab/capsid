@@ -1,5 +1,6 @@
 pub(crate) mod access;
 pub(crate) mod activity;
+pub(crate) mod buckets;
 pub(crate) mod bundles;
 pub(crate) mod checkpoints;
 pub(crate) mod cluster;

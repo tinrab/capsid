@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, checkpoints, datasets, egress, events, functions,
+        ControllerStore, buckets, bundles, checkpoints, datasets, egress, events, functions,
         instances::{
             self, CreationLookup, INSTANCE_BY_CREATION, find_operation_for_request, get_creation,
             get_intent, insert_instance, insert_operation, update_instance, update_intent,
@@ -280,6 +280,7 @@ impl ControllerStore {
         )?;
 
         ledgers::check(&tx, project, &run.launch.ledgers)?;
+        buckets::check(&tx, project, &run.launch.buckets)?;
         // Only a check: the instance pins its datasets when it is created.
         datasets::pin(&tx, project, &mut run.launch.datasets.clone())?;
         let intent = RunIntent {
@@ -470,6 +471,7 @@ impl Creator {
         let scope = self.scope;
         let project = launch_project(tx, request, replaces, project, scope)?;
         ledgers::pin(tx, project, &mut spec.ledgers)?;
+        buckets::pin(tx, project, &mut spec.buckets)?;
         datasets::pin(tx, project, &mut spec.datasets)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
