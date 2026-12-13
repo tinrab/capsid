@@ -159,9 +159,11 @@ impl ClaimRound {
             if mutated(Mutation::SkipPrevious) && std::ptr::eq(set, &route.previous) {
                 continue;
             }
+
             if set.is_empty() {
                 continue;
             }
+
             let answered = set
                 .iter()
                 .filter(|node| self.answers.contains_key(node))
@@ -357,6 +359,7 @@ impl Sequencer {
             progress.last = end;
             progress.matched.insert(local, end_index);
         }
+
         for node in route.replicas.iter().filter(|node| **node != local) {
             let next = round
                 .answers
@@ -364,6 +367,7 @@ impl Sequencer {
                 .map_or(end_index + 1, |claimed| claimed.committed + 1);
             sequencer.replicate(*node, next);
         }
+
         sequencer.recompute();
         sequencer
             .wait(end_index, Instant::now() + ALIGN_TIMEOUT)
@@ -482,6 +486,7 @@ impl Sequencer {
                 if progress.committed >= index {
                     return Ok(());
                 }
+
                 self.usable(&progress)?;
             }
             match time::timeout_at(deadline, committed.changed()).await {
@@ -526,6 +531,7 @@ impl Sequencer {
                 _ => {}
             }
         }
+
         let needed = majority(self.inner.route.replicas.len());
         if confirmed < needed {
             return Err(Error::busy(format!(
@@ -550,6 +556,7 @@ impl Sequencer {
                 )));
             }
         }
+
         let expected = lock(&self.inner.store).generation_at(snapshot.index);
         if expected.is_some_and(|generation| generation != snapshot.generation) {
             return Err(Error::invalid(format!(
@@ -593,6 +600,7 @@ impl Sequencer {
                 let _ = sent.send(result.is_ok());
             });
         }
+
         drop(sent);
         let needed = majority(self.inner.route.replicas.len());
         let mut held = 1;
@@ -603,6 +611,7 @@ impl Sequencer {
                 None => break,
             }
         }
+
         if held < needed {
             return Err(Error::busy(format!(
                 "the snapshot of log {} at index {} reached {held} of the {needed} replicas it needs",
@@ -635,6 +644,7 @@ impl Sequencer {
         if let Some(generation) = progress.fenced {
             return Err(fenced_error(&self.inner.route.log, generation));
         }
+
         if progress.stopped {
             return Err(Error::busy(format!(
                 "the sequencer of log {} at generation {} stopped",
@@ -694,6 +704,7 @@ impl Sequencer {
                 let _ = sent.send((node, reply));
             });
         }
+
         drop(sent);
         let mut answers = BTreeMap::new();
         let mut deadline = None;
@@ -847,6 +858,7 @@ impl Sequencer {
                     route.log
                 )));
             }
+
             from = last.index + 1;
         }
         Ok(())
@@ -886,12 +898,14 @@ impl Sequencer {
             if last {
                 return Ok(());
             }
+
             if size == 0 {
                 return Err(Error::busy(format!(
                     "worker {source} sent an empty part of the snapshot of log {}",
                     route.log
                 )));
             }
+
             offset += size;
         }
     }
@@ -931,9 +945,11 @@ impl Sequencer {
                     )));
                 }
             }
+
             if last {
                 return Ok(());
             }
+
             offset += size;
         }
     }
@@ -962,6 +978,7 @@ impl Sequencer {
             if reach <= progress.committed {
                 return;
             }
+
             progress.committed = reach;
             reach
         };
@@ -1038,6 +1055,7 @@ async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
                     retry = (retry * 2).min(MAX_RETRY);
                 }
             }
+
             continue;
         }
 
@@ -1068,6 +1086,7 @@ async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
                     let matched = progress.matched.entry(node).or_default();
                     *matched = (*matched).max(through);
                 }
+
                 sequencer.recompute();
             }
             Ok(Reply::Diverged {

@@ -23,6 +23,8 @@ from capsid.guest import (
     spawn,
     token,
 )
+from capsid.host import Cli, CliError
+from capsid.image import Image
 from capsid.ledger import (
     Appended,
     Conflict,
@@ -35,8 +37,6 @@ from capsid.ledger import (
     Tail,
     UnknownOutcome,
 )
-from capsid.host import Cli, CliError
-from capsid.image import Image
 from capsid.remote import RemoteError
 from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 from capsid.steps import receive, sleep, step

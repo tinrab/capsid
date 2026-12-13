@@ -276,17 +276,17 @@ fn split<T: for<'de> Deserialize<'de>>(encoded: &[u8]) -> Result<(T, &[u8])> {
 }
 
 // Entries as index, generation, length, and bytes, one after another.
-pub(crate) fn encode_entries(entries: &[Entry]) -> Vec<u8> {
+pub(crate) fn encode_entries(entries: &[Entry]) -> Result<Vec<u8>> {
     let size: usize = entries.iter().map(|entry| 20 + entry.data.len()).sum();
     let mut body = Vec::with_capacity(size);
     for entry in entries {
         body.extend_from_slice(&entry.index.to_be_bytes());
         body.extend_from_slice(&entry.generation.to_be_bytes());
-        let length = u32::try_from(entry.data.len()).unwrap_or(u32::MAX);
+        let length = u32::try_from(entry.data.len())?;
         body.extend_from_slice(&length.to_be_bytes());
         body.extend_from_slice(&entry.data);
     }
-    body
+    Ok(body)
 }
 
 pub(crate) fn decode_entries(mut body: &[u8]) -> Result<Vec<Entry>> {
@@ -338,7 +338,7 @@ impl Request {
                     committed: *committed,
                     end: *end,
                 },
-                &encode_entries(entries),
+                &encode_entries(entries)?,
             ),
             Self::Fetch {
                 log,
@@ -493,7 +493,7 @@ impl Reply {
                 },
                 &[],
             ),
-            Self::Entries { entries } => join(&ReplyHeader::Entries, &encode_entries(entries)),
+            Self::Entries { entries } => join(&ReplyHeader::Entries, &encode_entries(entries)?),
             Self::Confirmed => join(&ReplyHeader::Confirmed, &[]),
             Self::Installed => join(&ReplyHeader::Installed, &[]),
             Self::Snapshot {

@@ -212,6 +212,7 @@ impl SegmentStore {
         if index < self.first() {
             return None;
         }
+
         let offset = usize::try_from(index.checked_sub(self.start)?).ok()?;
         self.locations
             .get(offset)
@@ -273,6 +274,7 @@ impl SegmentStore {
                     "an append's entries follow its previous position in order",
                 ));
             }
+
             expected += 1;
         }
 
@@ -396,6 +398,7 @@ impl SegmentStore {
                 "a snapshot part at offset {offset} doesn't follow the parts before it"
             )));
         }
+
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(data)?;
         Ok(())
@@ -449,6 +452,7 @@ impl SegmentStore {
             for chunk in self.chunks()? {
                 fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
             }
+
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         } else {
             self.save()?;
@@ -501,6 +505,7 @@ impl SegmentStore {
                 removed = true;
             }
         }
+
         if removed {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
             self.reload()?;
@@ -532,6 +537,7 @@ impl SegmentStore {
                 chunks.push(first);
             }
         }
+
         chunks.sort_unstable();
         Ok(chunks)
     }
@@ -559,6 +565,7 @@ impl SegmentStore {
                 removed = true;
             }
         }
+
         if removed {
             self.reload()?;
         }
@@ -627,10 +634,12 @@ impl SegmentStore {
             return Ok(());
         }
 
-        let keep = usize::try_from(index.saturating_sub(self.start) + 1)
-            .unwrap_or(usize::MAX)
-            .min(self.locations.len());
-        let keep = if index < self.start { 0 } else { keep };
+        // `index` is below the log's end, so `keep` is at most its length.
+        let keep = if index < self.start {
+            0
+        } else {
+            usize::try_from(index - self.start + 1)?
+        };
         let cut = self.locations.get(keep).copied();
         if let Some(cut) = cut {
             for chunk in self.chunks()? {
@@ -638,6 +647,7 @@ impl SegmentStore {
                     fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
                 }
             }
+
             let file = OpenOptions::new()
                 .write(true)
                 .open(self.chunk_path(cut.chunk))?;
@@ -646,8 +656,10 @@ impl SegmentStore {
             if cut.offset == 0 {
                 fs::remove_file(self.chunk_path(cut.chunk)).ignore_not_found()?;
             }
+
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
+
         self.locations.truncate(keep);
         if self.locations.is_empty() {
             self.start = index + 1;
@@ -689,10 +701,12 @@ impl SegmentStore {
                 if let Some(file) = file.take() {
                     file.sync_data()?;
                 }
+
                 chunk = Some(entry.index);
                 size = 0;
                 created = true;
             }
+
             let current = chunk.unwrap_or(entry.index);
             let handle = match &mut file {
                 Some(handle) => handle,
@@ -703,7 +717,7 @@ impl SegmentStore {
                         .open(self.chunk_path(current))?,
                 ),
             };
-            let record = encode_record(entry);
+            let record = encode_record(entry)?;
             handle.write_all(&record)?;
             self.locations.push(Location {
                 chunk: current,
@@ -713,9 +727,11 @@ impl SegmentStore {
             });
             size += len_u64(record.len());
         }
+
         if let Some(file) = file {
             file.sync_data()?;
         }
+
         if created {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
@@ -736,15 +752,15 @@ fn checksum(index: u64, generation: u64, data: &[u8]) -> u32 {
     hasher.finalize()
 }
 
-fn encode_record(entry: &Entry) -> Vec<u8> {
+fn encode_record(entry: &Entry) -> Result<Vec<u8>> {
     let mut record = Vec::with_capacity(RECORD_HEADER_BYTES + entry.data.len());
-    let length = u32::try_from(entry.data.len()).unwrap_or(u32::MAX);
+    let length = u32::try_from(entry.data.len())?;
     record.extend_from_slice(&length.to_be_bytes());
     record.extend_from_slice(&checksum(entry.index, entry.generation, &entry.data).to_be_bytes());
     record.extend_from_slice(&entry.index.to_be_bytes());
     record.extend_from_slice(&entry.generation.to_be_bytes());
     record.extend_from_slice(&entry.data);
-    record
+    Ok(record)
 }
 
 // The generation and length of the record at the start of `bytes`, when it
@@ -759,6 +775,7 @@ fn parse_record(bytes: &[u8], expected: u64) -> Option<(u64, u32)> {
     if size > MAX_ENTRY_BYTES || index != expected {
         return None;
     }
+
     let data = bytes.get(RECORD_HEADER_BYTES..RECORD_HEADER_BYTES + size)?;
     (checksum(index, generation, data) == sum).then_some((generation, length))
 }

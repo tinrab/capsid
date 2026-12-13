@@ -142,6 +142,7 @@ impl PeerConnections {
         {
             return Ok(Arc::clone(existing));
         }
+
         connections.insert(node, Arc::clone(&connection));
         Ok(connection)
     }
@@ -236,6 +237,7 @@ pub(crate) async fn read_message(
             "a peer message holds at most {max_message} bytes, not {length}"
         )));
     }
+
     let mut message = vec![0; usize::try_from(length)?];
     reader.read_exact(&mut message).await?;
     Ok((id, message))
@@ -257,6 +259,7 @@ where
         while let Some((id, message)) = ready.recv().await {
             write_message(&mut writer, id, &message).await?;
         }
+
         let _ = writer.shutdown().await;
         Ok::<(), Error>(())
     });

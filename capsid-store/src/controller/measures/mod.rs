@@ -394,6 +394,7 @@ impl ControllerStore {
                 commit_times: times(counted, Counter::DurableCommitTimes)?,
             });
         }
+
         let mut kept = Vec::new();
         for ledger in ledgers::in_scope(&tx, scope)? {
             let counted = counted(ledger.project, ledger.id.to_string());

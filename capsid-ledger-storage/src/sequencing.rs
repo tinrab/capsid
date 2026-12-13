@@ -594,6 +594,7 @@ impl Sequencing {
                 headers.push(header);
                 bodies.push(data);
             }
+
             let next = entries
                 .last()
                 .map_or(start.min(committed + 1), |last| last.index + 1);
@@ -855,6 +856,7 @@ fn rebuild(store: &SegmentStore, now: UnixMillis) -> Result<(Claim, Window)> {
         if older || from == first {
             break;
         }
+
         through = from - 1;
     }
 
@@ -866,6 +868,7 @@ fn rebuild(store: &SegmentStore, now: UnixMillis) -> Result<(Claim, Window)> {
         for read in &entries {
             datas.push(entry::decode(read)?.1);
         }
+
         written.digest = digest(written.kind, &datas);
     }
     Ok((claim, window))

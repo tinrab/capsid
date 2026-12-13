@@ -19,11 +19,9 @@ from acceptance_suite import REPO
 sys.path.insert(0, str(REPO / "examples/ledgers"))
 sys.path.insert(0, str(REPO / "sdk/python"))
 
+import capsid.ledger  # noqa: E402
 import session  # noqa: E402
 import swarm  # noqa: E402
-
-import capsid  # noqa: E402
-import capsid.ledger  # noqa: E402
 
 ENTRIES = "application/x-capsid-entries"
 

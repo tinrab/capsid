@@ -1023,6 +1023,7 @@ async fn get_snapshot(
     let index = snapshot_index(&index)?;
     Ok(ledger(&context, &name, false)?.get_snapshot(index).await)
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {

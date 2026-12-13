@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_core::units::{KIB, MIB};
-use capsid_database::Result;
+use capsid_database::{Result, records};
 use capsid_model::{
     DesiredState, LedgerId, NodeId, ObservedKind,
     ledger::{Holder, HolderState, Ledger, Writer},
@@ -21,7 +21,6 @@ use crate::{
     },
     conversion::to_u32,
 };
-use capsid_database::records;
 
 // The ledgers the sandboxes on a worker bind.
 const NODE_BOUND: &str = "

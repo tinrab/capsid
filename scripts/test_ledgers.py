@@ -78,7 +78,7 @@ class Writer:
     def since(self, moment):
         """The first acknowledgement after `moment`, waiting for one."""
         while True:
-            for data, start, at in list(self.acknowledged):
+            for _, _, at in list(self.acknowledged):
                 if at > moment:
                     return at
             if not self.thread.is_alive():
@@ -426,7 +426,9 @@ def cluster_suite(args):
         session.start()
         session.command("cluster", "init", "--endpoint", free_endpoint())
         nodes = [cluster.join(index) for index in range(3)]
-        labels = {node: [f"zone={zone}"] for node, zone in zip(nodes, ZONES)}
+        labels = {
+            node: [f"zone={zone}"] for node, zone in zip(nodes, ZONES, strict=True)
+        }
         for index, node in enumerate(nodes):
             cluster.start(index, labels[node])
         # The controller's own worker has no ingress that the others reach,

@@ -1,4 +1,7 @@
-use std::{fs::File, io::Read as _, io::Seek as _, io::SeekFrom};
+use std::{
+    fs::File,
+    io::{Read as _, Seek as _, SeekFrom},
+};
 
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
@@ -144,6 +147,7 @@ pub fn read_part(path: &std::path::Path, offset: u64) -> Result<Vec<u8>> {
             "a snapshot part at offset {offset} is past its end"
         )));
     }
+
     file.seek(SeekFrom::Start(offset))?;
     let length = (size - offset).min(MAX_MESSAGE_DATA_BYTES);
     let mut data = vec![0; usize::try_from(length)?];

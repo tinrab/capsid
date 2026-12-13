@@ -216,10 +216,11 @@ impl Measure {
                 | Meter::FunctionCalls
                 | Meter::RouteRequests
                 | Meter::RouteMib
-                | Meter::DurableRequests => false,
+                | Meter::DurableRequests
+                | Meter::LedgerAppendMib
+                | Meter::LedgerAppends => false,
                 Meter::DurableMibSeconds => needed.durable_mib > 0,
                 Meter::LedgerMibSeconds => needed.ledger_mib > 0,
-                Meter::LedgerAppendMib | Meter::LedgerAppends => false,
             },
         }
     }

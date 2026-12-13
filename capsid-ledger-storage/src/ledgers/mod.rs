@@ -199,6 +199,7 @@ impl Ledgers {
                 }
             }
         }
+
         lock(&self.0.state).starting.remove(&key);
     }
 
