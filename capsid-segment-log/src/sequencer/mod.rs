@@ -70,6 +70,11 @@ use crate::{
 // How long one request to a replica may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+// How long a claim that has its majorities still waits for the other
+// replicas' answers, which may hold a longer log, before a lost worker's
+// timeout.
+const CLAIM_GRACE: Duration = Duration::from_millis(250);
+
 // How long a new sequencer may take to align a majority to the log it
 // adopted.
 const ALIGN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -132,6 +137,9 @@ pub struct ClaimRound {
     pub answers: BTreeMap<NodeId, Claimed>,
 
     pub refused: Option<u64>,
+
+    // Why each replica that didn't answer failed, for the error.
+    pub missed: BTreeMap<NodeId, String>,
 }
 
 impl ClaimRound {
@@ -160,9 +168,15 @@ impl ClaimRound {
                 .count();
             let needed = majority(set.len());
             if answered < needed {
+                let missed: Vec<String> = self
+                    .missed
+                    .iter()
+                    .map(|(node, reason)| format!("{node}: {reason}"))
+                    .collect();
                 return Err(Error::busy(format!(
-                    "the claim of log {} reached {answered} of the {needed} replicas it needs",
-                    route.log
+                    "the claim of log {} reached {answered} of the {needed} replicas it needs ({})",
+                    route.log,
+                    missed.join("; ")
                 )));
             }
         }
@@ -658,6 +672,17 @@ impl Sequencer {
         request: &Request,
         nodes: &[NodeId],
     ) -> BTreeMap<NodeId, Result<Reply>> {
+        self.ask_until(request, nodes, |_| false).await
+    }
+
+    // Asks every node and gathers their replies, until all have answered or
+    // `CLAIM_GRACE` after `enough` held for the replies so far.
+    async fn ask_until(
+        &self,
+        request: &Request,
+        nodes: &[NodeId],
+        enough: impl Fn(&BTreeMap<NodeId, Result<Reply>>) -> bool,
+    ) -> BTreeMap<NodeId, Result<Reply>> {
         let (sent, mut replies) = mpsc::unbounded_channel();
         for node in nodes {
             let sequencer = self.clone();
@@ -671,8 +696,22 @@ impl Sequencer {
         }
         drop(sent);
         let mut answers = BTreeMap::new();
-        while let Some((node, reply)) = replies.recv().await {
+        let mut deadline = None;
+        loop {
+            let received = match deadline {
+                Some(deadline) => match time::timeout_at(deadline, replies.recv()).await {
+                    Ok(received) => received,
+                    Err(_) => break,
+                },
+                None => replies.recv().await,
+            };
+            let Some((node, reply)) = received else {
+                break;
+            };
             answers.insert(node, reply);
+            if deadline.is_none() && enough(&answers) {
+                deadline = Some(Instant::now() + CLAIM_GRACE);
+            }
         }
         answers
     }
@@ -699,10 +738,27 @@ impl Sequencer {
             log: route.log.clone(),
             generation: route.generation,
         };
-        let replies = self.ask_all(&request, &targets).await;
+        // A majority of each set is enough to adopt from, so a lost worker's
+        // timeout doesn't hold the claim; a refusal ends it early too.
+        let claimed = |set: &[NodeId], replies: &BTreeMap<NodeId, Result<Reply>>| {
+            set.is_empty()
+                || set
+                    .iter()
+                    .filter(|node| matches!(replies.get(node), Some(Ok(Reply::Claimed(_)))))
+                    .count()
+                    >= majority(set.len())
+        };
+        let enough = |replies: &BTreeMap<NodeId, Result<Reply>>| {
+            replies
+                .values()
+                .any(|reply| matches!(reply, Ok(Reply::Refused { .. })))
+                || claimed(&route.replicas, replies) && claimed(previous, replies)
+        };
+        let replies = self.ask_until(&request, &targets, enough).await;
         let mut round = ClaimRound {
             answers: BTreeMap::new(),
             refused: None,
+            missed: BTreeMap::new(),
         };
         for (node, reply) in replies {
             match reply {
@@ -712,7 +768,12 @@ impl Sequencer {
                 Ok(Reply::Refused { generation }) => {
                     round.refused = Some(round.refused.unwrap_or_default().max(generation));
                 }
-                _ => {}
+                Ok(other) => {
+                    round.missed.insert(node, format!("answered {other:?}"));
+                }
+                Err(error) => {
+                    round.missed.insert(node, error.to_string());
+                }
             }
         }
         round

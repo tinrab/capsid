@@ -3,14 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_database::Result;
 use capsid_model::{
     NodeId,
-    ledger::{LEDGER_GONE_MS, Ledger, LedgerSettled, REPLICAS, Segment},
+    event::Detail,
+    ledger::{LEDGER_GONE_MS, Ledger, LedgerSettled, REPLICAS, Segment, SegmentReason},
     time::UnixMillis,
 };
 use capsid_placement::replicas::{self, Holder};
 use rusqlite::Connection;
 
 use crate::controller::{
-    ControllerStore, WorkerContact, drain, failure,
+    ControllerStore, WorkerContact, drain, events, failure,
     ledgers::{active, load, save},
 };
 
@@ -58,7 +59,7 @@ impl Workers {
         for contact in contacts {
             let state = if failure::lost(connection, contact.node)? {
                 Reach::Silent(u64::MAX)
-            } else if !contact.online {
+            } else if !contact.online || contact.silent_ms >= LEDGER_GONE_MS {
                 Reach::Silent(contact.silent_ms)
             } else if drain::draining(connection, contact.node)?.is_some() {
                 Reach::Draining
@@ -91,9 +92,10 @@ impl Workers {
     }
 
     // The replicas a ledger should have: the live ones it has, the
-    // sequencer's first, then live workers by spread and load; draining
-    // ones stay only while nothing replaces them, and silent ones until
-    // they are gone.
+    // sequencer's first, then live workers by spread and load, and silent
+    // ones until they are gone. A draining one goes even when nothing
+    // replaces it: two replicas tolerate what three with one leaving do, and
+    // the drain can end.
     fn choose(&self, ledger: &Ledger) -> Vec<NodeId> {
         let keep: Vec<NodeId> = ledger
             .sequencer
@@ -105,12 +107,28 @@ impl Workers {
         let mut chosen = replicas::choose(&keep, &self.holders, ledger.spread.as_deref(), REPLICAS);
         for node in &ledger.replicas {
             let reach = self.reach(*node);
-            let stays = reach == Reach::Draining || matches!(reach, Reach::Silent(_)) && !reach.gone();
+            let stays = matches!(reach, Reach::Silent(_)) && !reach.gone();
             if chosen.len() < REPLICAS && stays && !chosen.contains(node) {
                 chosen.push(*node);
             }
         }
         chosen
+    }
+
+    fn why(&self, before: &Ledger, after: &Ledger) -> SegmentReason {
+        let draining = |nodes: &[NodeId]| {
+            nodes
+                .iter()
+                .any(|node| self.reach(*node) == Reach::Draining)
+        };
+        match before.sequencer {
+            None if before.generation == 0 => SegmentReason::Assign,
+            None => SegmentReason::Forget,
+            Some(node) if self.reach(node) == Reach::Draining => SegmentReason::Drain,
+            Some(node) if after.sequencer != Some(node) => SegmentReason::Failover,
+            Some(_) if draining(&before.replicas) => SegmentReason::Drain,
+            Some(_) => SegmentReason::Replace,
+        }
     }
 
     // Moves the replicas to `chosen` with the first live one sequencing,
@@ -236,6 +254,18 @@ impl ControllerStore {
                 }
 
                 save(&tx, &ledger)?;
+                if let Some(to) = ledger.sequencer
+                    && ledger.generation != before.generation
+                {
+                    let detail = Detail::SegmentMoved {
+                        reason: workers.why(&before, &ledger),
+                        from: before.sequencer,
+                        to,
+                        before: before.generation,
+                        generation: ledger.generation,
+                    };
+                    events::ledger_moved(&tx, &ledger, detail, now)?;
+                }
             }
         }
 

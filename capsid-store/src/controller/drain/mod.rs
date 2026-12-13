@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, failure, functions, pools, relocations,
+        ControllerStore, failure, functions, ledgers, pools, relocations,
         workloads::{self, budget},
     },
     receipts::{self, RequestKind},
@@ -249,6 +249,20 @@ impl ControllerStore {
             blockers.push(Blocker::PendingRun {
                 request: run.request_id,
             });
+        }
+
+        // A drain waits until the worker keeps no ledger's entries, which the
+        // ledger pass moves off draining workers.
+        for ledger in ledgers::active(&self.connection)? {
+            if ledger.replicas.contains(&drain.node) || ledger.previous.contains(&drain.node) {
+                blockers.push(Blocker::Ledger {
+                    ledger: ledger.id,
+                    name: ledger.name.to_string(),
+                    reason: ledger
+                        .waiting
+                        .unwrap_or_else(|| "its entries move to another worker".to_owned()),
+                });
+            }
         }
         Ok(blockers)
     }

@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
-    string_newtype,
+    named_enum, string_newtype,
     units::{MIB, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -336,6 +336,23 @@ pub struct EntryHeader {
     pub committed_ms: u64,
 
     pub size_bytes: u64,
+}
+
+named_enum! {
+    // Why a ledger got a new generation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum SegmentReason {
+        // It had no sequencer yet.
+        Assign = "assign",
+        // The sequencer's worker was out of contact for `LEDGER_GONE_MS`.
+        Failover = "failover",
+        // The sequencer's worker, or a replica's, was draining.
+        Drain = "drain",
+        // The sequencer stayed and a replica changed.
+        Replace = "replace",
+        // The operator forgot the sequencer's worker.
+        Forget = "forget",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

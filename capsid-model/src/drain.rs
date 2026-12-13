@@ -1,7 +1,7 @@
 use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
-use crate::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
+use crate::{InstanceId, LedgerId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +76,16 @@ pub enum Blocker {
 
     PendingRun {
         request: RequestId,
+    },
+
+    // A ledger whose replicas, or whose last replicas until its new
+    // sequencer settles, include this worker.
+    Ledger {
+        ledger: LedgerId,
+
+        name: String,
+
+        reason: String,
     },
 
     // A replica the drain moves once its workload's disruption budget

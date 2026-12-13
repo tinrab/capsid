@@ -123,6 +123,19 @@ impl RouteTable {
             }
         }
 
+        // A ledger's sequencer sends to its replicas, and the workers of the
+        // sandboxes that bind it call the sequencer.
+        for route in &routes.ledgers {
+            let peers = std::iter::once(route.sequencer)
+                .chain(route.replicas.iter().copied())
+                .chain(route.previous.iter().copied());
+            for peer in peers {
+                if let Some(address) = workers.get(&peer) {
+                    ingress.insert(peer, *address);
+                }
+            }
+        }
+
         // An instance here that calls durables reaches the sandbox of a key
         // on any worker.
         if store.calls_durables(node)? {

@@ -2,13 +2,18 @@ use capsid_core::{Category, testing::Result};
 use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Runtime,
     cluster::Labels,
-    ledger::{Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, Writer},
+    drain::{Blocker, DrainRequest},
+    event::{Detail, Kind},
+    ledger::{
+        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, SegmentReason, Writer,
+    },
     time::UnixMillis,
 };
 
 use crate::{
-    ControllerStore, WorkerContact,
+    ControllerStore, EventFilter, WorkerContact,
     controller::ledgers::*,
+    scope::Scope,
     testing::{self, new_instance, valid_name},
 };
 
@@ -373,5 +378,65 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
     let tx = store.connection.write()?;
     let (routes, _) = ledger_routes(&tx, client)?;
     assert_eq!(routes[0].holder.map(|holder| holder.writer), Some(holder));
+    Ok(())
+}
+
+// Each new generation is an event with its reason, and a drain moves a
+// ledger off the worker and holds the drain until it has.
+#[test]
+fn test_new_generations_are_events_and_a_drain_waits_for_the_move() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(4);
+    store.assign_ledgers(now(), &online(&nodes[..3]))?;
+    let first = settle(&mut store, ledger, 0)?;
+    let sequencer = first.sequencer.ok_or("no sequencer")?;
+
+    store.drain_node(
+        sequencer,
+        DrainRequest {
+            request_id: RequestId::new(),
+            timeout_ms: 60_000,
+        },
+        now(),
+    )?;
+    let blockers = store.node_drain(sequencer, now())?.blockers;
+    assert!(
+        blockers
+            .iter()
+            .any(|blocker| matches!(blocker, Blocker::Ledger { ledger: id, .. } if *id == ledger))
+    );
+
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let moved = store.find_ledger("tasks")?;
+    assert_ne!(moved.sequencer, Some(sequencer));
+    assert!(!moved.replicas.contains(&sequencer));
+    // The drain still waits for the new sequencer to settle.
+    assert!(!store.node_drain(sequencer, now())?.blockers.is_empty());
+    settle(&mut store, ledger, 0)?;
+    assert!(store.node_drain(sequencer, now())?.blockers.is_empty());
+
+    let page = store.list_events(&EventFilter {
+        scope: Scope::All,
+        after: None,
+        kinds: vec![Kind::LedgerSegment],
+        name: None,
+        limit: 100,
+    })?;
+    let moves: Vec<(SegmentReason, u64)> = page
+        .events
+        .iter()
+        .flat_map(|event| &event.details)
+        .filter_map(|detail| match detail {
+            Detail::SegmentMoved {
+                reason, generation, ..
+            } => Some((*reason, *generation)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [(SegmentReason::Assign, 1), (SegmentReason::Drain, 2)]
+    );
     Ok(())
 }

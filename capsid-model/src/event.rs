@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, NodeId, ProjectId, ReplicaId, RevisionId, admission::Outcome,
-    durable::MoveReason, error::Result, run::RunStage, time::UnixMillis,
+    durable::MoveReason, error::Result, ledger::SegmentReason, run::RunStage, time::UnixMillis,
 };
 
 // Events older than a day are dropped, and those past the newest 100,000, or
@@ -33,6 +33,8 @@ named_enum! {
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
         DurableShard = "durable_shard",
+        // A ledger got a new generation, with a new sequencer or replicas.
+        LedgerSegment = "ledger_segment",
         JobGroup = "job_group",
         Function = "function",
         Pool = "pool",
@@ -230,6 +232,20 @@ pub enum Detail {
         generation: u64,
     },
 
+    // A ledger's sequencer before and after a new generation.
+    SegmentMoved {
+        reason: SegmentReason,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<NodeId>,
+
+        to: NodeId,
+
+        before: u64,
+
+        generation: u64,
+    },
+
     // A durable sandbox's worker was gone, and the key starts elsewhere.
     FailedOver {
         worker: NodeId,
@@ -309,6 +325,19 @@ impl fmt::Display for Detail {
             Self::Route { address, target } => write!(formatter, "{address} to {target}"),
             Self::Reason { reason } => write!(formatter, "reason: {reason}"),
             Self::ShardMoved {
+                reason,
+                from,
+                to,
+                before,
+                generation,
+            } => {
+                write!(formatter, "{reason} ")?;
+                if let Some(from) = from {
+                    write!(formatter, "from={from} ")?;
+                }
+                write!(formatter, "to={to} generation={before}->{generation}")
+            }
+            Self::SegmentMoved {
                 reason,
                 from,
                 to,

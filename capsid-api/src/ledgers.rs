@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use capsid_attachment::{Operation, ledger as attachment};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::ledgers::{
     AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, MAX_APPEND_BODY,
@@ -57,7 +58,17 @@ impl Operator {
             .attachments
             .open_worker(found.project, node, Operation::Ledger { ledger })
             .await?;
-        attachment::call(&mut channel, &call, &bodies).await
+        // A call that the worker dropped may or may not have gone in, so the
+        // client retries it with its request ID.
+        attachment::call(&mut channel, &call, &bodies)
+            .await
+            .map_err(|error| match error.category() {
+                Category::Internal => {
+                    Error::timed_out("the ledger's worker dropped the call; its outcome is unknown")
+                        .with_source(error)
+                }
+                _ => error,
+            })
     }
 }
 

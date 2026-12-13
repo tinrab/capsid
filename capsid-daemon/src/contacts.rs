@@ -19,9 +19,11 @@ impl Contacts {
         let mut contacts = Vec::new();
         for node in nodes.iter().filter(|node| node.role == Role::Worker) {
             let online = node.availability == Availability::Online;
+            // An online worker's silence is the age of its last heartbeat;
+            // a killed worker stays online until that reaches `LIVE_MS`.
             let silent_ms = if online {
                 self.away.remove(&node.id);
-                0
+                node.observation_age_ms.unwrap_or_default()
             } else {
                 let since = *self.away.entry(node.id).or_insert(now);
                 let seen = millis(now.saturating_duration_since(since));

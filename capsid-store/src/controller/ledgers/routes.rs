@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_core::units::{KIB, MIB};
 use capsid_database::Result;
 use capsid_model::{
-    DesiredState, LedgerId, NodeId,
+    DesiredState, LedgerId, NodeId, ObservedKind,
     ledger::{
         DEFAULT_APPEND_RATE, DEFAULT_BATCH_KIB, DEFAULT_SNAPSHOT_MIB, Holder, HolderState, Ledger,
         Writer,
@@ -96,7 +96,11 @@ fn holder(connection: &Connection, ledger: &Ledger) -> Result<Option<Holder>> {
         Writer::Operator => HolderState::Running,
         Writer::Attempt { instance, attempt } => match instances::find(connection, instance) {
             Ok(found) if found.attempt == attempt && found.desired == DesiredState::Running => {
-                HolderState::Running
+                if found.observed.kind() == ObservedKind::Unknown {
+                    HolderState::Unknown
+                } else {
+                    HolderState::Running
+                }
             }
             Ok(_) => HolderState::Stopped,
             Err(error) if error.is_not_found() => HolderState::Stopped,

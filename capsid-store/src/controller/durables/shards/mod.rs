@@ -207,8 +207,7 @@ pub struct WorkerContact {
 
     pub online: bool,
 
-    // How long the leader has gone without hearing from it, at least; zero
-    // while it is online.
+    // How long the leader has gone without hearing from it, at least.
     pub silent_ms: u64,
 
     // Its labels, as it last reported them.

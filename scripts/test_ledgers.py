@@ -8,23 +8,92 @@ the ledger as it grows, `tail`, `expect_next`, a retry with the same request
 ID, claims and epochs that fence writes, release, a snapshot that lets the
 ledger trim, a read from below the trim point, another project that cannot see
 the ledger, and removal.
+
+With `--cluster`, the daemon is a controller, drained, with three workers
+labelled `zone=a`, `b`, and `c`. A writer appends continuously under a claim
+while the suite kills the sequencer's worker, restarts it, kills the next
+sequencer, and drains a worker; every acknowledged append must be in the
+ledger once, in the order it was acknowledged, and the old epoch stays fenced.
 """
 
 import json
 import subprocess
+import threading
 import time
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
+from cluster_fixture import Cluster, free_endpoint
 
 # How long a new ledger may take to get a sequencer that serves.
 SETTLE_TIMEOUT = 60
 
+# How long appends may stop after the sequencer's worker is lost: the leader
+# waits `LEDGER_GONE_MS` (6 s), then the new sequencer claims and aligns.
+FAILOVER_SECONDS = 10
 
-def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
-    args = parser.parse_args()
+ZONES = ("a", "b", "c")
+
+
+class Writer:
+    """Appends numbered entries under a claim's epoch, one at a time, and
+    records which the ledger acknowledged and when."""
+
+    def __init__(self, session, epoch):
+        self.session = session
+        self.epoch = epoch
+        self.acknowledged = []
+        self.unknown = []
+        self.refused = []
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        number = 0
+        while not self.stopped.is_set():
+            number += 1
+            data = f"w-{number}"
+            result = self.session.execute(
+                "--json",
+                "ledger",
+                "append",
+                "events",
+                data,
+                "--epoch",
+                self.epoch,
+                expected=None,
+                timeout=90,
+            )
+            if result.returncode == 0:
+                start = json.loads(result.stdout)["start"]
+                self.acknowledged.append((data, start, time.monotonic()))
+            elif "stale" in result.stderr or "claim" in result.stderr:
+                self.refused.append((data, result.stderr.strip()))
+                return
+            else:
+                self.unknown.append((data, result.stderr.strip()))
+
+    def since(self, moment):
+        """The first acknowledgement after `moment`, waiting for one."""
+        while True:
+            for data, start, at in list(self.acknowledged):
+                if at > moment:
+                    return at
+            if not self.thread.is_alive():
+                return None
+            time.sleep(0.1)
+
+    def count(self):
+        return len(self.acknowledged)
+
+    def stop(self):
+        self.stopped.set()
+        self.thread.join(timeout=120)
+
+
+def single(args):
     with suite(args, "cl") as report:
         root = report.root
         session = CliSession(
@@ -218,6 +287,210 @@ def main():
             ),
         )
         report.succeed(diagnostic=args.diagnostic_unjailed)
+
+
+def cluster_suite(args):
+    with suite(args, "clc") as report:
+        root, output = report.root, report.directory
+        state = root / "state"
+        state.mkdir(mode=0o700)
+        session = CliSession(
+            args.capsid.resolve(),
+            state,
+            output,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+        )
+        cluster = Cluster(report, session, 3, cpus=None)
+
+        def ledger(*argv):
+            return session.json("ledger", *argv, timeout=90)
+
+        @report.defer
+        def diagnose():
+            if report.passed or session.daemon is None or session.daemon.poll():
+                return
+            for key, argv in (
+                ("ledger", ("--json", "ledger", "inspect", "events")),
+                ("nodes", ("cluster", "nodes")),
+            ):
+                result = session.execute(*argv, expected=None)
+                report[key] = result.stdout + result.stderr
+
+        session.start()
+        session.command("cluster", "init", "--endpoint", free_endpoint())
+        nodes = [cluster.join(index) for index in range(3)]
+        labels = {node: [f"zone={zone}"] for node, zone in zip(nodes, ZONES)}
+        for index, node in enumerate(nodes):
+            cluster.start(index, labels[node])
+        # The controller's own worker has no ingress that the others reach,
+        # so it drains, and keeps no replica.
+        controller = next(
+            node["id"]
+            for node in session.json("cluster", "nodes")
+            if node["id"] not in nodes
+        )
+        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
+
+        ledger("create", "events", "--spread", "zone")
+
+        def settled(expected=None):
+            record = ledger("inspect", "events")
+            ready = (
+                record.get("sequencer")
+                and not record.get("previous")
+                and not record.get("waiting")
+                and (expected is None or expected(record))
+            )
+            return record if ready else None
+
+        first = session.wait(
+            lambda: settled(lambda record: sorted(record["replicas"]) == sorted(nodes)),
+            timeout=120,
+            description="replicas on the three workers",
+        )
+        report.check(
+            "the replicas land in three zones, one each",
+            sorted(first["replicas"]) == sorted(nodes),
+        )
+
+        claimed = ledger("claim", "events")
+        writer = Writer(session, claimed["epoch"])
+        report.defer(writer.stop)
+        session.wait(lambda: writer.count() >= 10, timeout=60)
+
+        sequencer = first["sequencer"]
+        killed = time.monotonic()
+        killed_ms = time.time() * 1000
+        cluster.kill(nodes.index(sequencer))
+        moved = session.wait(
+            lambda: settled(lambda record: record["sequencer"] != sequencer),
+            timeout=60,
+        )
+        settled_seconds = time.monotonic() - killed
+        resumed = writer.since(killed)
+        report["failover"] = {
+            "killed_ms": killed_ms,
+            "moved_seconds": (moved["moved_at"] - killed_ms) / 1000,
+            "settled_seconds": settled_seconds,
+            "resumed_seconds": None if resumed is None else resumed - killed,
+            "failed_appends": writer.unknown[:5],
+        }
+        report.check(
+            "appends resume at a newer generation soon after the sequencer's worker is lost",
+            resumed is not None
+            and resumed - killed < FAILOVER_SECONDS
+            and moved["generation"] > first["generation"]
+            and sequencer not in moved["replicas"],
+        )
+
+        cluster.start(nodes.index(sequencer), labels[sequencer])
+        back = session.wait(
+            lambda: settled(lambda record: sequencer in record["replicas"]),
+            timeout=120,
+            description="the restarted worker back among the replicas",
+        )
+        count = writer.count()
+        session.wait(lambda: writer.count() >= count + 5, timeout=60)
+        # The restarted worker is then one of the two that remain, and the
+        # next sequencer claims both.
+        second = back["sequencer"]
+        cluster.kill(nodes.index(second))
+        again = session.wait(
+            lambda: settled(lambda record: record["sequencer"] != second),
+            timeout=60,
+        )
+        count = writer.count()
+        session.wait(lambda: writer.count() >= count + 5, timeout=60)
+        report.check(
+            "with the restarted worker back, appends go on after the next sequencer is lost",
+            again["generation"] > back["generation"],
+        )
+
+        cluster.start(nodes.index(second), labels[second])
+        session.wait(
+            lambda: settled(lambda record: second in record["replicas"]),
+            timeout=120,
+        )
+        drained = next(node for node in again["replicas"] if node != again["sequencer"])
+        session.command("cluster", "drain", drained, "--timeout", "300s", "-d")
+        session.wait(
+            lambda: session.json("cluster", "drain-status", drained)["phase"] == "drained",
+            timeout=120,
+            description="a drain that waits for the ledger to move",
+        )
+        session.command("cluster", "resume", drained)
+        sequencer = ledger("inspect", "events")["sequencer"]
+        session.command("cluster", "drain", sequencer, "--timeout", "300s", "-d")
+        session.wait(
+            lambda: session.json("cluster", "drain-status", sequencer)["phase"] == "drained",
+            timeout=120,
+            description="the sequencer's worker drained",
+        )
+        session.command("cluster", "resume", sequencer)
+        count = writer.count()
+        session.wait(lambda: writer.count() >= count + 5, timeout=60)
+
+        newer = ledger("claim", "events")
+        writer.stop()
+        session.refused(
+            "ledger",
+            "append",
+            "events",
+            "late",
+            "--epoch",
+            claimed["epoch"],
+            contains="is stale",
+        )
+        report.check(
+            "a claim made before the failures still fences its old epoch",
+            newer["epoch"] > claimed["epoch"],
+        )
+
+        entries = []
+        start = 1
+        while True:
+            page = session.command(
+                "--json", "ledger", "read", "events", "--from", start, timeout=90
+            )
+            lines = [json.loads(line) for line in page.splitlines() if line.strip()]
+            data = [line for line in lines if "index" in line]
+            if not data:
+                break
+            entries.extend(data)
+            start = data[-1]["index"] + 1
+        written = [entry.get("data") for entry in entries if entry["kind"] == "data"]
+        indexes = {entry.get("data"): entry["index"] for entry in entries}
+        acknowledged = [data for data, _, _ in writer.acknowledged]
+        report["acknowledged"] = len(acknowledged)
+        report["unknown"] = len(writer.unknown)
+        report.check(
+            "every acknowledged append is in the ledger once, in the order acknowledged",
+            all(written.count(data) == 1 for data in acknowledged)
+            and [indexes[data] for data in acknowledged]
+            == sorted(indexes[data] for data in acknowledged)
+            and all(written.count(data) <= 1 for data, _ in writer.unknown),
+        )
+        report.check(
+            "each entry's index is the one its append was told",
+            all(indexes[data] == start for data, start, _ in writer.acknowledged),
+        )
+        ledger("rm", "events")
+        report.succeed(diagnostic=args.diagnostic_unjailed)
+
+
+def main():
+    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser.add_argument(
+        "--cluster",
+        action="store_true",
+        help="run a controller and three workers, lose and drain the ledger's workers",
+    )
+    args = parser.parse_args()
+    if args.cluster:
+        cluster_suite(args)
+    else:
+        single(args)
 
 
 if __name__ == "__main__":
