@@ -47,6 +47,7 @@ pub enum Route {
     Upload,
     DatasetUpload,
     BucketBlob,
+    ScriptApi,
     Egress,
     EgressCredential,
     Guest,
@@ -112,7 +113,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -138,6 +139,7 @@ impl Route {
         Self::Upload,
         Self::DatasetUpload,
         Self::BucketBlob,
+        Self::ScriptApi,
         Self::Egress,
         Self::EgressCredential,
         Self::Guest,
@@ -209,6 +211,12 @@ impl Route {
                 request_limit: UPLOAD_BODY_LIMIT,
                 response_limit: UPLOAD_BODY_LIMIT,
                 ..post("/worker/v1/bucket-blob", Leader, Bulk, BODY_LIMIT)
+            },
+            // A script's request to the project API, with its body in base64.
+            Self::ScriptApi => Attributes {
+                request_limit: UPLOAD_BODY_LIMIT,
+                response_limit: GUEST_RESPONSE_LIMIT,
+                ..post("/worker/v1/script-api", Leader, Bulk, BODY_LIMIT)
             },
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,

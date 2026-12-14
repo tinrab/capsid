@@ -22,6 +22,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     let call = GuestCall {
         instance: instance.id,
         attempt: instance.attempt,
+        script: None,
         operation: GuestOperation::Token(TokenRequest {
             audience: "sts.example".to_owned(),
             lifetime_seconds: Some(60),
@@ -52,6 +53,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
 
     let replaced = GuestCall {
         attempt: AttemptId::new(),
+        script: None,
         ..call.clone()
     };
     assert!(execute(&state, &mut store, &unsealed, node(), &replaced, NOW).is_err());

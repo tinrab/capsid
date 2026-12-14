@@ -35,7 +35,8 @@ use crate::{
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
     images, instances, issuers, keyring, ledgers, log_sinks, metrics, networks, pools, profiles,
-    projects, registry_logins, relocations, scratch, scripts, secrets, tls, top, usage, volumes,
+    projects, registry_logins, relocations, scratch, script_api, scripts, secrets, tls, top, usage,
+    volumes,
     workloads, workspaces,
 };
 
@@ -93,6 +94,10 @@ pub async fn serve(
         requests: Arc::default(),
         caller: None,
     };
+    let forwarded = router(state.clone(), config.leadership.clone(), Transport::Script);
+    state
+        .cluster
+        .attach_api(Arc::new(script_api::Forwarded::new(forwarded)));
     let network = {
         let app = router(state.clone(), config.leadership.clone(), Transport::Network);
         let (flag, state) = (config.api_listen, state.clone());

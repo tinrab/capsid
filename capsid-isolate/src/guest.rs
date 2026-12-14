@@ -3,7 +3,7 @@ use std::time::Duration;
 use capsid_core::Category;
 use capsid_model::{
     durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT},
-    script::MAX_WALL_MS,
+    script::{MAX_WALL_MS, SCRIPT_HEADER},
 };
 use capsid_protocol::{
     DurableClassId,
@@ -60,6 +60,17 @@ impl Guest {
         let response = self
             .client
             .get(format!("{}{path}", self.base))
+            .send()
+            .await?;
+        decode(response).await
+    }
+
+    // A read that acts as `script`, which the gateway checks it against.
+    pub(crate) async fn get_as<T: DeserializeOwned>(&self, path: &str, script: &str) -> Result<T> {
+        let response = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header(SCRIPT_HEADER, script)
             .send()
             .await?;
         decode(response).await

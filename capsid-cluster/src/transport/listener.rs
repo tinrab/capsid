@@ -44,6 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     controllers::{self, artifacts},
+    script_api::ScriptApi,
     transport::{
         Connection, Lead, Operations, control, hello,
         routes::{failure, handle},
@@ -104,6 +105,8 @@ pub(crate) struct Shared {
 
     pub(crate) execution: Arc<OnceLock<ExecutionHandle>>,
 
+    pub(crate) api: Arc<OnceLock<Arc<dyn ScriptApi>>>,
+
     pub(crate) attachments: Arc<Broker>,
 
     pub(crate) keyring: Keyring,
@@ -121,6 +124,7 @@ impl Listener {
             authority,
             operations,
             execution,
+            api,
             attachments,
             keyring,
             controllers: connections,
@@ -185,6 +189,7 @@ impl Listener {
                 operations,
                 epoch,
                 execution,
+                api,
                 attachments,
                 keyring,
                 controllers: connections,

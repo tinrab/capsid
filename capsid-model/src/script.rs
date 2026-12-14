@@ -1,17 +1,21 @@
-use std::{collections::BTreeMap, num::NonZeroU16};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+};
 
 use capsid_core::{is_default, len_u64, named_enum, range};
 use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DurableClassId, EgressPolicy, Instance, Name, ProjectId, RegistryReference, RequestId,
-    Resources, Runtime, ScriptId, SecretBindings, Validate, WorkloadId,
+    ChildBudget, DurableClassId, EgressPolicy, Instance, Name, ProjectId, RegistryReference,
+    RequestId,
+    AttemptId, Resources, Runtime, ScriptId, SecretBindings, Validate, WorkloadId,
     access::Principal,
     autoscale::{Policy, Source},
     bucket,
     conversion::to_u32,
-    durable,
+    durable, event,
     error::{Error, Result},
     job::schedule::Schedule,
     profile::{Ceiling, Terms},
@@ -26,8 +30,15 @@ use crate::{
 // reached only through Capsid.
 pub const CONTROL_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8787);
 
-// The request header that names the script on the control port.
+// The request header that names the script on the control port, and on a
+// script host's requests to the guest API.
 pub const SCRIPT_HEADER: &str = "x-capsid-script";
+
+// The names in `env` that Capsid binds itself: the project API, and the
+// script's sandboxes when it declares a budget for them.
+pub const API_BINDING: &str = "CAPSID";
+
+pub const SANDBOXES_BINDING: &str = "SANDBOXES";
 
 // The service workload that runs a project's scripts. The leader deploys it
 // while the project has a script or a script durable class, and nobody else
@@ -114,6 +125,19 @@ pub struct Spec {
     // Names in `env` bound to buckets of the project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buckets: BTreeMap<String, Name>,
+
+    // Names in `env` bound to functions of the project, called with JSON.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<String, Name>,
+
+    // What the script's sandboxes may use together; without it, the script
+    // starts none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxes: Option<ChildBudget>,
+
+    // The kinds of its project's events that the `event` handler receives.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub events: BTreeSet<event::Kind>,
 
     // Values left out get the project's defaults when the version is created.
     #[serde(default, skip_serializing_if = "LimitRequest::is_empty")]
@@ -294,16 +318,31 @@ pub struct ModuleEntry {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         validate_module_name(&self.main)?;
-        let bindings =
-            self.vars.len() + self.secrets.len() + self.durables.len() + self.buckets.len();
-        if bindings > MAX_BINDINGS {
+        let names: Vec<&String> = self
+            .vars
+            .keys()
+            .chain(self.secrets.keys())
+            .chain(self.durables.keys())
+            .chain(self.buckets.keys())
+            .chain(self.functions.keys())
+            .collect();
+        if names.len() > MAX_BINDINGS {
             return Err(Error::invalid(format!(
-                "a script has at most {MAX_BINDINGS} vars, secrets, and durable and bucket bindings"
+                "a script has at most {MAX_BINDINGS} vars, secrets, and bindings"
             )));
         }
 
-        for (name, value) in &self.vars {
+        let mut seen = BTreeSet::from([API_BINDING, SANDBOXES_BINDING]);
+        for name in names {
             validate_binding_name(name)?;
+            if !seen.insert(name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "script binding {name} is bound twice or is one Capsid binds"
+                )));
+            }
+        }
+
+        for (name, value) in &self.vars {
             if value.len() > MAX_VAR_BYTES {
                 return Err(Error::invalid(format!(
                     "script var {name} is longer than {MAX_VAR_BYTES} bytes"
@@ -311,30 +350,12 @@ impl Validate for Spec {
             }
         }
 
-        for name in self.secrets.keys() {
-            validate_binding_name(name)?;
-        }
-
-        for name in self.durables.keys() {
-            validate_binding_name(name)?;
-            if self.vars.contains_key(name) || self.secrets.contains_key(name) {
-                return Err(Error::invalid(format!(
-                    "script binding {name} is both a durable binding and a var or secret"
-                )));
-            }
-        }
-
-        for (name, bucket) in &self.buckets {
-            validate_binding_name(name)?;
+        for bucket in self.buckets.values() {
             bucket::validate_name(bucket)?;
-            if self.vars.contains_key(name)
-                || self.secrets.contains_key(name)
-                || self.durables.contains_key(name)
-            {
-                return Err(Error::invalid(format!(
-                    "script binding {name} is both a bucket binding and another binding"
-                )));
-            }
+        }
+
+        if let Some(budget) = &self.sandboxes {
+            budget.validate()?;
         }
 
         validate_secret_bindings(&self.secrets, &self.vars)?;
@@ -509,6 +530,10 @@ pub struct Script {
     // The last slot each cron ran, by its index in the active spec.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cron_slots: Vec<UnixMillis>,
+
+    // Set once the active version declares events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
 
     pub state: ScriptState,
 
@@ -735,6 +760,10 @@ pub struct HostScript {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cron_slots: Vec<UnixMillis>,
 
+    // The kinds of events the active version's `event` handler takes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub events: BTreeSet<event::Kind>,
+
     // Versions waiting for a script host to load them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub validating: Vec<ContentDigest>,
@@ -929,6 +958,17 @@ pub struct LoadedVersion {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buckets: BTreeMap<String, Name>,
 
+    // The functions bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<String, Name>,
+
+    // Whether `env` has `SANDBOXES`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sandboxes: bool,
+
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub events: BTreeSet<event::Kind>,
+
     pub limits: Limits,
 }
 
@@ -963,6 +1003,42 @@ pub struct CronClaim {
 #[serde(deny_unknown_fields)]
 pub struct Claimed {
     pub claimed: bool,
+}
+
+// How long a script host holds the delivery of a script's events after it
+// last asked; another host takes over once it lapses.
+pub const EVENT_LEASE_MS: u64 = 30_000;
+
+// How far a script's `event` handler has come through its project's events,
+// and which script host attempt delivers them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    // The sequence of the last event the handler took or skipped.
+    pub after: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<AttemptId>,
+
+    pub held_until: UnixMillis,
+}
+
+// A script host's claim on delivering a script's events, with how far its
+// last batch got.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventClaim {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<u64>,
+}
+
+// Whether the asking host delivers the script's events, and from where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventLease {
+    pub held: bool,
+
+    pub after: u64,
 }
 
 #[cfg(test)]

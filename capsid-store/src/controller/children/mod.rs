@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Valid, Validate,
-    WorkloadId, bucket,
-    ledger::Access,
+    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, NAME, ObservedState,
+    ProjectId, RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, event,
+    ledger::{self, Access},
     placement::Rules,
+    script::{self, ScriptState},
     time::UnixMillis,
     workload::{Lifecycle, Spec, Template, Workload},
 };
@@ -25,10 +26,12 @@ const CHILDREN: &str = "
     WHERE c.parent = ?1
     ORDER BY c.name";
 
+// A child's parent is an instance, or a script whose sandboxes they are.
 const ACTIVE_CHILDREN: &str = "
-    SELECT c.workload, i.record FROM guest_children c
+    SELECT c.workload, i.record, s.state FROM guest_children c
     JOIN workloads w ON w.id = c.workload
     LEFT JOIN instances i ON i.id = c.parent
+    LEFT JOIN scripts s ON s.id = c.parent
     WHERE w.state = 'active'";
 
 const PARENT: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
@@ -45,6 +48,105 @@ pub struct Child {
     pub workload: Workload,
 }
 
+// What starts children and bounds them: a sandbox with a children budget, or
+// a script with a sandboxes budget, which the script host that runs it acts
+// for.
+#[derive(Clone, Copy)]
+pub enum Parent<'a> {
+    Instance(&'a Instance),
+
+    Script {
+        host: &'a Instance,
+
+        script: ScriptId,
+
+        spec: &'a script::Spec,
+    },
+}
+
+impl Parent<'_> {
+    // The parent's ID in `guest_children`.
+    fn key(&self) -> String {
+        match self {
+            Self::Instance(instance) => instance.id.to_string(),
+            Self::Script { script, .. } => script.to_string(),
+        }
+    }
+
+    fn project(&self) -> ProjectId {
+        match self {
+            Self::Instance(instance) => instance.project,
+            Self::Script { host, .. } => host.project,
+        }
+    }
+
+    fn budget(&self) -> Result<&ChildBudget> {
+        let budget = match self {
+            Self::Instance(instance) => instance.spec.children.as_ref(),
+            Self::Script { spec, .. } => spec.sandboxes.as_ref(),
+        };
+        budget.ok_or_else(|| match self {
+            Self::Instance(_) => StoreError::denied("this sandbox declares no children budget"),
+            Self::Script { .. } => StoreError::denied("this script declares no sandboxes budget"),
+        })
+    }
+
+    fn events(&self) -> &BTreeSet<event::Kind> {
+        match self {
+            Self::Instance(instance) => &instance.spec.events,
+            Self::Script { spec, .. } => &spec.events,
+        }
+    }
+
+    // A script's sandboxes reach no further than the host that runs it.
+    fn egress(&self) -> &EgressPolicy {
+        match self {
+            Self::Instance(instance) | Self::Script { host: instance, .. } => &instance.spec.egress,
+        }
+    }
+
+    // How the parent may use the bucket it binds as `name`; a script binds
+    // its buckets to write.
+    fn bucket_access(&self, name: &str) -> Option<bucket::Access> {
+        match self {
+            Self::Instance(instance) => instance
+                .spec
+                .buckets
+                .iter()
+                .find(|own| own.name.as_str() == name)
+                .map(|own| own.access),
+            Self::Script { spec, .. } => spec
+                .buckets
+                .values()
+                .any(|bucket| bucket.as_str() == name)
+                .then_some(bucket::Access::Write),
+        }
+    }
+
+    fn ledgers(&self) -> &[ledger::Binding] {
+        match self {
+            Self::Instance(instance) => &instance.spec.ledgers,
+            Self::Script { .. } => &[],
+        }
+    }
+
+    fn functions_allow(&self, child: &Spec) -> bool {
+        match self {
+            Self::Instance(instance) => child
+                .template
+                .launch
+                .functions
+                .is_subset(&instance.spec.functions),
+            Self::Script { spec, .. } => child
+                .template
+                .launch
+                .functions
+                .iter()
+                .all(|function| spec.functions.values().any(|own| own == function)),
+        }
+    }
+}
+
 // A child's definition after its parent's checks, on the parent's runtime and
 // placement, so its image resolves against what will run.
 pub struct ChildDefinition {
@@ -54,21 +156,25 @@ pub struct ChildDefinition {
 }
 
 impl ChildDefinition {
-    pub fn create(parent: &Instance, mut spec: Spec) -> Result<Self> {
+    pub fn create(parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
         let name = spec.template.name.clone();
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
-        // Children follow their parent: onto its runtime, no higher than its
-        // priority, and onto workers that carry its labels.
-        spec.template.launch.runtime = parent.spec.runtime;
-        spec.template.launch.priority = spec.template.launch.priority.min(parent.spec.priority);
-        spec.template.launch.preemptible |= parent.spec.preemptible;
-        spec.template.launch.placement = Rules {
-            labels: parent.spec.placement.labels.clone(),
-            tolerate: parent.spec.placement.tolerate.clone(),
-            ..Rules::default()
-        };
-        spec.template.name = workload_name(parent.id, &name);
+        // A sandbox's children follow it: onto its runtime, no higher than
+        // its priority, and onto workers that carry its labels. A script's
+        // sandboxes take what they ask for within the project's terms.
+        if let Parent::Instance(parent) = parent {
+            spec.template.launch.runtime = parent.spec.runtime;
+            spec.template.launch.priority =
+                spec.template.launch.priority.min(parent.spec.priority);
+            spec.template.launch.preemptible |= parent.spec.preemptible;
+            spec.template.launch.placement = Rules {
+                labels: parent.spec.placement.labels.clone(),
+                tolerate: parent.spec.placement.tolerate.clone(),
+                ..Rules::default()
+            };
+        }
+        spec.template.name = workload_name(&parent.key(), &name);
         Ok(Self {
             name,
             spec: Valid::create(spec)?,
@@ -82,12 +188,11 @@ struct Charge {
     memory_mib: u32,
 }
 
-fn workload_name(parent: InstanceId, name: &str) -> String {
-    let parent = parent.to_string();
-    format!("{name}-{}", &parent[..8])
+fn workload_name(parent: &str, name: &str) -> String {
+    format!("{name}-{}", &parent[..8.min(parent.len())])
 }
 
-fn current(connection: &Connection, parent: InstanceId) -> Result<Vec<Child>> {
+fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
     let rows = records::rows(connection, CHILDREN, [parent], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -136,12 +241,8 @@ fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize> {
     Ok(depth)
 }
 
-fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
-    let budget = parent
-        .spec
-        .children
-        .as_ref()
-        .ok_or_else(|| StoreError::denied("this sandbox declares no children budget"))?;
+fn check_definition(parent: Parent<'_>, spec: &Spec) -> Result<()> {
+    let budget = parent.budget()?;
     if !budget.images.contains(&spec.template.launch.image) {
         return Err(StoreError::denied(
             "the children budget does not allow this image",
@@ -167,20 +268,24 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
     }
 
     // A child reads no event kind its parent cannot.
-    if !spec.template.launch.events.is_subset(&parent.spec.events) {
+    if !spec.template.launch.events.is_subset(parent.events()) {
         return Err(StoreError::denied(
             "a child can read only event kinds its parent reads",
         ));
     }
 
     // A child may mount only bundles its parent has, such as the code it runs.
-    if !spec.template.launch.bundles.iter().all(|mount| {
-        parent
-            .spec
-            .bundles
-            .iter()
-            .any(|own| own.bundle == mount.bundle)
-    }) {
+    let bundles = match parent {
+        Parent::Instance(instance) => instance.spec.bundles.as_slice(),
+        Parent::Script { .. } => &[],
+    };
+    if !spec
+        .template
+        .launch
+        .bundles
+        .iter()
+        .all(|mount| bundles.iter().any(|own| own.bundle == mount.bundle))
+    {
         return Err(StoreError::denied(
             "a child can mount only its parent's bundles",
         ));
@@ -195,11 +300,13 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         }
     }
 
-    if !parent
-        .spec
-        .egress
-        .permits_child(&spec.template.launch.egress)
-    {
+    if !parent.functions_allow(spec) {
+        return Err(StoreError::denied(
+            "a child can call only its parent's functions",
+        ));
+    }
+
+    if !parent.egress().permits_child(&spec.template.launch.egress) {
         return Err(StoreError::denied(
             "a child cannot reach further than its parent",
         ));
@@ -207,12 +314,9 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
 
     for binding in &spec.template.launch.buckets {
         let granted = parent
-            .spec
-            .buckets
-            .iter()
-            .find(|own| own.name == binding.name)
+            .bucket_access(binding.name.as_str())
             .ok_or_else(|| StoreError::denied("a child can bind only its parent's buckets"))?;
-        if binding.access == bucket::Access::Write && granted.access != bucket::Access::Write {
+        if binding.access == bucket::Access::Write && granted != bucket::Access::Write {
             return Err(StoreError::denied(
                 "a child cannot write a bucket its parent only reads",
             ));
@@ -221,8 +325,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
 
     for binding in &spec.template.launch.ledgers {
         let granted = parent
-            .spec
-            .ledgers
+            .ledgers()
             .iter()
             .find(|own| own.name == binding.name)
             .ok_or_else(|| StoreError::denied("a child can bind only its parent's ledgers"))?;
@@ -238,7 +341,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
 impl ControllerStore {
     pub fn spawn_child(
         &mut self,
-        parent: &Instance,
+        parent: Parent<'_>,
         request_id: RequestId,
         child: ChildDefinition,
         wall: UnixMillis,
@@ -249,17 +352,18 @@ impl ControllerStore {
         if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, request_id)?
             .is_none()
         {
-            let budget =
-                parent.spec.children.as_ref().ok_or_else(|| {
-                    StoreError::denied("this sandbox declares no children budget")
-                })?;
-            if depth(&tx, parent.id)? >= MAX_DEPTH {
+            let budget = parent.budget()?;
+            let depth = match parent {
+                Parent::Instance(instance) => depth(&tx, instance.id)?,
+                Parent::Script { .. } => 0,
+            };
+            if depth >= MAX_DEPTH {
                 return Err(StoreError::denied(
                     "this tree of children is already four levels deep",
                 ));
             }
 
-            let children = current(&tx, parent.id)?;
+            let children = current(&tx, &parent.key())?;
             if children.iter().any(|child| child.name == name) {
                 return Err(StoreError::conflict(format!("child {name} already exists")));
             }
@@ -287,24 +391,24 @@ impl ControllerStore {
         let workload = deploy(
             &tx,
             &by,
-            parent.project,
+            parent.project(),
             request_id,
             spec,
             Owner::Project,
             wall,
         )?;
-        records::execute(&tx, INSERT_CHILD, params![workload.id, parent.id, name])?;
+        records::execute(&tx, INSERT_CHILD, params![workload.id, parent.key(), name])?;
         tx.commit()?;
         Ok(Child { name, workload })
     }
 
-    pub fn list_children(&self, parent: InstanceId) -> Result<Vec<Child>> {
-        current(&self.connection, parent)
+    pub fn list_children(&self, parent: Parent<'_>) -> Result<Vec<Child>> {
+        current(&self.connection, &parent.key())
     }
 
-    pub fn find_child(&self, parent: InstanceId, name: &str) -> Result<Workload> {
+    pub fn find_child(&self, parent: Parent<'_>, name: &str) -> Result<Workload> {
         let tx = self.connection.snapshot()?;
-        let id = records::value::<WorkloadId>(&tx, CHILD, params![parent, name])?
+        let id = records::value::<WorkloadId>(&tx, CHILD, params![parent.key(), name])?
             .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
         workloads::find(&tx, id)
     }
@@ -314,13 +418,15 @@ impl ControllerStore {
             Ok((
                 row.get::<_, WorkloadId>(0)?,
                 row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
             ))
         })?;
         let mut orphaned = BTreeSet::new();
-        for (workload, parent) in rows {
-            let ended = match parent {
-                None => true,
-                Some(record) => {
+        for (workload, parent, script) in rows {
+            let ended = match (parent, script) {
+                (None, Some(state)) => state == ScriptState::Removed.as_str(),
+                (None, None) => true,
+                (Some(record), _) => {
                     let parent: Instance = records::decode(&record)?;
                     parent.desired != DesiredState::Running
                         || matches!(

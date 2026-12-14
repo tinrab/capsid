@@ -78,6 +78,7 @@ impl World {
         let call = GuestCall {
             instance: self.guest.id,
             attempt: self.guest.attempt,
+            script: None,
             operation,
         };
         execute(

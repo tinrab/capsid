@@ -1,3 +1,4 @@
+pub mod api;
 mod authority;
 pub mod blobs;
 pub mod calls;

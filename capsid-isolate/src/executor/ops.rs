@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use capsid_core::units::DAY_MS;
+use capsid_model::script::SCRIPT_HEADER;
 use capsid_protocol::{
     ContentDigest,
     guest::{LOOPBACK, PATH_PREFIX},
@@ -104,6 +105,7 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "done", done)?;
     set(scope, ops, "fetch", fetch)?;
     set(scope, ops, "bucket", bucket)?;
+    set(scope, ops, "guest", guest)?;
     set(scope, ops, "sleep", sleep)?;
     set(scope, ops, "encode", encode)?;
     set(scope, ops, "decode", decode)?;
@@ -349,10 +351,61 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     }
 
     outbound.url = url;
+    signed(&mut outbound, &state.script);
     let client = state.clients.guest();
     if let Some(promise) = send(scope, client, outbound, body) {
         rv.set(promise.into());
     }
+}
+
+// The guest API's paths a script reaches through `env`: the project API, its
+// sandboxes, and the functions it binds. The gateway checks each against the
+// script that `SCRIPT_HEADER` names.
+const GUEST_PATHS: [&str; 3] = ["/api/", "/children", "/functions/"];
+
+// A request through the guest API on behalf of the calling script; `url` is
+// the path under `/v1`, such as `/api/projects`.
+fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let meta = text(scope, args.get(0));
+    let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
+        return throw(scope, "invalid guest API request");
+    };
+    let body = match bytes(args.get(1)) {
+        Ok(body) => body,
+        Err(error) => return throw(scope, &error.to_string()),
+    };
+    let Some(state) = state(scope) else {
+        return;
+    };
+    // The parsed path is checked, since parsing resolves `..` segments.
+    let url = format!("http://{LOOPBACK}{PATH_PREFIX}{}", outbound.url);
+    let allowed = outbound.url.starts_with('/')
+        && reqwest::Url::parse(&url).is_ok_and(|parsed| {
+            GUEST_PATHS
+                .iter()
+                .any(|path| parsed.path().starts_with(&format!("{PATH_PREFIX}{path}")))
+        });
+    if !allowed {
+        return throw(scope, &format!("{} is not a path a script may call", outbound.url));
+    }
+
+    outbound.url = url;
+    signed(&mut outbound, &state.script);
+    let client = state.clients.guest();
+    if let Some(promise) = send(scope, client, outbound, body) {
+        rv.set(promise.into());
+    }
+}
+
+// Names the calling script on a request to the gateway, in place of any
+// header of that name the script set.
+fn signed(outbound: &mut Outbound, script: &str) {
+    outbound
+        .headers
+        .retain(|(name, _)| !name.eq_ignore_ascii_case(SCRIPT_HEADER));
+    outbound
+        .headers
+        .push((SCRIPT_HEADER.to_owned(), script.to_owned()));
 }
 
 // Sends a subrequest of the current invocation once the durable output gate

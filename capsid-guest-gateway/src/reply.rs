@@ -1,12 +1,12 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DurableClassId, FunctionId, NodeId, ProjectId,
+    DurableClassId, FunctionId, NodeId, ProjectId, ScriptId,
     bucket::{Bucket, Listing, Object},
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
     private_network::ServiceView,
-    script::{Claimed, HostView, LoadedVersion},
+    script::{Claimed, EventLease, HostView, LoadedVersion},
 };
 use capsid_protocol::{
     GuestResult,
@@ -42,6 +42,11 @@ pub enum GuestReply {
     ScriptVersion(Box<LoadedVersion>),
 
     Claimed(Claimed),
+
+    EventLease(EventLease),
+
+    // A script of the host's project, which acts with its own roles.
+    Script { script: ScriptId, project: ProjectId },
 
     Token(Token),
 
@@ -139,6 +144,7 @@ replies! {
     Scripts(view) => HostView = view;
     ScriptVersion(version) => LoadedVersion = *version;
     Claimed(claimed) => Claimed = claimed;
+    EventLease(lease) => EventLease = lease;
     Token(token) => Token = token;
     Certificate(certificate) => Certificate = *certificate;
     Secrets(secrets) => SecretValues = secrets;

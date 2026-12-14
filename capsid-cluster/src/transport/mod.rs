@@ -24,7 +24,9 @@ use capsid_identity::{Identity, PeerDigest};
 use capsid_model::time::UnixMillis;
 use tokio::{sync::Semaphore, task};
 
-use crate::{controllers::ControllerConnections, dispatch::Subject, egress_authority};
+use crate::{
+    controllers::ControllerConnections, dispatch::Subject, egress_authority, script_api::ScriptApi,
+};
 
 pub use crate::transport::service::Service;
 
@@ -121,6 +123,7 @@ struct Connection {
     operations: Operations,
     epoch: NonZeroU64,
     execution: Arc<OnceLock<ExecutionHandle>>,
+    api: Arc<OnceLock<Arc<dyn ScriptApi>>>,
     attachments: Arc<Broker>,
     keyring: Keyring,
     controllers: Arc<ControllerConnections>,
@@ -149,6 +152,12 @@ impl Connection {
         self.operations
             .run(move || operation(&mut Registry::open(&authority, identity)?))
             .await
+    }
+
+    fn api(&self) -> Result<&Arc<dyn ScriptApi>> {
+        self.api
+            .get()
+            .ok_or_else(|| Error::busy("the project API is not serving yet"))
     }
 
     fn owner(&self) -> Result<&ExecutionHandle> {

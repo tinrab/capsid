@@ -50,6 +50,7 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
     let call = GuestCall {
         instance: instance.id,
         attempt: instance.attempt,
+        script: None,
         operation: GuestOperation::Secrets(SecretsRequest::default()),
     };
     let now = UnixMillis::now();
@@ -67,6 +68,7 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
 
     let replaced = GuestCall {
         attempt: AttemptId::new(),
+        script: None,
         ..call.clone()
     };
     assert!(execute(&state, &mut store, &unsealed, node(), &replaced, now).is_err());
@@ -79,6 +81,7 @@ fn waiting(wait_ms: u64) -> GuestCall {
     GuestCall {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
+        script: None,
         operation: GuestOperation::Secrets(SecretsRequest {
             known: Default::default(),
             wait_ms,

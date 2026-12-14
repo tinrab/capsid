@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, result};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ChildBudget, OperationKind, Runtime, bundle,
+    ChildBudget, OperationKind, Runtime, bundle, script,
     ledger::{self, Binding},
     project,
     time::{self, UnixMillis},
@@ -24,8 +24,8 @@ fn spawn(
     request: RequestId,
     spec: Spec,
 ) -> capsid_database::Result<Child> {
-    let child = ChildDefinition::create(parent, spec)?;
-    store.spawn_child(parent, request, child, UnixMillis::now())
+    let child = ChildDefinition::create(Parent::Instance(parent), spec)?;
+    store.spawn_child(Parent::Instance(parent), request, child, UnixMillis::now())
 }
 
 fn denied(result: capsid_database::Result<Child>) -> bool {
@@ -73,7 +73,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     image.template.launch.image = "other:1".into();
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), image)));
     let mut wider = child("wider")?;
-    wider.template.launch.egress = capsid_model::EgressPolicy::Public;
+    wider.template.launch.egress = EgressPolicy::Public;
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), wider)));
     let mut writer = child("writer")?;
     writer.template.launch.ledgers = vec![Binding {
@@ -109,13 +109,13 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         Err(ref error) if error.category() == Category::QuotaExceeded
     ));
     let names: Vec<_> = store
-        .list_children(parent.id)?
+        .list_children(Parent::Instance(&parent))?
         .into_iter()
         .map(|child| child.name)
         .collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(
-        store.find_child(parent.id, "b")?.name,
+        store.find_child(Parent::Instance(&parent), "b")?.name,
         format!("b-{}", &parent.id.to_string()[..8])
     );
     Ok(())
@@ -386,5 +386,75 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
         Err(ref error) if error.category() == Category::PermissionDenied
             && error.to_string().contains("children cannot have GPUs")
     ));
+    Ok(())
+}
+
+#[test]
+fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_removed() -> Result {
+    let mut store = testing::store()?;
+    let spec: script::Spec = serde_json::from_value(serde_json::json!({
+        "name": "agent",
+        "main": "index.js",
+        "sandboxes": {"max": 1, "vcpus": 2, "memory_mib": 1024, "images": ["crawler:1"]},
+    }))?;
+    let module = script::Module {
+        name: "index.js".to_owned(),
+        kind: script::ModuleKind::Esm,
+        source: "export default {}".to_owned(),
+    };
+    let version = store.deploy_script(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        vec![module],
+        UnixMillis::now(),
+    )?;
+    store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec {
+            name: valid_name("results"),
+            max_mib: None,
+            spread: None,
+        })?,
+    )?;
+    // Two replicas of the script host act for the same script.
+    let first = parent(&mut store, None)?;
+    let mut second = first.clone();
+    second.id = InstanceId::new();
+    let on = |host| Parent::Script {
+        host,
+        script: version.script,
+        spec: &spec,
+    };
+
+    let definition = ChildDefinition::create(on(&first), child("a")?)?;
+    let made = store.spawn_child(on(&first), RequestId::new(), definition, UnixMillis::now())?;
+    assert_eq!(
+        made.workload.name,
+        format!("a-{}", &version.script.to_string()[..8])
+    );
+    assert_eq!(store.list_children(on(&second))?.len(), 1);
+    assert_eq!(store.find_child(on(&second), "a")?.id, made.workload.id);
+    assert_eq!(store.list_children(Parent::Instance(&first))?.len(), 0);
+
+    let definition = ChildDefinition::create(on(&second), child("b")?)?;
+    assert!(matches!(
+        store.spawn_child(on(&second), RequestId::new(), definition, UnixMillis::now()),
+        Err(ref error) if error.category() == Category::QuotaExceeded
+    ));
+    let mut writer = child("writer")?;
+    writer.template.launch.buckets = vec!["files".parse()?];
+    assert!(matches!(
+        ChildDefinition::create(on(&first), writer),
+        Err(ref error) if error.category() == Category::PermissionDenied
+    ));
+    let mut caller = child("caller")?;
+    caller.template.launch.functions = [valid_name("embed")].into();
+    assert!(ChildDefinition::create(on(&first), caller).is_err());
+
+    // The hosts stopping leaves the script's sandboxes; removing the script
+    // ends them.
+    assert_eq!(store.list_orphaned_children()?, []);
+    store.remove_script("agent")?;
+    assert_eq!(store.list_orphaned_children()?, [made.workload.id]);
     Ok(())
 }

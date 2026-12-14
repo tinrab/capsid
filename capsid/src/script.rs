@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write as _,
     fs,
     io::{self, Write},
@@ -11,10 +11,11 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId, Runtime,
+    AttemptId, ChildBudget, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId, Runtime,
     SecretBindings, Selector, Validate,
     api::route,
     durable::parse_target,
+    event,
     image::PushReceipt,
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
@@ -252,6 +253,15 @@ struct Definition {
     buckets: BTreeMap<String, Name>,
 
     #[serde(default)]
+    functions: BTreeMap<String, Name>,
+
+    #[serde(default)]
+    sandboxes: Option<ChildBudget>,
+
+    #[serde(default)]
+    events: BTreeSet<event::Kind>,
+
+    #[serde(default)]
     limits: LimitRequest,
 
     #[serde(default)]
@@ -449,6 +459,9 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         secrets: definition.secrets,
         durables: definition.durables,
         buckets: definition.buckets,
+        functions: definition.functions,
+        sandboxes: definition.sandboxes,
+        events: definition.events,
         limits: definition.limits,
         crons: definition.crons,
     };

@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc};
+use std::{collections::BTreeSet, future::Future, sync::Arc};
 
 use capsid_artifact::payload;
 use capsid_attachment as attachment;
@@ -13,14 +13,14 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
-    script::Claimed,
+    script::{self, Claimed, Script, ScriptState},
     time::UnixMillis,
 };
 use capsid_protocol::{
     identity::{CertificateRequest, TokenRequest},
     network::PROXY_ADDRESS,
 };
-use capsid_store::{ControllerStore, EventFilter, Readable, Scope};
+use capsid_store::{ControllerStore, EventFilter, Parent, Readable, Scope};
 use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
@@ -64,40 +64,115 @@ pub fn execute(
     // the worker's dispatch reuses the store, so the scope is put back.
     let previous = store.scope();
     store.set_scope(Scope::Project(instance.project));
-    let reply = match &call.operation {
-        GuestOperation::Child(operation) => {
-            children::execute(root, store, &instance, operation, now)
+    let reply = acting(store, &instance, call.script.as_deref())
+        .and_then(|caller| dispatch(root, store, keyring, &caller, &call.operation, now));
+    store.set_scope(previous);
+    reply
+}
+
+// Who a guest call acts as: its instance, or the script of the instance's
+// project that its script host runs the request for.
+struct Caller<'a> {
+    instance: &'a Instance,
+
+    script: Option<(Script, script::Spec)>,
+}
+
+impl Caller<'_> {
+    fn parent(&self) -> Parent<'_> {
+        match &self.script {
+            Some((script, spec)) => Parent::Script {
+                host: self.instance,
+                script: script.id,
+                spec,
+            },
+            None => Parent::Instance(self.instance),
         }
-        GuestOperation::Function(operation) => function(root, store, &instance, operation, now),
-        GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
-        GuestOperation::Script(operation) => script(store, keyring, &instance, operation, now),
-        GuestOperation::Token(request) => token(store, keyring, &instance, request, now),
+    }
+
+    fn calls(&self, function: &Name) -> bool {
+        match &self.script {
+            Some((_, spec)) => spec.functions.values().any(|own| own == function),
+            None => self.instance.spec.functions.contains(function),
+        }
+    }
+
+    fn calls_named(&self, name: &str) -> bool {
+        match &self.script {
+            Some((_, spec)) => spec.functions.values().any(|own| own.as_str() == name),
+            None => self
+                .instance
+                .spec
+                .functions
+                .iter()
+                .any(|allowed| allowed.as_str() == name),
+        }
+    }
+
+    fn events(&self) -> &BTreeSet<event::Kind> {
+        match &self.script {
+            Some((_, spec)) => &spec.events,
+            None => &self.instance.spec.events,
+        }
+    }
+}
+
+fn acting<'a>(
+    store: &ControllerStore,
+    instance: &'a Instance,
+    script: Option<&str>,
+) -> Result<Caller<'a>> {
+    let script = match script {
+        None => None,
+        Some(_) if !store.is_script_host(instance.id)? => {
+            return Err(Error::denied("only a script host acts for a script"));
+        }
+        Some(name) => Some(store.acting_script(name)?),
+    };
+    Ok(Caller { instance, script })
+}
+
+fn dispatch(
+    root: &StateRoot,
+    store: &mut ControllerStore,
+    keyring: &Keyring,
+    caller: &Caller<'_>,
+    operation: &GuestOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let instance = caller.instance;
+    match operation {
+        GuestOperation::Child(operation) => {
+            children::execute(root, store, caller.parent(), operation, now)
+        }
+        GuestOperation::Function(operation) => function(root, store, caller, operation, now),
+        GuestOperation::Brokers => brokers(store, instance, now).map(GuestReply::Brokers),
+        GuestOperation::Script(operation) => script(store, keyring, instance, operation, now),
+        GuestOperation::Token(request) => token(store, keyring, instance, request, now),
         GuestOperation::Certificate(request) => {
-            certificate(store, keyring, &instance, request, now)
+            certificate(store, keyring, instance, request, now)
         }
         GuestOperation::Secrets(request) => store
-            .deliver_secrets(keyring, &instance, request)
+            .deliver_secrets(keyring, instance, request)
             .map(GuestReply::Secrets)
             .map_err(Error::from),
         GuestOperation::Credentials(_) => store
-            .deliver_credentials(keyring, &instance, now)
+            .deliver_credentials(keyring, instance, now)
             .map(GuestReply::Credentials)
             .map_err(Error::from),
-        GuestOperation::Events(query) => events(store, &instance, query).map(GuestReply::Events),
+        GuestOperation::Events(query) => events(store, caller, query).map(GuestReply::Events),
         GuestOperation::Service { name, .. } => store
             .private_service_view(instance.id, name)
             .map(GuestReply::Service)
             .map_err(Error::from),
         GuestOperation::Durable { class, key } => {
-            durable(root, store, &instance, class, key, now).map(GuestReply::Durable)
+            durable(root, store, instance, class, key, now).map(GuestReply::Durable)
         }
-        GuestOperation::Buckets => buckets(store, &instance).map(GuestReply::Buckets),
+        GuestOperation::Buckets => buckets(store, instance).map(GuestReply::Buckets),
         GuestOperation::Bucket { bucket, operation } => {
-            bucket_operation(store, &instance, bucket, operation, now)
+            bucket_operation(store, instance, bucket, operation, now)
         }
-    };
-    store.set_scope(previous);
-    reply
+    }
 }
 
 // Where the instance's request to a durable of a class its spec lists goes.
@@ -324,10 +399,11 @@ where
 fn function(
     root: &StateRoot,
     store: &mut ControllerStore,
-    instance: &Instance,
+    caller: &Caller<'_>,
     operation: &FunctionOperation,
     now: UnixMillis,
 ) -> Result<GuestReply> {
+    let instance = caller.instance;
     Ok(match operation {
         FunctionOperation::Next {
             holding,
@@ -346,7 +422,7 @@ fn function(
             GuestReply::Done
         }
         FunctionOperation::Submit { function, request } => {
-            let function = callable(store, instance, function.as_str())?;
+            let function = callable(store, caller, function.as_str())?;
             GuestReply::Submitted(functions::submit(
                 root,
                 store,
@@ -356,7 +432,7 @@ fn function(
             )?)
         }
         FunctionOperation::Answers { function, request } => {
-            let function = callable(store, instance, *function)?;
+            let function = callable(store, caller, *function)?;
             GuestReply::Answers(functions::answers(
                 root,
                 store,
@@ -367,7 +443,7 @@ fn function(
             )?)
         }
         FunctionOperation::Stream { function, request } => {
-            let function = callable(store, instance, *function)?;
+            let function = callable(store, caller, *function)?;
             let readable = Readable::From(instance.project);
             match functions::follow(root, store, function, request, &readable, now)? {
                 Step::Page(page) => GuestReply::Stream(page),
@@ -377,7 +453,7 @@ fn function(
         FunctionOperation::KeepPart { function, part } => {
             match function {
                 Some(function) => {
-                    callable(store, instance, function.as_str())?;
+                    callable(store, caller, function.as_str())?;
                 }
                 None => {
                     store.function_of(instance.id)?;
@@ -386,7 +462,7 @@ fn function(
             GuestReply::KeptPart(payload::keep_part(root, part)?)
         }
         FunctionOperation::ResultPart { function, request } => {
-            let function = callable(store, instance, *function)?;
+            let function = callable(store, caller, *function)?;
             let readable = Readable::From(instance.project);
             let part = functions::result_part(root, store, function, request, &readable)?;
             GuestReply::Part(part)
@@ -395,7 +471,7 @@ fn function(
             GuestReply::Part(functions::input_part(root, store, instance, request)?)
         }
         FunctionOperation::Cancel { function, request } => {
-            let function = callable(store, instance, *function)?;
+            let function = callable(store, caller, *function)?;
             request.validate()?;
             store.cancel_calls(
                 function,
@@ -427,7 +503,7 @@ fn function(
             root, store, instance, *call, name, request, now,
         )?),
         FunctionOperation::Send { function, request } => {
-            let function = callable(store, instance, *function)?;
+            let function = callable(store, caller, *function)?;
             functions::send(
                 root,
                 store,
@@ -441,26 +517,29 @@ fn function(
     })
 }
 
-// A guest calls only the functions that its spec names.
+// A guest calls only the functions that its spec names, and a script only
+// those it binds.
 fn callable(
     store: &ControllerStore,
-    instance: &Instance,
+    caller: &Caller<'_>,
     target: impl Into<Target<FunctionId>>,
 ) -> Result<FunctionId> {
-    let refused = || Error::denied("this instance's launch doesn't let it call that function");
+    let refused = || match caller.script {
+        Some((ref script, _)) => Error::denied(format!(
+            "script {} doesn't bind that function",
+            script.name
+        )),
+        None => Error::denied("this instance's launch doesn't let it call that function"),
+    };
     let target = target.into();
     if let Target::Name(name) = &target
-        && !instance
-            .spec
-            .functions
-            .iter()
-            .any(|allowed| allowed.as_str() == name.as_str())
+        && !caller.calls_named(name.as_str())
     {
         return Err(refused());
     }
 
     let function = store.find_callable_function(target)?;
-    if !instance.spec.functions.contains(&function.name) {
+    if !caller.calls(&function.name) {
         return Err(refused());
     }
     Ok(function.id)
@@ -498,29 +577,42 @@ fn script(
             store.report_script_meters(instance.attempt, report, now)?;
             GuestReply::Done
         }
+        ScriptOperation::Events { script, claim } => GuestReply::EventLease(
+            store.claim_script_events(script, instance.attempt, claim, now)?,
+        ),
+        ScriptOperation::Caller { script } => {
+            let script = store.find_script(script.as_str())?;
+            if script.state == ScriptState::Removed {
+                return Err(Error::not_found(format!("no script is named {}", script.name)));
+            }
+
+            GuestReply::Script {
+                script: script.id,
+                project: script.project,
+            }
+        }
     })
 }
 
-// The events of the instance's own project, narrowed to the kinds its spec
-// declares; a guest that declares none reads none.
+// The events of the instance's own project, narrowed to the kinds its spec,
+// or the acting script, declares; a guest that declares none reads none.
 fn events(
     store: &ControllerStore,
-    instance: &Instance,
+    caller: &Caller<'_>,
     query: &event::Query,
 ) -> Result<event::Page> {
-    if instance.spec.events.is_empty() {
-        return Err(Error::denied(
-            "this instance's launch declares no events to read",
-        ));
+    let declared = caller.events();
+    if declared.is_empty() {
+        return Err(Error::denied("this caller declares no events to read"));
     }
 
     let filter = EventFilter {
-        scope: Scope::Project(instance.project),
+        scope: Scope::Project(caller.instance.project),
         after: query.after,
         kinds: query
             .kinds()?
             .into_iter()
-            .filter(|kind| instance.spec.events.contains(kind))
+            .filter(|kind| declared.contains(kind))
             .collect(),
         name: query.name.clone(),
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),

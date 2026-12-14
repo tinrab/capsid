@@ -74,6 +74,7 @@ pub(crate) async fn blob(
         call: GuestCall {
             instance,
             attempt,
+            script: None,
             operation: GuestOperation::Bucket {
                 bucket,
                 operation: admission(&step),

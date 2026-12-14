@@ -13,7 +13,7 @@ use capsid_model::{
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
     logs::LogStream,
-    script::{CronClaim, MeterReport, Validation},
+    script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
 };
 use capsid_protocol::{
@@ -31,6 +31,10 @@ pub struct GuestCall {
     pub instance: InstanceId,
 
     pub attempt: AttemptId,
+
+    // The script of the instance's project that a script host acts for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 
     pub operation: GuestOperation,
 }
@@ -172,6 +176,20 @@ pub enum ScriptOperation {
 
     Meters {
         report: MeterReport,
+    },
+
+    // Claims or renews delivering the script's events, past what the last
+    // batch delivered.
+    Events {
+        script: String,
+
+        claim: EventClaim,
+    },
+
+    // The script of the host's project that a request to the project API
+    // comes from.
+    Caller {
+        script: String,
     },
 }
 

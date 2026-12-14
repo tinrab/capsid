@@ -4,7 +4,7 @@ use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, TokenId, Validate,
+    ApiKeyId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, ScriptId, TokenId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -508,27 +508,33 @@ named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum SubjectKind {
         Token = "token",
+        Script = "script",
     }
 }
 
 // Who a relationship grants a role to. Capsid has no users: a provider maps
-// its own users to tokens.
+// its own users to tokens. A script holds roles of its own, which it uses
+// through `env.CAPSID`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
     Token { id: TokenId },
+
+    Script { id: ScriptId },
 }
 
 impl Subject {
     pub fn kind(&self) -> SubjectKind {
         match self {
             Self::Token { .. } => SubjectKind::Token,
+            Self::Script { .. } => SubjectKind::Script,
         }
     }
 
     pub fn id(&self) -> String {
         match self {
             Self::Token { id } => id.to_string(),
+            Self::Script { id } => id.to_string(),
         }
     }
 }
@@ -575,7 +581,8 @@ impl Relationship {
     }
 }
 
-// A subject as a caller names it: `token/NAME` or `token/ID`.
+// A subject as a caller names it: `token/NAME`, `token/ID`, `script/NAME`, or
+// `script/ID`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectTarget {
@@ -594,7 +601,7 @@ impl FromStr for SubjectTarget {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let invalid = || Error::invalid(format!("a subject is token/NAME or token/ID: {value}"));
+        let invalid = || Error::invalid(format!("a subject is token/NAME or script/NAME: {value}"));
         let (kind, name) = value.split_once('/').ok_or_else(invalid)?;
         let kind = SubjectKind::from_name(kind).ok_or_else(invalid)?;
         if name.is_empty() {
@@ -790,6 +797,9 @@ pub enum Principal {
 
     Guest { instance: InstanceId },
 
+    // A script through `env.CAPSID`.
+    Script { id: ScriptId, name: String },
+
     // Through a route.
     ApiKey { id: ApiKeyId, name: String },
 
@@ -803,6 +813,7 @@ impl fmt::Display for Principal {
             Self::Root => formatter.write_str("root"),
             Self::Token { id, name } => write!(formatter, "token {name} ({id})"),
             Self::Guest { instance } => write!(formatter, "instance {instance}"),
+            Self::Script { id, name } => write!(formatter, "script {name} ({id})"),
             Self::ApiKey { id, name } => write!(formatter, "API key {name} ({id})"),
             Self::Route { id } => write!(formatter, "public route {id}"),
         }

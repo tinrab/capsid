@@ -7,12 +7,14 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, ScriptId, Valid,
+    access::Subject,
     bucket::Bucket,
     cluster::Labels,
     project::{Limit, Overrun},
     script::{
-        self, CronClaim, DurableBinding, HostScript, HostView, Inspection, LoadedVersion,
-        MAX_VERSIONS, MeterReport, Module, Script, ScriptState, Spec, Version, VersionState,
+        self, CronClaim, Delivery, DurableBinding, EVENT_LEASE_MS, EventClaim, EventLease,
+        HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS, MeterReport, Module,
+        Script, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
     usage::{MILLI, Meter},
@@ -23,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, durables,
+        ControllerStore, access, durables, events, functions,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -219,6 +221,15 @@ fn bound_buckets(connection: &Connection, project: ProjectId, spec: &Spec) -> Re
     Ok(())
 }
 
+// The functions a version binds must be callable from its project when it
+// deploys.
+fn bound_functions(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
+    for function in spec.functions.values() {
+        functions::find_callable(connection, Scope::Project(project), function.as_str())?;
+    }
+    Ok(())
+}
+
 // A retry sends the same modules in the same order, so the receipt keys on
 // them as sent, before validation sorts them.
 fn deploy_input(spec: &Spec, modules: &[Module]) -> Result<String> {
@@ -315,6 +326,7 @@ impl ControllerStore {
 
         bound_classes(&tx, project, &spec)?;
         bound_buckets(&tx, project, &spec)?;
+        bound_functions(&tx, project, &spec)?;
         let name = Target::Name(spec.name.as_str().to_owned());
         let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
         let mut script = if let Some(script) = existing {
@@ -329,6 +341,7 @@ impl ControllerStore {
                 active: None,
                 next_version: 1,
                 cron_slots: Vec::new(),
+                delivery: None,
                 state: ScriptState::Active,
                 created_at: now,
             };
@@ -466,10 +479,27 @@ impl ControllerStore {
             script.active = None;
             save(&tx, &script)?;
             records::execute(&tx, DROP_VERSIONS, [script.id])?;
+            access::remove_subject(&tx, &Subject::Script { id: script.id })?;
         }
 
         tx.commit()?;
         Ok(script)
+    }
+
+    // A script that its project's script host acts for, with the spec of the
+    // version its requests run.
+    pub fn acting_script(&self, target: &str) -> Result<(Script, Spec)> {
+        let tx = self.connection.snapshot()?;
+        let script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        if script.state == ScriptState::Removed {
+            return Err(StoreError::missing(Resource::Script, target));
+        }
+
+        let active = script.active.clone().ok_or_else(|| {
+            StoreError::conflict(format!("script {} has no active version", script.name))
+        })?;
+        let version = find_version(&tx, script.id, &active)?;
+        Ok((script, version.spec))
     }
 
     // What a script host of the project runs, with the shards of
@@ -489,6 +519,7 @@ impl ControllerStore {
                 active: script.active.clone(),
                 crons: active.map_or_default(|version| version.spec.crons.clone()),
                 cron_slots: script.cron_slots.clone(),
+                events: active.map_or_default(|version| version.spec.events.clone()),
                 validating: all
                     .iter()
                     .filter(|version| version.state == VersionState::Validating)
@@ -580,6 +611,9 @@ impl ControllerStore {
             script: script.name,
             durables: bound_classes(&tx, project, &version.spec)?,
             buckets: version.spec.buckets.clone(),
+            functions: version.spec.functions.clone(),
+            sandboxes: version.spec.sandboxes.is_some(),
+            events: version.spec.events.clone(),
             main: version.spec.main,
             modules,
             env,
@@ -648,6 +682,64 @@ impl ControllerStore {
         save(&tx, &script)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    // Claims or renews the delivery of a script's events for a script host
+    // attempt, first moving the cursor past what its last batch delivered.
+    // The cursor starts at the newest event when the script first declares
+    // events.
+    pub fn claim_script_events(
+        &mut self,
+        target: &str,
+        attempt: AttemptId,
+        claim: &EventClaim,
+        now: UnixMillis,
+    ) -> Result<EventLease> {
+        let tx = self.connection.write()?;
+        let mut script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        let declares = match &script.active {
+            Some(active) => !find_version(&tx, script.id, active)?.spec.events.is_empty(),
+            None => false,
+        };
+        if !declares || script.state == ScriptState::Removed {
+            if script.delivery.take().is_some() {
+                save(&tx, &script)?;
+                tx.commit()?;
+            }
+            return Ok(EventLease {
+                held: false,
+                after: 0,
+            });
+        }
+
+        let delivery = match &mut script.delivery {
+            Some(delivery) => delivery,
+            None => script.delivery.insert(Delivery {
+                after: events::last_sequence(&tx)?,
+                holder: None,
+                held_until: now,
+            }),
+        };
+        let mine = delivery.holder == Some(attempt);
+        if !mine && delivery.holder.is_some() && delivery.held_until > now {
+            return Ok(EventLease {
+                held: false,
+                after: delivery.after,
+            });
+        }
+
+        if mine && let Some(through) = claim.delivered {
+            delivery.after = delivery.after.max(through);
+        }
+        delivery.holder = Some(attempt);
+        delivery.held_until = now.after(EVENT_LEASE_MS);
+        let lease = EventLease {
+            held: true,
+            after: delivery.after,
+        };
+        save(&tx, &script)?;
+        tx.commit()?;
+        Ok(lease)
     }
 }
 

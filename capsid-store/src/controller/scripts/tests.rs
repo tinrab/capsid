@@ -5,9 +5,10 @@ use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, Valid,
     durable::ClassSpec,
+    event,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     script::{
-        CronClaim, HOST_WORKLOAD, HostSettings, MAX_VERSIONS, MeterReport, Module, ModuleKind,
+        CronClaim, EVENT_LEASE_MS, EventClaim, EventLease, HOST_WORKLOAD, HostSettings, MAX_VERSIONS, MeterReport, Module, ModuleKind,
         ScriptMeter, ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
@@ -16,7 +17,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, HostChange,
+    ControllerStore, EventFilter, HostChange,
     scope::Scope,
     testing::{self, scripts::script_host_replica, store},
 };
@@ -487,5 +488,67 @@ fn test_a_script_durable_class_alone_keeps_a_script_host() -> Result {
     )?;
     store.reconcile_script_hosts(UnixMillis::from_ms(0))?;
     assert!(store.script_host()?.workload.is_some());
+    Ok(())
+}
+
+#[test]
+fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_cursor() -> Result {
+    let mut store = store()?;
+    let mut spec = spec()?.into_inner();
+    spec.events = [event::Kind::Instance].into();
+    let version = store.deploy_script(
+        RequestId::new(),
+        Valid::create(spec)?,
+        modules("one"),
+        UnixMillis::from_ms(0),
+    )?;
+    store.observe_script_version(version.id, None, UnixMillis::from_ms(10))?;
+    store.create_ledger(
+        RequestId::new(),
+        Valid::create(capsid_model::ledger::Spec {
+            name: testing::valid_name("results"),
+            max_mib: None,
+            spread: None,
+        })?,
+    )?;
+    testing::children::parent(&mut store, None)?;
+    let newest = store
+        .list_events(&EventFilter {
+            scope: Scope::All,
+            after: None,
+            kinds: event::Kind::ALL.to_vec(),
+            name: None,
+            limit: 1_000,
+        })?
+        .next;
+
+    let (first, second) = (AttemptId::new(), AttemptId::new());
+    let now = UnixMillis::from_ms(1_000);
+    let claim = EventClaim::default();
+    let lease = store.claim_script_events("hello", first, &claim, now)?;
+    assert_eq!(lease, EventLease { held: true, after: newest });
+    assert!(!store.claim_script_events("hello", second, &claim, now)?.held);
+
+    let delivered = EventClaim {
+        delivered: Some(newest + 3),
+    };
+    let moved = store.claim_script_events("hello", first, &delivered, now)?;
+    assert_eq!(moved.after, newest + 3);
+
+    // Once the lease lapses another host takes over, and what it claims to
+    // have delivered before holding it moves nothing.
+    let later = now.after(EVENT_LEASE_MS + 1);
+    let ahead = EventClaim {
+        delivered: Some(newest + 100),
+    };
+    let taken = store.claim_script_events("hello", second, &ahead, later)?;
+    assert_eq!(taken, EventLease { held: true, after: newest + 3 });
+    assert!(!store.claim_script_events("hello", first, &claim, later)?.held);
+
+    // A version that declares no events ends the delivery.
+    let quiet = deploy(&mut store, "two")?;
+    store.observe_script_version(quiet.id, None, UnixMillis::from_ms(2_000))?;
+    assert!(!store.claim_script_events("hello", second, &claim, later)?.held);
+    assert_eq!(store.find_script("hello")?.delivery, None);
     Ok(())
 }

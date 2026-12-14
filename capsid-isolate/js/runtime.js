@@ -1,6 +1,6 @@
 // The Web APIs a script sees, built on the host's ops. Evaluated once per
 // isolate, it returns the function that runs one invocation.
-(ops, values, durables, buckets) => {
+(ops, values, durables, guest) => {
   "use strict";
 
   const BYTES = Symbol("bytes");
@@ -1110,8 +1110,8 @@
 
   // Buckets, in the shape of R2's binding, over the guest API's bucket routes.
 
-  const METADATA_PREFIX = buckets.metadataPrefix;
-  const REQUEST_HEADER = buckets.requestHeader;
+  const METADATA_PREFIX = guest.metadataPrefix;
+  const REQUEST_HEADER = guest.requestHeader;
 
   const quoteEtag = (etag) => {
     const text = String(etag);
@@ -1297,10 +1297,191 @@
   };
 
   const bucketBindings = Object.fromEntries(
-    buckets.bindings.map((binding) => [binding, bucketBinding(binding)]),
+    guest.buckets.map((binding) => [binding, bucketBinding(binding)]),
   );
 
-  const env = Object.freeze({ ...values, ...bindings, ...bucketBindings });
+  // Requests through the guest API that act as this script: the host names
+  // the script on each, and the gateway checks what the script may do.
+  const guestCall = async (method, path, init = {}) => {
+    const headers = new Headers(init.headers);
+    const body = init.bytes ?? bodyBytes(init.body, headers);
+    const meta = JSON.stringify({ method, url: path, headers: [...headers] });
+    const [answer, bytes] = await ops.guest(meta, body);
+    return received(answer, bytes);
+  };
+
+  // The guest API's `error` from a response that is not OK.
+  const guestError = async (response, what) => {
+    const text = await response.text();
+    let message = text;
+    try {
+      message = JSON.parse(text).error ?? text;
+    } catch {}
+    return new Error(message.trim() || `${what} answered ${response.status}`);
+  };
+
+  const guestJson = async (method, path, value, what, headers = {}) => {
+    const response = await guestCall(method, path, {
+      headers: { "content-type": "application/json", ...headers },
+      body: value === undefined ? undefined : JSON.stringify(value),
+    });
+    if (!response.ok) throw await guestError(response, what);
+    return response.status === 204 ? null : response.json();
+  };
+
+  const query = (params) => {
+    const search = new URLSearchParams();
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null) search.set(name, String(value));
+    }
+    const text = search.toString();
+    return text ? `?${text}` : "";
+  };
+
+  // The project API, with the roles granted to this script.
+  const api = Object.freeze({
+    fetch: async (path, init = {}) => {
+      const text = String(path);
+      if (!text.startsWith("/v1/"))
+        throw new TypeError(`${guest.api}.fetch takes a path under /v1/, not ${text}`);
+      const request = new Request(`http://capsid${text}`, init);
+      const url = new URL(request.url);
+      return guestCall(request.method, `/api/${url.pathname.slice(4)}${url.search}`, {
+        headers: request.headers,
+        bytes: request[BYTES],
+      });
+    },
+  });
+
+  // The script's sandboxes, over the guest API's children routes.
+  const sandboxes = () => {
+    const path = (name) => `/children/${encodeURIComponent(String(name))}`;
+    const id = () => ({ [REQUEST_HEADER]: randomUUID() });
+    return Object.freeze({
+      create: (name, manifest) =>
+        guestJson("POST", "/children", { ...manifest, name: String(name) }, "SANDBOXES", id()),
+      get: (name, { waitMs } = {}) =>
+        guestJson("GET", `${path(name)}${query({ wait_ms: waitMs })}`, undefined, "SANDBOXES"),
+      list: () => guestJson("GET", "/children", undefined, "SANDBOXES"),
+      remove: (name) => guestJson("DELETE", path(name), undefined, "SANDBOXES", id()),
+      logs: (name, { offset, waitMs } = {}) =>
+        guestJson(
+          "GET",
+          `${path(name)}/logs${query({ offset, wait_ms: waitMs })}`,
+          undefined,
+          "SANDBOXES",
+        ),
+      // Runs `argv` and waits up to `waitMs` for it to exit; a command still
+      // running answers its state, which `command` asks about again.
+      exec: (name, argv, { waitMs = 30000 } = {}) =>
+        guestJson(
+          "POST",
+          `${path(name)}/exec${query({ wait_ms: waitMs })}`,
+          { argv: argv.map(String) },
+          "SANDBOXES",
+          id(),
+        ),
+      command: (name, request, attempt, { waitMs } = {}) =>
+        guestJson(
+          "GET",
+          `${path(name)}/exec/${encodeURIComponent(request)}${query({ attempt, wait_ms: waitMs })}`,
+          undefined,
+          "SANDBOXES",
+        ),
+    });
+  };
+
+  // JSON in a call's payload, which the guest API carries in base64.
+  const toBase64 = (bytes) => {
+    let text = "";
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return btoa(text);
+  };
+  const fromBase64 = (text) => Uint8Array.from(atob(text ?? ""), (char) => char.charCodeAt(0));
+
+  // A function of the project, called with JSON arguments; its JSON result
+  // comes back as a value.
+  const functionBinding = (binding, name) => {
+    const what = `function ${binding}`;
+    const path = (target, route) => `/functions/${encodeURIComponent(target)}/${route}`;
+    const submit = async (args, kwargs) => {
+      const call = randomUUID();
+      const data = toBase64(encodeText(JSON.stringify({ args, kwargs })));
+      const submitted = await guestJson(
+        "POST",
+        path(name, "calls"),
+        { calls: [{ id: call, input: { format: "json", data } }] },
+        what,
+      );
+      return `${submitted.function}/${call}`;
+    };
+    const settle = (answer) => {
+      const outcome = answer.outcome;
+      if (outcome == null) throw new Error(`the result of ${what} expired`);
+      const value = outcome.value ?? outcome.error;
+      if (value?.parts?.length) throw new Error(`the result of ${what} is too large for a script`);
+      const parsed = () => {
+        const text = ops.decode(fromBase64(value.data), false);
+        return value.format === "json" ? JSON.parse(text || "null") : text;
+      };
+      switch (outcome.kind) {
+        case "returned":
+          if (value.format !== "json") throw new Error(`${what} returned a value that isn't JSON`);
+          return parsed();
+        case "raised": {
+          const error = parsed();
+          throw new Error(typeof error === "string" ? error : JSON.stringify(error));
+        }
+        case "timed_out":
+          throw new Error(`${what} timed out`);
+        case "cancelled":
+          throw new Error(`${what} was cancelled`);
+        default:
+          throw new Error(`${what} failed: ${outcome.reason ?? "unknown"}`);
+      }
+    };
+    // The answer of a call, waiting up to `waitMs`, or undefined while it runs.
+    const result = async (handle, { waitMs = 0 } = {}) => {
+      const [fn, call] = String(handle).split("/");
+      if (!fn || !call) throw new TypeError(`${handle} is not a call of ${what}`);
+      const answers = await guestJson(
+        "POST",
+        path(fn, "answers"),
+        { calls: [call], wait_ms: waitMs },
+        what,
+      );
+      const answer = answers.find((item) => item.call === call);
+      return answer === undefined ? undefined : { value: settle(answer) };
+    };
+    return Object.freeze({
+      spawn: (...args) => submit(args, {}),
+      result: async (handle, options) => (await result(handle, options))?.value,
+      done: async (handle) => (await result(handle)) !== undefined,
+      call: async (...args) => {
+        const handle = await submit(args, {});
+        for (;;) {
+          const answer = await result(handle, { waitMs: 25000 });
+          if (answer !== undefined) return answer.value;
+        }
+      },
+    });
+  };
+
+  const functionBindings = Object.fromEntries(
+    Object.entries(guest.functions).map(([binding, name]) => [
+      binding,
+      functionBinding(binding, name),
+    ]),
+  );
+
+  const env = Object.freeze({
+    ...values,
+    ...bindings,
+    ...bucketBindings,
+    ...functionBindings,
+    [guest.api]: api,
+    ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes() } : {}),
+  });
 
   // The waitUntil work of each running invocation, by ID.
   const pending = new Map();
@@ -1630,6 +1811,10 @@
           await durableAlarm(event, namespace);
         } else if (kind === "durable-socket") {
           await durableSocket(event, body, namespace);
+        } else if (kind === "event") {
+          if (typeof handler?.event !== "function")
+            throw new TypeError("the script exports no event handler");
+          await handler.event(Object.freeze(event), env, ctx);
         } else {
           if (typeof handler?.scheduled !== "function")
             throw new TypeError("the script exports no scheduled handler");

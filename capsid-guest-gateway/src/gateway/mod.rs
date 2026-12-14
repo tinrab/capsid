@@ -1,10 +1,14 @@
+mod api;
 mod buckets;
 mod durables;
 mod routes;
 mod s3;
 mod storage;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_durable_storage::Shards;
@@ -126,6 +130,9 @@ struct Gateway {
 struct Context {
     gateway: Arc<Gateway>,
     attempt: Arc<Attempt>,
+    // The script a script host's request acts for, from `SCRIPT_HEADER`; a
+    // connection carries one request.
+    script: OnceLock<String>,
 }
 
 impl AttemptGateway for Gateway {
@@ -155,6 +162,7 @@ impl AttemptGateway for Gateway {
         let context = Arc::new(Context {
             gateway: self,
             attempt,
+            script: OnceLock::new(),
         });
         // One request per connection. A guest's close does not reach this
         // side through the VMM's vsock, so a kept-alive connection would never
@@ -201,6 +209,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
     let call = GuestCall {
         instance: instance.id,
         attempt: instance.attempt,
+        script: context.script.get().cloned(),
         operation,
     };
     let decided = async {

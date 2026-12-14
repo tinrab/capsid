@@ -3,8 +3,9 @@ use std::{collections::BTreeSet, future::Future, io::Write, mem, sync::Arc, time
 use axum::{
     Json, Router,
     body::{self, Body},
-    extract::{Path, Query, State, rejection::QueryRejection},
+    extract::{Path, Query, Request, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
+    middleware,
     response::Response,
     routing::{any, get, post, put},
 };
@@ -26,7 +27,10 @@ use capsid_model::{
     logs::LogStream,
     private_network::ServiceView,
     run::MAX_RESULT_BYTES,
-    script::{Claimed, CronClaim, HostView, LoadedVersion, MeterReport, Validation},
+    script::{
+        Claimed, CronClaim, EventClaim, EventLease, HostView, LoadedVersion, MeterReport,
+        SCRIPT_HEADER, Validation,
+    },
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
 };
 use capsid_protocol::{
@@ -56,7 +60,7 @@ use crate::{
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
-        authority, buckets, durables, s3, storage,
+        api, authority, buckets, durables, s3, storage,
     },
     ledgers::{
         AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,
@@ -124,7 +128,9 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
             post(script_validated),
         )
         .route("/scripts/{name}/crons", post(script_cron))
+        .route("/scripts/{name}/events", post(script_events))
         .route("/script-meters", post(script_meters))
+        .route("/api/{*path}", any(api::forward))
         .route(STORAGE_COMMITS_PATH, post(storage::commit))
         .route(STORAGE_ALARMS_PATH, get(storage::alarms))
         .route(STORAGE_SEAT_PATH, get(storage::seat))
@@ -205,7 +211,26 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         // Every other path is the S3 form: no bucket is named `v1`.
         .fallback(s3::serve)
         .method_not_allowed_fallback(unknown)
+        .layer(middleware::from_fn_with_state(Arc::clone(&context), acting))
         .with_state(context)
+}
+
+// Notes the script that a script host's request acts for, which the guest
+// authority checks the request against.
+async fn acting(
+    State(context): State<Arc<Context>>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
+    if context.attempt.instance.script_host
+        && let Some(script) = request
+            .headers()
+            .get(SCRIPT_HEADER)
+            .and_then(|value| value.to_str().ok())
+    {
+        let _ = context.script.set(script.to_owned());
+    }
+    next.run(request).await
 }
 
 async fn unknown() -> Error {
@@ -409,6 +434,19 @@ async fn script_cron(
 ) -> Reply<Claimed> {
     let claim: CronClaim = json_body(body, MAX_COMMAND_BYTES, "invalid cron claim").await?;
     let operation = ScriptOperation::Claim {
+        script: name,
+        claim,
+    };
+    Ok(Json(script(&context, operation).await?))
+}
+
+async fn script_events(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<EventLease> {
+    let claim: EventClaim = json_body(body, MAX_COMMAND_BYTES, "invalid event claim").await?;
+    let operation = ScriptOperation::Events {
         script: name,
         claim,
     };

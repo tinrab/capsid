@@ -2,7 +2,12 @@ mod durables;
 mod gates;
 mod sockets;
 
-use std::{collections::BTreeMap, env, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    sync::Arc,
+    time::Duration,
+};
 
 use capsid_core::testing::Result;
 use capsid_model::{
@@ -55,6 +60,9 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         env,
         durables: BTreeMap::new(),
         buckets: BTreeMap::new(),
+        functions: BTreeMap::new(),
+        sandboxes: false,
+        events: BTreeSet::new(),
         limits,
     }))
 }
@@ -653,5 +661,81 @@ async fn test_env_binds_each_bucket_with_the_r2_methods() -> Result {
     let response = response(invoke(&pool, &loaded, get("/")).await?)?;
     let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
     assert_eq!(actual, serde_json::json!({ "files": true, "other": true }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_env_binds_the_project_api_sandboxes_and_functions() -> Result {
+    let pool = pool()?;
+    let mut loaded = version(
+        vec![esm(
+            "index.js",
+            r#"export default { async fetch(request, env) {
+                const has = (binding, names) =>
+                    names.every((name) => typeof binding?.[name] === "function");
+                let outside = "";
+                try {
+                    await env.CAPSID.fetch("/projects");
+                } catch (error) {
+                    outside = error.message;
+                }
+                return Response.json({
+                    api: has(env.CAPSID, ["fetch"]),
+                    sandboxes: has(env.SANDBOXES, [
+                        "create", "get", "list", "remove", "logs", "exec", "command",
+                    ]),
+                    embed: has(env.EMBED, ["call", "spawn", "result", "done"]),
+                    outside,
+                });
+            } };"#,
+        )],
+        Limits::default(),
+    )?;
+    let version = Arc::make_mut(&mut loaded);
+    version.sandboxes = true;
+    version
+        .functions
+        .insert("EMBED".to_owned(), "embed".parse()?);
+    let response = response(invoke(&pool, &loaded, get("/")).await?)?;
+    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    assert_eq!(
+        actual,
+        serde_json::json!({
+            "api": true,
+            "sandboxes": true,
+            "embed": true,
+            "outside": "CAPSID.fetch takes a path under /v1/, not /projects",
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_event_runs_the_event_handler_and_fails_without_one() -> Result {
+    let pool = pool()?;
+    let handled = version(
+        vec![esm(
+            "index.js",
+            r#"export default { event(event) {
+                if (event.kind !== "instance" || event.state !== "running")
+                    throw new Error(`unexpected ${JSON.stringify(event)}`);
+            } };"#,
+        )],
+        Limits::default(),
+    )?;
+    let event: capsid_model::event::Event = serde_json::from_value(serde_json::json!({
+        "sequence": 7,
+        "at": 1,
+        "project": capsid_model::ProjectId::DEFAULT,
+        "kind": "instance",
+        "object": "web",
+        "change": "updated",
+        "state": "running",
+    }))?;
+    let answer = invoke(&pool, &handled, Event::Delivered(Box::new(event.clone()))).await?;
+    assert!(matches!(answer, Answer::Completed));
+    let unhandled = version(vec![esm("index.js", "export default {};")], Limits::default())?;
+    let answer = invoke(&pool, &unhandled, Event::Delivered(Box::new(event))).await?;
+    assert!(matches!(answer, Answer::Failed));
     Ok(())
 }

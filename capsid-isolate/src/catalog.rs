@@ -9,9 +9,11 @@ use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
 use capsid_model::{
     DURABLE_KEY, DurableClassId,
     durable::{ObjectState, StoredState, shard_of},
+    event,
     job::schedule::Schedule,
     script::{
-        Claimed, CronClaim, HostClass, HostScript, HostView, LoadedVersion, OwnedShard, Validation,
+        Claimed, CronClaim, EventClaim, EventLease, HostClass, HostScript, HostView, LoadedVersion,
+        OwnedShard, Validation,
     },
     time::UnixMillis,
 };
@@ -43,6 +45,19 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 // How often the host reports what its invocations used.
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
+// How long a host that doesn't deliver a script's events waits to ask again.
+const DELIVERY_POLL: Duration = Duration::from_secs(5);
+
+// The longest one read waits for new events; well inside the lease, which
+// each read renews.
+const EVENT_WAIT_MS: u64 = 10_000;
+
+// A handler that throws gets its event this many times before the host skips
+// it, so one bad event does not stop every later one.
+const EVENT_ATTEMPTS: u32 = 5;
+
+const EVENT_RETRY: Duration = Duration::from_secs(1);
+
 // The project's scripts as this host last read them, and the versions it
 // loaded.
 pub(crate) struct Catalog {
@@ -70,6 +85,9 @@ pub(crate) struct Catalog {
 
     // The last slot this host tried to claim, by script and cron.
     claims: Mutex<HashMap<(String, usize), UnixMillis>>,
+
+    // The scripts whose events this host tries to deliver.
+    delivering: Mutex<HashSet<String>>,
 
     // Wakes the refresh loop early, after this host reported a version.
     changed: Notify,
@@ -125,6 +143,7 @@ impl Catalog {
             versions: Mutex::new(HashMap::new()),
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
+            delivering: Mutex::new(HashSet::new()),
             changed: Notify::new(),
             sockets,
             schedule: Mutex::new(AlarmSchedule::default()),
@@ -187,6 +206,7 @@ impl Catalog {
                     self.update(view);
                     self.validate();
                     self.schedule();
+                    self.deliver();
                     self.list_alarms();
                 }
                 Err(error) => diagnostic::warning!(
@@ -789,6 +809,128 @@ impl Catalog {
                 });
             }
         }
+    }
+
+    // Starts delivering the events of each script whose active version
+    // declares some; only the host that holds a script's lease delivers.
+    fn deliver(self: &Arc<Self>) {
+        for script in self.scripts().iter() {
+            if script.active.is_none() || script.events.is_empty() {
+                continue;
+            }
+
+            let name = script.name.to_string();
+            if !lock(&self.delivering).insert(name.clone()) {
+                continue;
+            }
+
+            let catalog = Arc::clone(self);
+            tokio::spawn(async move {
+                catalog.deliver_events(&name).await;
+                lock(&catalog.delivering).remove(&name);
+            });
+        }
+    }
+
+    // Delivers a script's events in order while it declares some: claims the
+    // lease, reads past the cursor as the script, runs `event` for each, and
+    // reports how far it got with the next claim.
+    async fn deliver_events(&self, name: &str) {
+        let mut delivered = None;
+        let mut failures = 0;
+        loop {
+            let active = self
+                .scripts()
+                .iter()
+                .find(|script| script.name.as_str() == name && !script.events.is_empty())
+                .and_then(|script| script.active.clone());
+            let Some(active) = active else {
+                return;
+            };
+            if self.refused().is_some() {
+                time::sleep(DELIVERY_POLL).await;
+                continue;
+            }
+
+            let claim = EventClaim {
+                delivered: delivered.take(),
+            };
+            let lease: EventLease = match self
+                .guest
+                .post(&format!("/scripts/{name}/events"), &claim)
+                .await
+            {
+                Ok(lease) => lease,
+                Err(error) => {
+                    diagnostic::warning!(
+                        "capsid-isolate: claiming the events of script {name} failed: {}",
+                        error.report()
+                    );
+                    time::sleep(DELIVERY_POLL).await;
+                    continue;
+                }
+            };
+            if !lease.held {
+                time::sleep(DELIVERY_POLL).await;
+                continue;
+            }
+
+            let path = format!("/events?after={}&wait_ms={EVENT_WAIT_MS}", lease.after);
+            let page: event::Page = match self.guest.get_as(&path, name).await {
+                Ok(page) => page,
+                Err(error) => {
+                    diagnostic::warning!(
+                        "capsid-isolate: reading the events of script {name} failed: {}",
+                        error.report()
+                    );
+                    time::sleep(DELIVERY_POLL).await;
+                    continue;
+                }
+            };
+            let mut through = lease.after;
+            let mut finished = true;
+            for event in page.events {
+                let sequence = event.sequence;
+                if self.run_event(&active, event).await {
+                    failures = 0;
+                    through = sequence;
+                    continue;
+                }
+
+                failures += 1;
+                if failures < EVENT_ATTEMPTS {
+                    finished = false;
+                    time::sleep(EVENT_RETRY * failures).await;
+                    break;
+                }
+
+                diagnostic::warning!(
+                    "capsid-isolate: script {name} skipped event {sequence} after {EVENT_ATTEMPTS} failures"
+                );
+                failures = 0;
+                through = sequence;
+            }
+            if finished {
+                through = through.max(page.next);
+            }
+            if through > lease.after {
+                delivered = Some(through);
+            }
+        }
+    }
+
+    // Runs the `event` handler once; whether it returned.
+    async fn run_event(&self, active: &ContentDigest, event: event::Event) -> bool {
+        let Ok(version) = self.version(active.clone()).await else {
+            return false;
+        };
+        let (reply, answer) = oneshot::channel();
+        let submitted = self.pool.submit(Job::Invoke {
+            version,
+            event: Event::Delivered(Box::new(event)),
+            reply,
+        });
+        submitted.is_ok() && matches!(answer.await, Ok(Answer::Completed))
     }
 
     async fn run_cron(
