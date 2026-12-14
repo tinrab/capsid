@@ -12,6 +12,9 @@ pub(crate) struct Clients {
     follow: reqwest::Client,
 
     manual: reqwest::Client,
+
+    // Plain HTTP to the guest API on loopback, for the buckets in `env`.
+    guest: reqwest::Client,
 }
 
 impl Clients {
@@ -20,6 +23,11 @@ impl Clients {
         Ok(Self {
             follow: builder(&roots)?.build()?,
             manual: builder(&roots)?
+                .redirect(redirect::Policy::none())
+                .build()?,
+            guest: reqwest::Client::builder()
+                .no_proxy()
+                .tls_certs_only([])
                 .redirect(redirect::Policy::none())
                 .build()?,
         })
@@ -31,6 +39,10 @@ impl Clients {
         } else {
             self.manual.clone()
         }
+    }
+
+    pub(crate) fn guest(&self) -> reqwest::Client {
+        self.guest.clone()
     }
 }
 

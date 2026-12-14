@@ -96,6 +96,17 @@ impl ReplicatedConnection {
         peers.into_iter().map(|(_, address)| address).collect()
     }
 
+    // The address other controllers reach this one at.
+    pub fn own_address(&self) -> Option<String> {
+        let metrics = self.replica.group.raft.metrics().borrow().clone();
+        metrics
+            .membership_config
+            .membership()
+            .nodes()
+            .find(|(id, _)| **id == self.replica.member)
+            .map(|(_, node)| node.addr.clone())
+    }
+
     pub fn leadership(&self) -> Leadership {
         Leadership(Arc::clone(&self.replica))
     }

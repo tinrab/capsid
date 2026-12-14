@@ -560,6 +560,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             http: Vec::new(),
         }),
         secrets: Default::default(),
+        buckets: Vec::new(),
         ledgers: Default::default(),
         children: None,
         restart: Default::default(),

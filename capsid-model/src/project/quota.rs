@@ -6,7 +6,7 @@ use jiff::{civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, access, dataset, durable, edge,
+    ProjectId, access, bucket, dataset, durable, edge,
     error::{Error, Result},
     function,
     gpu::Kind,
@@ -62,6 +62,13 @@ pub struct Quota {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buckets: Option<u32>,
+
+    // What buckets hold together, equal objects of one project once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bucket_mib: Option<u64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub datasets: Option<u32>,
@@ -201,6 +208,7 @@ impl Measure {
                     || needed.dataset_mib > 0
                     || needed.durable_mib > 0
                     || needed.ledger_mib > 0
+                    || needed.bucket_mib > 0
             }
             Self::Item(Item { gpu: Some(_), .. }) => false,
             Self::Item(Item { meter, gpu: None }) => match meter {
@@ -218,9 +226,11 @@ impl Measure {
                 | Meter::RouteMib
                 | Meter::DurableRequests
                 | Meter::LedgerAppendMib
-                | Meter::LedgerAppends => false,
+                | Meter::LedgerAppends
+                | Meter::BucketWrites => false,
                 Meter::DurableMibSeconds => needed.durable_mib > 0,
                 Meter::LedgerMibSeconds => needed.ledger_mib > 0,
+                Meter::BucketMibSeconds => needed.bucket_mib > 0,
             },
         }
     }
@@ -383,6 +393,8 @@ named_enum! {
         Routes = "routes",
         ApiKeys = "api_keys",
         Ledgers = "ledgers",
+        Buckets = "buckets",
+        BucketMib = "bucket_mib",
         Datasets = "datasets",
         DatasetMib = "dataset_mib",
         LogMib = "log_mib",
@@ -441,7 +453,8 @@ impl Limit {
             | Self::DatasetMib
             | Self::LogMib
             | Self::DurableMib
-            | Self::LedgerMib => "MiB",
+            | Self::LedgerMib
+            | Self::BucketMib => "MiB",
             Self::Gpus => "GPUs",
             Self::Instances => "instances",
             Self::Sessions => "sessions",
@@ -449,6 +462,7 @@ impl Limit {
             Self::Routes => "routes",
             Self::ApiKeys => "API keys",
             Self::Ledgers => "ledgers",
+            Self::Buckets => "buckets",
             Self::Datasets => "datasets",
             Self::Pools => "pools",
             Self::Functions => "functions",
@@ -476,6 +490,8 @@ impl Limit {
             Self::Routes => "routes",
             Self::ApiKeys => "api-keys",
             Self::Ledgers => "ledgers",
+            Self::Buckets => "buckets",
+            Self::BucketMib => "bucket-size",
             Self::Datasets => "datasets",
             Self::DatasetMib => "dataset-size",
             Self::LogMib => "logs",
@@ -500,6 +516,7 @@ impl Limit {
             Self::Routes => Some(edge::MAX_ROUTES),
             Self::ApiKeys => Some(edge::MAX_API_KEYS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS),
+            Self::Buckets => Some(bucket::MAX_BUCKETS),
             Self::Datasets => Some(dataset::MAX_DATASETS),
             Self::LogMib => Some(logs::MAX_KEPT_MIB),
             Self::Pools => Some(pool::MAX_POOLS),
@@ -520,6 +537,7 @@ impl Limit {
             | Self::DatasetMib
             | Self::DurableMib
             | Self::LedgerMib
+            | Self::BucketMib
             | Self::Sessions => None,
         }
     }
@@ -548,6 +566,8 @@ impl Quota {
             Limit::Routes => self.routes.map(u64::from),
             Limit::ApiKeys => self.api_keys.map(u64::from),
             Limit::Ledgers => self.ledgers.map(u64::from),
+            Limit::Buckets => self.buckets.map(u64::from),
+            Limit::BucketMib => self.bucket_mib,
             Limit::Datasets => self.datasets.map(u64::from),
             Limit::DatasetMib => self.dataset_mib,
             Limit::LogMib => self.log_mib,
@@ -602,6 +622,8 @@ impl Quota {
             Limit::Routes => self.routes = narrow(value)?,
             Limit::ApiKeys => self.api_keys = narrow(value)?,
             Limit::Ledgers => self.ledgers = narrow(value)?,
+            Limit::Buckets => self.buckets = narrow(value)?,
+            Limit::BucketMib => self.bucket_mib = value,
             Limit::Datasets => self.datasets = narrow(value)?,
             Limit::DatasetMib => self.dataset_mib = value,
             Limit::LogMib => self.log_mib = value,
@@ -646,6 +668,10 @@ pub struct Usage {
 
     pub ledgers: u64,
 
+    pub buckets: u64,
+
+    pub bucket_mib: u64,
+
     pub datasets: u64,
 
     pub dataset_mib: u64,
@@ -689,6 +715,8 @@ impl Usage {
             Limit::Routes => &mut self.routes,
             Limit::ApiKeys => &mut self.api_keys,
             Limit::Ledgers => &mut self.ledgers,
+            Limit::Buckets => &mut self.buckets,
+            Limit::BucketMib => &mut self.bucket_mib,
             Limit::Datasets => &mut self.datasets,
             Limit::DatasetMib => &mut self.dataset_mib,
             Limit::LogMib => &mut self.log_mib,
@@ -723,6 +751,8 @@ impl Usage {
             Limit::Routes => self.routes,
             Limit::ApiKeys => self.api_keys,
             Limit::Ledgers => self.ledgers,
+            Limit::Buckets => self.buckets,
+            Limit::BucketMib => self.bucket_mib,
             Limit::Datasets => self.datasets,
             Limit::DatasetMib => self.dataset_mib,
             Limit::LogMib => self.log_mib,

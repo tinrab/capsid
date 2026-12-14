@@ -37,6 +37,8 @@ How much a project can have at one time.
 | `--pools`           | Pools                                             | 4               |
 | `--datasets`        | Datasets                                          | 512             |
 | `--dataset-size`    | What datasets hold together                       | No limit        |
+| `--buckets`         | Buckets                                           | 512             |
+| `--bucket-size`     | What buckets hold together                        | No limit        |
 | `--functions`       | Functions                                         | 128             |
 | `--durable-classes` | Durable classes                                   | 8               |
 | `--durable-size`    | What the durables of its classes store together   | No limit        |
@@ -83,6 +85,7 @@ Without a value, `--ceiling NAME` clears it.
 | `instance_priority`         | 100                                |
 | `image_mib`                 | 65,536, 64 GiB unpacked            |
 | `dataset_mib`               | 16,777,216, 16 TiB for one version |
+| `object_mib`                | 1,048,576, 1 TiB for one object    |
 | `workload_replicas`         | 256                                |
 | `function_sandboxes`        | 256                                |
 | `function_warm`             | 256                                |
@@ -203,6 +206,8 @@ capsid profile set team \
 | `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                         |
 | `snapshot_mib_seconds` | Backups and checkpoints                                                       |
 | `dataset_mib_seconds`  | Datasets, equal files of a project once, however many hosts have them         |
+| `bucket_mib_seconds`   | Buckets, equal objects of a project once                                      |
+| `bucket_writes`        | Puts and copies of objects                                                    |
 | `function_calls`       | Calls that functions accepted                                                 |
 | `route_requests`       | Requests that a route passed on                                               |
 | `route_mib`            | The bodies of those requests and their answers                                |

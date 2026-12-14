@@ -375,6 +375,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
             private_network: None,
             secrets: Default::default(),
             ledgers: Default::default(),
+            buckets: Default::default(),
             children: None,
             restart: Default::default(),
             auto_remove: false,

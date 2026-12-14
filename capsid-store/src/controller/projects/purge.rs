@@ -2,9 +2,10 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId, FunctionId,
-    Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference,
-    PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, BucketId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId,
+    FunctionId, Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind,
+    PolicyReference, PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId,
+    WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::UnixMillis,
@@ -63,6 +64,8 @@ const VOLUMES: &str =
 const DATASETS: &str = "SELECT id FROM datasets WHERE project = ?1";
 
 const LEDGERS: &str = "SELECT id FROM ledgers WHERE project = ?1 AND name IS NOT NULL";
+
+const BUCKETS: &str = "SELECT id FROM buckets WHERE project = ?1";
 
 const NETWORKS: &str = "SELECT id FROM private_networks WHERE project = ?1 AND name IS NOT NULL";
 
@@ -243,6 +246,14 @@ impl ControllerStore {
             refusals.note(
                 format_args!("ledger {ledger}"),
                 self.remove_ledger(ledger, request),
+            );
+        }
+
+        for bucket in ids::<BucketId>(&self.connection, BUCKETS, id)? {
+            let request = step("bucket", &bucket, "remove");
+            refusals.note(
+                format_args!("bucket {bucket}"),
+                self.remove_bucket(bucket, request),
             );
         }
 

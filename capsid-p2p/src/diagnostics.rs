@@ -57,6 +57,7 @@ impl FailureKind {
                 Category::InvalidInput
                 | Category::Unsupported
                 | Category::Conflict
+                | Category::PreconditionFailed
                 | Category::NotFound => Self::Protocol,
             },
             Error::Unauthorized | Error::GossipRejected => Self::Authorization,

@@ -9,6 +9,7 @@ use crate::{
     Resources, Runtime, ScriptId, SecretBindings, Validate, WorkloadId,
     access::Principal,
     autoscale::{Policy, Source},
+    bucket,
     conversion::to_u32,
     durable,
     error::{Error, Result},
@@ -109,6 +110,10 @@ pub struct Spec {
     // script backs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub durables: BTreeMap<String, Name>,
+
+    // Names in `env` bound to buckets of the project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub buckets: BTreeMap<String, Name>,
 
     // Values left out get the project's defaults when the version is created.
     #[serde(default, skip_serializing_if = "LimitRequest::is_empty")]
@@ -289,9 +294,11 @@ pub struct ModuleEntry {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         validate_module_name(&self.main)?;
-        if self.vars.len() + self.secrets.len() + self.durables.len() > MAX_BINDINGS {
+        let bindings =
+            self.vars.len() + self.secrets.len() + self.durables.len() + self.buckets.len();
+        if bindings > MAX_BINDINGS {
             return Err(Error::invalid(format!(
-                "a script has at most {MAX_BINDINGS} vars, secrets, and durable bindings"
+                "a script has at most {MAX_BINDINGS} vars, secrets, and durable and bucket bindings"
             )));
         }
 
@@ -313,6 +320,19 @@ impl Validate for Spec {
             if self.vars.contains_key(name) || self.secrets.contains_key(name) {
                 return Err(Error::invalid(format!(
                     "script binding {name} is both a durable binding and a var or secret"
+                )));
+            }
+        }
+
+        for (name, bucket) in &self.buckets {
+            validate_binding_name(name)?;
+            bucket::validate_name(bucket)?;
+            if self.vars.contains_key(name)
+                || self.secrets.contains_key(name)
+                || self.durables.contains_key(name)
+            {
+                return Err(Error::invalid(format!(
+                    "script binding {name} is both a bucket binding and another binding"
                 )));
             }
         }
@@ -904,6 +924,10 @@ pub struct LoadedVersion {
     // The durable classes bound in `env`, by binding name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub durables: BTreeMap<String, DurableBinding>,
+
+    // The buckets bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub buckets: BTreeMap<String, Name>,
 
     pub limits: Limits,
 }

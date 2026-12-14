@@ -44,6 +44,8 @@ HOST = [
     ("durables-cluster", "cluster", "test_durables.py", [UNJAILED, "--cluster"]),
     ("ledgers", "core", "test_ledgers.py", [UNJAILED]),
     ("ledgers-cluster", "cluster", "test_ledgers.py", [UNJAILED, "--cluster"]),
+    ("buckets", "core", "test_buckets.py", [UNJAILED]),
+    ("buckets-cluster", "cluster", "test_buckets.py", [UNJAILED, "--cluster"]),
     ("scripts", "core", "test_scripts.py", [UNJAILED]),
     ("durable-scripts", "core", "test_durable_scripts.py", [UNJAILED]),
     (

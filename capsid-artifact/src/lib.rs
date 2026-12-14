@@ -1,3 +1,4 @@
+pub mod blob;
 mod cache;
 pub mod image;
 pub mod payload;

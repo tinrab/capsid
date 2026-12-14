@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Valid, Validate,
-    WorkloadId,
+    WorkloadId, bucket,
     ledger::Access,
     placement::Rules,
     time::UnixMillis,
@@ -203,6 +203,20 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<()> {
         return Err(StoreError::denied(
             "a child cannot reach further than its parent",
         ));
+    }
+
+    for binding in &spec.template.launch.buckets {
+        let granted = parent
+            .spec
+            .buckets
+            .iter()
+            .find(|own| own.name == binding.name)
+            .ok_or_else(|| StoreError::denied("a child can bind only its parent's buckets"))?;
+        if binding.access == bucket::Access::Write && granted.access != bucket::Access::Write {
+            return Err(StoreError::denied(
+                "a child cannot write a bucket its parent only reads",
+            ));
+        }
     }
 
     for binding in &spec.template.launch.ledgers {

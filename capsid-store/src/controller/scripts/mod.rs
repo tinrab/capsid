@@ -7,6 +7,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, ScriptId, Valid,
+    bucket::Bucket,
     cluster::Labels,
     project::{Limit, Overrun},
     script::{
@@ -210,6 +211,20 @@ fn bound_classes(
         .collect()
 }
 
+// The buckets a version binds must exist when it deploys, and a bucket can't
+// be removed while a version binds it.
+fn bound_buckets(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
+    for bucket in spec.buckets.values() {
+        let _: Bucket = named::find_named(
+            connection,
+            Scope::Project(project),
+            Target::Name(bucket.as_str().to_owned()),
+        )?;
+    }
+
+    Ok(())
+}
+
 // A retry sends the same modules in the same order, so the receipt keys on
 // them as sent, before validation sorts them.
 fn deploy_input(spec: &Spec, modules: &[Module]) -> Result<String> {
@@ -305,6 +320,7 @@ impl ControllerStore {
         }
 
         bound_classes(&tx, project, &spec)?;
+        bound_buckets(&tx, project, &spec)?;
         let name = Target::Name(spec.name.as_str().to_owned());
         let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
         let mut script = if let Some(script) = existing {
@@ -569,6 +585,7 @@ impl ControllerStore {
             id,
             script: script.name,
             durables: bound_classes(&tx, project, &version.spec)?,
+            buckets: version.spec.buckets.clone(),
             main: version.spec.main,
             modules,
             env,

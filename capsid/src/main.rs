@@ -1,6 +1,7 @@
 mod access;
 mod activity;
 mod api;
+mod bucket;
 mod build;
 mod bundle;
 mod call_output;

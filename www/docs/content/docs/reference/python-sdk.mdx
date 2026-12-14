@@ -421,6 +421,7 @@ These use the [guest API](/docs/reference/guest-api).
 | `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes  |
 | `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all |
 | `capsid.Ledger(name)`                  | A shared ledger                                                     |
+| `capsid.Bucket(name)`                  | A bucket of the launch. `capsid.buckets()` lists their names        |
 | `capsid.Durable(class_name, key)`      | A key of a durable class in the launch's `durables`                 |
 
 A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
@@ -460,6 +461,23 @@ A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `nex
 | `run()`             | Applies entries as they come, forever; call it on a thread of its own         |
 
 A replica that starts behind the ledger's trim point installs the latest snapshot as its database first.
+
+### Buckets
+
+A `Bucket` reads and writes the objects of a [bucket](/docs/reference/guest-api#buckets) the sandbox binds.
+
+| Method                                                            | Does                                                                        |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `put(key, data, content_type=, metadata=, if_match=, if_absent=)` | Writes bytes as the object and returns an `Object`                          |
+| `get(key, range=None, if_match=None)`                             | Returns the bytes, or those from `range[0]` through `range[1]`              |
+| `open(key, range=None)`, `download(key, path)`                    | Streams the bytes, or writes them to a file                                 |
+| `head(key)`                                                       | Returns the `Object` without its bytes                                      |
+| `copy(source, key, source_bucket=None, if_absent=False)`          | Writes another object's bytes under `key`                                   |
+| `delete(key, if_match=None)`                                      | Deletes the object and returns it, or `None`                                |
+| `list(prefix="", delimiter=None)`, `page(...)`                    | Yields every `Object` under the prefix, or returns one page with `prefixes` |
+
+An `Object` has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.
+A failed `if_match` or `if_absent` raises `PreconditionFailed`.
 
 ## Connection and errors
 

@@ -22,12 +22,13 @@ use capsid_host::{
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_membership::p2p;
 use capsid_model::{
-    AgentTag, NodeId,
+    AgentTag, NodeId, ProjectId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::ContentDigest;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -37,7 +38,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConfigurePeer,
     bootstrap::{initialize, open},
-    transport::{Operations, listener::Listener},
+    controllers::{
+        ControllerConnections,
+        blobs::{self, Blob},
+    },
+    transport::{
+        Operations,
+        listener::{Listener, Shared},
+    },
 };
 
 const MAX_PEER_STREAMS: usize = 32;
@@ -61,11 +69,13 @@ pub struct Service {
     execution: Arc<OnceLock<ExecutionHandle>>,
     peer_streams: Mutex<JoinSet<Result<()>>>,
     peer_stop: CancellationToken,
+    controllers: Arc<ControllerConnections>,
 }
 
 impl Service {
     pub fn new(root: StateRoot, authority: Authority) -> Self {
         Self {
+            controllers: Arc::new(ControllerConnections::new(&root)),
             root,
             authority,
             identity: RwLock::default(),
@@ -263,15 +273,49 @@ impl Service {
         *listener = Some(
             Listener::start(
                 self.root.clone(),
-                self.authority.clone(),
                 identity,
-                self.operations.clone(),
-                Arc::clone(&self.execution),
-                Arc::clone(&self.attachments),
-                self.keyring.clone(),
+                Shared {
+                    authority: self.authority.clone(),
+                    operations: self.operations.clone(),
+                    execution: Arc::clone(&self.execution),
+                    attachments: Arc::clone(&self.attachments),
+                    keyring: self.keyring.clone(),
+                    connections: Arc::clone(&self.controllers),
+                },
             )
             .await?,
         );
+        Ok(())
+    }
+
+    // Waits until a majority of controllers holds a blob this one has.
+    pub async fn replicate_blob(
+        &self,
+        project: ProjectId,
+        digest: &ContentDigest,
+        bytes: u64,
+    ) -> Result<()> {
+        let blob = Blob {
+            project,
+            digest,
+            bytes,
+        };
+        blobs::replicate(&self.root, &self.authority, &self.controllers, blob).await
+    }
+
+    // Copies a blob that an object names to this controller, if it lacks it.
+    pub async fn obtain_blob(
+        &self,
+        project: ProjectId,
+        digest: &ContentDigest,
+        bytes: u64,
+    ) -> Result<()> {
+        let blob = Blob {
+            project,
+            digest,
+            bytes,
+        };
+        blobs::obtain(&self.root, &self.authority, &self.controllers, blob, None).await?;
         Ok(())
     }
 

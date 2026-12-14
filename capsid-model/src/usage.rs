@@ -60,6 +60,10 @@ named_enum! {
         // The bytes and the batches appended to ledgers.
         LedgerAppendMib = "ledger_append_mib",
         LedgerAppends = "ledger_appends",
+        // What buckets store, equal objects of one project once, and the
+        // objects written to them.
+        BucketMibSeconds = "bucket_mib_seconds",
+        BucketWrites = "bucket_writes",
     }
 }
 

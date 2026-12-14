@@ -1,6 +1,6 @@
 // The Web APIs a script sees, built on the host's ops. Evaluated once per
 // isolate, it returns the function that runs one invocation.
-(ops, values, durables) => {
+(ops, values, durables, buckets) => {
   "use strict";
 
   const BYTES = Symbol("bytes");
@@ -1108,7 +1108,197 @@
     ]),
   );
 
-  const env = Object.freeze({ ...values, ...bindings });
+  // Buckets, in the shape of R2's binding, over the guest API's bucket routes.
+
+  const META_PREFIX = "x-capsid-meta-";
+
+  const quoteEtag = (etag) => {
+    const text = String(etag);
+    return text === "*" || text.startsWith('"') || text.startsWith("W/") ? text : `"${text}"`;
+  };
+
+  const conditionHeaders = (onlyIf, headers) => {
+    if (onlyIf == null) return;
+    if (onlyIf instanceof Headers) {
+      for (const name of ["if-match", "if-none-match"]) {
+        if (onlyIf.has(name)) headers.set(name, onlyIf.get(name));
+      }
+      return;
+    }
+    if (onlyIf.etagMatches !== undefined) headers.set("if-match", quoteEtag(onlyIf.etagMatches));
+    if (onlyIf.etagDoesNotMatch !== undefined)
+      headers.set("if-none-match", quoteEtag(onlyIf.etagDoesNotMatch));
+  };
+
+  const rangeHeader = (range) => {
+    if (range == null) return null;
+    if (range instanceof Headers) return range.get("range");
+    if (range.suffix !== undefined) return `bytes=-${range.suffix}`;
+    const offset = range.offset ?? 0;
+    if (range.length !== undefined) return `bytes=${offset}-${offset + range.length - 1}`;
+    return `bytes=${offset}-`;
+  };
+
+  const failure = async (response, what) => {
+    const text = await response.text();
+    let message = text;
+    try {
+      message = JSON.parse(text).error ?? text;
+    } catch {}
+    return new Error(message.trim() || `${what} answered ${response.status}`);
+  };
+
+  class BucketObject {
+    constructor(object, range) {
+      const etag = String(object.digest).replace(/^sha256:/, "");
+      this.key = object.key;
+      this.version = etag;
+      this.size = object.bytes;
+      this.etag = etag;
+      this.httpEtag = `"${etag}"`;
+      this.uploaded = new Date(object.written_at);
+      this.httpMetadata = Object.freeze({ contentType: object.content_type });
+      this.customMetadata = Object.freeze({ ...(object.metadata ?? {}) });
+      this.checksums = Object.freeze({ sha256: etag });
+      if (range !== undefined) this.range = range;
+    }
+    writeHttpMetadata(headers) {
+      headers.set("content-type", this.httpMetadata.contentType);
+    }
+  }
+
+  class BucketObjectBody extends BucketObject {
+    #response;
+    constructor(object, range, response) {
+      super(object, range);
+      this.#response = response;
+    }
+    get body() {
+      return null;
+    }
+    get bodyUsed() {
+      return this.#response.bodyUsed;
+    }
+    arrayBuffer() {
+      return this.#response.arrayBuffer();
+    }
+    bytes() {
+      return this.#response.bytes();
+    }
+    text() {
+      return this.#response.text();
+    }
+    json() {
+      return this.#response.json();
+    }
+  }
+
+  const bucketBinding = (binding) => {
+    const send = async (method, path, init = {}) => {
+      const headers = new Headers(init.headers);
+      const body = bodyBytes(init.body, headers);
+      const meta = JSON.stringify({ method, url: path, headers: [...headers] });
+      const [answer, bytes] = await ops.bucket(binding, meta, body);
+      return received(answer, bytes);
+    };
+    const keyPath = (route, key) => `/${route}?key=${encodeURIComponent(String(key))}`;
+
+    const head = async (key) => {
+      const response = await send("GET", keyPath("head", key));
+      if (response.status === 404) return null;
+      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      return new BucketObject(await response.json());
+    };
+
+    const get = async (key, options = {}) => {
+      const headers = new Headers();
+      conditionHeaders(options.onlyIf, headers);
+      const range = rangeHeader(options.range);
+      if (range) headers.set("range", range);
+      const response = await send("GET", keyPath("objects", key), { headers });
+      if (response.status === 404) return null;
+      // A condition that fails gives the object without its body, as R2 does.
+      if (response.status === 304 || response.status === 412) return head(key);
+      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      const metadata = {};
+      for (const [name, text] of response.headers) {
+        if (name.startsWith(META_PREFIX)) metadata[name.slice(META_PREFIX.length)] = text;
+      }
+      let size = Number(response.headers.get("content-length"));
+      let returned;
+      const contentRange = response.headers.get("content-range");
+      const match = contentRange && /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
+      if (match) {
+        const [offset, end] = [Number(match[1]), Number(match[2])];
+        returned = { offset, length: end - offset + 1 };
+        size = Number(match[3]);
+      }
+      const described = {
+        key: String(key),
+        digest: String(response.headers.get("etag")).replaceAll('"', ""),
+        bytes: size,
+        content_type: response.headers.get("content-type"),
+        metadata,
+        written_at: Date.parse(response.headers.get("last-modified")),
+      };
+      return new BucketObjectBody(described, returned, response);
+    };
+
+    const put = async (key, value, options = {}) => {
+      const headers = new Headers();
+      conditionHeaders(options.onlyIf, headers);
+      const http = options.httpMetadata;
+      const contentType = http instanceof Headers ? http.get("content-type") : http?.contentType;
+      if (contentType) headers.set("content-type", contentType);
+      for (const [name, text] of Object.entries(options.customMetadata ?? {})) {
+        headers.set(`${META_PREFIX}${name}`, String(text));
+      }
+      headers.set("x-capsid-request-id", randomUUID());
+      const body =
+        value instanceof Response || value instanceof Request
+          ? await value.arrayBuffer()
+          : (value ?? new Uint8Array());
+      if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
+      const response = await send("PUT", keyPath("objects", key), { headers, body });
+      if (response.status === 412) return null;
+      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      return new BucketObject(await response.json());
+    };
+
+    const remove = async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        const response = await send("DELETE", keyPath("objects", key));
+        if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      }
+    };
+
+    const list = async (options = {}) => {
+      const query = new URLSearchParams();
+      if (options.prefix) query.set("prefix", options.prefix);
+      if (options.delimiter) query.set("delimiter", options.delimiter);
+      if (options.cursor) query.set("after", options.cursor);
+      if (options.startAfter && !options.cursor) query.set("after", options.startAfter);
+      if (options.limit !== undefined) query.set("limit", String(options.limit));
+      const response = await send("GET", `/list?${query}`);
+      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      const listing = await response.json();
+      const truncated = listing.next != null;
+      return {
+        objects: listing.objects.map((object) => new BucketObject(object)),
+        delimitedPrefixes: listing.prefixes ?? [],
+        truncated,
+        ...(truncated ? { cursor: listing.next } : {}),
+      };
+    };
+
+    return Object.freeze({ head, get, put, delete: remove, list });
+  };
+
+  const bucketBindings = Object.fromEntries(
+    buckets.map((binding) => [binding, bucketBinding(binding)]),
+  );
+
+  const env = Object.freeze({ ...values, ...bindings, ...bucketBindings });
 
   // The waitUntil work of each running invocation, by ID.
   const pending = new Map();

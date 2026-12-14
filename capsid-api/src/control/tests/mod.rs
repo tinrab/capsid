@@ -1,3 +1,4 @@
+mod buckets_cases;
 mod checkpoints_cases;
 mod datasets_cases;
 mod durables_cases;
@@ -43,6 +44,7 @@ use capsid_model::{
     api::{
         CopyRequest, CreateRequest, Creation, InstanceRequest, RegistryLogin, RunRequest, route,
     },
+    bucket,
     bundle::{Bundle, Mount},
     checkpoint::{self, ForkRequest},
     dataset::{Dataset, Entry, Manifest},
@@ -83,10 +85,10 @@ use serde_json::json;
 use crate::{
     access::Rule,
     control::{
-        access, bundles, checkpoints, commits, datasets, durables, egress, events, functions,
-        groups, hooks, images, instances, issuers, ledgers, log_sinks, networks, pools, profiles,
-        projects, registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes,
-        workloads, workspaces,
+        access, buckets, bundles, checkpoints, commits, datasets, durables, egress, events,
+        functions, groups, hooks, images, instances, issuers, ledgers, log_sinks, networks, pools,
+        profiles, projects, registry_logins, relocations, scripts, secrets, tokens, top, usage,
+        volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},
@@ -271,6 +273,7 @@ struct World {
     backup: backup::Backup,
     network: Network,
     ledger: ledger::Ledger,
+    reports: bucket::Bucket,
     dataset: Dataset,
     entry: EgressEntry,
     hello_version: script::Version,
@@ -359,6 +362,24 @@ impl World {
         let dataset = core.store.create_dataset(
             RequestId::new(),
             &valid_name("weights"),
+            UnixMillis::now(),
+        )?;
+        let reports = core.store.create_bucket(
+            RequestId::new(),
+            &valid_name("reports"),
+            UnixMillis::now(),
+        )?;
+        core.store.put_object(
+            reports.id,
+            &bucket::Write {
+                key: "a.txt".to_owned(),
+                digest: ContentDigest::of(b"a"),
+                bytes: 1,
+                content_type: bucket::DEFAULT_CONTENT_TYPE.to_owned(),
+                metadata: Default::default(),
+                conditions: Default::default(),
+            },
+            None,
             UnixMillis::now(),
         )?;
         let ledger = core.store.create_ledger(
@@ -632,6 +653,7 @@ impl World {
             backup,
             network,
             ledger,
+            reports,
             dataset,
             entry,
             hello_version,
@@ -671,6 +693,7 @@ impl World {
         assert!(self.core.store.find_backup(self.backup.id).is_ok());
         assert!(self.core.store.find_private_network("app").is_ok());
         assert!(self.core.store.find_ledger("tasks").is_ok());
+        assert_eq!(self.core.store.inspect_bucket("reports")?.objects, 1);
         let weights = self.core.store.inspect_dataset("weights")?;
         assert!(!weights.dataset.shared && weights.versions.is_empty());
         assert_eq!(
@@ -719,6 +742,7 @@ fn web_route(path: &str) -> Result<RouteSpec> {
 type Cases = fn(&mut World, &mut Coverage) -> Result;
 
 const DOMAINS: &[Cases] = &[
+    buckets_cases::cases,
     instances_cases::cases,
     volumes_cases::cases,
     networks_cases::cases,

@@ -1,0 +1,94 @@
+---
+title: Buckets
+description: Named objects that the CLI, sandboxes, scripts, and S3 tools put and get, kept on every controller, with conditional writes for coordination between agents.
+---
+
+A bucket holds objects: files under a key, each with a content type and metadata.
+Use one for files that sandboxes leave for each other, such as the reports of a swarm of agents that the main agent then reads.
+
+```sh
+capsid bucket create reports
+capsid bucket put reports 2026/12/summary.json ./summary.json
+capsid run --rm --bucket reports IMAGE -- python3 agent.py
+capsid bucket get reports 2026/12/summary.json -
+```
+
+A [dataset](/docs/concepts/datasets) is for large files that many sandboxes read and that rarely change; a bucket is for many small or medium files that change often.
+
+## Objects
+
+A key is 1 to 1,024 bytes of UTF-8, and `/` in it has no meaning until a listing groups keys by it.
+An object never changes: a put replaces it whole, and its ETag is the quoted SHA-256 of its bytes.
+`capsid bucket objects reports --prefix 2026/ --delimiter /` lists the keys under a prefix, with the prefixes of deeper keys once each.
+
+| Command                                  | What it does                                             |
+| ---------------------------------------- | -------------------------------------------------------- |
+| `capsid bucket put BUCKET KEY [FILE\|-]` | Writes a file, or standard input                         |
+| `capsid bucket get BUCKET KEY [FILE\|-]` | Reads an object; `--range bytes=0-99` reads a part       |
+| `capsid bucket head BUCKET KEY`          | Shows an object without its bytes                        |
+| `capsid bucket cp BUCKET SOURCE KEY`     | Writes an object again under another key                 |
+| `capsid bucket delete BUCKET KEY`        | Deletes an object                                        |
+| `capsid bucket objects BUCKET`           | Lists objects, with `--prefix`, `--delimiter`, `--limit` |
+
+`put` and `cp` take `--if-absent`, which writes only a key that has no object, and `--if-match ETAG`, which replaces only that version of the object; `delete` takes `--if-match` too.
+A sandbox can use them to claim a key or to update a shared file without losing another sandbox's write.
+A put that is sent again with the same request ID succeeds even when its condition no longer holds, because the object is its own earlier write.
+
+## From sandboxes
+
+A sandbox uses only the buckets its launch names: `--bucket reports` to read and write, `--bucket reports:read` to only read.
+In a manifest, each is a `[[buckets]]` table with `name` and `access`, `read` or `write`.
+Sandboxes can't create or remove buckets, and `capsid bucket rm` refuses while a retained sandbox or anything you deployed names the bucket.
+
+The [Python SDK](/docs/reference/python-sdk) has `capsid.Bucket`:
+
+```python
+import capsid
+
+reports = capsid.Bucket("reports")
+reports.put("agents/7.json", b"{}", content_type="application/json")
+for item in reports.list(prefix="agents/"):
+    print(item.key, item.size, reports.get(item.key))
+```
+
+The [guest API](/docs/reference/guest-api#buckets) also serves the buckets as S3 at its root, so boto3 and other S3 clients that send path-style requests work with any credentials:
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3", endpoint_url="http://127.0.0.1:7377", region_name="us-east-1",
+    aws_access_key_id="any", aws_secret_access_key="any",
+    config=Config(s3={"addressing_style": "path"}),
+)
+s3.upload_file("report.pdf", "reports", "2026/12/report.pdf")
+```
+
+The S3 form needs the guest API on `127.0.0.1:7377`, which the `firecracker`, `gvisor`, and `docker` runtimes have; the `host` runtime has only the socket, which the SDK uses.
+
+## From scripts
+
+A [script](/docs/concepts/scripts) binds buckets in the `[buckets]` table of its `script.toml`, and finds each in `env` with the methods of Cloudflare R2's binding:
+
+```js
+const object = await env.REPORTS.get('2026/12/summary.json');
+```
+
+The [script reference](/docs/reference/script#buckets) lists them.
+
+## Where the bytes are
+
+The controllers keep every object.
+A put goes through the leading controller and is acknowledged once a majority of the controllers hold its bytes, so losing one of three loses no object that was written.
+The others copy it within seconds, and a controller that was down copies what it missed when it's back.
+
+Equal objects of one project are stored once, in all its buckets.
+Bytes that no object names are deleted after a day.
+
+## Limits
+
+A project has at most 100,000 objects, and an object at most 2 KiB of metadata.
+The cluster has at most 4,096 buckets, and a project other than `default` at most an eighth of them unless its quota says otherwise.
+The [profile](/docs/reference/profiles) of a project bounds one object with the `object_mib` ceiling, at most 1 TiB, and its quota bounds the number of buckets and what they hold together with `--buckets` and `--bucket-size`.
+Writes and stored size are [metered](/docs/concepts/usage-and-events#what-is-counted) as `bucket_writes` and `bucket_mib_seconds`; reads are not.

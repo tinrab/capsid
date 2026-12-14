@@ -95,16 +95,36 @@ const FULL: &str = "this controller serves as many connections as it can; retry 
 
 const NODE_FULL: &str = "this node has too many connections to its controller; retry later";
 
+// What a listener shares with the service that starts it, and with the
+// listeners that replace it.
+pub(crate) struct Shared {
+    pub(crate) authority: Authority,
+
+    pub(crate) operations: Operations,
+
+    pub(crate) execution: Arc<OnceLock<ExecutionHandle>>,
+
+    pub(crate) attachments: Arc<Broker>,
+
+    pub(crate) keyring: Keyring,
+
+    pub(crate) connections: Arc<controllers::ControllerConnections>,
+}
+
 impl Listener {
     pub(crate) async fn start(
         root: StateRoot,
-        authority: Authority,
         identity: Arc<Identity>,
-        operations: Operations,
-        execution: Arc<OnceLock<ExecutionHandle>>,
-        attachments: Arc<Broker>,
-        keyring: Keyring,
+        shared: Shared,
     ) -> Result<Self> {
+        let Shared {
+            authority,
+            operations,
+            execution,
+            attachments,
+            keyring,
+            connections,
+        } = shared;
         if let Some(expected) = identity.info.libp2p
             && capsid_p2p::Identity::load(&root.peer())?.peer_id() != expected
         {
@@ -131,7 +151,6 @@ impl Listener {
                 .await?
         };
         let leadership = authority.leadership();
-        let connections = Arc::new(controllers::ControllerConnections::new(&root));
         let artifacts = {
             let (root, authority) = (root.as_ref().clone(), authority.clone());
             let connections = Arc::clone(&connections);
@@ -143,6 +162,7 @@ impl Listener {
         let unsealing = {
             let (root, authority, keyring) =
                 (root.as_ref().clone(), authority.clone(), keyring.clone());
+            let connections = Arc::clone(&connections);
             ServiceTask::spawn("keyring unsealing", move |_| async move {
                 controllers::keyring::run(root, authority, connections, keyring).await;
                 Ok(())
@@ -167,6 +187,7 @@ impl Listener {
                 execution,
                 attachments,
                 keyring,
+                controllers: connections,
                 transport_peer: None,
                 transport_protocol: None,
                 certificate: None,

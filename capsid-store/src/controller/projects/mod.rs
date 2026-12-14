@@ -55,7 +55,7 @@ const RUNNING: &str = concat!(
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 21] = [
+const CONTENTS: [(&str, &str); 22] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -119,6 +119,10 @@ const CONTENTS: [(&str, &str); 21] = [
         "workspaces",
         "SELECT COALESCE(name, id) FROM workspaces
         WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "buckets",
+        "SELECT name FROM buckets WHERE project = ?1 ORDER BY 1 LIMIT 10",
     ),
     (
         "datasets",

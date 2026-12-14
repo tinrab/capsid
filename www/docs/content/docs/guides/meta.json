@@ -17,6 +17,7 @@
     "start-sandboxes-from-an-agent",
     "keep-state-per-key",
     "build-a-replicated-store-on-a-ledger",
+    "share-files-with-a-bucket",
     "---Services and jobs---",
     "deploy-a-web-service",
     "run-a-database",

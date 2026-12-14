@@ -121,6 +121,29 @@ class Client:
             connection.close()
         return response.status, response.headers, data
 
+    def stream(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+        failure=None,
+    ) -> http.client.HTTPResponse:
+        """Send one request and return its response to read the body from,
+        or raise what `failure` makes of a rejection. Close it when done."""
+        target = VERSION + path
+        if query:
+            target += "?" + urllib.parse.urlencode(query)
+        connection = self._connection()
+        connection.request(method, target, headers=dict(headers or {}))
+        response = connection.getresponse()
+        if not 200 <= response.status < 300:
+            try:
+                raise (failure or _error)(response.status, response.read())
+            finally:
+                connection.close()
+        return response
+
 
 def _error(status, data):
     try:

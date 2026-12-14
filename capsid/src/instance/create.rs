@@ -14,6 +14,7 @@ use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
     RequestId, Resources, RunSpec, Runtime, Selector, VolumeMountRequest, WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
+    bucket::Binding as BucketBinding,
     bundle,
     cluster::Labels,
     dataset, event, gpu,
@@ -110,6 +111,12 @@ pub(crate) struct RunArgs {
 
     #[arg(long = "ledger")]
     ledgers: Vec<Binding>,
+
+    #[arg(
+        long = "bucket",
+        help = "A bucket the sandbox reads and writes, as NAME, or NAME:read to only read it"
+    )]
+    buckets: Vec<BucketBinding>,
 
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
@@ -346,6 +353,7 @@ struct Settings {
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
+    buckets: Vec<BucketBinding>,
     identity: Delivery,
     resources: Resources,
     runtime: Runtime,
@@ -439,6 +447,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     };
     validate_secrets(&secrets, &environment)?;
     Binding::validate_all(&args.ledgers)?;
+    BucketBinding::validate_all(&args.buckets)?;
     PublishedPort::validate_all(&args.published_ports)?;
     args.restart.validate(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {
@@ -492,6 +501,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         private_network,
         egress,
         ledgers: args.ledgers,
+        buckets: args.buckets,
         identity: Delivery {
             tokens: args.identity_tokens,
             certificate: args.identity_certificate,
@@ -558,6 +568,7 @@ fn run_spec(
             private_network: settings.private_network,
             egress: settings.egress,
             ledgers: settings.ledgers,
+            buckets: settings.buckets,
             children: None,
             identity: settings.identity,
             resources: settings.resources,

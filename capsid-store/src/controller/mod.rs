@@ -3,6 +3,7 @@ mod activity;
 mod admission;
 mod autoscale;
 mod autoscale_queue;
+mod buckets;
 mod bundles;
 mod checkpoints;
 mod children;
@@ -206,6 +207,10 @@ impl ControllerStore {
 
     pub fn peer_addresses(&self) -> Vec<String> {
         self.connection.peer_addresses()
+    }
+
+    pub fn own_address(&self) -> Option<String> {
+        self.connection.own_address()
     }
 }
 

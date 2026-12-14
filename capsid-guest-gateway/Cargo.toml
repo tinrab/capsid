@@ -51,6 +51,7 @@ tokio = { workspace = true, features = [
 ] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 futures-util.workspace = true
+percent-encoding.workspace = true
 
 [dev-dependencies]
 capsid-cluster-registry = { workspace = true, features = ["testing"] }

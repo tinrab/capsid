@@ -5,7 +5,9 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, CallId, FunctionId, InstanceId, Name, RequestId, event,
+    AttemptId, CallId, FunctionId, InstanceId, Name, RequestId,
+    bucket::{Access, Conditions, CopyObject, ListQuery, Write},
+    event,
     function::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
@@ -68,6 +70,16 @@ pub enum GuestOperation {
         key: String,
     },
 
+    // The buckets the instance's spec binds.
+    Buckets,
+
+    // An object of a bucket the instance's spec binds.
+    Bucket {
+        bucket: Name,
+
+        operation: BucketOperation,
+    },
+
     // A private service the instance's attachment allows, and how many of
     // its backends are ready; waits while the version is still `after`.
     Service {
@@ -79,6 +91,62 @@ pub enum GuestOperation {
         #[serde(default)]
         wait_ms: u64,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BucketOperation {
+    // Whether the instance may send or read the bytes of an object, before
+    // they move; a read names a blob that an object of the bucket holds.
+    Admit {
+        access: Access,
+
+        #[serde(default)]
+        digest: Option<ContentDigest>,
+
+        #[serde(default)]
+        bytes: Option<u64>,
+    },
+
+    // Records an object whose blob a majority of controllers hold.
+    Put {
+        #[serde(default)]
+        request: Option<RequestId>,
+
+        write: Write,
+    },
+
+    Copy {
+        #[serde(default)]
+        request: Option<RequestId>,
+
+        copy: CopyObject,
+    },
+
+    Head {
+        key: String,
+    },
+
+    Delete {
+        key: String,
+
+        #[serde(default)]
+        conditions: Conditions,
+    },
+
+    List {
+        query: ListQuery,
+    },
+}
+
+impl BucketOperation {
+    pub fn access(&self) -> Access {
+        match self {
+            Self::Admit { access, .. } => *access,
+            Self::Put { .. } | Self::Copy { .. } | Self::Delete { .. } => Access::Write,
+            Self::Head { .. } | Self::List { .. } => Access::Read,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

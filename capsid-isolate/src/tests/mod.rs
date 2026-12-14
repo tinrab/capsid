@@ -54,6 +54,7 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         modules,
         env,
         durables: BTreeMap::new(),
+        buckets: BTreeMap::new(),
         limits,
     }))
 }
@@ -627,5 +628,30 @@ async fn test_the_portable_runtime_cases_of_open_compute_pass() -> Result {
         "runtime": { "uuid": true, "performance": true, "navigator": true },
     });
     assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_env_binds_each_bucket_with_the_r2_methods() -> Result {
+    let pool = pool()?;
+    let mut loaded = version(
+        vec![esm(
+            "index.js",
+            r#"export default { fetch(request, env) {
+                const methods = ["head", "get", "put", "delete", "list"];
+                return Response.json({
+                    files: methods.every((name) => typeof env.FILES[name] === "function"),
+                    other: env.OTHER === undefined,
+                });
+            } };"#,
+        )],
+        Limits::default(),
+    )?;
+    Arc::make_mut(&mut loaded)
+        .buckets
+        .insert("FILES".to_owned(), "files".parse()?);
+    let response = response(invoke(&pool, &loaded, get("/")).await?)?;
+    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    assert_eq!(actual, serde_json::json!({ "files": true, "other": true }));
     Ok(())
 }

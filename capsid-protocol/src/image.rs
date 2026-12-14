@@ -101,6 +101,7 @@ impl From<Category> for FailureCategory {
             Category::QuotaExceeded | Category::StorageFull => Self::ResourceLimit,
             Category::NotFound => Self::ContentUnavailable,
             Category::Conflict
+            | Category::PreconditionFailed
             | Category::Busy
             | Category::PermissionDenied
             | Category::Unauthenticated

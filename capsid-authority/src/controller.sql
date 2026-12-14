@@ -624,6 +624,23 @@ CREATE TABLE IF NOT EXISTS dataset_files (
     PRIMARY KEY(dataset, number, digest)
 );
 CREATE INDEX IF NOT EXISTS dataset_files_project ON dataset_files(project, digest);
+CREATE TABLE IF NOT EXISTS buckets (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
+CREATE TABLE IF NOT EXISTS bucket_objects (
+    bucket TEXT NOT NULL,
+    object_key TEXT NOT NULL,
+    project TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(bucket, object_key)
+);
+CREATE INDEX IF NOT EXISTS bucket_objects_project ON bucket_objects(project, digest);
 CREATE TABLE IF NOT EXISTS ledgers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

@@ -13,7 +13,8 @@ without replacing the active one, that rollback and redeploy switch versions,
 that CPU and memory limits stop an invocation and the next one runs, that
 fetch follows the host's egress policy, that a cron slot runs on one host
 only, that logs carry one record per invocation, that a request in flight
-keeps its version, and that a secret stays out of logs and inspection.
+keeps its version, that a secret stays out of logs and inspection, and
+that a script reads and writes a bucket that its `[buckets]` table binds.
 A second project gets a host of its own that serves only its scripts, deploys
 a script that the first pushed to a registry under the same version ID, and
 purging the project removes them.
@@ -314,6 +315,60 @@ def main():
             "fetch follows the host's egress policy",
             egress.returncode != 0
             and ("500" in egress.stderr or "504" in egress.stderr),
+        )
+
+        session.json("bucket", "create", "assets")
+        stored = script(
+            "stored",
+            """export default {
+                async fetch(request, env) {
+                    const put = await env.FILES.put("notes/a.txt", "hello", {
+                        httpMetadata: { contentType: "text/plain" },
+                        customMetadata: { author: "script" },
+                    });
+                    const again = await env.FILES.put("notes/a.txt", "other", {
+                        onlyIf: { etagDoesNotMatch: put.etag },
+                    });
+                    const got = await env.FILES.get("notes/a.txt", {
+                        range: { offset: 1, length: 3 },
+                    });
+                    const listed = await env.FILES.list({ prefix: "notes/" });
+                    await env.FILES.put("notes/b.txt", "gone");
+                    await env.FILES.delete("notes/b.txt");
+                    return Response.json({
+                        size: put.size,
+                        refused: again === null,
+                        range: await got.text(),
+                        metadata: got.customMetadata.author,
+                        type: got.httpMetadata.contentType,
+                        keys: listed.objects.map((object) => object.key),
+                        missing: (await env.FILES.head("notes/b.txt")) === null,
+                    });
+                },
+            };""",
+            settings='[buckets]\nFILES = "assets"\n',
+        )
+        deploy(stored)
+        known("stored")
+        answered = json.loads(fetch("stored").stdout)
+        report.check(
+            "a script reads and writes a bucket it binds through env",
+            answered
+            == {
+                "size": 5,
+                "refused": True,
+                "range": "ell",
+                "metadata": "script",
+                "type": "text/plain",
+                "keys": ["notes/a.txt"],
+                "missing": True,
+            },
+        )
+        written = session.execute("bucket", "get", "assets", "notes/a.txt", "-")
+        kept = session.execute("bucket", "rm", "assets", expected=None)
+        report.check(
+            "the script's object is the bucket's, and the binding keeps the bucket",
+            written.stdout == "hello" and kept.returncode != 0,
         )
 
         refused = deploy(
@@ -669,8 +724,17 @@ def main():
         )
         session.command("cluster", "resume", controller)
 
-        for name in ("hello", "early", "slow", "limited", "large", "packaged"):
+        for name in (
+            "hello",
+            "early",
+            "slow",
+            "limited",
+            "large",
+            "packaged",
+            "stored",
+        ):
             session.json("script", "rm", name)
+        session.json("bucket", "rm", "assets")
         session.command("route", "rm", "hello")
         session.wait(lambda: session.json("ps") == [], timeout=180)
         report.check(

@@ -82,6 +82,7 @@ routes! {
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
         LEDGERS = "/v1/ledgers";
+        BUCKETS = "/v1/buckets";
         DATASETS = "/v1/datasets";
         EGRESS = "/v1/egress";
         EGRESS_REMOVE = "/v1/egress/remove";
@@ -271,6 +272,13 @@ routes! {
         HOOK, hook = "/v1/hooks/{name}" (name);
         HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
 
+        BUCKET, bucket = "/v1/buckets/{target}" (target);
+        BUCKET_REMOVE, bucket_remove = "/v1/buckets/{target}/remove" (target);
+        BUCKET_BLOBS, bucket_blobs = "/v1/buckets/{target}/blobs" (target);
+        BUCKET_OBJECTS, bucket_objects = "/v1/buckets/{target}/objects" (target);
+        BUCKET_COPY, bucket_copy = "/v1/buckets/{target}/copy" (target);
+        BUCKET_LIST, bucket_list = "/v1/buckets/{target}/list" (target);
+        BUCKET_HEAD, bucket_head = "/v1/buckets/{target}/head" (target);
         DATASET, dataset = "/v1/datasets/{target}" (target);
         DATASET_SHARE, dataset_share = "/v1/datasets/{target}/share" (target);
         DATASET_REMOVE, dataset_remove = "/v1/datasets/{target}/remove" (target);

@@ -1,0 +1,91 @@
+---
+title: Share files with a bucket
+description: Let a swarm of Capsid sandboxes claim work and leave their results in a bucket, then read them all from the CLI or another sandbox.
+---
+
+In this guide, five sandboxes split a list of pages between them.
+Each claims a page by writing a key that no other sandbox has written, and leaves its report in the same [bucket](/docs/concepts/buckets).
+The sandboxes reach the bucket through the [guest API](/docs/reference/guest-api#buckets), so they need no network and no credentials.
+
+## Create the bucket
+
+```sh
+capsid bucket create crawl
+printf 'home\nabout\npricing\nblog\ndocs\ncareers\n' | capsid bucket put crawl pages.txt -
+```
+
+## Start the swarm
+
+Each worker reads the list, and for every page tries to write `claims/PAGE` with `if-none-match: *`.
+Only one write of a key can succeed; the others get 412 and move on.
+
+```sh title="worker.sh"
+api=http://127.0.0.1:7377/v1/buckets/crawl
+for page in $(curl -sf "$api/objects?key=pages.txt"); do
+  status=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+    -H 'if-none-match: *' --data-binary taken \
+    "$api/objects?key=claims/$page")
+  [ "$status" = 200 ] || continue
+  printf '{"page": "%s", "length": %d}' "$page" "${#page}" |
+    curl -sf -X PUT -H 'content-type: application/json' --data-binary @- \
+      "$api/objects?key=reports/$page.json" > /dev/null
+done
+```
+
+```sh
+for i in $(seq 1 5); do
+  capsid run -d --rm --bucket crawl docker.io/curlimages/curl -- sh -c "$(cat worker.sh)"
+done
+```
+
+`--bucket crawl` lets the sandbox read and write the bucket; `--bucket crawl:read` would let it only read.
+A sandbox can't reach a bucket that its launch doesn't name.
+
+## Read the results
+
+```sh
+capsid bucket objects crawl --prefix reports/
+capsid bucket get crawl reports/pricing.json -
+```
+
+`capsid bucket objects crawl --prefix claims/` shows one claim for each page, however many sandboxes tried it.
+
+Another sandbox, such as the agent that started the swarm, reads them the same way, or with the [Python SDK](/docs/reference/python-sdk#buckets):
+
+```python
+import json
+
+import capsid
+
+crawl = capsid.Bucket("crawl")
+reports = [json.loads(crawl.get(item.key)) for item in crawl.list(prefix="reports/")]
+```
+
+## Update a shared file
+
+A key that several sandboxes change, such as a running total, takes `if-match` instead.
+Read the object, remember its ETag, and write the new version only if nobody wrote in between:
+
+```python
+from capsid import Bucket, PreconditionFailed
+
+crawl = Bucket("crawl")
+while True:
+    current = crawl.head("total")
+    try:
+        count = int(crawl.get("total", if_match=current.etag)) + 1
+        crawl.put("total", str(count).encode(), if_match=current.etag)
+        break
+    except PreconditionFailed:
+        continue
+```
+
+The first write of `total` uses `if_absent=True`.
+
+## Clean up
+
+```sh
+capsid bucket rm crawl
+```
+
+`rm` removes the bucket with its objects, and refuses while a sandbox that names it is still retained.

@@ -9,6 +9,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Validate as _,
+    bucket::{Access, Bucket},
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
@@ -24,8 +25,8 @@ use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Broker, FunctionOperation, GuestCall, GuestOperation, GuestReply, Reach, ScriptOperation,
-    children,
+    Broker, BucketOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply, Reach,
+    ScriptOperation, children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended.
@@ -90,6 +91,10 @@ pub fn execute(
         GuestOperation::Durable { class, key } => {
             durable(root, store, &instance, class, key, now).map(GuestReply::Durable)
         }
+        GuestOperation::Buckets => buckets(store, &instance).map(GuestReply::Buckets),
+        GuestOperation::Bucket { bucket, operation } => {
+            bucket_operation(store, &instance, bucket, operation, now)
+        }
     };
     store.set_scope(previous);
     reply
@@ -132,6 +137,104 @@ fn durable(
             blocked: inspection.durable.blocked,
         }),
     }
+}
+
+// The bucket that the instance's spec binds as `name`, which must allow
+// `access`.
+fn bound(
+    store: &ControllerStore,
+    instance: &Instance,
+    name: &Name,
+    access: Access,
+) -> Result<Bucket> {
+    let Some(binding) = instance
+        .spec
+        .buckets
+        .iter()
+        .find(|binding| binding.name == *name)
+    else {
+        // A script host uses the buckets that its project's scripts bind.
+        if store.is_script_host(instance.id)?
+            && store.script_binds_bucket(instance.project, name)?
+        {
+            return Ok(store.find_bucket(name.as_str())?);
+        }
+
+        return Err(Error::denied(format!(
+            "this instance's launch doesn't bind bucket {name}"
+        )));
+    };
+    if access > binding.access {
+        return Err(Error::denied(format!(
+            "this instance's launch binds bucket {name} only to read"
+        )));
+    }
+
+    Ok(match binding.bucket {
+        Some(id) => store.find_bucket(id)?,
+        None => store.find_bucket(name.as_str())?,
+    })
+}
+
+fn buckets(store: &ControllerStore, instance: &Instance) -> Result<Vec<Bucket>> {
+    instance
+        .spec
+        .buckets
+        .iter()
+        .map(|binding| bound(store, instance, &binding.name, Access::Read))
+        .collect()
+}
+
+fn bucket_operation(
+    store: &mut ControllerStore,
+    instance: &Instance,
+    name: &Name,
+    operation: &BucketOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let access = operation.access();
+    let bucket = bound(store, instance, name, access)?;
+    Ok(match operation {
+        BucketOperation::Admit { digest, .. } if access == Access::Read => {
+            let digest = digest
+                .as_ref()
+                .ok_or_else(|| Error::invalid("a read of an object names its blob"))?;
+            if !store.bucket_has_blob(bucket.id, digest)? {
+                return Err(Error::not_found(format!(
+                    "no object of bucket {name} holds blob {digest}"
+                )));
+            }
+            GuestReply::Admitted {
+                project: bucket.project,
+                most: 0,
+            }
+        }
+        BucketOperation::Admit { digest, bytes, .. } => {
+            let (_, most) = store.admit_bucket_object(bucket.id, digest.as_ref(), *bytes)?;
+            GuestReply::Admitted {
+                project: bucket.project,
+                most,
+            }
+        }
+        BucketOperation::Put { request, write } => {
+            GuestReply::Object(Box::new(store.put_object(bucket.id, write, *request, now)?))
+        }
+        BucketOperation::Copy { request, copy } => {
+            bound(store, instance, &copy.source_bucket, Access::Read)?;
+            GuestReply::Object(Box::new(store.copy_object(bucket.id, copy, *request, now)?))
+        }
+        BucketOperation::Head { key } => {
+            GuestReply::Object(Box::new(store.find_object(bucket.id, key)?))
+        }
+        BucketOperation::Delete { key, conditions } => GuestReply::Deleted(
+            store
+                .delete_object(bucket.id, key, conditions)?
+                .map(Box::new),
+        ),
+        BucketOperation::List { query } => {
+            GuestReply::Listing(store.list_objects(bucket.id, query)?)
+        }
+    })
 }
 
 pub async fn decide_waiting<E, F, D>(

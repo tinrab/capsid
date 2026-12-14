@@ -249,6 +249,9 @@ struct Definition {
     durables: BTreeMap<String, Name>,
 
     #[serde(default)]
+    buckets: BTreeMap<String, Name>,
+
+    #[serde(default)]
     limits: LimitRequest,
 
     #[serde(default)]
@@ -445,6 +448,7 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         vars: definition.vars,
         secrets: definition.secrets,
         durables: definition.durables,
+        buckets: definition.buckets,
         limits: definition.limits,
         crons: definition.crons,
     };

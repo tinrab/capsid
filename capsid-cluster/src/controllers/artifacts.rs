@@ -5,7 +5,10 @@ use std::{
     time::Duration,
 };
 
-use capsid_artifact::payload;
+use capsid_artifact::{
+    blob::{self, Blobs},
+    payload,
+};
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
@@ -16,7 +19,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Identity;
 use capsid_model::{
-    BackupId, CheckpointId,
+    BackupId, CheckpointId, ProjectId,
     checkpoint::{self, Export},
     image::ObjectSpec,
     volume::backup,
@@ -30,13 +33,17 @@ use tokio::{task, time};
 
 use crate::{
     artifacts::{self, read_chunk, read_object_chunk},
-    controllers::{ControllerConnections, controller_address},
+    controllers::{
+        ControllerConnections,
+        blobs::{self, Blob},
+        controller_address,
+    },
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
-// A sweep reads the manifest of every version.
-const DATASET_SWEEP_INTERVAL: Duration = Duration::from_hours(1);
+// A sweep reads the manifest of every dataset version and lists every blob.
+const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -79,6 +86,12 @@ pub enum Fetch {
         part: Part,
         offset: u64,
     },
+    // A blob of a bucket object.
+    Blob {
+        project: ProjectId,
+        digest: ContentDigest,
+        offset: u64,
+    },
 }
 
 pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
@@ -116,6 +129,11 @@ pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
             part,
             offset,
         } => return volume_backup::read(root, backup, &part, offset),
+        Fetch::Blob {
+            project,
+            digest,
+            offset,
+        } => return blobs::read(root, project, &digest, offset),
     };
     match object {
         Some(object) => read_object_chunk(root, &image, &object, offset),
@@ -125,9 +143,9 @@ pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
 
 pub async fn run(root: StateRoot, authority: Authority, connections: Arc<ControllerConnections>) {
     let mut last = None;
-    let mut datasets_swept = Every::new(DATASET_SWEEP_INTERVAL);
+    let mut swept = Every::new(SWEEP_INTERVAL);
     loop {
-        let error = replicate(&root, &authority, &connections, datasets_swept.due())
+        let error = replicate(&root, &authority, &connections, swept.due())
             .await
             .err()
             .map(|error| error.report().to_string());
@@ -147,9 +165,9 @@ async fn replicate(
     root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
-    sweep_datasets: bool,
+    sweep: bool,
 ) -> Result<()> {
-    let (missing, archives, bundles, datasets, payloads, exported, backups, peers) = {
+    let (missing, archives, bundles, datasets, payloads, exported, backups, bucket_blobs, peers) = {
         let (root, authority) = (root.to_owned(), authority.clone());
         task::spawn_blocking(move || -> Result<_> {
             let store = ControllerStore::open(&authority)?;
@@ -186,7 +204,7 @@ async fn replicate(
                     manifest: version.manifest,
                 })
                 .collect();
-            if sweep_datasets {
+            if sweep {
                 dataset::sweep(&root, &versions)?;
             }
 
@@ -228,6 +246,17 @@ async fn replicate(
                 .filter(|record| record.state == backup::State::Ready)
                 .filter(|record| !volume_backup::present(&root, record.id))
                 .collect();
+            // Every controller holds the blobs of every object; a write waited
+            // only for a majority of them.
+            let named = store.bucket_blobs()?;
+            if sweep {
+                blob::sweep(&root, &named, blob::GRACE)?;
+            }
+
+            let bucket_blobs: Vec<_> = named
+                .into_iter()
+                .filter(|((project, digest), _)| !Blobs::of(&root, *project).holds(digest))
+                .collect();
             Ok((
                 missing,
                 archives,
@@ -236,6 +265,7 @@ async fn replicate(
                 payloads,
                 exported,
                 backups,
+                bucket_blobs,
                 store.peer_addresses(),
             ))
         })
@@ -247,7 +277,8 @@ async fn replicate(
         && datasets.is_empty()
         && payloads.is_empty()
         && exported.is_empty()
-        && backups.is_empty())
+        && backups.is_empty()
+        && bucket_blobs.is_empty())
         || peers.is_empty()
     {
         return Ok(());
@@ -382,6 +413,26 @@ async fn replicate(
         .await;
         if let Err(Unavailable { reports, .. }) = fetched {
             unavailable.push(format!("backup {} ({reports})", record.id));
+        }
+    }
+
+    for ((project, digest), bytes) in &bucket_blobs {
+        let fetched = first_peer(&peers, |peer| {
+            blobs::copy_from(
+                root,
+                connections,
+                identity,
+                peer,
+                Blob {
+                    project: *project,
+                    digest,
+                    bytes: *bytes,
+                },
+            )
+        })
+        .await;
+        if let Err(Unavailable { reports, .. }) = fetched {
+            unavailable.push(format!("blob {digest} of a bucket ({reports})"));
         }
     }
 

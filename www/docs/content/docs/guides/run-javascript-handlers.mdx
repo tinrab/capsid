@@ -153,6 +153,28 @@ API_TOKEN = "api-token"
 Your handler finds it in `env.API_TOKEN`.
 A running version keeps the value it was loaded with, until the host's replicas are replaced.
 
+## Keep files in a bucket
+
+A script can read and write a [bucket](/docs/concepts/buckets) of the project that its `script.toml` binds:
+
+```sh
+capsid bucket create uploads
+```
+
+```toml
+[buckets]
+FILES = "uploads"
+```
+
+```js
+await env.FILES.put('notes/a.txt', 'hello');
+const object = await env.FILES.get('notes/a.txt');
+const text = object ? await object.text() : null;
+```
+
+The binding has the methods of Cloudflare R2's; the [reference](/docs/reference/script#buckets) lists them.
+The host reaches buckets through Capsid, so this works without egress.
+
 ## Let scripts call other services
 
 The host has no network by default, so `fetch` in a script fails, and `/upstream` answers with a 500.

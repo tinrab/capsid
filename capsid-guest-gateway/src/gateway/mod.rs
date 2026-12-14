@@ -1,5 +1,7 @@
+mod buckets;
 mod durables;
 mod routes;
+mod s3;
 mod storage;
 
 use std::{sync::Arc, time::Duration};
@@ -24,6 +26,7 @@ use crate::{
     GuestCall, GuestOperation, GuestReply, Streams,
     calls::GuestCallRequest,
     durables::Owners,
+    gateway::s3::Multiparts,
     ledgers::{LedgerCalls, MAX_APPEND_BODY},
 };
 
@@ -79,6 +82,7 @@ impl Service {
             shards,
             owners,
             ledgers,
+            multiparts: Multiparts::default(),
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
         Self {
@@ -113,6 +117,8 @@ struct Gateway {
     shards: Shards,
     owners: Arc<dyn Owners>,
     ledgers: Arc<dyn LedgerCalls>,
+    // The S3 multipart uploads in progress, whose parts are on the leader.
+    multiparts: Multiparts,
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose
