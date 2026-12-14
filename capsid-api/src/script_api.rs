@@ -9,6 +9,7 @@ use capsid_cluster::script_api::{Answer, ScriptApi, ScriptCaller};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::api::{ApiReply, ApiRequest, MAX_API_RESPONSE_BYTES};
 use capsid_host::with_deadline;
+use capsid_protocol::guest::PATH_PREFIX;
 use hyper::service::Service;
 use hyper_util::service::TowerToHyperService;
 
@@ -29,8 +30,15 @@ impl Forwarded {
     }
 
     async fn answer(&self, caller: ScriptCaller, request: ApiRequest) -> Result<ApiReply> {
-        if !request.path.starts_with("/v1/") {
-            return Err(Error::invalid("a script's API path starts with /v1/"));
+        // The API's routes share the guest API's version prefix.
+        let versioned = request
+            .path
+            .strip_prefix(PATH_PREFIX)
+            .is_some_and(|rest| rest.starts_with('/'));
+        if !versioned {
+            return Err(Error::invalid(format!(
+                "a script's API path starts with {PATH_PREFIX}/"
+            )));
         }
 
         let mut builder = http::Request::builder()
@@ -39,6 +47,7 @@ impl Forwarded {
         for (name, value) in &request.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
+
         let mut forwarded = builder
             .body(Body::from(request.body))
             .map_err(|error| Error::invalid("invalid script API request").with_source(error))?;

@@ -228,7 +228,11 @@ impl Event {
                 .unwrap_or_default();
                 ("scheduled", meta, None)
             }
-            Self::Delivered(event) => ("event", serde_json::to_string(&event).unwrap_or_default(), None),
+            Self::Delivered(event) => (
+                "event",
+                serde_json::to_string(&event).unwrap_or_default(),
+                None,
+            ),
         }
     }
 }

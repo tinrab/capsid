@@ -36,8 +36,7 @@ use crate::{
     datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
     images, instances, issuers, keyring, ledgers, log_sinks, metrics, networks, pools, profiles,
     projects, registry_logins, relocations, scratch, script_api, scripts, secrets, tls, top, usage,
-    volumes,
-    workloads, workspaces,
+    volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -106,6 +105,7 @@ pub async fn serve(
             Ok(())
         })
     };
+    let cluster = Arc::clone(&state.cluster);
     let app = router(state, config.leadership, Transport::Unix);
     let result = axum::serve(
         listener,
@@ -113,6 +113,9 @@ pub async fn serve(
     )
     .with_graceful_shutdown(shutdown)
     .await;
+    // The forwarded router holds the API's state, and through it the control
+    // actor's channel, which must close for the daemon to stop.
+    cluster.detach_api();
     network.shutdown().await?;
     Ok(result?)
 }

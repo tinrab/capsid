@@ -2,9 +2,9 @@ use std::{num::NonZeroU64, result};
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ChildBudget, OperationKind, Runtime, bundle, script,
+    ChildBudget, OperationKind, Runtime, bundle,
     ledger::{self, Binding},
-    project,
+    project, script,
     time::{self, UnixMillis},
 };
 

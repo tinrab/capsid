@@ -13,8 +13,8 @@ use capsid_model::{
     project::{Limit, Overrun},
     script::{
         self, CronClaim, Delivery, DurableBinding, EVENT_LEASE_MS, EventClaim, EventLease,
-        HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS, MeterReport, Module,
-        Script, ScriptState, Spec, Version, VersionState,
+        HostScript, HostView, Inspection, LoadedVersion, MAX_VERSIONS, MeterReport, Module, Script,
+        ScriptState, Spec, Version, VersionState,
     },
     time::UnixMillis,
     usage::{MILLI, Meter},
@@ -731,6 +731,7 @@ impl ControllerStore {
         if mine && let Some(through) = claim.delivered {
             delivery.after = delivery.after.max(through);
         }
+
         delivery.holder = Some(attempt);
         delivery.held_until = now.after(EVENT_LEASE_MS);
         let lease = EventLease {

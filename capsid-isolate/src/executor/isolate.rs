@@ -298,8 +298,7 @@ fn runtime<'s>(
         ));
     };
     let receiver = v8::undefined(tc).into();
-    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables, guest])
-    else {
+    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables, guest]) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };

@@ -288,4 +288,12 @@ A request to `/v1/durables` goes to the object with the path below the key, the 
 The worker sends it to the host that owns the key's shard, on this worker or another, and tries again for up to 10 seconds while the shard has no owner or moves.
 A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
 
+A host acts for one of its scripts by naming it in `x-capsid-script`.
+`/v1/children`, `/v1/functions`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
+
+| Request                        | Does                                                                                                                              |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| Any method on `/v1/api/PATH`   | Sends the request to the project API's `/v1/PATH`, with the [roles granted to the script](/docs/reference/script#the-project-api) |
+| `POST /v1/scripts/NAME/events` | Claims or renews delivering the script's events, with `delivered`, the sequence its last batch reached                            |
+
 The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too, and `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.

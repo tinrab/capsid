@@ -13,6 +13,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -42,7 +43,7 @@ use crate::{
         ControllerConnections,
         blobs::{self, Blob},
     },
-    script_api::ScriptApi,
+    script_api::{ScriptApi, Slot},
     transport::{
         Operations,
         listener::{Listener, Shared},
@@ -68,7 +69,7 @@ pub struct Service {
     listener: Mutex<Option<Listener>>,
     operations: Operations,
     execution: Arc<OnceLock<ExecutionHandle>>,
-    api: Arc<OnceLock<Arc<dyn ScriptApi>>>,
+    api: Slot,
     peer_streams: Mutex<JoinSet<Result<()>>>,
     peer_stop: CancellationToken,
     controllers: Arc<ControllerConnections>,
@@ -86,7 +87,7 @@ impl Service {
             listener: Mutex::new(None),
             operations: Operations::default(),
             execution: Arc::new(OnceLock::new()),
-            api: Arc::new(OnceLock::new()),
+            api: Slot::default(),
             peer_streams: Mutex::new(JoinSet::new()),
             peer_stop: CancellationToken::new(),
         }
@@ -221,7 +222,11 @@ impl Service {
 
     // The project API that scripts' forwarded requests reach.
     pub fn attach_api(&self, api: Arc<dyn ScriptApi>) {
-        self.api.get_or_init(|| api);
+        *lock(&self.api) = Some(api);
+    }
+
+    pub fn detach_api(&self) {
+        lock(&self.api).take();
     }
 
     pub async fn shutdown(&self) {

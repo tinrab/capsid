@@ -60,7 +60,9 @@ pub(crate) async fn forward(
     let headers = headers
         .iter()
         .filter(|(name, _)| forwarded(name.as_str()))
-        .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned())))
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+        })
         .collect();
     let gateway = &context.gateway;
     let session = (*gateway.session.borrow())
@@ -80,8 +82,9 @@ pub(crate) async fn forward(
 }
 
 fn response(reply: ApiReply) -> Result<Response> {
-    let status = StatusCode::from_u16(reply.status)
-        .map_err(|error| Error::internal("the API answered an invalid status").with_source(error))?;
+    let status = StatusCode::from_u16(reply.status).map_err(|error| {
+        Error::internal("the API answered an invalid status").with_source(error)
+    })?;
     let mut response = Response::new(Body::from(reply.body));
     *response.status_mut() = status;
     for (name, value) in reply.headers {
@@ -89,10 +92,7 @@ fn response(reply: ApiReply) -> Result<Response> {
             continue;
         }
 
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::try_from(name),
-            HeaderValue::try_from(value),
-        ) {
+        if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
             response.headers_mut().append(name, value);
         }
     }

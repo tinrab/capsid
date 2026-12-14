@@ -18,6 +18,7 @@ use capsid_authority::{Authority, Leadership};
 use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_controller::{ExecutionHandle, Request};
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_identity::{Identity, PeerDigest};
@@ -25,7 +26,10 @@ use capsid_model::time::UnixMillis;
 use tokio::{sync::Semaphore, task};
 
 use crate::{
-    controllers::ControllerConnections, dispatch::Subject, egress_authority, script_api::ScriptApi,
+    controllers::ControllerConnections,
+    dispatch::Subject,
+    egress_authority,
+    script_api::{ScriptApi, Slot},
 };
 
 pub use crate::transport::service::Service;
@@ -123,7 +127,7 @@ struct Connection {
     operations: Operations,
     epoch: NonZeroU64,
     execution: Arc<OnceLock<ExecutionHandle>>,
-    api: Arc<OnceLock<Arc<dyn ScriptApi>>>,
+    api: Slot,
     attachments: Arc<Broker>,
     keyring: Keyring,
     controllers: Arc<ControllerConnections>,
@@ -154,10 +158,10 @@ impl Connection {
             .await
     }
 
-    fn api(&self) -> Result<&Arc<dyn ScriptApi>> {
-        self.api
-            .get()
-            .ok_or_else(|| Error::busy("the project API is not serving yet"))
+    fn api(&self) -> Result<Arc<dyn ScriptApi>> {
+        lock(&self.api)
+            .clone()
+            .ok_or_else(|| Error::busy("the project API is not serving"))
     }
 
     fn owner(&self) -> Result<&ExecutionHandle> {

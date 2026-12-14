@@ -149,9 +149,7 @@ fn dispatch(
         GuestOperation::Brokers => brokers(store, instance, now).map(GuestReply::Brokers),
         GuestOperation::Script(operation) => script(store, keyring, instance, operation, now),
         GuestOperation::Token(request) => token(store, keyring, instance, request, now),
-        GuestOperation::Certificate(request) => {
-            certificate(store, keyring, instance, request, now)
-        }
+        GuestOperation::Certificate(request) => certificate(store, keyring, instance, request, now),
         GuestOperation::Secrets(request) => store
             .deliver_secrets(keyring, instance, request)
             .map(GuestReply::Secrets)
@@ -525,10 +523,9 @@ fn callable(
     target: impl Into<Target<FunctionId>>,
 ) -> Result<FunctionId> {
     let refused = || match caller.script {
-        Some((ref script, _)) => Error::denied(format!(
-            "script {} doesn't bind that function",
-            script.name
-        )),
+        Some((ref script, _)) => {
+            Error::denied(format!("script {} doesn't bind that function", script.name))
+        }
         None => Error::denied("this instance's launch doesn't let it call that function"),
     };
     let target = target.into();
@@ -583,7 +580,10 @@ fn script(
         ScriptOperation::Caller { script } => {
             let script = store.find_script(script.as_str())?;
             if script.state == ScriptState::Removed {
-                return Err(Error::not_found(format!("no script is named {}", script.name)));
+                return Err(Error::not_found(format!(
+                    "no script is named {}",
+                    script.name
+                )));
             }
 
             GuestReply::Script {

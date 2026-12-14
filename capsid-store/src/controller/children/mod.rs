@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, NAME, ObservedState,
-    ProjectId, RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, event,
+    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, NAME, ObservedState, ProjectId,
+    RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, event,
     ledger::{self, Access},
     placement::Rules,
     script::{self, ScriptState},
@@ -165,8 +165,7 @@ impl ChildDefinition {
         // sandboxes take what they ask for within the project's terms.
         if let Parent::Instance(parent) = parent {
             spec.template.launch.runtime = parent.spec.runtime;
-            spec.template.launch.priority =
-                spec.template.launch.priority.min(parent.spec.priority);
+            spec.template.launch.priority = spec.template.launch.priority.min(parent.spec.priority);
             spec.template.launch.preemptible |= parent.spec.preemptible;
             spec.template.launch.placement = Rules {
                 labels: parent.spec.placement.labels.clone(),
@@ -174,6 +173,7 @@ impl ChildDefinition {
                 ..Rules::default()
             };
         }
+
         spec.template.name = workload_name(&parent.key(), &name);
         Ok(Self {
             name,

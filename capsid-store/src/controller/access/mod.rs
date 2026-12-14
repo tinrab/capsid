@@ -741,7 +741,8 @@ impl ControllerStore {
                     Ok(_) => TOKEN_BY_ID,
                     Err(_) => TOKEN_BY_NAME,
                 };
-                let (id, name) = self.resolve_named(query, Resource::Token, "token", &target.name)?;
+                let (id, name) =
+                    self.resolve_named(query, Resource::Token, "token", &target.name)?;
                 Ok((Subject::Token { id }, name))
             }
             SubjectKind::Script => {

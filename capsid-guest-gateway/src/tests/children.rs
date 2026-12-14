@@ -31,7 +31,12 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let parent = parent(&mut store, Some(budget()))?;
     let definition = ChildDefinition::create(Parent::Instance(&parent), child("worker")?)?;
     let worker = store
-        .spawn_child(Parent::Instance(&parent), RequestId::new(), definition, UnixMillis::now())?
+        .spawn_child(
+            Parent::Instance(&parent),
+            RequestId::new(),
+            definition,
+            UnixMillis::now(),
+        )?
         .workload;
     let instance = bind(&mut store, &worker, None)?;
     let mut report = candidate(instance.worker).report;

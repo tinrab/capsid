@@ -26,6 +26,7 @@ use tokio_rustls::TlsConnector;
 use super::{Peer, bridge, serve};
 use crate::{
     controllers::ControllerConnections,
+    script_api::Slot,
     testing::{authority, enrollment},
     transport::{Connection, Lead, Operations, listener::acceptor},
 };
@@ -71,7 +72,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         operations: Operations::default(),
         epoch,
         execution: Arc::new(OnceLock::new()),
-        api: Arc::new(OnceLock::new()),
+        api: Slot::default(),
         attachments: Arc::default(),
         keyring: Default::default(),
         transport_peer: Some(Peer::new(peer_identity.peer_id())),

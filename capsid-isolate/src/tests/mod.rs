@@ -11,6 +11,7 @@ use std::{
 
 use capsid_core::testing::Result;
 use capsid_model::{
+    ProjectId, event,
     script::{Limits, LoadedVersion, Module, ModuleKind},
     time::UnixMillis,
 };
@@ -723,10 +724,10 @@ async fn test_an_event_runs_the_event_handler_and_fails_without_one() -> Result 
         )],
         Limits::default(),
     )?;
-    let event: capsid_model::event::Event = serde_json::from_value(serde_json::json!({
+    let event: event::Event = serde_json::from_value(serde_json::json!({
         "sequence": 7,
         "at": 1,
-        "project": capsid_model::ProjectId::DEFAULT,
+        "project": ProjectId::DEFAULT,
         "kind": "instance",
         "object": "web",
         "change": "updated",
@@ -734,7 +735,10 @@ async fn test_an_event_runs_the_event_handler_and_fails_without_one() -> Result 
     }))?;
     let answer = invoke(&pool, &handled, Event::Delivered(Box::new(event.clone()))).await?;
     assert!(matches!(answer, Answer::Completed));
-    let unhandled = version(vec![esm("index.js", "export default {};")], Limits::default())?;
+    let unhandled = version(
+        vec![esm("index.js", "export default {};")],
+        Limits::default(),
+    )?;
     let answer = invoke(&pool, &unhandled, Event::Delivered(Box::new(event))).await?;
     assert!(matches!(answer, Answer::Failed));
     Ok(())

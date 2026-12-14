@@ -117,9 +117,11 @@ With `--kind ledger_segment`, you see [ledgers](/docs/concepts/ledgers) move to 
 Capsid keeps events for a day, and at most the last 100,000.
 
 A program in a sandbox can follow the events of its own project, if you allow it with `--events`.
+A script gets them in its `event` handler, of the kinds its `events` lists, as the [script reference](/docs/reference/script#events) describes.
 
 Events say what happened.
 To see who asked for it, use `capsid activity`.
+A script that calls the API through `env.CAPSID` shows there as `script NAME`.
 
 ## Metrics
 

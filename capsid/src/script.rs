@@ -11,8 +11,8 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId, Runtime,
-    SecretBindings, Selector, Validate,
+    AttemptId, ChildBudget, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId,
+    Runtime, SecretBindings, Selector, Validate,
     api::route,
     durable::parse_target,
     event,

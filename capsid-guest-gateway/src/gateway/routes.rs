@@ -59,8 +59,8 @@ use crate::{
     ScriptOperation,
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
-        ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT,
-        api, authority, buckets, durables, s3, storage,
+        ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api,
+        authority, buckets, durables, s3, storage,
     },
     ledgers::{
         AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,

@@ -910,6 +910,7 @@ impl Catalog {
                 failures = 0;
                 through = sequence;
             }
+
             if finished {
                 through = through.max(page.next);
             }

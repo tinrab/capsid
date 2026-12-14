@@ -5,11 +5,12 @@ use capsid_host::secret::Keyring;
 use capsid_model::{
     AttemptId, ProjectId, RequestId, Valid,
     durable::ClassSpec,
-    event,
+    event, ledger,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     script::{
-        CronClaim, EVENT_LEASE_MS, EventClaim, EventLease, HOST_WORKLOAD, HostSettings, MAX_VERSIONS, MeterReport, Module, ModuleKind,
-        ScriptMeter, ScriptState, Spec, Version, VersionState,
+        CronClaim, EVENT_LEASE_MS, EventClaim, EventLease, HOST_WORKLOAD, HostSettings,
+        MAX_VERSIONS, MeterReport, Module, ModuleKind, ScriptMeter, ScriptState, Spec, Version,
+        VersionState,
     },
     time::UnixMillis,
     usage::{Meter, Query},
@@ -505,7 +506,7 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
     store.observe_script_version(version.id, None, UnixMillis::from_ms(10))?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(capsid_model::ledger::Spec {
+        Valid::create(ledger::Spec {
             name: testing::valid_name("results"),
             max_mib: None,
             spread: None,
@@ -526,8 +527,18 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
     let now = UnixMillis::from_ms(1_000);
     let claim = EventClaim::default();
     let lease = store.claim_script_events("hello", first, &claim, now)?;
-    assert_eq!(lease, EventLease { held: true, after: newest });
-    assert!(!store.claim_script_events("hello", second, &claim, now)?.held);
+    assert_eq!(
+        lease,
+        EventLease {
+            held: true,
+            after: newest
+        }
+    );
+    assert!(
+        !store
+            .claim_script_events("hello", second, &claim, now)?
+            .held
+    );
 
     let delivered = EventClaim {
         delivered: Some(newest + 3),
@@ -542,13 +553,27 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
         delivered: Some(newest + 100),
     };
     let taken = store.claim_script_events("hello", second, &ahead, later)?;
-    assert_eq!(taken, EventLease { held: true, after: newest + 3 });
-    assert!(!store.claim_script_events("hello", first, &claim, later)?.held);
+    assert_eq!(
+        taken,
+        EventLease {
+            held: true,
+            after: newest + 3
+        }
+    );
+    assert!(
+        !store
+            .claim_script_events("hello", first, &claim, later)?
+            .held
+    );
 
     // A version that declares no events ends the delivery.
     let quiet = deploy(&mut store, "two")?;
     store.observe_script_version(quiet.id, None, UnixMillis::from_ms(2_000))?;
-    assert!(!store.claim_script_events("hello", second, &claim, later)?.held);
+    assert!(
+        !store
+            .claim_script_events("hello", second, &claim, later)?
+            .held
+    );
     assert_eq!(store.find_script("hello")?.delivery, None);
     Ok(())
 }

@@ -386,7 +386,10 @@ fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
                 .any(|path| parsed.path().starts_with(&format!("{PATH_PREFIX}{path}")))
         });
     if !allowed {
-        return throw(scope, &format!("{} is not a path a script may call", outbound.url));
+        return throw(
+            scope,
+            &format!("{} is not a path a script may call", outbound.url),
+        );
     }
 
     outbound.url = url;

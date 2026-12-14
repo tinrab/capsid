@@ -217,6 +217,38 @@ To share an image with all its customers, `x` runs `capsid image share NAME --wi
 
 [`examples/platform`](https://github.com/tinrab/capsid/tree/main/examples/platform) is a program that does all of this with two customers, one of whom has a customer too.
 
+## Run the backend as a script
+
+The backend of `x` can also be a [script](/docs/reference/script#the-project-api) in its project, with no token to keep.
+A script sees its own project and the ones below it, with the roles granted to it:
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const { customer, plan } = await request.json();
+    const created = await env.CAPSID.fetch('/v1/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        request_id: crypto.randomUUID(),
+        path: `x/${customer}`,
+        profile: plan,
+      }),
+    });
+    return new Response(created.body, { status: created.status });
+  },
+};
+```
+
+```sh
+capsid --project x script deploy backend
+capsid --project x access grant admin --to script/backend
+capsid --project x route put signup --script backend
+```
+
+A request to the route now creates a customer.
+The script keeps its roles across deploys until you revoke them or remove it, and the activity log names it as `script backend`.
+
 ## Next
 
 - [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) for rules that a plan can't express.

@@ -244,7 +244,10 @@ fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below
 
     store.set_scope(Scope::Project(platform));
     let (subject, name) = store.resolve_subject(&"script/backend".parse()?)?;
-    assert_eq!((subject, name.as_str()), (Subject::Script { id }, "backend"));
+    assert_eq!(
+        (subject, name.as_str()),
+        (Subject::Script { id }, "backend")
+    );
     store.remove_script("backend")?;
     assert!(store.resolve_subject(&"script/backend".parse()?).is_err());
     assert_eq!(store.relationships_of(&Subject::Script { id }, NOW)?, []);
