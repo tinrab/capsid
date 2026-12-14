@@ -33,7 +33,7 @@ class FakeBuckets:
 
     @staticmethod
     def error(status, category, message):
-        return status, {"error": message, "category": category}, {}
+        return status, {"error": message, "category": category}
 
     @staticmethod
     def etag(record):
@@ -43,7 +43,7 @@ class FakeBuckets:
         self.requests.append((method, "/".join(parts), query))
         if parts == ["buckets"]:
             names = [{"name": name} for name in self.buckets]
-            return 200, names, {}
+            return 200, names
         name, operation = parts[1], parts[2]
         if name not in self.buckets:
             return self.error(403, "permission_denied", f"bucket {name} is not bound")
@@ -54,6 +54,9 @@ class FakeBuckets:
                 if not self.writes[name]:
                     return self.error(403, "permission_denied", "read binding")
                 current = objects.get(key)
+                request = headers.get(capsid.bucket.REQUEST_HEADER)
+                if current is not None and current["request"] == request:
+                    return 200, self.public(current)
                 expected = headers.get("if-match")
                 if expected and (current is None or self.etag(current) != expected):
                     return self.error(412, "precondition_failed", "If-Match")
@@ -67,6 +70,7 @@ class FakeBuckets:
                         "content-type", "application/octet-stream"
                     ),
                     "written_at": 1,
+                    "request": request,
                     "metadata": {
                         header[len(METADATA) :]: value
                         for header, value in headers.items()
@@ -75,7 +79,7 @@ class FakeBuckets:
                     "data": data,
                 }
                 objects[key] = record
-                return 200, self.public(record), {}
+                return 200, self.public(record)
             if operation == "objects" and method == "GET":
                 record = objects.get(key)
                 if record is None:
@@ -84,20 +88,20 @@ class FakeBuckets:
                 if "range" in headers:
                     start, end = headers["range"].removeprefix("bytes=").split("-")
                     end = int(end) + 1 if end else len(data)
-                    return 206, data[int(start) : end], {}
-                return 200, data, {}
+                    return 206, data[int(start) : end]
+                return 200, data
             if operation == "objects" and method == "DELETE":
                 record = objects.get(key)
                 expected = query.get("if_match")
                 if expected and (record is None or self.etag(record) != expected):
                     return self.error(412, "precondition_failed", "If-Match")
                 objects.pop(key, None)
-                return 200, record and self.public(record), {}
+                return 200, record and self.public(record)
             if operation == "head":
                 record = objects.get(key)
                 if record is None:
                     return self.error(404, "not_found", "no such object")
-                return 200, self.public(record), {}
+                return 200, self.public(record)
             if operation == "copy":
                 copy = json.loads(data)["copy"]
                 source = self.buckets[copy["source_bucket"]].get(copy["source_key"])
@@ -106,7 +110,7 @@ class FakeBuckets:
                 if copy.get("conditions") and copy["key"] in objects:
                     return self.error(412, "precondition_failed", "exists")
                 objects[copy["key"]] = dict(source, key=copy["key"])
-                return 200, self.public(objects[copy["key"]]), {}
+                return 200, self.public(objects[copy["key"]])
             if operation == "list":
                 prefix = query.get("prefix", "")
                 after = query.get("after", "")
@@ -117,7 +121,7 @@ class FakeBuckets:
                     "objects": [self.public(objects[k]) for k in page],
                     "next": page[-1] if len(keys) > limit else None,
                 }
-                return 200, listing, {}
+                return 200, listing
         return self.error(404, "not_found", "unknown endpoint")
 
     @staticmethod
@@ -140,17 +144,13 @@ def serve(state, path):
             length = int(self.headers.get("content-length", 0))
             data = self.rfile.read(length) if length else b""
             headers = {key.lower(): value for key, value in self.headers.items()}
-            status, reply, extra = state.handle(
-                self.command, parts[1:], query, headers, data
-            )
+            status, reply = state.handle(self.command, parts[1:], query, headers, data)
             if isinstance(reply, bytes):
                 payload, content_type = reply, "application/octet-stream"
             else:
                 payload, content_type = json.dumps(reply).encode(), "application/json"
             self.send_response(status)
             self.send_header("content-type", content_type)
-            for name, value in extra.items():
-                self.send_header(name, value)
             self.send_header("content-length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -213,6 +213,12 @@ class BucketClientTest(unittest.TestCase):
             reports.delete("lock", if_match=first.etag)
         self.assertEqual(reports.delete("lock", if_match=second.etag).etag, second.etag)
         self.assertIsNone(reports.delete("lock"))
+
+    def test_a_put_retried_under_its_request_id_succeeds(self):
+        reports = self.bucket("reports")
+        first = reports.put("lock", b"one", if_absent=True, request_id="retry")
+        again = reports.put("lock", b"one", if_absent=True, request_id="retry")
+        self.assertEqual(again, first)
 
     def test_a_read_binding_refuses_writes_and_missing_keys_are_not_found(self):
         with self.assertRaises(capsid.CapsidError) as error:

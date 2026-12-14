@@ -115,6 +115,7 @@ pub(crate) enum Command {
     #[command(about = "Show an object without its bytes")]
     Head {
         bucket: Selector,
+
         key: String,
     },
 
@@ -223,11 +224,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => return get(client, &bucket, &key, file, range, if_match).await,
         Command::Head { bucket, key } => {
             let object: Object = client
-                .get(&format!(
-                    "{}?key={}",
-                    route::bucket_head(&bucket),
-                    encode(&key)
-                ))
+                .get(&keyed(route::bucket_head(&bucket), &key))
                 .await?;
             output.describe(&object)?;
         }
@@ -263,7 +260,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             key,
             if_match,
         } => {
-            let mut path = format!("{}?key={}", route::bucket_objects(&bucket), encode(&key));
+            let mut path = keyed(route::bucket_objects(&bucket), &key);
             if let Some(expected) = if_match {
                 path = format!("{path}&if_match={}", encode(&expected));
             }
@@ -296,6 +293,10 @@ fn encode(text: &str) -> String {
     utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
 }
 
+fn keyed(path: String, key: &str) -> String {
+    format!("{path}?key={}", encode(key))
+}
+
 fn conditions(if_match: Option<&str>, if_absent: bool) -> Result<Conditions> {
     Ok(Conditions {
         if_match: if_match.map(parse_etag).transpose()?,
@@ -306,10 +307,7 @@ fn conditions(if_match: Option<&str>, if_absent: bool) -> Result<Conditions> {
 // The name of the bucket a selector names, for a copy within it.
 async fn source_name(client: &Client, bucket: &Selector) -> Result<Name> {
     let found: Inspection = client.get(&route::bucket(bucket)).await?;
-    found
-        .bucket
-        .map(|bucket| bucket.name)
-        .ok_or_else(|| Error::not_found(format!("bucket {bucket} is not there")))
+    Ok(found.bucket.name)
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
@@ -381,9 +379,10 @@ async fn put(
         write,
     };
     Ok(client
-        .put_bytes(
+        .put_object(
             &route::bucket_objects(bucket),
             serde_json::to_vec(&request)?,
+            bytes,
         )
         .await?)
 }
@@ -409,7 +408,7 @@ async fn get(
         headers.insert(IF_MATCH, header(&etag(&parse_etag(&expected)?))?);
     }
 
-    let path = format!("{}?key={}", route::bucket_objects(bucket), encode(key));
+    let path = keyed(route::bucket_objects(bucket), key);
     if file.as_os_str() == STANDARD {
         download(client, &path, headers, &mut stdout()).await?;
         return Ok(ExitCode::SUCCESS);
@@ -435,8 +434,7 @@ async fn download(
     headers: HeaderMap,
     sink: &mut (impl AsyncWrite + Unpin),
 ) -> Result<()> {
-    let (status, _) = client.download(path, headers, sink).await?;
-    if status == StatusCode::NOT_MODIFIED {
+    if client.download(path, headers, sink).await? == StatusCode::NOT_MODIFIED {
         return Err(Error::precondition_failed("the object was not read"));
     }
     Ok(())

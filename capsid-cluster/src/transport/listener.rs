@@ -108,7 +108,7 @@ pub(crate) struct Shared {
 
     pub(crate) keyring: Keyring,
 
-    pub(crate) connections: Arc<controllers::ControllerConnections>,
+    pub(crate) controllers: Arc<controllers::ControllerConnections>,
 }
 
 impl Listener {
@@ -123,7 +123,7 @@ impl Listener {
             execution,
             attachments,
             keyring,
-            connections,
+            controllers: connections,
         } = shared;
         if let Some(expected) = identity.info.libp2p
             && capsid_p2p::Identity::load(&root.peer())?.peer_id() != expected

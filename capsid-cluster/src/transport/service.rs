@@ -280,7 +280,7 @@ impl Service {
                     execution: Arc::clone(&self.execution),
                     attachments: Arc::clone(&self.attachments),
                     keyring: self.keyring.clone(),
-                    connections: Arc::clone(&self.controllers),
+                    controllers: Arc::clone(&self.controllers),
                 },
             )
             .await?,

@@ -257,29 +257,24 @@ fn list(connection: &Connection, bucket: BucketId, query: &ListQuery) -> Result<
 
         cursor.clone_from(&final_row.key);
         for object in rows {
-            let entry = match common_prefix(&object.key, prefix, delimiter) {
-                Some(common) if skipping.as_ref() == Some(&common) => continue,
-                Some(common) => {
-                    skipping = Some(common.clone());
-                    Err(common)
-                }
-                None => Ok(object),
-            };
+            let common = common_prefix(&object.key, prefix, delimiter);
+            if common.is_some() && common == skipping {
+                continue;
+            }
+
             if entries == limit {
                 listing.next = last;
                 return Ok(listing);
             }
 
             entries += 1;
-            match entry {
-                Ok(object) => {
-                    last = Some(object.key.clone());
-                    listing.objects.push(object);
-                }
-                Err(common) => {
-                    last = Some(common.clone());
-                    listing.prefixes.push(common);
-                }
+            if let Some(common) = common {
+                last = Some(common.clone());
+                skipping = Some(common.clone());
+                listing.prefixes.push(common);
+            } else {
+                last = Some(object.key.clone());
+                listing.objects.push(object);
             }
         }
     }
@@ -292,7 +287,7 @@ pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
 }
 
 // Every bucket with what its objects hold, for the meter. A blob that several
-// buckets of a project name counts for the first of them.
+// buckets of a project name counts for one of them.
 pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Owner, u64)>> {
     let rows = records::rows(connection, OBJECT_SIZES, [], |row| {
         Ok((
@@ -423,7 +418,7 @@ impl ControllerStore {
                 Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?))
             })?;
         Ok(Inspection {
-            bucket: Some(bucket),
+            bucket,
             objects,
             bytes,
         })
@@ -608,10 +603,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         let current = object(&tx, bucket.id, key)?;
-        if conditions.if_match.is_some() || current.is_some() {
-            conditions.admit_write(current.as_ref())?;
-        }
-
+        conditions.admit_write(current.as_ref())?;
         if current.is_some() {
             records::execute(&tx, DELETE_OBJECT, params![bucket.id, key])?;
             tx.commit()?;

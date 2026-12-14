@@ -6,14 +6,15 @@ use reqwest::redirect;
 use crate::error::Result;
 
 // The HTTP clients of one executor, so their connections live on its event
-// loop: one follows redirects and the other returns them to the script.
+// loop: one follows redirects, one returns them to the script, and one
+// reaches the guest API on loopback, without the proxy, for the buckets in
+// `env`.
 #[derive(Clone)]
 pub(crate) struct Clients {
     follow: reqwest::Client,
 
     manual: reqwest::Client,
 
-    // Plain HTTP to the guest API on loopback, for the buckets in `env`.
     guest: reqwest::Client,
 }
 

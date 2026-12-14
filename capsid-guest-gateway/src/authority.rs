@@ -192,10 +192,13 @@ fn bucket_operation(
     operation: &BucketOperation,
     now: UnixMillis,
 ) -> Result<GuestReply> {
-    let access = operation.access();
-    let bucket = bound(store, instance, name, access)?;
+    let bucket = bound(store, instance, name, operation.access())?;
     Ok(match operation {
-        BucketOperation::Admit { digest, .. } if access == Access::Read => {
+        BucketOperation::Admit {
+            access: Access::Read,
+            digest,
+            ..
+        } => {
             let digest = digest
                 .as_ref()
                 .ok_or_else(|| Error::invalid("a read of an object names its blob"))?;

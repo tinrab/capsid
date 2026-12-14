@@ -211,17 +211,11 @@ fn bound_classes(
         .collect()
 }
 
-// The buckets a version binds must exist when it deploys, and a bucket can't
-// be removed while a version binds it.
+// The buckets a version binds must exist when it deploys.
 fn bound_buckets(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
     for bucket in spec.buckets.values() {
-        let _: Bucket = named::find_named(
-            connection,
-            Scope::Project(project),
-            Target::Name(bucket.as_str().to_owned()),
-        )?;
+        let _: Bucket = named::find_named(connection, Scope::Project(project), bucket.as_str())?;
     }
-
     Ok(())
 }
 

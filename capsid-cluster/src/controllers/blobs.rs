@@ -14,18 +14,21 @@ use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use futures_util::future;
 use serde::{Deserialize, Serialize};
-use tokio::task;
+use tokio::{task, time};
 
 use crate::controllers::{ControllerConnections, artifacts::Fetch, controller_address};
 
 // What one request copies at most, so that it answers well within a
 // controller request's deadline; the sender asks again.
-pub const SLICE: Duration = Duration::from_secs(5);
+pub(crate) const SLICE: Duration = Duration::from_secs(5);
+
+// A controller that refuses at once is not asked again right away.
+const ROUND_PAUSE: Duration = Duration::from_millis(500);
 
 // Asks a controller to hold a blob of a project, copied from `from`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Hold {
+pub(crate) struct Hold {
     pub project: ProjectId,
 
     pub digest: ContentDigest,
@@ -37,13 +40,12 @@ pub struct Hold {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Holding {
+pub(crate) struct Holding {
     pub held: bool,
 }
 
-// A blob of a project, by its digest and size.
 #[derive(Debug, Clone, Copy)]
-pub struct Blob<'a> {
+pub(crate) struct Blob<'a> {
     pub project: ProjectId,
 
     pub digest: &'a ContentDigest,
@@ -51,7 +53,7 @@ pub struct Blob<'a> {
     pub bytes: u64,
 }
 
-pub async fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static>(
     root: &StateRoot,
     project: ProjectId,
     operation: impl FnOnce(&Blobs) -> Result<T> + Send + 'static,
@@ -124,7 +126,7 @@ async fn copy(
 
 // Serves a request to hold a blob: touches it when it is here, or copies a
 // slice of it from the controller that asks.
-pub async fn hold(
+pub(crate) async fn hold(
     root: &StateRoot,
     connections: &ControllerConnections,
     identity: &Identity,
@@ -155,7 +157,7 @@ async fn peers(authority: &Authority) -> Result<(Vec<String>, Option<String>)> {
 
 // Asks every other controller once to hold a blob this one has. Returns
 // whether a majority, this one included, holds it now.
-pub async fn spread(
+pub(crate) async fn spread(
     root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
@@ -202,7 +204,7 @@ pub async fn spread(
 
 // Waits until a majority of controllers holds a blob this one has, for a
 // time that grows with its size.
-pub async fn replicate(
+pub(crate) async fn replicate(
     root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
@@ -219,6 +221,8 @@ pub async fn replicate(
                 "a majority of controllers did not take the object in time; send it again",
             ));
         }
+
+        time::sleep(ROUND_PAUSE).await;
     }
 }
 
@@ -236,7 +240,7 @@ pub(crate) async fn copy_from(
 
 // Copies a blob that an object names from a peer that has it, so this
 // controller can serve it, until `until` passes. Returns whether it is here.
-pub async fn obtain(
+pub(crate) async fn obtain(
     root: &StateRoot,
     authority: &Authority,
     connections: &ControllerConnections,
@@ -261,7 +265,7 @@ pub async fn obtain(
 }
 
 // A piece of a blob this controller holds.
-pub fn read(
+pub(crate) fn read(
     root: &StateRoot,
     project: ProjectId,
     digest: &ContentDigest,

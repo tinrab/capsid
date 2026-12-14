@@ -14,6 +14,7 @@ controllers hold its bytes.
 
 import json
 import shutil
+import urllib.parse
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -61,16 +62,18 @@ class Listing:
 class Bucket:
     """A bucket that the sandbox's launch binds."""
 
-    def __init__(self, name: str, client: Client | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        client: Client | None = None,
+        socket_path: str | None = None,
+        timeout: float = 45,
+    ) -> None:
         self.name = name
-        self._client = client
-
-    @property
-    def client(self) -> Client:
-        return _client(self._client)
+        self.client = client or Client(socket_path, timeout)
 
     def _path(self, operation: str) -> str:
-        return f"/buckets/{self.name}/{operation}"
+        return f"/buckets/{urllib.parse.quote(self.name)}/{operation}"
 
     def _call(self, method, operation, query=None, body=None, headers=None, raw=None):
         status, _, data = self.client.request(
@@ -89,11 +92,13 @@ class Bucket:
         metadata: Mapping[str, str] | None = None,
         if_match: str | None = None,
         if_absent: bool = False,
+        request_id: str | None = None,
     ) -> Object:
         """Write `data` as the object `key`. With `if_match`, only replace the
         object with that ETag; with `if_absent`, only write a key that has none.
-        A retry of a put whose answer was lost succeeds."""
-        headers = {REQUEST_HEADER: str(uuid.uuid4())}
+        A retry under the same `request_id` of a put whose answer was lost
+        succeeds, even when its condition no longer holds."""
+        headers = {REQUEST_HEADER: str(request_id or uuid.uuid4())}
         if content_type:
             headers["content-type"] = content_type
         for name, value in (metadata or {}).items():

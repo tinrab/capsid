@@ -304,33 +304,13 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         Ok(body) => body,
         Err(error) => return throw(scope, &error.to_string()),
     };
-    let invocation = current(scope);
     let Some(state) = state(scope) else {
         return;
     };
-    // The count is checked before the request leaves, so a script past its
-    // limit sends nothing.
-    if let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
-        if invocation.subrequests >= invocation.limits.subrequests {
-            return throw(scope, "the script made more subrequests than its limit");
-        }
-
-        invocation.subrequests += 1;
-    }
-
     let client = state.clients.client(outbound.redirect == "follow");
-    let gate = durable_ops::gate(scope);
-    let Some((promise, reporter)) = pending(scope) else {
-        return;
-    };
-    task::spawn_local(async move {
-        if let Err(error) = durable_ops::opened(gate).await {
-            return reporter.complete(Err(error));
-        }
-
-        reporter.complete(perform(client, outbound, body).await);
-    });
-    rv.set(promise.into());
+    if let Some(promise) = send(scope, client, outbound, body) {
+        rv.set(promise.into());
+    }
 }
 
 // A request to a bucket the version binds in `env`, through the guest API,
@@ -346,34 +326,57 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
         Ok(body) => body,
         Err(error) => return throw(scope, &error.to_string()),
     };
-    let invocation = current(scope);
     let Some(state) = state(scope) else {
         return;
     };
     let Some(name) = state.buckets.get(&binding) else {
-        return throw(scope, &FetchError::Bucket(binding).to_string());
+        return throw(scope, &format!("env binds no bucket {binding}"));
     };
-    if !outbound.url.starts_with('/') || outbound.url.contains("/..") {
-        return throw(scope, &FetchError::BucketPath(outbound.url).to_string());
-    }
-
-    outbound.url = format!(
+    // The parsed path is checked, since parsing resolves `..` and `%2e%2e`
+    // segments that would leave the bucket.
+    let under = format!("{PATH_PREFIX}/buckets/{name}/");
+    let url = format!(
         "http://{LOOPBACK}{PATH_PREFIX}/buckets/{name}{}",
         outbound.url
     );
+    let inside = outbound.url.starts_with('/')
+        && reqwest::Url::parse(&url).is_ok_and(|parsed| parsed.path().starts_with(&under));
+    if !inside {
+        return throw(
+            scope,
+            &format!("{} is not a path under a bucket", outbound.url),
+        );
+    }
+
+    outbound.url = url;
+    let client = state.clients.guest();
+    if let Some(promise) = send(scope, client, outbound, body) {
+        rv.set(promise.into());
+    }
+}
+
+// Sends a subrequest of the current invocation once the durable output gate
+// opens. The count is checked before the request leaves, so a script past its
+// limit sends nothing.
+fn send<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    client: reqwest::Client,
+    outbound: Outbound,
+    body: Option<Vec<u8>>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+    let invocation = current(scope);
+    let state = state(scope)?;
     if let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
         if invocation.subrequests >= invocation.limits.subrequests {
-            return throw(scope, "the script made more subrequests than its limit");
+            throw(scope, "the script made more subrequests than its limit");
+            return None;
         }
 
         invocation.subrequests += 1;
     }
 
-    let client = state.clients.guest();
     let gate = durable_ops::gate(scope);
-    let Some((promise, reporter)) = pending(scope) else {
-        return;
-    };
+    let (promise, reporter) = pending(scope)?;
     task::spawn_local(async move {
         if let Err(error) = durable_ops::opened(gate).await {
             return reporter.complete(Err(error));
@@ -381,7 +384,7 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 
         reporter.complete(perform(client, outbound, body).await);
     });
-    rv.set(promise.into());
+    Some(promise)
 }
 
 async fn perform(

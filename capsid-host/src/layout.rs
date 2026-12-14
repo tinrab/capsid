@@ -80,11 +80,11 @@ directory! {
         bundles = "bundles";
         // Versioned datasets, one directory for each project.
         datasets = "datasets";
-        // The blobs that objects of buckets name, one directory for each project.
-        buckets = "buckets";
         // New versions that sandboxes here wrote, until a controller has them.
         dataset_outputs = "dataset-outputs";
         dataset_options = "datasets.json";
+        // The blobs that objects of buckets name, one directory for each project.
+        buckets = "buckets";
         payloads = "payloads";
         images = "images";
         docker_images = "docker-images";

@@ -12,6 +12,7 @@ use crate::{
     BucketId, Name, ProjectId, RequestId,
     access::Principal,
     error::{Error, Result},
+    name::NameRule,
     time::UnixMillis,
 };
 
@@ -22,16 +23,16 @@ pub const MAX_BUCKETS: u64 = 4_096;
 // Every object of a project is a row of the controllers' database.
 pub const MAX_OBJECTS: u64 = 100_000;
 
-pub const MAX_KEY_BYTES: usize = 1_024;
+const MAX_KEY_BYTES: usize = 1_024;
 
 // Names and values of an object's metadata together, as S3 allows.
-pub const MAX_METADATA_BYTES: usize = 2_048;
+const MAX_METADATA_BYTES: usize = 2_048;
 
-pub const MAX_CONTENT_TYPE_BYTES: usize = 256;
+const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
 pub const MAX_LIST: u32 = 1_000;
 
-pub const MAX_BINDINGS: usize = 16;
+const MAX_BINDINGS: usize = 16;
 
 // Unfinished uploads of one project on the leader, parts included.
 pub const MAX_UPLOADS: usize = 64;
@@ -43,32 +44,33 @@ pub const PIECE_BYTES: u64 = 8 * MIB;
 
 pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 
+// User metadata travels in headers with this prefix, as S3's does with
+// `x-amz-meta-`.
+pub const METADATA_HEADER_PREFIX: &str = "x-capsid-meta-";
+
 // A write waits this long for a majority of controllers to hold its blob,
 // and a second more for each `MAJORITY_RATE` bytes.
 const MAJORITY_WAIT: Duration = Duration::from_secs(60);
 
 const MAJORITY_RATE: u64 = 4 * MIB;
 
+// S3's names have at least three characters, so no bucket is named `v1`
+// and the guest API's own paths never look like a bucket's.
+const MIN_NAME_LEN: usize = 3;
+
+const BUCKET_NAME_MESSAGE: &str = "a bucket's name has 3 to 63 lowercase letters, digits, or hyphens and starts and ends with a letter or digit";
+
+const BUCKET_NAME: NameRule = NameRule::dns_label(BUCKET_NAME_MESSAGE);
+
 pub fn majority_wait(bytes: u64) -> Duration {
     MAJORITY_WAIT + Duration::from_secs(bytes / MAJORITY_RATE)
 }
 
-// User metadata travels in headers with this prefix, as S3's does with
-// `x-amz-meta-`.
-pub const METADATA_HEADER_PREFIX: &str = "x-capsid-meta-";
-
-const MIN_NAME_LEN: usize = 3;
-
-// S3's names have at least three characters, so no bucket is named `v1`
-// and the guest API's own paths never look like a bucket's.
 pub fn validate_name(name: &Name) -> Result<()> {
-    let value = name.as_str();
-    if value.len() < MIN_NAME_LEN || value.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        return Err(Error::invalid(
-            "a bucket's name has 3 to 63 lowercase letters, digits, and hyphens",
-        ));
+    if name.as_str().len() < MIN_NAME_LEN {
+        return Err(Error::invalid(BUCKET_NAME_MESSAGE));
     }
-    Ok(())
+    BUCKET_NAME.validate(name.as_str())
 }
 
 pub fn validate_key(key: &str) -> Result<()> {
@@ -444,7 +446,9 @@ impl ListQuery {
             .as_ref()
             .is_some_and(|delimiter| delimiter.is_empty() || delimiter.len() > MAX_KEY_BYTES)
         {
-            return Err(Error::invalid("a delimiter has 1 to 1024 bytes"));
+            return Err(Error::invalid(format!(
+                "a delimiter has 1 to {MAX_KEY_BYTES} bytes"
+            )));
         }
 
         if self
@@ -477,10 +481,10 @@ pub struct Listing {
     pub next: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
-    pub bucket: Option<Bucket>,
+    pub bucket: Bucket,
 
     pub objects: u64,
 

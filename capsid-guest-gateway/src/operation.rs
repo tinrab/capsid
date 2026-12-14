@@ -140,7 +140,7 @@ pub enum BucketOperation {
 }
 
 impl BucketOperation {
-    pub fn access(&self) -> Access {
+    pub(crate) fn access(&self) -> Access {
         match self {
             Self::Admit { access, .. } => *access,
             Self::Put { .. } | Self::Copy { .. } | Self::Delete { .. } => Access::Write,
