@@ -13,6 +13,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -42,6 +43,7 @@ use crate::{
         ControllerConnections,
         blobs::{self, Blob},
     },
+    script_api::{ScriptApi, Slot},
     transport::{
         Operations,
         listener::{Listener, Shared},
@@ -67,6 +69,7 @@ pub struct Service {
     listener: Mutex<Option<Listener>>,
     operations: Operations,
     execution: Arc<OnceLock<ExecutionHandle>>,
+    api: Slot,
     peer_streams: Mutex<JoinSet<Result<()>>>,
     peer_stop: CancellationToken,
     controllers: Arc<ControllerConnections>,
@@ -84,6 +87,7 @@ impl Service {
             listener: Mutex::new(None),
             operations: Operations::default(),
             execution: Arc::new(OnceLock::new()),
+            api: Slot::default(),
             peer_streams: Mutex::new(JoinSet::new()),
             peer_stop: CancellationToken::new(),
         }
@@ -216,6 +220,15 @@ impl Service {
         self.execution.get_or_init(|| owner);
     }
 
+    // The project API that scripts' forwarded requests reach.
+    pub fn attach_api(&self, api: Arc<dyn ScriptApi>) {
+        *lock(&self.api) = Some(api);
+    }
+
+    pub fn detach_api(&self) {
+        lock(&self.api).take();
+    }
+
     pub async fn shutdown(&self) {
         self.peer_stop.cancel();
         self.peer_streams.lock().await.shutdown().await;
@@ -278,6 +291,7 @@ impl Service {
                     authority: self.authority.clone(),
                     operations: self.operations.clone(),
                     execution: Arc::clone(&self.execution),
+                    api: Arc::clone(&self.api),
                     attachments: Arc::clone(&self.attachments),
                     keyring: self.keyring.clone(),
                     controllers: Arc::clone(&self.controllers),

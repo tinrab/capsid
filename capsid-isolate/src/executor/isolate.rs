@@ -1,7 +1,11 @@
 use std::{collections::BTreeMap, env, ptr, time::Instant};
 
 use capsid_core::{ErrorReport, units::mib};
-use capsid_model::{bucket::METADATA_HEADER_PREFIX, durable::METHOD_HEADER, script::LoadedVersion};
+use capsid_model::{
+    bucket::METADATA_HEADER_PREFIX,
+    durable::METHOD_HEADER,
+    script::{API_BINDING, LoadedVersion, SANDBOXES_BINDING},
+};
 use capsid_protocol::{guest::REQUEST_HEADER, network::BROKER_URL};
 use serde::Serialize;
 use v8::json;
@@ -30,12 +34,18 @@ struct DurableBindings<'a> {
     socket_header: &'a str,
 }
 
-// The version's bucket bindings in `env`, with the headers the guest API
-// reads.
+// The version's bindings in `env` that go through the guest API, with the
+// headers it reads.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BucketBindings<'a> {
-    bindings: Vec<&'a str>,
+struct GuestBindings<'a> {
+    buckets: Vec<&'a str>,
+
+    functions: BTreeMap<&'a str, &'a str>,
+
+    sandboxes: Option<&'a str>,
+
+    api: &'a str,
 
     metadata_prefix: &'a str,
 
@@ -242,16 +252,23 @@ fn runtime<'s>(
         method_header: METHOD_HEADER,
         socket_header: SOCKET_HEADER,
     })?;
-    let buckets = serde_json::to_string(&BucketBindings {
-        bindings: version.buckets.keys().map(String::as_str).collect(),
+    let guest = serde_json::to_string(&GuestBindings {
+        buckets: version.buckets.keys().map(String::as_str).collect(),
+        functions: version
+            .functions
+            .iter()
+            .map(|(binding, function)| (binding.as_str(), function.as_str()))
+            .collect(),
+        sandboxes: version.sandboxes.then_some(SANDBOXES_BINDING),
+        api: API_BINDING,
         metadata_prefix: METADATA_HEADER_PREFIX,
         request_header: REQUEST_HEADER,
     })?;
-    let (Some(source), Some(values), Some(durables), Some(buckets)) = (
+    let (Some(source), Some(values), Some(durables), Some(guest)) = (
         v8::String::new(tc, RUNTIME),
         v8::String::new(tc, &values),
         v8::String::new(tc, &durables),
-        v8::String::new(tc, &buckets),
+        v8::String::new(tc, &guest),
     ) else {
         return Err(failed(tc, None));
     };
@@ -263,7 +280,7 @@ fn runtime<'s>(
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
-    let Some(buckets) = json::parse(tc, buckets) else {
+    let Some(guest) = json::parse(tc, guest) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
@@ -281,8 +298,7 @@ fn runtime<'s>(
         ));
     };
     let receiver = v8::undefined(tc).into();
-    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables, buckets])
-    else {
+    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables, guest]) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };

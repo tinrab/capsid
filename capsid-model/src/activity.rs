@@ -49,6 +49,7 @@ impl Entry {
             Principal::Token { id, .. } => Some(*id),
             Principal::Root
             | Principal::Guest { .. }
+            | Principal::Script { .. }
             | Principal::ApiKey { .. }
             | Principal::Route { .. } => None,
         }

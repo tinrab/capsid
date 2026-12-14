@@ -18,6 +18,7 @@ mod polling;
 mod private_calls;
 pub mod private_services;
 mod replicas;
+pub mod script_api;
 mod transport;
 pub mod workspaces;
 

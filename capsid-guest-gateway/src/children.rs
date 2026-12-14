@@ -16,7 +16,7 @@ use capsid_model::{
     workload::{Inspection, Workload},
 };
 use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
-use capsid_store::{ChildDefinition, ControllerStore, Scope};
+use capsid_store::{ChildDefinition, ControllerStore, Parent, Scope};
 use capsid_workload::inspect;
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +51,7 @@ pub enum Attachment {
 pub fn execute(
     root: &StateRoot,
     store: &mut ControllerStore,
-    parent: &Instance,
+    parent: Parent<'_>,
     operation: &ChildOperation,
     now: UnixMillis,
 ) -> Result<GuestReply> {
@@ -63,13 +63,13 @@ pub fn execute(
         }
         ChildOperation::List => Ok(GuestReply::Children(
             store
-                .list_children(parent.id)?
+                .list_children(parent)?
                 .into_iter()
                 .map(|child| describe_child(root, store, &child.name, child.workload))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         ChildOperation::Inspect { name } => {
-            let workload = store.find_child(parent.id, name)?;
+            let workload = store.find_child(parent, name)?;
             describe(root, store, name, workload)
         }
         ChildOperation::Logs {
@@ -110,7 +110,7 @@ pub fn execute(
             child_result(root, store, &instance, *attempt, *offset, now)
         }
         ChildOperation::Remove { request, name } => {
-            let workload = store.find_child(parent.id, name)?;
+            let workload = store.find_child(parent, name)?;
             let workload = store.remove_workload(workload.id, *request, false, now)?;
             describe(root, store, name, workload)
         }
@@ -393,11 +393,11 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
 
 fn replica_instance(
     store: &ControllerStore,
-    parent: &Instance,
+    parent: Parent<'_>,
     name: &str,
     replica: u16,
 ) -> Result<Instance> {
-    let workload = store.find_child(parent.id, name)?;
+    let workload = store.find_child(parent, name)?;
     let run = workload
         .replicas
         .iter()

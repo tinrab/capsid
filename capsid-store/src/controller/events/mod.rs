@@ -1015,6 +1015,11 @@ fn phase(phase: &UpdatePhase) -> Phase {
     }
 }
 
+// The sequence of the newest event in the cluster.
+pub(crate) fn last_sequence(connection: &Connection) -> Result<u64> {
+    records::one_row(connection, LAST, [], |row| row.get(0))
+}
+
 impl ControllerStore {
     // The events after the filter's cursor, oldest first. The page's `next`
     // passes every event this read considered, so a reader that filters

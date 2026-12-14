@@ -115,4 +115,38 @@ curl -s http://127.0.0.1:7377/v1/children \
 
 The [guest API](/docs/reference/guest-api#child-sandboxes) has the rest.
 
+## From a script
+
+A [script](/docs/reference/script#sandboxes) can start sandboxes too, without a sandbox of its own to ask from.
+Give it a budget in `script.toml`:
+
+```toml title="script.toml"
+name = "agent"
+
+[sandboxes]
+max = 8
+vcpus = 8
+memory_mib = 4096
+images = ["docker.io/library/alpine:3.22"]
+```
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const name = `try-${crypto.randomUUID().slice(0, 8)}`;
+    await env.SANDBOXES.create(name, {
+      kind: 'job',
+      image: 'docker.io/library/alpine:3.22',
+      argv: ['echo', 'hello'],
+    });
+    await env.SANDBOXES.get(name, { waitMs: 30000 });
+    const { text } = await env.SANDBOXES.logs(name);
+    await env.SANDBOXES.remove(name);
+    return new Response(text);
+  },
+};
+```
+
+The sandboxes belong to the script, so every replica of the script host sees them, and they stay when one restarts.
+
 For a larger example, where a model plans the work and others do it, see [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers).

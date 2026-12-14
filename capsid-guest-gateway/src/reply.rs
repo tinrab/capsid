@@ -1,12 +1,12 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DurableClassId, FunctionId, NodeId, ProjectId,
+    DurableClassId, FunctionId, NodeId, ProjectId, ScriptId,
     bucket::{Bucket, Listing, Object},
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
     private_network::ServiceView,
-    script::{Claimed, HostView, LoadedVersion},
+    script::{Claimed, EventLease, HostView, LoadedVersion},
 };
 use capsid_protocol::{
     GuestResult,
@@ -43,6 +43,14 @@ pub enum GuestReply {
 
     Claimed(Claimed),
 
+    EventLease(EventLease),
+
+    // A script of the host's project, which acts with its own roles.
+    Script {
+        script: ScriptId,
+        project: ProjectId,
+    },
+
     Token(Token),
 
     Certificate(Box<Certificate>),
@@ -55,7 +63,10 @@ pub enum GuestReply {
 
     Service(ServiceView),
 
-    Next { function: FunctionId, next: Next },
+    Next {
+        function: FunctionId,
+        next: Next,
+    },
 
     Submitted(Submitted),
 
@@ -79,7 +90,10 @@ pub enum GuestReply {
 
     // The project of a bucket the instance may use, and the most one of its
     // objects may hold.
-    Admitted { project: ProjectId, most: u64 },
+    Admitted {
+        project: ProjectId,
+        most: u64,
+    },
 
     Object(Box<Object>),
 
@@ -139,6 +153,7 @@ replies! {
     Scripts(view) => HostView = view;
     ScriptVersion(version) => LoadedVersion = *version;
     Claimed(claimed) => Claimed = claimed;
+    EventLease(lease) => EventLease = lease;
     Token(token) => Token = token;
     Certificate(certificate) => Certificate = *certificate;
     Secrets(secrets) => SecretValues = secrets;

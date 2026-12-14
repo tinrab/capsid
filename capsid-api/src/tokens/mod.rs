@@ -4,11 +4,12 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
 use capsid_model::{
-    ProjectId,
+    ProjectId, ScriptId,
     access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES, Verb},
     api::ALL_PROJECTS,
     profile::Terms,
     project::Project,
+    script::ScriptState,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -121,23 +122,77 @@ pub(crate) fn authenticate(
     selected: Option<&str>,
     now: UnixMillis,
 ) -> Result<Caller> {
-    let (principal, subject, home, expires_at) = match bearer {
-        None => (Principal::Root, None, None, None),
+    let identity = match bearer {
+        None => Identity {
+            principal: Principal::Root,
+            subject: None,
+            home: None,
+            expires_at: None,
+        },
         Some(bearer) => {
             let token = store
                 .authenticate_token(bearer.id, &secret_digest(&bearer.secret), now)?
                 .ok_or_else(Error::invalid_token)?;
-            (
-                Principal::Token {
+            Identity {
+                principal: Principal::Token {
                     id: token.id,
                     name: token.name,
                 },
-                Some(Subject::Token { id: token.id }),
-                token.project,
-                Some(token.expires_at),
-            )
+                subject: Some(Subject::Token { id: token.id }),
+                home: token.project,
+                expires_at: Some(token.expires_at),
+            }
         }
     };
+    select(store, identity, selected, now)
+}
+
+// The caller a script's forwarded request acts as: the script, at home in its
+// own project.
+pub(crate) fn authenticate_script(
+    store: &mut ControllerStore,
+    script: ScriptId,
+    selected: Option<&str>,
+    now: UnixMillis,
+) -> Result<Caller> {
+    store.set_scope(Scope::All);
+    let script = store.find_script(script)?;
+    if script.state == ScriptState::Removed {
+        return Err(Error::invalid_token());
+    }
+
+    let identity = Identity {
+        principal: Principal::Script {
+            id: script.id,
+            name: script.name.to_string(),
+        },
+        subject: Some(Subject::Script { id: script.id }),
+        home: Some(script.project),
+        expires_at: None,
+    };
+    select(store, identity, selected, now)
+}
+
+// Who a request comes from, before it selects a project.
+struct Identity {
+    principal: Principal,
+    subject: Option<Subject>,
+    home: Option<ProjectId>,
+    expires_at: Option<UnixMillis>,
+}
+
+fn select(
+    store: &mut ControllerStore,
+    identity: Identity,
+    selected: Option<&str>,
+    now: UnixMillis,
+) -> Result<Caller> {
+    let Identity {
+        principal,
+        subject,
+        home,
+        expires_at,
+    } = identity;
     store.set_home(home);
     let reaches = |project: &Project| -> Result<()> {
         if store.reaches_project(subject.as_ref(), project.id, now)? {
@@ -200,6 +255,9 @@ pub(crate) struct Authorized {
 pub(crate) struct Authorize {
     pub bearer: Option<Bearer>,
 
+    // The script a forwarded request acts as, in place of a bearer.
+    pub script: Option<ScriptId>,
+
     pub project: Option<String>,
 
     pub rule: Rule,
@@ -216,7 +274,11 @@ impl Request for Authorize {
     fn run(self, context: Context<'_>) -> Result<Authorized> {
         let store = context.store;
         let now = context.wall;
-        let mut caller = authenticate(store, self.bearer.as_ref(), self.project.as_deref(), now)?;
+        let selected = self.project.as_deref();
+        let mut caller = match self.script {
+            Some(script) => authenticate_script(store, script, selected, now)?,
+            None => authenticate(store, self.bearer.as_ref(), selected, now)?,
+        };
         store.set_scope(caller.scope);
         let mut visible = None;
         if let Rule::Act(check) = &self.rule

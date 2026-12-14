@@ -15,6 +15,9 @@ fetch follows the host's egress policy, that a cron slot runs on one host
 only, that logs carry one record per invocation, that a request in flight
 keeps its version, that a secret stays out of logs and inspection, and
 that a script reads and writes a bucket that its `[buckets]` table binds.
+A script calls the project API through `env.CAPSID` with only the roles
+granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
+its output, and its `event` handler receives the project's instance events.
 A second project gets a host of its own that serves only its scripts, deploys
 a script that the first pushed to a registry under the same version ID, and
 purging the project removes them.
@@ -31,7 +34,7 @@ import time
 import urllib.error
 import urllib.request
 
-from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
@@ -42,7 +45,13 @@ EXAMPLE = REPO / "examples/scripts/hello"
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(
+        __doc__,
+        "capsid",
+        "assets",
+        "diagnostic-unjailed",
+        python_layout=PYTHON_LAYOUT,
+    )
     args = parser.parse_args()
     with suite(args, "csc") as report:
         base, output = report.root, report.directory
@@ -370,6 +379,8 @@ def main():
             "the script's object is the bucket's, and the binding keeps the bucket",
             written.stdout == "hello" and kept.returncode != 0,
         )
+
+        operator(report, session, script, deploy, known, fetch, args)
 
         refused = deploy(
             script(
@@ -742,6 +753,161 @@ def main():
             "workload" not in host(),
         )
         report.succeed()
+
+
+OPERATOR = """export default {
+    async fetch(request, env) {
+        const path = new URL(request.url).pathname;
+        const json = { "content-type": "application/json" };
+        const job = (name) => ({
+            name,
+            kind: "job",
+            image: "python",
+            egress: "none",
+            argv: ["python3", "-c", "print('from a script sandbox')"],
+            resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
+        });
+        if (path === "/whoami") return env.CAPSID.fetch("/v1/whoami");
+        if (path === "/secrets") {
+            return new Response(String((await env.CAPSID.fetch("/v1/secrets")).status));
+        }
+        if (path === "/customer") {
+            const created = await env.CAPSID.fetch("/v1/projects", {
+                method: "POST",
+                headers: json,
+                body: JSON.stringify({ request_id: crypto.randomUUID(), path: "default/acme" }),
+            });
+            return new Response(String(created.status));
+        }
+        if (path === "/start") {
+            const child = await env.SANDBOXES.create("probe", job("probe"));
+            return Response.json({ name: child.name });
+        }
+        if (path === "/probe") {
+            const child = await env.SANDBOXES.get("probe", { waitMs: 20000 });
+            const finished = child.job?.state?.kind === "finished";
+            const logs = finished ? (await env.SANDBOXES.logs("probe")).text : "";
+            return Response.json({ finished, logs });
+        }
+        if (path === "/over") {
+            try {
+                await env.SANDBOXES.create("extra", job("extra"));
+                return new Response("created");
+            } catch (error) {
+                return new Response(error.message);
+            }
+        }
+        if (path === "/remove") {
+            await env.SANDBOXES.remove("probe");
+            return new Response("removed");
+        }
+        if (path === "/list") {
+            return Response.json((await env.SANDBOXES.list()).map((child) => child.name));
+        }
+        return new Response("unknown", { status: 404 });
+    },
+};
+"""
+
+OPERATOR_SETTINGS = """
+[sandboxes]
+max = 1
+vcpus = 1
+memory_mib = 512
+images = ["python"]
+"""
+
+WATCHER = """export default {
+    async event(event, env) {
+        if (event.kind !== "instance" || event.name !== "pinged") return;
+        await env.FILES.put(`events/${event.sequence}`, event.state);
+    },
+};
+"""
+
+WATCHER_SETTINGS = """
+events = ["instance"]
+
+[buckets]
+FILES = "assets"
+"""
+
+
+def operator(report, session, script, deploy, known, fetch, args):
+    """Scripts act on the cluster with their own roles, sandboxes, and events."""
+    session.command(
+        "image", "import", args.python_layout.resolve(), "--name", "python",
+        timeout=600,
+    )  # fmt: skip
+    deploy(script("operator", OPERATOR, settings=OPERATOR_SETTINGS))
+    known("operator")
+    whoami = json.loads(fetch("operator", "/whoami").stdout)
+    before = fetch("operator", "/secrets").stdout
+    session.command("access", "grant", "admin", "--to", "script/operator")
+    granted = fetch("operator", "/secrets").stdout
+    created = fetch("operator", "/customer").stdout
+    customer = session.execute("project", "inspect", "default/acme", expected=None)
+    session.command("access", "revoke", "admin", "--from", "script/operator")
+    after = fetch("operator", "/secrets").stdout
+    report.check(
+        "a script calls the project API with only the roles granted to it",
+        whoami["principal"]["kind"] == "script"
+        and whoami["principal"]["name"] == "operator"
+        and (before, granted, after) == ("403", "200", "403")
+        and created in ("200", "201")
+        and customer.returncode == 0,
+    )
+
+    started = json.loads(fetch("operator", "/start").stdout)
+    over = fetch("operator", "/over").stdout
+    probe = session.wait(
+        lambda: (
+            (reply := json.loads(fetch("operator", "/probe").stdout))["finished"]
+            and reply
+        ),
+        timeout=300,
+        interval=1,
+    )
+    (report.directory / "operator.json").write_text(
+        json.dumps({"started": started, "over": over, "probe": probe}, indent=2)
+    )
+    fetch("operator", "/remove")
+    removed = session.wait(
+        lambda: json.loads(fetch("operator", "/list").stdout) == [],
+        timeout=120,
+        interval=1,
+    )
+    report.check(
+        "a script starts a sandbox within its budget and reads its output",
+        started["name"] == "probe"
+        and "budget" in over
+        and "from a script sandbox" in probe["logs"]
+        and removed,
+    )
+
+    deploy(script("watcher", WATCHER, settings=WATCHER_SETTINGS))
+    known("watcher")
+    session.command(
+        "run", "--rm", "--name", "pinged", "--memory-mib", "256", "python", "--",
+        "python3", "-c", "print('ping')", timeout=300,
+    )  # fmt: skip
+
+    def seen():
+        listed = session.json("bucket", "objects", "assets", "--prefix", "events/")
+        states = [
+            session.execute("bucket", "get", "assets", entry["key"], "-").stdout
+            for entry in listed.get("objects", [])
+        ]
+        return states or None
+
+    states = session.wait(seen, timeout=120, interval=1)
+    report.check(
+        "a script's event handler receives the project's instance events",
+        bool(states),
+    )
+    for name in ("operator", "watcher"):
+        session.json("script", "rm", name)
+    session.command("project", "rm", "default/acme", expected=None)
 
 
 if __name__ == "__main__":

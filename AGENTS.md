@@ -89,7 +89,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
-- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts, and the buckets a version binds in `env`, through the guest API, and is not a default member, since it links V8.
+- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
+  It is not a default member, since it links V8.
 
 ### Host primitives
 
@@ -117,6 +118,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
+  Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
 - `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
@@ -164,9 +166,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, and the gateway each worker runs.
+  A script host's call acts for the script it names, checked against that script's active version, and `api` forwards a script's requests to the project API.
   Its `durables` module has the `Owners` trait that reaches a shard's owner, which `capsid-cluster` implements.
-- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `controllers::blobs` the copies of bucket blobs that a write waits for on a majority of controllers, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
-- `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization.
+- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `controllers::blobs` the copies of bucket blobs that a write waits for on a majority of controllers, in `script_api` the `ScriptApi` trait through which the leader serves scripts' requests to the project API, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
+- `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization, and the same router for scripts' forwarded requests, which act as the script with the roles granted to it.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 
 ### Binaries

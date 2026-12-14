@@ -4,7 +4,7 @@ description: The actions that Capsid checks, the roles that come with it, and ho
 ---
 
 A role is a list of actions.
-You grant it to a token, on the cluster, a project, or a single object.
+You grant it to a token or a script, on the cluster, a project, or a single object.
 
 ## Built-in roles
 
@@ -85,3 +85,15 @@ A token lasts 90 days unless you set another time, and at most a year.
 
 Commands on the daemon's own Unix socket need no token and can do everything.
 Only the daemon's user can open that socket.
+
+## Scripts
+
+A [script](/docs/reference/script#the-project-api) holds roles as a token does, and uses them through `env.CAPSID`:
+
+```sh
+capsid access grant operator --to script/backend
+capsid access revoke operator --from script/backend
+```
+
+Name a script as `script/NAME` or `script/ID`.
+It sees its own project and the ones below, and removing it removes its grants.

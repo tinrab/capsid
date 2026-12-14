@@ -74,6 +74,7 @@ fn test_a_guest_reads_only_its_projects_events_of_the_kinds_it_declares() -> Res
         let call = GuestCall {
             instance: instance.id,
             attempt: instance.attempt,
+            script: None,
             operation: GuestOperation::Events(query),
         };
         Ok(execute(
@@ -140,6 +141,7 @@ async fn test_a_service_read_waits_until_its_ready_set_changes() -> Result {
     let call = GuestCall {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
+        script: None,
         operation: GuestOperation::Service {
             name: "db".into(),
             after: Some("first".into()),

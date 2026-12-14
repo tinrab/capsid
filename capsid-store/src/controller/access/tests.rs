@@ -224,7 +224,9 @@ fn test_relationships_expire_and_leave_with_their_token_and_project() -> Result 
     assert_eq!(store.relationships_of(&brief, NOW)?.len(), 1);
     assert_eq!(store.relationships_of(&brief, UnixMillis::from_ms(20))?, []);
 
-    let Subject::Token { id } = lasting;
+    let Subject::Token { id } = lasting else {
+        unreachable!("the subject is a token");
+    };
     store.revoke_token(id, Scope::Project(a), NOW)?;
     assert_eq!(store.relationships_of(&lasting, NOW)?, []);
 

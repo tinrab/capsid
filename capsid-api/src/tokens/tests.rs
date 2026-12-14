@@ -1,17 +1,18 @@
 use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_model::{
-    ProjectId, RequestId, TokenId,
+    ProjectId, RequestId, ScriptId, TokenId, Valid,
     access::{
-        Action, Bearer, CLUSTER_ADMIN, MEMBER, Object, ObjectKind, Principal, Relationship,
-        Subject, Token, Verb,
+        Action, Bearer, CLUSTER_ADMIN, MEMBER, OPERATOR, Object, ObjectKind, Principal,
+        Relationship, Subject, Token, Verb,
     },
     project::CreateRequest,
+    script::{Module, ModuleKind, Spec},
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, Scope, testing::store};
 
-use super::{authenticate, creates, secret_digest};
+use super::{authenticate, authenticate_script, creates, secret_digest};
 use crate::{
     access::{Check, Param},
     testing,
@@ -190,5 +191,66 @@ fn test_a_token_names_projects_from_its_own_and_selects_its_subtree() -> Result 
     assert_eq!(all.scope, Scope::Subtree(acme));
     assert!(authenticate(&mut store, Some(&bearer), Some("x"), NOW).is_err());
     assert!(authenticate(&mut store, Some(&bearer), Some("y"), NOW).is_err());
+    Ok(())
+}
+
+// A script deployed in `project`, as a script host would load it.
+fn script(store: &mut ControllerStore, project: ProjectId, name: &str) -> Result<ScriptId> {
+    let spec: Spec = serde_json::from_value(serde_json::json!({"name": name, "main": "index.js"}))?;
+    let module = Module {
+        name: "index.js".to_owned(),
+        kind: ModuleKind::Esm,
+        source: "export default { fetch() { return new Response('hi'); } }".to_owned(),
+    };
+    store.set_scope(Scope::Project(project));
+    let version = store.deploy_script(RequestId::new(), Valid::create(spec)?, vec![module], NOW)?;
+    Ok(version.script)
+}
+
+#[test]
+fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below() -> Result {
+    let mut store = store()?;
+    let platform = project(&mut store, "platform")?;
+    let customer = project(&mut store, "platform/acme")?;
+    project(&mut store, "other")?;
+    let id = script(&mut store, platform, "backend")?;
+
+    let caller = authenticate_script(&mut store, id, None, NOW)?;
+    assert_eq!(caller.home, Some(platform));
+    assert_eq!(caller.acting(), Some(platform));
+    assert_eq!(caller.subject, Some(Subject::Script { id }));
+    let write = Action::new(ObjectKind::Project, Verb::Write);
+    assert!(!caller.holds_here(&store, write, NOW)?);
+    assert!(authenticate_script(&mut store, id, Some("platform/acme"), NOW).is_err());
+
+    let relationship = Relationship {
+        object: Object::project(platform),
+        project: Some(platform),
+        object_name: None,
+        role: OPERATOR.into(),
+        subject: Subject::Script { id },
+        subject_name: None,
+        created_at: NOW,
+        created_by: Principal::Root,
+        expires_at: None,
+    };
+    store.set_scope(Scope::All);
+    store.grant(RequestId::new(), &relationship)?;
+    let caller = authenticate_script(&mut store, id, None, NOW)?;
+    assert!(caller.holds_here(&store, write, NOW)?);
+    let below = authenticate_script(&mut store, id, Some("platform/acme"), NOW)?;
+    assert_eq!(below.acting(), Some(customer));
+    assert!(authenticate_script(&mut store, id, Some("other"), NOW).is_err());
+
+    store.set_scope(Scope::Project(platform));
+    let (subject, name) = store.resolve_subject(&"script/backend".parse()?)?;
+    assert_eq!(
+        (subject, name.as_str()),
+        (Subject::Script { id }, "backend")
+    );
+    store.remove_script("backend")?;
+    assert!(store.resolve_subject(&"script/backend".parse()?).is_err());
+    assert_eq!(store.relationships_of(&Subject::Script { id }, NOW)?, []);
+    assert!(authenticate_script(&mut store, id, None, NOW).is_err());
     Ok(())
 }

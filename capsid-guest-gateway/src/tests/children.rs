@@ -5,7 +5,7 @@ use capsid_host::StateRoot;
 use capsid_model::{AttemptId, RequestId, Valid, ledger, time::UnixMillis};
 use capsid_placement::node::Capability;
 use capsid_store::{
-    ChildDefinition, ControllerStore,
+    ChildDefinition, ControllerStore, Parent,
     testing::{
         candidate,
         children::{bind, budget, child, parent},
@@ -29,9 +29,14 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
-    let definition = ChildDefinition::create(&parent, child("worker")?)?;
+    let definition = ChildDefinition::create(Parent::Instance(&parent), child("worker")?)?;
     let worker = store
-        .spawn_child(&parent, RequestId::new(), definition, UnixMillis::now())?
+        .spawn_child(
+            Parent::Instance(&parent),
+            RequestId::new(),
+            definition,
+            UnixMillis::now(),
+        )?
         .workload;
     let instance = bind(&mut store, &worker, None)?;
     let mut report = candidate(instance.worker).report;
@@ -40,6 +45,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let command = |name: &str, attempt| GuestCall {
         instance: parent.id,
         attempt: parent.attempt,
+        script: None,
         operation: GuestOperation::Child(ChildOperation::Exec {
             name: name.into(),
             replica: 0,

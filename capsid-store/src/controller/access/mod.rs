@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ProjectId, RequestId, TokenId,
+    ProjectId, RequestId, ScriptId, TokenId,
     access::{
         Action, ActionPattern, MAX_ROLES, Object, ObjectKind, ObjectTarget, Relationship, Role,
-        Subject, SubjectTarget, Verb,
+        Subject, SubjectKind, SubjectTarget, Verb,
     },
     time::UnixMillis,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, types::FromSql};
 
 use crate::{
     controller::{
@@ -138,6 +138,24 @@ const TOKEN_BY_NAME: &str = concat!(
     "
     SELECT id, name FROM api_tokens
     WHERE name = ?1
+        AND (",
+    in_scope!("?2"),
+    ")"
+);
+
+const SCRIPT_BY_ID: &str = concat!(
+    "
+    SELECT id, name FROM scripts
+    WHERE id = ?1 AND state <> 'removed'
+        AND (",
+    in_scope!("?2"),
+    ")"
+);
+
+const SCRIPT_BY_NAME: &str = concat!(
+    "
+    SELECT id, name FROM scripts
+    WHERE name = ?1 AND state <> 'removed'
         AND (",
     in_scope!("?2"),
     ")"
@@ -717,23 +735,46 @@ impl ControllerStore {
     }
 
     pub fn resolve_subject(&self, target: &SubjectTarget) -> Result<(Subject, String)> {
-        let query = match target.name.parse::<TokenId>() {
-            Ok(_) => TOKEN_BY_ID,
-            Err(_) => TOKEN_BY_NAME,
-        };
-        let scope = self.scope;
-        let found: Vec<(TokenId, String)> = records::rows(
+        match target.kind {
+            SubjectKind::Token => {
+                let query = match target.name.parse::<TokenId>() {
+                    Ok(_) => TOKEN_BY_ID,
+                    Err(_) => TOKEN_BY_NAME,
+                };
+                let (id, name) =
+                    self.resolve_named(query, Resource::Token, "token", &target.name)?;
+                Ok((Subject::Token { id }, name))
+            }
+            SubjectKind::Script => {
+                let query = match target.name.parse::<ScriptId>() {
+                    Ok(_) => SCRIPT_BY_ID,
+                    Err(_) => SCRIPT_BY_NAME,
+                };
+                let (id, name) =
+                    self.resolve_named(query, Resource::Script, "script", &target.name)?;
+                Ok((Subject::Script { id }, name))
+            }
+        }
+    }
+
+    fn resolve_named<T: FromSql>(
+        &self,
+        query: &str,
+        resource: Resource,
+        noun: &str,
+        target: &str,
+    ) -> Result<(T, String)> {
+        let mut found: Vec<(T, String)> = records::rows(
             &self.connection,
             query,
-            params![target.name, scope.glob()],
+            params![target, self.scope.glob()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        match found.as_slice() {
-            [] => Err(StoreError::missing(Resource::Token, target.name.clone())),
-            [(id, name)] => Ok((Subject::Token { id: *id }, name.clone())),
+        match found.len() {
+            0 => Err(StoreError::missing(resource, target)),
+            1 => Ok(found.remove(0)),
             _ => Err(StoreError::conflict(format!(
-                "several tokens are named {}; use the token's ID",
-                target.name
+                "several {noun}s are named {target}; use the {noun}'s ID"
             ))),
         }
     }

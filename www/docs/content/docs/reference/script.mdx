@@ -1,6 +1,6 @@
 ---
 title: Script
-description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, the buckets it can bind, and the API of the durable objects it exports.
+description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, what it can bind, how it acts on the cluster, and the API of the durable objects it exports.
 ---
 
 A script is a folder with a `script.toml` and some JavaScript modules.
@@ -11,6 +11,7 @@ The project's [script host](#the-script-host) runs it.
 name = "hello"
 main = "index.js"
 crons = ["*/5 * * * *"]
+events = ["instance"]
 
 [vars]
 GREETING = "Hello"
@@ -24,27 +25,39 @@ ROOMS = "rooms"
 [buckets]
 FILES = "uploads"
 
+[functions]
+EMBED = "embed"
+
+[sandboxes]
+max = 4
+vcpus = 4
+memory_mib = 2048
+images = ["python"]
+
 [limits]
 cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field        | Meaning                                                                                           |
-| ------------ | ------------------------------------------------------------------------------------------------- |
-| `name`       | Required                                                                                          |
-| `main`       | The module that exports the handlers, `index.js` by default                                       |
-| `modules`    | The module files to deploy, relative to `script.toml`; by default every module file in the folder |
-| `crons`      | Up to 4 cron expressions, in UTC                                                                  |
-| `[vars]`     | Plain values for `env`, up to 5 KiB each                                                          |
-| `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                |
-| `[durables]` | [Durable classes](#durables) for `env`, by class name                                             |
-| `[buckets]`  | [Buckets](#buckets) for `env`, by bucket name                                                     |
-| `[limits]`   | See [Limits](#limits)                                                                             |
+| Field         | Meaning                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| `name`        | Required                                                                                          |
+| `main`        | The module that exports the handlers, `index.js` by default                                       |
+| `modules`     | The module files to deploy, relative to `script.toml`; by default every module file in the folder |
+| `crons`       | Up to 4 cron expressions, in UTC                                                                  |
+| `events`      | The kinds of the project's [events](#events) that the `event` handler gets                        |
+| `[vars]`      | Plain values for `env`, up to 5 KiB each                                                          |
+| `[secrets]`   | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                |
+| `[durables]`  | [Durable classes](#durables) for `env`, by class name                                             |
+| `[buckets]`   | [Buckets](#buckets) for `env`, by bucket name                                                     |
+| `[functions]` | [Functions](#functions) for `env`, by function name                                               |
+| `[sandboxes]` | A budget for the script's [sandboxes](#sandboxes)                                                 |
+| `[limits]`    | See [Limits](#limits)                                                                             |
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
-Variables, secrets, and durable and bucket bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
-A name can be bound only once.
+Variables, secrets, and durable, bucket, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
+A name can be bound only once, and `CAPSID` and `SANDBOXES` are Capsid's own: see [The project API](#the-project-api) and [Sandboxes](#sandboxes).
 
 ## The script host
 
@@ -85,12 +98,17 @@ export default {
   async scheduled(event, env, ctx) {
     console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
   },
+
+  async event(event, env, ctx) {
+    console.log(`${event.kind} ${event.name} is ${event.state}`);
+  },
 };
 ```
 
 `fetch` gets each request and must return a `Response`.
 `scheduled` runs for each cron, once, on one of the host's replicas.
 If no replica was up for a while, only the latest missed time runs.
+`event` gets the project's [events](#events) of the kinds `events` lists.
 
 `ctx.waitUntil(promise)` lets work go on after the response is sent.
 
@@ -118,7 +136,7 @@ With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
 | `cpu_ms`        | 30,000  | 1 to 300,000 | CPU time for one request, without waiting     | 503            |
 | `memory_mib`    | 128     | 16 to 512    | Memory of the isolate, shared by its requests | 503            |
 | `wall_ms`       | 60,000  | 1 to 600,000 | Time until the response                       | 504            |
-| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch` and to durable handles       | The call fails |
+| `subrequests`   | 1,000   | 0 to 10,000  | Calls to `fetch`, handles, and `env` bindings | The call fails |
 | `wait_until_ms` | 30,000  | 0 to 600,000 | Work after the response                       | It's stopped   |
 
 A project's profile can set other defaults, and ceilings.
@@ -210,6 +228,129 @@ A description has `key`, `size`, `etag` (the SHA-256 in hex), `httpEtag`, `uploa
 A value is a string, an `ArrayBuffer`, a typed array, or a `Response`; the runtime has no streams, so a body is read whole, and a `get` reads at most 32 MiB.
 Each call counts as one of the invocation's subrequests.
 A version reaches only the buckets it binds, though every script of a project runs in the same host.
+
+## Functions
+
+`[functions]` binds names in `env` to [functions](/docs/reference/function) of the project, or ones shared with it, which must exist when the version deploys.
+The script calls them with JSON, as an edge route does:
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const vector = await env.EMBED.call('a sentence to embed');
+    const handle = await env.EMBED.spawn('a long document');
+    return Response.json({ vector, handle });
+  },
+
+  async scheduled(event, env) {
+    const result = await env.EMBED.result(await readHandle(env), { waitMs: 1000 });
+  },
+};
+```
+
+| Method                     | Returns                                                                |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `call(...args)`            | The function's JSON result, after waiting for it                       |
+| `spawn(...args)`           | A handle on the call, which is a string                                |
+| `result(handle, {waitMs})` | The result, waiting up to `waitMs`, or `undefined` while the call runs |
+| `done(handle)`             | Whether the call has ended                                             |
+
+The arguments are the function's positional arguments.
+A function's own exception, a timeout, or a cancelled call throws an `Error`.
+A result is read whole, so one in parts, over 1 MiB, throws.
+`call` waits as long as the invocation's `wall_ms` allows; use `spawn` and read the result from a later request or cron for longer work.
+
+## The project API
+
+`env.CAPSID.fetch(path, init)` sends a request to the [project API](/docs/reference/roles), as the CLI does, and returns the `Response`.
+The path starts with `/v1/`, and `x-capsid-project` selects a project below the script's own.
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const created = await env.CAPSID.fetch('/v1/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ request_id: crypto.randomUUID(), path: 'platform/acme' }),
+    });
+    return new Response(created.body, { status: created.status });
+  },
+};
+```
+
+The script acts as itself, with the roles granted to `script/NAME`; with none, routes that need a role answer 403:
+
+```sh
+capsid role create tenants --action project.write --action profile.read --action usage.read
+capsid access grant tenants --to script/backend
+```
+
+Like a token of its project, a script sees that project and the ones below it.
+The [activity log](/docs/concepts/usage-and-events) names it as `script NAME (ID)`.
+A grant belongs to the script, not a version, so a deploy or a rollback keeps it, and removing the script removes its grants.
+A request body can have up to 64 KiB and the response 2 MiB, and the API has 25 seconds to answer, so routes that stream, such as following logs or `exec`, don't work through it.
+Each call counts as one subrequest.
+
+## Sandboxes
+
+`[sandboxes]` gives the script a budget of sandboxes, which `env.SANDBOXES` starts and manages:
+
+| Field        | Meaning                                                        |
+| ------------ | -------------------------------------------------------------- |
+| `max`        | How many it can have at once, up to 256                        |
+| `vcpus`      | The vCPUs of all of them together                              |
+| `memory_mib` | Their memory together                                          |
+| `images`     | The images they can run, by the reference their manifest names |
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    await env.SANDBOXES.create('tool-1', {
+      kind: 'job',
+      image: 'python',
+      argv: ['python3', '-c', 'print(2 + 2)'],
+      resources: { vcpus: 1, memory_mib: 256 },
+    });
+    const child = await env.SANDBOXES.get('tool-1', { waitMs: 20000 });
+    const output = await env.SANDBOXES.logs('tool-1');
+    return new Response(output.text);
+  },
+};
+```
+
+| Method                                      | What it does                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------------------- |
+| `create(name, manifest)`                    | Starts a sandbox from a [manifest](/docs/reference/manifest) as JSON          |
+| `get(name, {waitMs})`                       | Its inspection; for a job, waits up to `waitMs` for it to finish              |
+| `list()`                                    | The script's sandboxes                                                        |
+| `logs(name, {offset, waitMs})`              | `text` and `next_offset` of its output from `offset`                          |
+| `exec(name, argv, {waitMs})`                | Runs a command, waiting up to `waitMs`, 30 seconds by default, for it to exit |
+| `command(name, request, attempt, {waitMs})` | The state of a command that `exec` left running                               |
+| `remove(name)`                              | Removes it                                                                    |
+
+These are the [guest API's children](/docs/reference/guest-api#child-sandboxes), and the same rules hold, except that a script's sandboxes belong to the script, not to a replica of the host: every replica sees the same ones, the budget counts them all, and they stay when a replica restarts.
+They can bind only the buckets and functions the script binds, read only the event kinds it lists, and reach no further than the host's egress.
+Removing the script removes its sandboxes.
+
+## Events
+
+A script that lists event kinds in `events` gets each of the project's [events](/docs/concepts/usage-and-events) of those kinds in its `event` handler, in order and at least once.
+It starts with the events after the version that first lists them takes over.
+
+```js title="index.js"
+export default {
+  async event(event, env) {
+    if (event.kind === 'instance' && event.state === 'failed') {
+      await env.ALERTS.put(`failed/${event.object}`, JSON.stringify(event));
+    }
+  },
+};
+```
+
+An event has `sequence`, `at`, `kind`, `object`, `name`, `change`, `state`, and `details`, as `capsid events` shows them.
+One replica of the host delivers a script's events at a time; another takes over 30 seconds after it stops asking.
+A handler that throws gets the same event again, up to 5 times, a second longer each time, and then the host skips it and logs a warning.
+A handler can get an event twice when its replica stops after the handler and before it reports how far it got, so write handlers that can run again.
 
 ## Durable objects
 

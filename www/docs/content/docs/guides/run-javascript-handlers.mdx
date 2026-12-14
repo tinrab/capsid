@@ -175,6 +175,17 @@ const text = object ? await object.text() : null;
 The binding has the methods of Cloudflare R2's; the [reference](/docs/reference/script#buckets) lists them.
 The host reaches buckets through Capsid, so this works without egress.
 
+## Act on the cluster
+
+A script can do more of Capsid through `env`, each with its own entry in `script.toml`:
+
+- `env.CAPSID.fetch('/v1/...')` calls the project API with the roles you grant to `script/NAME`, such as `capsid access grant viewer --to script/hello`.
+- `[functions]` binds Python [functions](/docs/guides/deploy-python-functions) it calls with JSON.
+- `[sandboxes]` gives it a budget of sandboxes to start, run commands in, and remove.
+- `events` lists kinds of the project's events that its `event` handler gets, such as `events = ["instance"]` to react when a sandbox stops.
+
+The [reference](/docs/reference/script#the-project-api) has the details.
+
 ## Let scripts call other services
 
 The host has no network by default, so `fetch` in a script fails, and `/upstream` answers with a 500.

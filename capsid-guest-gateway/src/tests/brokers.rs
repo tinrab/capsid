@@ -73,6 +73,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     let call = GuestCall {
         instance: instance.id,
         attempt: instance.attempt,
+        script: None,
         operation: GuestOperation::Brokers,
     };
     // Routes are listed from the attempt's grant, which launch issues.
