@@ -43,11 +43,10 @@ pub(crate) async fn forward(
         return Err(Error::denied("only a script host calls the project API"));
     }
 
-    let script = headers
-        .get(SCRIPT_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| Error::invalid(format!("a request names its script in {SCRIPT_HEADER}")))?
-        .to_owned();
+    let script =
+        context.script.get().cloned().ok_or_else(|| {
+            Error::invalid(format!("a request names its script in {SCRIPT_HEADER}"))
+        })?;
     let body = body::to_bytes(body, MAX_API_REQUEST_BYTES)
         .await
         .map_err(|error| {

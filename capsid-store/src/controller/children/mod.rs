@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, NAME, ObservedState, ProjectId,
-    RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, event,
+    RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, bundle, event,
     ledger::{self, Access},
     placement::Rules,
     script::{self, ScriptState},
@@ -123,6 +123,13 @@ impl Parent<'_> {
         }
     }
 
+    fn bundles(&self) -> &[bundle::Mount] {
+        match self {
+            Self::Instance(instance) => &instance.spec.bundles,
+            Self::Script { .. } => &[],
+        }
+    }
+
     fn ledgers(&self) -> &[ledger::Binding] {
         match self {
             Self::Instance(instance) => &instance.spec.ledgers,
@@ -189,7 +196,7 @@ struct Charge {
 }
 
 fn workload_name(parent: &str, name: &str) -> String {
-    format!("{name}-{}", &parent[..8.min(parent.len())])
+    format!("{name}-{}", &parent[..8])
 }
 
 fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
@@ -275,17 +282,12 @@ fn check_definition(parent: Parent<'_>, spec: &Spec) -> Result<()> {
     }
 
     // A child may mount only bundles its parent has, such as the code it runs.
-    let bundles = match parent {
-        Parent::Instance(instance) => instance.spec.bundles.as_slice(),
-        Parent::Script { .. } => &[],
-    };
-    if !spec
-        .template
-        .launch
-        .bundles
-        .iter()
-        .all(|mount| bundles.iter().any(|own| own.bundle == mount.bundle))
-    {
+    if !spec.template.launch.bundles.iter().all(|mount| {
+        parent
+            .bundles()
+            .iter()
+            .any(|own| own.bundle == mount.bundle)
+    }) {
         return Err(StoreError::denied(
             "a child can mount only its parent's bundles",
         ));

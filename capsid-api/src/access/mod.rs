@@ -17,6 +17,7 @@ use capsid_cluster::script_api::ScriptCaller;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
+    ScriptId,
     access::{Action, Bearer, ObjectKind, Verb},
     api::PROJECT_HEADER,
 };
@@ -322,18 +323,16 @@ async fn authorize(
     leadership: &Leadership,
     transport: Transport,
     headers: &HeaderMap,
-    script: Option<ScriptCaller>,
+    script: Option<ScriptId>,
     rule: Rule,
     target: Option<String>,
     list: bool,
 ) -> Result<Authorized> {
     let project = net::header(headers, PROJECT_HEADER, "project header")?;
     let script = match transport {
-        Transport::Script => Some(
-            script
-                .ok_or_else(|| Error::denied("a forwarded request names no script"))?
-                .script,
-        ),
+        Transport::Script => {
+            Some(script.ok_or_else(|| Error::denied("a forwarded request names no script"))?)
+        }
         Transport::Unix | Transport::Network => None,
     };
     // A script acts with its own roles, never a bearer it was handed.
@@ -410,7 +409,10 @@ pub(crate) async fn authenticate(
         .and_then(|params| target(&params));
     let list = parts.method == Method::GET;
     let headers = parts.headers.clone();
-    let script = parts.extensions.get::<ScriptCaller>().copied();
+    let script = parts
+        .extensions
+        .get::<ScriptCaller>()
+        .map(|ScriptCaller(script)| *script);
     let admitted = async {
         let rule = rule?;
         // The daemon's internal routes exist only on the Unix socket; the

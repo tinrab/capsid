@@ -68,7 +68,6 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
 
     let replaced = GuestCall {
         attempt: AttemptId::new(),
-        script: None,
         ..call.clone()
     };
     assert!(execute(&state, &mut store, &unsealed, node(), &replaced, now).is_err());

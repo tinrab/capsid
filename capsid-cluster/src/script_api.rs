@@ -6,7 +6,7 @@ use std::{
 
 use capsid_error::Result;
 use capsid_guest_gateway::api::{ApiReply, ApiRequest};
-use capsid_model::{ProjectId, ScriptId};
+use capsid_model::ScriptId;
 
 // Where the listeners find the API while the daemon serves it. The API's
 // router holds the cluster service, so the API takes itself out when it stops
@@ -24,8 +24,4 @@ pub trait ScriptApi: Send + Sync {
 // The script a forwarded request acts as, which the guest authority checked
 // belongs to the calling script host's project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScriptCaller {
-    pub script: ScriptId,
-
-    pub project: ProjectId,
-}
+pub struct ScriptCaller(pub ScriptId);
