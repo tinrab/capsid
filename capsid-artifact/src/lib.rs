@@ -1,6 +1,6 @@
+pub mod blob;
 mod cache;
 pub mod image;
-pub mod blob;
 pub mod payload;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

@@ -85,10 +85,10 @@ use serde_json::json;
 use crate::{
     access::Rule,
     control::{
-        access, buckets, bundles, checkpoints, commits, datasets, durables, egress, events, functions,
-        groups, hooks, images, instances, issuers, ledgers, log_sinks, networks, pools, profiles,
-        projects, registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes,
-        workloads, workspaces,
+        access, buckets, bundles, checkpoints, commits, datasets, durables, egress, events,
+        functions, groups, hooks, images, instances, issuers, ledgers, log_sinks, networks, pools,
+        profiles, projects, registry_logins, relocations, scripts, secrets, tokens, top, usage,
+        volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},

@@ -123,7 +123,9 @@ impl Blobs {
             && capsid_host::available_disk_bytes(&self.directory)?
                 < MIN_FREE_BYTES.saturating_add(added)
         {
-            return Err(Error::storage_full("the controller has no room for the object"));
+            return Err(Error::storage_full(
+                "the controller has no room for the object",
+            ));
         }
         Ok(())
     }
@@ -189,7 +191,12 @@ impl Blobs {
 
     // Joins blobs, such as the parts of a multipart upload, into one, in the
     // order given.
-    pub fn join(&self, upload: UploadId, parts: &[ContentDigest], most: u64) -> Result<(ContentDigest, u64)> {
+    pub fn join(
+        &self,
+        upload: UploadId,
+        parts: &[ContentDigest],
+        most: u64,
+    ) -> Result<(ContentDigest, u64)> {
         let mut total = 0_u64;
         for part in parts {
             let bytes = fs::metadata(self.path(part))

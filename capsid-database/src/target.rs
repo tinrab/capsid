@@ -1,9 +1,9 @@
 use std::{fmt, str::FromStr};
 
 use capsid_model::{
-    ApiKeyId, BackupId, BucketId, CallId, CheckpointId, DatasetId, DurableClassId, FunctionId, InstanceId,
-    JobGroupId, JobRunId, LedgerId, NetworkId, PoolId, ProjectId, RequestId, RevisionId, RouteId,
-    ScriptId, TokenId, VolumeId, WorkloadId, WorkspaceId,
+    ApiKeyId, BackupId, BucketId, CallId, CheckpointId, DatasetId, DurableClassId, FunctionId,
+    InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId, PoolId, ProjectId, RequestId,
+    RevisionId, RouteId, ScriptId, TokenId, VolumeId, WorkloadId, WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

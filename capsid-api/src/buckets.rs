@@ -17,8 +17,7 @@ use capsid_model::{
     api::route,
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, KeyQuery, ListQuery, Listing,
-        METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest, Range, Read,
-        RemoveRequest,
+        METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest, Range, Read, RemoveRequest,
     },
 };
 use tokio::{

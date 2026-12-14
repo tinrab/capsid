@@ -161,13 +161,17 @@ def objects_and_cli(report, session, root):
     )
 
     big = os.urandom(20 * MIB)
-    written = raw(session, "--json", "bucket", "put", "reports", "data/big", "-", input=big)
+    written = raw(
+        session, "--json", "bucket", "put", "reports", "data/big", "-", input=big
+    )
     report.check(
         "a put from standard input takes 20 MiB in pieces",
         json.loads(written.stdout)["digest"] == f"sha256:{digest(big)}",
     )
 
-    session.command("bucket", "get", "reports", "data/big", root / "big.out", timeout=120)
+    session.command(
+        "bucket", "get", "reports", "data/big", root / "big.out", timeout=120
+    )
     whole = raw(session, "bucket", "get", "reports", "data/small", "-").stdout
     ranged = raw(
         session, "bucket", "get", "reports", "data/big", "-", "--range", "bytes=100-199"
@@ -186,7 +190,8 @@ def objects_and_cli(report, session, root):
     head = session.json("bucket", "head", "reports", "data/small")
     report.check(
         "head shows the content type and metadata",
-        head["content_type"] == "application/x-test" and head["metadata"] == {"run": "7"},
+        head["content_type"] == "application/x-test"
+        and head["metadata"] == {"run": "7"},
     )
 
     copied = session.json("bucket", "cp", "reports", "data/small", "data/copy")
@@ -210,7 +215,15 @@ def objects_and_cli(report, session, root):
         and replaced["bytes"] == len("replaced")
         and "If-Match" in stale,
     )
-    refused = fails(session, "bucket", "delete", "reports", "data/copy", "--if-match", etag[:-2] + "0\"")
+    refused = fails(
+        session,
+        "bucket",
+        "delete",
+        "reports",
+        "data/copy",
+        "--if-match",
+        etag[:-2] + '0"',
+    )
     session.command("bucket", "delete", "reports", "data/copy", "--if-match", etag)
     missing = fails(session, "bucket", "head", "reports", "data/copy")
     report.check(
@@ -223,7 +236,9 @@ def objects_and_cli(report, session, root):
     grouped = session.json(
         "bucket", "objects", "reports", "--prefix", "logs/", "--delimiter", "/"
     )
-    first = session.json("bucket", "objects", "reports", "--prefix", "logs/", "--limit", "2")
+    first = session.json(
+        "bucket", "objects", "reports", "--prefix", "logs/", "--limit", "2"
+    )
     report.check(
         "a listing groups keys by a delimiter and stops at its limit",
         [item["key"] for item in grouped["objects"]] == ["logs/1", "logs/2", "logs/3"]
@@ -242,8 +257,12 @@ def objects_and_cli(report, session, root):
     count = fails(session, *beta, "bucket", "create", "second")
     (root / "two").write_bytes(os.urandom(2 * MIB))
     ceiling = fails(session, *beta, "bucket", "put", "limited", "two", root / "two")
-    session.command(*beta, "bucket", "put", "limited", "one", "-", input="x" * (MIB - 1))
-    session.command(*beta, "bucket", "put", "limited", "other", "-", input="y" * (MIB - 1))
+    session.command(
+        *beta, "bucket", "put", "limited", "one", "-", input="x" * (MIB - 1)
+    )
+    session.command(
+        *beta, "bucket", "put", "limited", "other", "-", input="y" * (MIB - 1)
+    )
     quota = fails(
         session, *beta, "bucket", "put", "limited", "third", "-", input="z" * (MIB - 1)
     )
@@ -400,7 +419,10 @@ def cluster(args):
                     status = controller.execute(
                         "--json", "cluster", "controllers", expected=None
                     )
-                    if status.returncode == 0 and json.loads(status.stdout)["role"] == "leader":
+                    if (
+                        status.returncode == 0
+                        and json.loads(status.stdout)["role"] == "leader"
+                    ):
                         return controller
                 return None
 
@@ -415,7 +437,9 @@ def cluster(args):
         data = os.urandom(3 * MIB)
         raw(current, "bucket", "put", "shared", "one", "-", input=data)
         holders = [c for c in controllers if blob(c, project, data).is_file()]
-        report.check("a write returns once a majority holds its bytes", len(holders) >= 2)
+        report.check(
+            "a write returns once a majority holds its bytes", len(holders) >= 2
+        )
 
         follower = next(c for c in controllers if c is not current)
         read = raw(follower, "bucket", "get", "shared", "one", "-").stdout
@@ -424,7 +448,9 @@ def cluster(args):
         current.stop_daemon()
         successor = leader()
         read = raw(successor, "bucket", "get", "shared", "one", "-").stdout
-        report.check("a new leader reads the object after the old one stops", read == data)
+        report.check(
+            "a new leader reads the object after the old one stops", read == data
+        )
 
         later = os.urandom(MIB)
         raw(successor, "bucket", "put", "shared", "later", "-", input=later)

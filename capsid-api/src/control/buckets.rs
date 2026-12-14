@@ -62,9 +62,7 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Bucket> {
-        Ok(context
-            .store
-            .remove_bucket(&self.target, self.request_id)?)
+        Ok(context.store.remove_bucket(&self.target, self.request_id)?)
     }
 }
 
@@ -82,11 +80,9 @@ impl Request for Admit {
     type Reply = (Bucket, u64);
 
     fn run(self, context: Context<'_>) -> Result<(Bucket, u64)> {
-        Ok(context.store.admit_bucket_object(
-            &self.target,
-            Some(&self.digest),
-            Some(self.bytes),
-        )?)
+        Ok(context
+            .store
+            .admit_bucket_object(&self.target, Some(&self.digest), Some(self.bytes))?)
     }
 }
 

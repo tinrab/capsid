@@ -230,10 +230,12 @@ fn runtime<'s>(
         method_header: METHOD_HEADER,
         socket_header: SOCKET_HEADER,
     })?;
-    let (Some(source), Some(values), Some(durables)) = (
+    let buckets = serde_json::to_string(&version.buckets.keys().collect::<Vec<_>>())?;
+    let (Some(source), Some(values), Some(durables), Some(buckets)) = (
         v8::String::new(tc, RUNTIME),
         v8::String::new(tc, &values),
         v8::String::new(tc, &durables),
+        v8::String::new(tc, &buckets),
     ) else {
         return Err(failed(tc, None));
     };
@@ -242,6 +244,10 @@ fn runtime<'s>(
         return Err(failed(tc, exception));
     };
     let Some(durables) = json::parse(tc, durables) else {
+        let exception = tc.exception();
+        return Err(failed(tc, exception));
+    };
+    let Some(buckets) = json::parse(tc, buckets) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
@@ -259,7 +265,8 @@ fn runtime<'s>(
         ));
     };
     let receiver = v8::undefined(tc).into();
-    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables]) else {
+    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables, buckets])
+    else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };

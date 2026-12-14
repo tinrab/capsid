@@ -1156,7 +1156,11 @@ fn request_id(headers: &HeaderMap) -> Result<RequestId> {
     Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
-pub(crate) async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {
+pub(crate) async fn json_body<T: DeserializeOwned>(
+    body: Body,
+    limit: usize,
+    invalid: &str,
+) -> Result<T> {
     let body = body::to_bytes(body, limit)
         .await
         .map_err(|_| Error::invalid("request body exceeds its size limit"))?;

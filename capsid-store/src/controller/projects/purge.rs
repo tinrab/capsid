@@ -2,9 +2,10 @@ use std::{fmt::Display, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    BackupId, BucketId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId, FunctionId,
-    Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind, PolicyReference,
-    PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId, WorkspaceId,
+    BackupId, BucketId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId,
+    FunctionId, Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind,
+    PolicyReference, PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId,
+    WorkspaceId,
     pool::{Change, ChangeRequest},
     project::Project,
     time::UnixMillis,

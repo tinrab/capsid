@@ -466,14 +466,14 @@ A replica that starts behind the ledger's trim point installs the latest snapsho
 
 A `Bucket` reads and writes the objects of a [bucket](/docs/reference/guest-api#buckets) the sandbox binds.
 
-| Method                                                            | Does                                                                         |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `put(key, data, content_type=, metadata=, if_match=, if_absent=)` | Writes bytes as the object and returns an `Object`                           |
-| `get(key, range=None, if_match=None)`                             | Returns the bytes, or those from `range[0]` through `range[1]`               |
-| `open(key, range=None)`, `download(key, path)`                    | Streams the bytes, or writes them to a file                                  |
-| `head(key)`                                                       | Returns the `Object` without its bytes                                       |
-| `copy(source, key, source_bucket=None, if_absent=False)`          | Writes another object's bytes under `key`                                    |
-| `delete(key, if_match=None)`                                      | Deletes the object and returns it, or `None`                                 |
+| Method                                                            | Does                                                                        |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `put(key, data, content_type=, metadata=, if_match=, if_absent=)` | Writes bytes as the object and returns an `Object`                          |
+| `get(key, range=None, if_match=None)`                             | Returns the bytes, or those from `range[0]` through `range[1]`              |
+| `open(key, range=None)`, `download(key, path)`                    | Streams the bytes, or writes them to a file                                 |
+| `head(key)`                                                       | Returns the `Object` without its bytes                                      |
+| `copy(source, key, source_bucket=None, if_absent=False)`          | Writes another object's bytes under `key`                                   |
+| `delete(key, if_match=None)`                                      | Deletes the object and returns it, or `None`                                |
 | `list(prefix="", delimiter=None)`, `page(...)`                    | Yields every `Object` under the prefix, or returns one page with `prefixes` |
 
 An `Object` has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.

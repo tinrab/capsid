@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use capsid_core::units::DAY_MS;
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{
+    ContentDigest,
+    guest::{LOOPBACK, PATH_PREFIX},
+};
 use reqwest::StatusCode;
 use rustix::rand::{self, GetRandomFlags};
 use serde::{Deserialize, Serialize};
@@ -100,6 +103,7 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "fail", fail)?;
     set(scope, ops, "done", done)?;
     set(scope, ops, "fetch", fetch)?;
+    set(scope, ops, "bucket", bucket)?;
     set(scope, ops, "sleep", sleep)?;
     set(scope, ops, "encode", encode)?;
     set(scope, ops, "decode", decode)?;
@@ -315,6 +319,57 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     }
 
     let client = state.clients.client(outbound.redirect == "follow");
+    let gate = durable_ops::gate(scope);
+    let Some((promise, reporter)) = pending(scope) else {
+        return;
+    };
+    task::spawn_local(async move {
+        if let Err(error) = durable_ops::opened(gate).await {
+            return reporter.complete(Err(error));
+        }
+
+        reporter.complete(perform(client, outbound, body).await);
+    });
+    rv.set(promise.into());
+}
+
+// A request to a bucket the version binds in `env`, through the guest API,
+// which the gateway checks against the buckets the project's scripts bind.
+// `url` is the path under the bucket, such as `/objects?key=a`.
+fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let binding = text(scope, args.get(0));
+    let meta = text(scope, args.get(1));
+    let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
+        return throw(scope, "invalid bucket request");
+    };
+    let body = match bytes(args.get(2)) {
+        Ok(body) => body,
+        Err(error) => return throw(scope, &error.to_string()),
+    };
+    let invocation = current(scope);
+    let Some(state) = state(scope) else {
+        return;
+    };
+    let Some(name) = state.buckets.get(&binding) else {
+        return throw(scope, &FetchError::Bucket(binding).to_string());
+    };
+    if !outbound.url.starts_with('/') || outbound.url.contains("/..") {
+        return throw(scope, &FetchError::BucketPath(outbound.url).to_string());
+    }
+
+    outbound.url = format!(
+        "http://{LOOPBACK}{PATH_PREFIX}/buckets/{name}{}",
+        outbound.url
+    );
+    if let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
+        if invocation.subrequests >= invocation.limits.subrequests {
+            return throw(scope, "the script made more subrequests than its limit");
+        }
+
+        invocation.subrequests += 1;
+    }
+
+    let client = state.clients.guest();
     let gate = durable_ops::gate(scope);
     let Some((promise, reporter)) = pending(scope) else {
         return;

@@ -15,8 +15,8 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        ControllerStore, buckets, datasets, durables, instances, kept_logs, ledgers, projects::quota,
-        workloads::revision,
+        ControllerStore, buckets, datasets, durables, instances, kept_logs, ledgers,
+        projects::quota, workloads::revision,
     },
     scope::{Scope, in_projects, in_scope},
 };

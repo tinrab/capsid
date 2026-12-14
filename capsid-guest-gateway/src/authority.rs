@@ -147,12 +147,23 @@ fn bound(
     name: &Name,
     access: Access,
 ) -> Result<Bucket> {
-    let binding = instance
+    let Some(binding) = instance
         .spec
         .buckets
         .iter()
         .find(|binding| binding.name == *name)
-        .ok_or_else(|| Error::denied(format!("this instance's launch doesn't bind bucket {name}")))?;
+    else {
+        // A script host uses the buckets that its project's scripts bind.
+        if store.is_script_host(instance.id)?
+            && store.script_binds_bucket(instance.project, name)?
+        {
+            return Ok(store.find_bucket(name.as_str())?);
+        }
+
+        return Err(Error::denied(format!(
+            "this instance's launch doesn't bind bucket {name}"
+        )));
+    };
     if access > binding.access {
         return Err(Error::denied(format!(
             "this instance's launch binds bucket {name} only to read"

@@ -157,7 +157,10 @@ fn test_a_read_names_a_blob_of_the_bucket() -> Result {
         digest: None,
         bytes: Some(1),
     };
-    assert_eq!(world.refusal("logs", send.clone())?, Category::PermissionDenied);
+    assert_eq!(
+        world.refusal("logs", send.clone())?,
+        Category::PermissionDenied
+    );
     let GuestReply::Admitted { most, .. } = world.call("reports", send)? else {
         return Err("expected an admission".into());
     };
@@ -174,10 +177,7 @@ fn test_conditions_and_copies_hold_for_guests() -> Result {
         request: None,
         write: create_only,
     };
-    assert_eq!(
-        world.refusal("reports", put)?,
-        Category::PreconditionFailed
-    );
+    assert_eq!(world.refusal("reports", put)?, Category::PreconditionFailed);
 
     let stolen = BucketOperation::Copy {
         request: None,

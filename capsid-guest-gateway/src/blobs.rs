@@ -77,11 +77,7 @@ pub enum BlobReply {
     // How much of an upload the leader holds.
     Held(u64),
 
-    Blob {
-        digest: ContentDigest,
-
-        bytes: u64,
-    },
+    Blob { digest: ContentDigest, bytes: u64 },
 
     // Whether a majority of controllers holds the blob.
     Spread(bool),

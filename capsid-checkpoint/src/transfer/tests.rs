@@ -29,6 +29,7 @@ fn spec() -> InstanceSpec {
         private_network: None,
         secrets: Default::default(),
         ledgers: Default::default(),
+        buckets: Default::default(),
         children: None,
         restart: Default::default(),
         auto_remove: false,

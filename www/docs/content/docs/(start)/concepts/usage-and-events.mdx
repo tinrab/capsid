@@ -40,6 +40,9 @@ The worker that keeps a shard of a class reports its size about every 30 seconds
 Ledgers count what they store, snapshots included, as `ledger_mib_seconds`, and what is appended to them, as `ledger_append_mib` and `ledger_appends`, one for each batch.
 The worker of a ledger's sequencer reports both about every 2 seconds, and `capsid usage --by owner` names the ledger.
 
+Buckets count what their objects hold, as `bucket_mib_seconds`, and puts and copies, as `bucket_writes`.
+The leading controller samples their size once a minute, and equal objects in two buckets of a project count once, in one of the buckets.
+
 A worker that loses its connection keeps its own record.
 When it comes back, the missing time is added.
 If you forget the worker instead, it isn't.

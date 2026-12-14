@@ -73,11 +73,11 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, ApiKeyId, BackupId, BucketId, CallId, UploadId, ClusterId, CredentialId, DatasetId,
+    AgentId, AgentTag, ApiKeyId, BackupId, BucketId, CallId, ClusterId, CredentialId, DatasetId,
     DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId,
     LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId,
     ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,
-    ServiceId, TicketId, TokenId, TransferId, VolumeId, WorkloadId,
+    ServiceId, TicketId, TokenId, TransferId, UploadId, VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,

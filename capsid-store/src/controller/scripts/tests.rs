@@ -355,6 +355,42 @@ fn test_a_deploy_binds_only_existing_durable_classes() -> Result {
 }
 
 #[test]
+fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
+    let mut store = store()?;
+    let mut bound = spec()?.into_inner();
+    bound.buckets.insert("FILES".to_owned(), "files".parse()?);
+    let refused = store.deploy_script(
+        RequestId::new(),
+        Valid::create(bound.clone())?,
+        modules("one"),
+        UnixMillis::from_ms(0),
+    );
+    assert!(refused.is_err(), "a binding to a missing bucket deployed");
+
+    let files = "files".parse()?;
+    store.create_bucket(RequestId::new(), &files, UnixMillis::from_ms(0))?;
+    assert!(!store.script_binds_bucket(store.project(), &files)?);
+    let version = store.deploy_script(
+        RequestId::new(),
+        Valid::create(bound)?,
+        modules("two"),
+        UnixMillis::from_ms(0),
+    )?;
+    let loaded = store.load_script_version(&Keyring::default(), version.id)?;
+    assert_eq!(loaded.buckets.get("FILES"), Some(&files));
+    assert!(store.script_binds_bucket(store.project(), &files)?);
+    assert!(
+        store.remove_bucket("files", RequestId::new()).is_err(),
+        "a bucket a script binds was removed"
+    );
+
+    store.remove_script("hello")?;
+    assert!(!store.script_binds_bucket(store.project(), &files)?);
+    store.remove_bucket("files", RequestId::new())?;
+    Ok(())
+}
+
+#[test]
 fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Result {
     let mut store = store()?;
     let now = UnixMillis::from_ms(0);

@@ -115,8 +115,8 @@ pub(crate) async fn blob(
                 digest: &digest,
                 bytes,
             };
-            let held = blobs::spread(&root, &connection.authority, &connection.controllers, blob)
-                .await?;
+            let held =
+                blobs::spread(&root, &connection.authority, &connection.controllers, blob).await?;
             Ok(BlobReply::Spread(held))
         }
         BlobStep::Discard { upload } => {

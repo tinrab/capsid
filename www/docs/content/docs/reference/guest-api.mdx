@@ -127,15 +127,15 @@ They write as the operator, which follows the same claim rules: after `capsid le
 A sandbox reads and writes the objects of the [buckets](/docs/concepts/buckets) in its `buckets` setting; a `read` binding can't write.
 A key travels as the `key` query parameter, because it may contain `/`, `?`, and `..`.
 
-| Request                              | Does                                                                                                      |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `GET /v1/buckets`                    | Lists the sandbox's buckets                                                                               |
-| `PUT /v1/buckets/NAME/objects?key=K` | Writes the body as the object and returns it, once a majority of controllers hold its bytes               |
-| `GET /v1/buckets/NAME/objects?key=K` | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                |
-| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it, or `null`. Takes `if_match` in the query or `if-match`              |
-| `GET /v1/buckets/NAME/head?key=K`    | Returns the object without its bytes                                                                      |
-| `POST /v1/buckets/NAME/copy`         | Writes `source_key` of `source_bucket` under `key`; no bytes move                                         |
-| `GET /v1/buckets/NAME/list`          | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000) |
+| Request                                 | Does                                                                                                       |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                |
+| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once a majority of controllers hold its bytes                |
+| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                 |
+| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it, or `null`. Takes `if_match` in the query or `if-match`                  |
+| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                       |
+| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                          |
+| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000) |
 
 An object is `key`, `digest`, `bytes`, `content_type`, `metadata`, and `written_at`.
 A put takes `content-type`, metadata as `x-capsid-meta-NAME` headers, `if-match: ETAG` to replace only that object, and `if-none-match: *` to write only a key that has none; a condition that fails gets 412.
@@ -152,7 +152,7 @@ export AWS_ENDPOINT_URL=http://127.0.0.1:7377 AWS_ACCESS_KEY_ID=any AWS_SECRET_A
 aws s3 cp report.pdf s3://reports/2026/report.pdf
 ```
 
-It serves `ListBuckets`, `HeadBucket`, `ListObjectsV2`, `GetObject` with one range, `HeadObject`, `PutObject`, `CopyObject` within the project, `DeleteObject`, `DeleteObjects`, and the multipart upload that the `aws` CLI and boto3 switch to above 8 MiB: `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `AbortMultipartUpload`.
+It serves `ListBuckets`, `HeadBucket`, `ListObjectsV2`, `GetObject` with one range, `HeadObject`, `PutObject`, `CopyObject` within the project, `DeleteObject`, `DeleteObjects`, and the multipart upload that boto3 switches to above 8 MiB: `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `AbortMultipartUpload`.
 Anything else, such as `CreateBucket`, answers `NotImplemented`.
 An ETag is the quoted SHA-256 of the object, also after a multipart upload.
 The parts of an upload wait on the leading controller, so a change of leader during an upload answers `NoSuchUpload` and the tool starts over.

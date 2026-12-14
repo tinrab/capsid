@@ -114,6 +114,9 @@ fn test_the_sweep_keeps_named_and_recent_blobs() -> Result {
     assert!(!blobs.holds(&held[1]));
     assert!(!blobs.touch(&held[1])?);
     assert!(blobs.touch(&held[0])?);
-    assert_eq!(fs::read_dir(root.buckets_of(ProjectId::DEFAULT).uploads())?.count(), 0);
+    assert_eq!(
+        fs::read_dir(root.buckets_of(ProjectId::DEFAULT).uploads())?.count(),
+        0
+    );
     Ok(())
 }

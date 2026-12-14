@@ -42,6 +42,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             private_network: None,
             secrets: Default::default(),
             ledgers: Default::default(),
+            buckets: Default::default(),
             children: None,
             restart: Default::default(),
             auto_remove: false,

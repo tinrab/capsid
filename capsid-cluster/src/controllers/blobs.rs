@@ -256,9 +256,8 @@ pub async fn obtain(
             Err(error) => last = Some(error),
         }
     }
-    Err(last.unwrap_or_else(|| {
-        Error::not_found(format!("no controller holds blob {}", blob.digest))
-    }))
+    Err(last
+        .unwrap_or_else(|| Error::not_found(format!("no controller holds blob {}", blob.digest))))
 }
 
 // A piece of a blob this controller holds.

@@ -9,11 +9,11 @@ use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rule
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, bucket, build, bundle, checkpoint, cluster, context, daemon, dataset, doctor,
-    durable, egress, events, function, hook, identity, image, instance, issuer, job_group, keyring,
-    ledger, limits, log_sink, node, output::Output, peer, pending, pool, price, private_network,
-    profile, project, proxy, recovery, registry, route, script, secret, service, session, ssh,
-    token, top, usage, volume, workload, workspace,
+    access, activity, api, bucket, build, bundle, checkpoint, cluster, context, daemon, dataset,
+    doctor, durable, egress, events, function, hook, identity, image, instance, issuer, job_group,
+    keyring, ledger, limits, log_sink, node, output::Output, peer, pending, pool, price,
+    private_network, profile, project, proxy, recovery, registry, route, script, secret, service,
+    session, ssh, token, top, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -159,7 +159,10 @@ pub(crate) enum DaemonCommands {
     )]
     Dataset(dataset::Command),
 
-    #[command(subcommand, about = "Named objects that sandboxes, scripts, and the CLI put and get")]
+    #[command(
+        subcommand,
+        about = "Named objects that sandboxes, scripts, and the CLI put and get"
+    )]
     Bucket(bucket::Command),
 
     #[command(subcommand)]

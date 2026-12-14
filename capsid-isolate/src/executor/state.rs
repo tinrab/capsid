@@ -1,10 +1,13 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use capsid_model::script::{Limits, LoadedVersion};
+use capsid_model::{
+    Name,
+    script::{Limits, LoadedVersion},
+};
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -36,6 +39,9 @@ pub(crate) struct State {
     pub(crate) version: ContentDigest,
 
     pub(crate) script: String,
+
+    // The buckets the version binds in `env`, by binding.
+    pub(crate) buckets: BTreeMap<String, Name>,
 
     // The limits the isolate was created with; work no invocation waits on
     // gets their CPU budget.
@@ -82,6 +88,7 @@ impl State {
         Self {
             version: version.id.clone(),
             script: version.script.to_string(),
+            buckets: version.buckets.clone(),
             limits: version.limits,
             wakes,
             clients,

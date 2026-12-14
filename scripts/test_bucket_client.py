@@ -189,12 +189,16 @@ class BucketClientTest(unittest.TestCase):
             key, b"hello world", content_type="text/plain", metadata={"run": "7"}
         )
         self.assertEqual(written.size, 11)
-        self.assertEqual(written.etag, '"' + hashlib.sha256(b"hello world").hexdigest() + '"')
+        self.assertEqual(
+            written.etag, '"' + hashlib.sha256(b"hello world").hexdigest() + '"'
+        )
         self.assertEqual(reports.get(key), b"hello world")
         self.assertEqual(reports.get(key, range=(6, None)), b"world")
         self.assertEqual(reports.get(key, range=(0, 4)), b"hello")
         head = reports.head(key)
-        self.assertEqual((head.content_type, head.metadata), ("text/plain", {"run": "7"}))
+        self.assertEqual(
+            (head.content_type, head.metadata), ("text/plain", {"run": "7"})
+        )
         method, _, query = self.state.requests[0]
         self.assertEqual((method, query["key"]), ("PUT", key))
 

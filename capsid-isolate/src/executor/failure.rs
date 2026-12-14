@@ -65,6 +65,12 @@ pub(crate) enum FetchError {
     #[error("fetch supports http and https, not {0}")]
     Scheme(String),
 
+    #[error("env binds no bucket {0}")]
+    Bucket(String),
+
+    #[error("a bucket request names a path under its bucket, not {0}")]
+    BucketPath(String),
+
     #[error("fetch failed")]
     Send(#[source] reqwest::Error),
 

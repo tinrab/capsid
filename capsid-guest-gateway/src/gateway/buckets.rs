@@ -57,7 +57,12 @@ pub(crate) async fn blob(context: &Context, bucket: &Name, step: BlobStep) -> Re
         bucket: bucket.clone(),
         step,
     };
-    with_deadline(AUTHORITY_TIMEOUT, "bucket blob", gateway.link.call(&request)).await?
+    with_deadline(
+        AUTHORITY_TIMEOUT,
+        "bucket blob",
+        gateway.link.call(&request),
+    )
+    .await?
 }
 
 pub(crate) async fn operate(
@@ -80,7 +85,9 @@ pub(crate) async fn head(context: &Context, bucket: &Name, key: &str) -> Result<
 }
 
 pub(crate) async fn bound(context: &Context) -> Result<Vec<Bucket>> {
-    authority(context, GuestOperation::Buckets).await?.try_into()
+    authority(context, GuestOperation::Buckets)
+        .await?
+        .try_into()
 }
 
 // Sends a body to the leader in pieces under a new upload, which becomes a
@@ -332,12 +339,18 @@ pub(crate) fn range(headers: &HeaderMap) -> Result<Option<Range>> {
 }
 
 pub(crate) fn content_type(headers: &HeaderMap) -> Result<String> {
-    Ok(net::header::<String>(headers, header::CONTENT_TYPE, "content type")?
-        .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()))
+    Ok(
+        net::header::<String>(headers, header::CONTENT_TYPE, "content type")?
+            .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()),
+    )
 }
 
 pub(crate) fn declared(headers: &HeaderMap) -> Result<Option<u64>> {
-    Ok(net::header(headers, header::CONTENT_LENGTH, "content length")?)
+    Ok(net::header(
+        headers,
+        header::CONTENT_LENGTH,
+        "content length",
+    )?)
 }
 
 // The headers that describe an object, its metadata under `prefix`.

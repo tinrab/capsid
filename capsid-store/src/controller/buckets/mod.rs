@@ -5,8 +5,8 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     BucketId, Name, ProjectId, RequestId,
     bucket::{
-        self, Binding, Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing,
-        MAX_OBJECTS, Object, Write,
+        self, Binding, Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing, MAX_OBJECTS,
+        Object, Write,
     },
     cluster::Labels,
     profile::Ceiling,
@@ -86,8 +86,9 @@ const ALL_BUCKETS: &str = "SELECT record FROM buckets ORDER BY rowid";
 const OBJECT_SIZES: &str =
     "SELECT bucket, project, digest, bytes FROM bucket_objects ORDER BY bucket, object_key";
 
-// Instances that are not removed, pending runs, and the revisions of
-// workloads that still have a name bind a bucket.
+// Instances that are not removed, pending runs, the revisions of workloads
+// that still have a name, and the versions of scripts that are not removed
+// bind a bucket.
 const BINDINGS: &str = "
     SELECT
         (SELECT COUNT(*) FROM instances, json_each(instances.record, '$.spec.buckets')
@@ -101,7 +102,17 @@ const BINDINGS: &str = "
             JOIN workloads w ON w.id = r.workload,
             json_each(r.record, '$.spec.buckets')
             WHERE w.project = ?3 AND w.name IS NOT NULL
-                AND json_extract(json_each.value, '$.name') = ?2)";
+                AND json_extract(json_each.value, '$.name') = ?2)
+        + (SELECT COUNT(*) FROM script_versions v
+            JOIN scripts s ON s.id = v.script,
+            json_each(v.record, '$.spec.buckets')
+            WHERE s.project = ?3 AND s.removed_at IS NULL AND json_each.value = ?2)";
+
+const SCRIPT_BINDS: &str = "
+    SELECT EXISTS(SELECT 1 FROM script_versions v
+        JOIN scripts s ON s.id = v.script,
+        json_each(v.record, '$.spec.buckets')
+        WHERE s.project = ?1 AND s.removed_at IS NULL AND json_each.value = ?2)";
 
 // The rows a listing reads at a time while it skips the keys under a common
 // prefix.
@@ -203,7 +214,11 @@ fn admit(
 
 // Whether a write that `conditions` refuse is a retry of the write that made
 // `current`, which then stands as its answer.
-fn written_by(current: Option<&Object>, request: Option<RequestId>, digest: &ContentDigest) -> bool {
+fn written_by(
+    current: Option<&Object>,
+    request: Option<RequestId>,
+    digest: &ContentDigest,
+) -> bool {
     current.is_some_and(|object| {
         request.is_some() && object.request == request && object.digest == *digest
     })
@@ -234,11 +249,8 @@ fn list(connection: &Connection, bucket: BucketId, query: &ListQuery) -> Result<
     let mut entries = 0;
     let mut last = None;
     loop {
-        let rows: Vec<Object> = records::list(
-            connection,
-            PAGE,
-            params![bucket, cursor, prefix, PAGE_ROWS],
-        )?;
+        let rows: Vec<Object> =
+            records::list(connection, PAGE, params![bucket, cursor, prefix, PAGE_ROWS])?;
         let Some(final_row) = rows.last() else {
             return Ok(listing);
         };
@@ -369,7 +381,9 @@ impl ControllerStore {
         }
 
         if records::exists(&tx, NAME_TAKEN, params![name, project])? {
-            return Err(StoreError::conflict(format!("bucket {name} exists already")));
+            return Err(StoreError::conflict(format!(
+                "bucket {name} exists already"
+            )));
         }
 
         quota::admit_record(&tx, self.home, project, Limit::Buckets)?;
@@ -478,7 +492,10 @@ impl ControllerStore {
         }
 
         let terms = terms_for(&self.connection, bucket.project, self.home)?;
-        Ok((bucket, terms.ceiling(Ceiling::ObjectMib).saturating_mul(MIB)))
+        Ok((
+            bucket,
+            terms.ceiling(Ceiling::ObjectMib).saturating_mul(MIB),
+        ))
     }
 
     // Records an object whose blob a majority of controllers hold.
@@ -535,8 +552,11 @@ impl ControllerStore {
         copy.validate()?;
         let tx = self.connection.write()?;
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
-        let source_bucket: Bucket =
-            named::find_named(&tx, Scope::Project(bucket.project), copy.source_bucket.as_str())?;
+        let source_bucket: Bucket = named::find_named(
+            &tx,
+            Scope::Project(bucket.project),
+            copy.source_bucket.as_str(),
+        )?;
         let source = object(&tx, source_bucket.id, &copy.source_key)?
             .ok_or_else(|| missing(&source_bucket, &copy.source_key))?;
         let current = object(&tx, bucket.id, &copy.key)?;
@@ -625,6 +645,12 @@ impl ControllerStore {
     // may read it.
     pub fn bucket_has_blob(&self, bucket: BucketId, digest: &ContentDigest) -> Result<bool> {
         records::exists(&self.connection, BUCKET_HAS_BLOB, params![bucket, digest])
+    }
+
+    // Whether a version of one of the project's scripts binds the bucket, which
+    // lets the project's script host use it.
+    pub fn script_binds_bucket(&self, project: ProjectId, name: &Name) -> Result<bool> {
+        records::exists(&self.connection, SCRIPT_BINDS, params![project, name])
     }
 }
 

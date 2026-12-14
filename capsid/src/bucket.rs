@@ -78,7 +78,11 @@ pub(crate) enum Command {
         #[arg(long, help = "Only replace the object with this ETag")]
         if_match: Option<String>,
 
-        #[arg(long, conflicts_with = "if_match", help = "Only write a key that has no object")]
+        #[arg(
+            long,
+            conflicts_with = "if_match",
+            help = "Only write a key that has no object"
+        )]
         if_absent: bool,
 
         #[command(flatten)]
@@ -94,7 +98,10 @@ pub(crate) enum Command {
         #[arg(default_value = STANDARD)]
         file: PathBuf,
 
-        #[arg(long, help = "Bytes to read, as bytes=START-END, bytes=START-, or bytes=-N")]
+        #[arg(
+            long,
+            help = "Bytes to read, as bytes=START-END, bytes=START-, or bytes=-N"
+        )]
         range: Option<String>,
 
         #[arg(long, help = "Only read the object with this ETag")]
@@ -102,7 +109,10 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Show an object without its bytes")]
-    Head { bucket: Selector, key: String },
+    Head {
+        bucket: Selector,
+        key: String,
+    },
 
     #[command(about = "Write an object again under another key; no bytes move")]
     Cp {
@@ -118,7 +128,11 @@ pub(crate) enum Command {
         #[arg(long, help = "Only replace the object with this ETag")]
         if_match: Option<String>,
 
-        #[arg(long, conflicts_with = "if_match", help = "Only write a key that has no object")]
+        #[arg(
+            long,
+            conflicts_with = "if_match",
+            help = "Only write a key that has no object"
+        )]
         if_absent: bool,
 
         #[command(flatten)]
@@ -205,7 +219,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => return get(client, &bucket, &key, file, range, if_match).await,
         Command::Head { bucket, key } => {
             let object: Object = client
-                .get(&format!("{}?key={}", route::bucket_head(&bucket), encode(&key)))
+                .get(&format!(
+                    "{}?key={}",
+                    route::bucket_head(&bucket),
+                    encode(&key)
+                ))
                 .await?;
             output.describe(&object)?;
         }
@@ -358,7 +376,10 @@ async fn put(
         write,
     };
     Ok(client
-        .put_bytes(&route::bucket_objects(bucket), serde_json::to_vec(&request)?)
+        .put_bytes(
+            &route::bucket_objects(bucket),
+            serde_json::to_vec(&request)?,
+        )
         .await?)
 }
 

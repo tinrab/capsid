@@ -83,7 +83,9 @@ pub fn validate_key(key: &str) -> Result<()> {
 pub fn validate_metadata(content_type: &str, metadata: &BTreeMap<String, String>) -> Result<()> {
     if content_type.is_empty()
         || content_type.len() > MAX_CONTENT_TYPE_BYTES
-        || !content_type.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+        || !content_type
+            .bytes()
+            .all(|byte| (b' '..=b'~').contains(&byte))
     {
         return Err(Error::invalid("an object's content type is invalid"));
     }
@@ -200,9 +202,18 @@ impl Conditions {
     // From the values of `If-Match` and `If-None-Match`; a list in either keeps
     // its first ETag.
     pub fn parse(if_match: Option<&str>, if_none_match: Option<&str>) -> Result<Self> {
-        let first = |value: &str| value.split(',').next().unwrap_or_default().trim().to_owned();
+        let first = |value: &str| {
+            value
+                .split(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
         Ok(Self {
-            if_match: if_match.map(|value| parse_etag(&first(value))).transpose()?,
+            if_match: if_match
+                .map(|value| parse_etag(&first(value)))
+                .transpose()?,
             if_none_match: if_none_match
                 .map(|value| match first(value).as_str() {
                     "*" => Ok(NoneMatch::Any),
@@ -324,7 +335,8 @@ impl Range {
             Some(suffix) => (bytes.saturating_sub(suffix), bytes),
             None => (
                 self.start,
-                self.end.map_or(bytes, |end| end.saturating_add(1).min(bytes)),
+                self.end
+                    .map_or(bytes, |end| end.saturating_add(1).min(bytes)),
             ),
         };
         if start >= bytes {
@@ -417,7 +429,10 @@ pub struct ListQuery {
 impl ListQuery {
     pub fn validate(&self) -> Result<()> {
         if self.prefix.len() > MAX_KEY_BYTES
-            || self.after.as_ref().is_some_and(|after| after.len() > MAX_KEY_BYTES)
+            || self
+                .after
+                .as_ref()
+                .is_some_and(|after| after.len() > MAX_KEY_BYTES)
         {
             return Err(Error::invalid(format!(
                 "a prefix or key has at most {MAX_KEY_BYTES} bytes"
@@ -432,7 +447,10 @@ impl ListQuery {
             return Err(Error::invalid("a delimiter has 1 to 1024 bytes"));
         }
 
-        if self.limit.is_some_and(|limit| limit == 0 || limit > MAX_LIST) {
+        if self
+            .limit
+            .is_some_and(|limit| limit == 0 || limit > MAX_LIST)
+        {
             return Err(Error::invalid(format!(
                 "a listing has 1 to {MAX_LIST} entries"
             )));

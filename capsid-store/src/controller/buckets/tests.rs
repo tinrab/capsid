@@ -46,8 +46,16 @@ fn test_buckets_are_named_once_and_removed_with_their_objects() -> Result {
     let request = RequestId::new();
     let again = store.create_bucket(request, &"logs".parse()?, NOW)?;
     assert_eq!(store.create_bucket(request, &"logs".parse()?, NOW)?, again);
-    assert!(store.create_bucket(RequestId::new(), &"logs".parse()?, NOW).is_err());
-    assert!(store.create_bucket(RequestId::new(), &"ab".parse()?, NOW).is_err());
+    assert!(
+        store
+            .create_bucket(RequestId::new(), &"logs".parse()?, NOW)
+            .is_err()
+    );
+    assert!(
+        store
+            .create_bucket(RequestId::new(), &"ab".parse()?, NOW)
+            .is_err()
+    );
 
     store.put_object(bucket.id, &write("a", "one", 3), None, NOW)?;
     assert_eq!(store.inspect_bucket(bucket.id)?.objects, 1);
@@ -190,7 +198,11 @@ fn test_a_quota_refuses_new_bytes_only() -> Result {
     // The same bytes under another key add nothing.
     store.put_object(bucket.id, &write("b", "model", 3 * MIB), None, NOW)?;
     let digest = ContentDigest::of(b"other");
-    assert!(store.admit_bucket_object(bucket.id, Some(&digest), Some(2 * MIB)).is_err());
+    assert!(
+        store
+            .admit_bucket_object(bucket.id, Some(&digest), Some(2 * MIB))
+            .is_err()
+    );
     assert!(
         store
             .put_object(bucket.id, &write("c", "other", 2 * MIB), None, NOW)

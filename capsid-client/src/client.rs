@@ -631,10 +631,8 @@ impl Client {
         headers: HeaderMap,
         sink: &mut (impl AsyncWrite + Unpin),
     ) -> Result<(StatusCode, HeaderMap)> {
-        let mut request = exchange::build(
-            self.request(Method::GET, path),
-            Full::new(Bytes::new()),
-        )?;
+        let mut request =
+            exchange::build(self.request(Method::GET, path), Full::new(Bytes::new()))?;
         request.headers_mut().extend(headers);
         let reply = with_deadline(CONTROL_TIMEOUT, "download response", async {
             self.exchange(request).await
@@ -650,8 +648,8 @@ impl Client {
         while let Some(frame) =
             with_deadline(BODY_STALL_TIMEOUT, "download body", body.frame()).await?
         {
-            let frame =
-                frame.map_err(|error| Error::internal("download body failed").with_source(error))?;
+            let frame = frame
+                .map_err(|error| Error::internal("download body failed").with_source(error))?;
             if let Ok(data) = frame.into_data() {
                 sink.write_all(&data).await?;
             }

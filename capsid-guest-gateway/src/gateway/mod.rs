@@ -23,10 +23,10 @@ use hyper_util::{
 use tokio::{net::UnixStream, sync::watch};
 
 use crate::{
-    gateway::s3::Multiparts,
     GuestCall, GuestOperation, GuestReply, Streams,
     calls::GuestCallRequest,
     durables::Owners,
+    gateway::s3::Multiparts,
     ledgers::{LedgerCalls, MAX_APPEND_BODY},
 };
 

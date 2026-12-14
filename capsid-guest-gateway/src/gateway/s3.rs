@@ -14,9 +14,7 @@ use capsid_core::{Category, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, Name, UploadId,
-    bucket::{
-        self, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag, parse_etag,
-    },
+    bucket::{self, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag, parse_etag},
 };
 use capsid_protocol::{ContentDigest, guest::PATH_PREFIX};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -89,12 +87,19 @@ impl Target {
             None => (path, None),
         };
         let mut pairs = BTreeMap::new();
-        for pair in query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
+        for pair in query
+            .unwrap_or_default()
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+        {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             pairs.insert(decode(name)?, decode(value)?);
         }
         Ok(Self {
-            bucket: Some(bucket).filter(|bucket| !bucket.is_empty()).map(decode).transpose()?,
+            bucket: Some(bucket)
+                .filter(|bucket| !bucket.is_empty())
+                .map(decode)
+                .transpose()?,
             key: key.map(decode).transpose()?,
             query: pairs,
         })
@@ -153,7 +158,9 @@ fn unescape(text: &str) -> Result<String> {
             _ => {
                 let code = match entity.strip_prefix("#x") {
                     Some(hex) => u32::from_str_radix(hex, 16).ok(),
-                    None => entity.strip_prefix('#').and_then(|decimal| decimal.parse().ok()),
+                    None => entity
+                        .strip_prefix('#')
+                        .and_then(|decimal| decimal.parse().ok()),
                 };
                 code.and_then(char::from_u32)
                     .ok_or_else(|| Error::invalid("an XML entity is not known"))?
@@ -208,9 +215,7 @@ fn code(error: &Error, object: bool) -> (StatusCode, &'static str) {
             (StatusCode::FORBIDDEN, "AccessDenied")
         }
         Category::InvalidInput => (StatusCode::BAD_REQUEST, "InvalidRequest"),
-        Category::QuotaExceeded | Category::StorageFull => {
-            (StatusCode::FORBIDDEN, "QuotaExceeded")
-        }
+        Category::QuotaExceeded | Category::StorageFull => (StatusCode::FORBIDDEN, "QuotaExceeded"),
         Category::Conflict => (StatusCode::CONFLICT, "OperationAborted"),
         Category::Busy | Category::TimedOut => (StatusCode::SERVICE_UNAVAILABLE, "SlowDown"),
         Category::Unsupported => (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
@@ -237,7 +242,9 @@ fn failure(error: &Error, target: &Target) -> Response {
 }
 
 fn unsupported(what: &str) -> Error {
-    Error::unsupported(format!("the S3 form of the guest API does not offer {what}"))
+    Error::unsupported(format!(
+        "the S3 form of the guest API does not offer {what}"
+    ))
 }
 
 pub(crate) async fn serve(State(context): State<Arc<Context>>, request: Request) -> Response {
@@ -270,14 +277,15 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
     let Some(key) = &target.key else {
         return match method {
             Method::HEAD => head_bucket(&context, &bucket).await,
-            Method::GET if target.has("location") => Ok(xml(
-                StatusCode::OK,
-                document("LocationConstraint", ""),
-            )),
+            Method::GET if target.has("location") => {
+                Ok(xml(StatusCode::OK, document("LocationConstraint", "")))
+            }
             Method::GET if target.has("uploads") => Err(unsupported("ListMultipartUploads")),
             Method::GET => list_objects(&context, &bucket, target).await,
             Method::POST if target.has("delete") => delete_objects(&context, &bucket, body).await,
-            _ => Err(unsupported("bucket changes; create buckets with capsid bucket create")),
+            _ => Err(unsupported(
+                "bucket changes; create buckets with capsid bucket create",
+            )),
         };
     };
     if headers
@@ -387,7 +395,10 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
     let text = |value: &str| if url { encode(value) } else { escape(value) };
     let max_keys = target
         .get("max-keys")
-        .map(|keys| keys.parse::<u32>().map_err(|_| Error::invalid("max-keys is a number")))
+        .map(|keys| {
+            keys.parse::<u32>()
+                .map_err(|_| Error::invalid("max-keys is a number"))
+        })
         .transpose()?
         .unwrap_or(MAX_LIST)
         .min(MAX_LIST);
@@ -409,9 +420,15 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
     let listing: Listing = if max_keys == 0 {
         Listing::default()
     } else {
-        buckets::operate(context, bucket, BucketOperation::List { query: query.clone() })
-            .await?
-            .try_into()?
+        buckets::operate(
+            context,
+            bucket,
+            BucketOperation::List {
+                query: query.clone(),
+            },
+        )
+        .await?
+        .try_into()?
     };
 
     let mut body = format!(
@@ -425,13 +442,21 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
         let _ = write!(body, "<Delimiter>{}</Delimiter>", text(delimiter));
     }
     if let Some(token) = continuation {
-        let _ = write!(body, "<ContinuationToken>{}</ContinuationToken>", escape(token));
+        let _ = write!(
+            body,
+            "<ContinuationToken>{}</ContinuationToken>",
+            escape(token)
+        );
     }
     if let Some(start_after) = start_after {
         let _ = write!(body, "<StartAfter>{}</StartAfter>", text(start_after));
     }
     if let Some(next) = &listing.next {
-        let _ = write!(body, "<NextContinuationToken>{}</NextContinuationToken>", token(next));
+        let _ = write!(
+            body,
+            "<NextContinuationToken>{}</NextContinuationToken>",
+            token(next)
+        );
     }
     if url {
         body.push_str("<EncodingType>url</EncodingType>");
@@ -861,7 +886,10 @@ mod tests {
         let request = "<Delete><Quiet>true</Quiet><Object><Key>a&amp;b</Key></Object><Object><Key>c</Key><ETag>\"x\"</ETag></Object></Delete>";
         let objects = elements(request, "Object");
         assert_eq!(objects.len(), 2);
-        assert_eq!(unescape(&element(objects[0], "Key").unwrap_or_default())?, "a&b");
+        assert_eq!(
+            unescape(&element(objects[0], "Key").unwrap_or_default())?,
+            "a&b"
+        );
         assert_eq!(element(request, "Quiet").as_deref(), Some("true"));
         Ok(())
     }

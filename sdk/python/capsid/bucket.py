@@ -191,7 +191,9 @@ class Bucket:
             next=listing.get("next"),
         )
 
-    def list(self, prefix: str = "", *, delimiter: str | None = None) -> Iterator[Object]:
+    def list(
+        self, prefix: str = "", *, delimiter: str | None = None
+    ) -> Iterator[Object]:
         """Every object under `prefix`, in key order, a page at a time."""
         after = None
         while True:

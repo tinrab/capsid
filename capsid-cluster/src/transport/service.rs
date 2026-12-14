@@ -26,9 +26,9 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
 use capsid_placement::node::NodeAddress;
+use capsid_protocol::ContentDigest;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -37,11 +37,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ConfigurePeer,
+    bootstrap::{initialize, open},
     controllers::{
         ControllerConnections,
         blobs::{self, Blob},
     },
-    bootstrap::{initialize, open},
     transport::{Operations, listener::Listener},
 };
 

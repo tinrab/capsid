@@ -1,6 +1,6 @@
 ---
 title: Script
-description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, and the API of the durable objects it exports.
+description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, the buckets it can bind, and the API of the durable objects it exports.
 ---
 
 A script is a folder with a `script.toml` and some JavaScript modules.
@@ -21,6 +21,9 @@ API_KEY = "api-key"
 [durables]
 ROOMS = "rooms"
 
+[buckets]
+FILES = "uploads"
+
 [limits]
 cpu_ms = 1000
 memory_mib = 64
@@ -35,11 +38,12 @@ memory_mib = 64
 | `[vars]`     | Plain values for `env`, up to 5 KiB each                                                          |
 | `[secrets]`  | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                |
 | `[durables]` | [Durable classes](#durables) for `env`, by class name                                             |
+| `[buckets]`  | [Buckets](#buckets) for `env`, by bucket name                                                     |
 | `[limits]`   | See [Limits](#limits)                                                                             |
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
-Variables, secrets, and durable bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
+Variables, secrets, and durable and bucket bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
 A name can be bound only once.
 
 ## The script host
@@ -149,7 +153,7 @@ capsid --project staging script deploy registry.example.com/team/hello:v3
 
 `deploy` reads its argument as a registry reference when no file or folder has that name.
 Both log in with the project's [registry login](/docs/concepts/images#private-registries).
-Secrets and durable classes the spec names must exist in the project that deploys it.
+Secrets, durable classes, and buckets the spec names must exist in the project that deploys it.
 
 ## Logs
 
@@ -166,6 +170,46 @@ Each class must exist and be backed by a script, this one or another in the proj
 A class can name a script that doesn't exist yet, so create the class first and then deploy the script that binds it.
 
 The host gets each bound class with the version: its ID and its number of shards.
+
+## Buckets
+
+`[buckets]` binds names in `env` to [buckets](/docs/concepts/buckets) of the script's project, which can read and write them.
+Each bucket must exist when the version deploys, and a bucket can't be removed while a version of a script binds it.
+
+A binding has the methods of Cloudflare R2's binding, through the host's [guest API](/docs/reference/guest-api#buckets):
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const written = await env.FILES.put('notes/a.txt', 'hello', {
+      httpMetadata: { contentType: 'text/plain' },
+      customMetadata: { author: 'script' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    });
+    const object = await env.FILES.get('notes/a.txt', { range: { offset: 0, length: 3 } });
+    const page = await env.FILES.list({ prefix: 'notes/', delimiter: '/', limit: 100 });
+    await env.FILES.delete('notes/a.txt');
+    return new Response(object ? await object.text() : 'missing');
+  },
+};
+```
+
+| Method                  | Returns                                                                                       |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `head(key)`             | The object's description, or `null`                                                           |
+| `get(key, options)`     | The description with `text`, `json`, `arrayBuffer`, and `bytes`, or `null` when there is none |
+| `put(key, value, opts)` | The new object's description, or `null` when `onlyIf` fails                                   |
+| `delete(keys)`          | Nothing; it takes one key or a list                                                           |
+| `list(options)`         | `objects`, `delimitedPrefixes`, `truncated`, and `cursor` when `truncated`                    |
+
+A description has `key`, `size`, `etag` (the SHA-256 in hex), `httpEtag`, `uploaded`, `httpMetadata.contentType`, and `customMetadata`.
+`onlyIf` takes `etagMatches` and `etagDoesNotMatch`, or `Headers` with `If-Match` and `If-None-Match`; `etagDoesNotMatch: "*"` writes only a key that holds nothing.
+`range` takes `offset` and `length`, or `suffix`; a `get` whose `onlyIf` fails gives the description without a body.
+`list` takes `prefix`, `delimiter`, `cursor`, `startAfter`, and `limit`, up to 1000.
+
+A value is a string, an `ArrayBuffer`, a typed array, or a `Response`; the runtime has no streams, so a body is read whole, and a `get` reads at most 32 MiB.
+Each call counts as one of the invocation's subrequests.
+A version reaches only the buckets it binds, though every script of a project runs in the same host.
 
 ## Durable objects
 
