@@ -13,7 +13,7 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
-    script::{self, Claimed, Script, ScriptState},
+    script::{self, Claimed, Script},
     time::UnixMillis,
 };
 use capsid_protocol::{
@@ -90,22 +90,15 @@ impl Caller<'_> {
         }
     }
 
-    fn calls(&self, function: &Name) -> bool {
+    fn calls(&self, function: &str) -> bool {
         match &self.script {
-            Some((_, spec)) => spec.functions.values().any(|own| own == function),
-            None => self.instance.spec.functions.contains(function),
-        }
-    }
-
-    fn calls_named(&self, name: &str) -> bool {
-        match &self.script {
-            Some((_, spec)) => spec.functions.values().any(|own| own.as_str() == name),
+            Some((_, spec)) => spec.functions.values().any(|own| own.as_str() == function),
             None => self
                 .instance
                 .spec
                 .functions
                 .iter()
-                .any(|allowed| allowed.as_str() == name),
+                .any(|own| own.as_str() == function),
         }
     }
 
@@ -530,13 +523,13 @@ fn callable(
     };
     let target = target.into();
     if let Target::Name(name) = &target
-        && !caller.calls_named(name.as_str())
+        && !caller.calls(name.as_str())
     {
         return Err(refused());
     }
 
     let function = store.find_callable_function(target)?;
-    if !caller.calls(&function.name) {
+    if !caller.calls(function.name.as_str()) {
         return Err(refused());
     }
     Ok(function.id)
@@ -577,20 +570,7 @@ fn script(
         ScriptOperation::Events { script, claim } => GuestReply::EventLease(
             store.claim_script_events(script, instance.attempt, claim, now)?,
         ),
-        ScriptOperation::Caller { script } => {
-            let script = store.find_script(script.as_str())?;
-            if script.state == ScriptState::Removed {
-                return Err(Error::not_found(format!(
-                    "no script is named {}",
-                    script.name
-                )));
-            }
-
-            GuestReply::Script {
-                script: script.id,
-                project: script.project,
-            }
-        }
+        ScriptOperation::Caller { script } => GuestReply::Script(store.acting_script(script)?.0.id),
     })
 }
 

@@ -1353,40 +1353,34 @@
     },
   });
 
+  // How long `exec` waits for a command by default, and how long each poll
+  // of a function call waits for its answer.
+  const EXEC_WAIT_MS = 30000;
+  const CALL_WAIT_MS = 25000;
+
   // The script's sandboxes, over the guest API's children routes.
-  const sandboxes = () => {
+  const sandboxes = (binding) => {
     const path = (name) => `/children/${encodeURIComponent(String(name))}`;
-    const id = () => ({ [REQUEST_HEADER]: randomUUID() });
+    const read = (target) => guestJson("GET", target, undefined, binding);
+    // A change carries a request ID, so the gateway answers a retry once.
+    const change = (method, target, value) =>
+      guestJson(method, target, value, binding, { [REQUEST_HEADER]: randomUUID() });
     return Object.freeze({
-      create: (name, manifest) =>
-        guestJson("POST", "/children", { ...manifest, name: String(name) }, "SANDBOXES", id()),
-      get: (name, { waitMs } = {}) =>
-        guestJson("GET", `${path(name)}${query({ wait_ms: waitMs })}`, undefined, "SANDBOXES"),
-      list: () => guestJson("GET", "/children", undefined, "SANDBOXES"),
-      remove: (name) => guestJson("DELETE", path(name), undefined, "SANDBOXES", id()),
+      create: (name, manifest) => change("POST", "/children", { ...manifest, name: String(name) }),
+      get: (name, { waitMs } = {}) => read(`${path(name)}${query({ wait_ms: waitMs })}`),
+      list: () => read("/children"),
+      remove: (name) => change("DELETE", path(name)),
       logs: (name, { offset, waitMs } = {}) =>
-        guestJson(
-          "GET",
-          `${path(name)}/logs${query({ offset, wait_ms: waitMs })}`,
-          undefined,
-          "SANDBOXES",
-        ),
+        read(`${path(name)}/logs${query({ offset, wait_ms: waitMs })}`),
       // Runs `argv` and waits up to `waitMs` for it to exit; a command still
       // running answers its state, which `command` asks about again.
-      exec: (name, argv, { waitMs = 30000 } = {}) =>
-        guestJson(
-          "POST",
-          `${path(name)}/exec${query({ wait_ms: waitMs })}`,
-          { argv: argv.map(String) },
-          "SANDBOXES",
-          id(),
-        ),
+      exec: (name, argv, { waitMs = EXEC_WAIT_MS } = {}) =>
+        change("POST", `${path(name)}/exec${query({ wait_ms: waitMs })}`, {
+          argv: argv.map(String),
+        }),
       command: (name, request, attempt, { waitMs } = {}) =>
-        guestJson(
-          "GET",
+        read(
           `${path(name)}/exec/${encodeURIComponent(request)}${query({ attempt, wait_ms: waitMs })}`,
-          undefined,
-          "SANDBOXES",
         ),
     });
   };
@@ -1460,7 +1454,7 @@
       call: async (...args) => {
         const handle = await submit(args, {});
         for (;;) {
-          const answer = await result(handle, { waitMs: 25000 });
+          const answer = await result(handle, { waitMs: CALL_WAIT_MS });
           if (answer !== undefined) return answer.value;
         }
       },
@@ -1480,7 +1474,7 @@
     ...bucketBindings,
     ...functionBindings,
     [guest.api]: api,
-    ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes() } : {}),
+    ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes(guest.sandboxes) } : {}),
   });
 
   // The waitUntil work of each running invocation, by ID.

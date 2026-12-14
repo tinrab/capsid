@@ -46,10 +46,7 @@ pub enum GuestReply {
     EventLease(EventLease),
 
     // A script of the host's project, which acts with its own roles.
-    Script {
-        script: ScriptId,
-        project: ProjectId,
-    },
+    Script(ScriptId),
 
     Token(Token),
 
@@ -63,10 +60,7 @@ pub enum GuestReply {
 
     Service(ServiceView),
 
-    Next {
-        function: FunctionId,
-        next: Next,
-    },
+    Next { function: FunctionId, next: Next },
 
     Submitted(Submitted),
 
@@ -90,10 +84,7 @@ pub enum GuestReply {
 
     // The project of a bucket the instance may use, and the most one of its
     // objects may hold.
-    Admitted {
-        project: ProjectId,
-        most: u64,
-    },
+    Admitted { project: ProjectId, most: u64 },
 
     Object(Box<Object>),
 

@@ -868,9 +868,6 @@ def operator(report, session, script, deploy, known, fetch, args):
         timeout=300,
         interval=1,
     )
-    (report.directory / "operator.json").write_text(
-        json.dumps({"started": started, "over": over, "probe": probe}, indent=2)
-    )
     fetch("operator", "/remove")
     removed = session.wait(
         lambda: json.loads(fetch("operator", "/list").stdout) == [],

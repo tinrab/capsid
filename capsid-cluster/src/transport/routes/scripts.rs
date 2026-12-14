@@ -40,14 +40,11 @@ pub(crate) async fn api(
             }),
         },
     };
-    let GuestReply::Script { script, project } = submit(connection, peer, caller).await? else {
+    let GuestReply::Script(script) = submit(connection, peer, caller).await? else {
         return Err(Error::internal(
             "guest authority returned an unexpected reply",
         ));
     };
 
-    connection
-        .api()?
-        .serve(ScriptCaller { script, project }, request)
-        .await
+    connection.api()?.serve(ScriptCaller(script), request).await
 }
