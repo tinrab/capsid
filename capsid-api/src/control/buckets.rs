@@ -1,28 +1,30 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    Name, RequestId,
-    bucket::{Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing, Object, Write},
+    RequestId,
+    bucket::{
+        Bucket, Conditions, CopyObject, CreateRequest, Inspection, ListQuery, Listing, Object,
+        Write,
+    },
 };
 use capsid_protocol::ContentDigest;
 
 pub(crate) struct Create {
-    pub request_id: RequestId,
-
-    pub name: Name,
+    pub request: CreateRequest,
 }
 
 impl Request for Create {
     type Reply = Bucket;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Bucket> {
+        let CreateRequest { request_id, name } = self.request;
         Ok(context
             .store
-            .create_bucket(self.request_id, &self.name, context.wall)?)
+            .create_bucket(request_id, &name, context.wall)?)
     }
 }
 
@@ -67,7 +69,7 @@ impl Request for Remove {
 }
 
 // Whether the project may write an object of these bytes, before they are
-// sent; answers the bucket and the most one object may hold.
+// sent.
 pub(crate) struct Admit {
     pub target: String,
 
@@ -77,12 +79,15 @@ pub(crate) struct Admit {
 }
 
 impl Request for Admit {
-    type Reply = (Bucket, u64);
+    type Reply = Bucket;
 
-    fn run(self, context: Context<'_>) -> Result<(Bucket, u64)> {
-        Ok(context
-            .store
-            .admit_bucket_object(&self.target, Some(&self.digest), Some(self.bytes))?)
+    fn run(self, context: Context<'_>) -> Result<Bucket> {
+        let (bucket, _) = context.store.admit_bucket_object(
+            &self.target,
+            Some(&self.digest),
+            Some(self.bytes),
+        )?;
+        Ok(bucket)
     }
 }
 
@@ -122,7 +127,7 @@ impl Request for Duplicate {
     }
 }
 
-// The object and the project of its bucket.
+// The object with its bucket, whose project holds the blob.
 pub(crate) struct Head {
     pub target: String,
 

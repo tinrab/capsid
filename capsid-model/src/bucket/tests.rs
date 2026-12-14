@@ -23,6 +23,8 @@ fn test_bucket_names_have_at_least_three_characters() -> Result {
     validate_name(&"abc".parse()?)?;
     assert!("v1".parse::<Binding>().is_err());
     assert!("Reports".parse::<Binding>().is_err());
+    assert!("daily_reports".parse::<Binding>().is_err());
+    assert!("reports-".parse::<Binding>().is_err());
     Ok(())
 }
 

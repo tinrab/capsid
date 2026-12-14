@@ -12,6 +12,7 @@ use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
     InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
+    bucket,
     durable::MAX_READY_TIMEOUT_MS,
     function::MAX_WAIT_MS,
     ledger,
@@ -417,7 +418,7 @@ impl Client {
         body: Body,
         length: u64,
     ) -> Result<Vec<u8>> {
-        self.send_with_headers(method, path, body, length, HeaderMap::new())
+        self.send_with_headers(method, path, body, length, HeaderMap::new(), None)
             .await
             .result
             .map(|reply| reply.bytes)
@@ -454,6 +455,20 @@ impl Client {
         bytes: Bytes,
         headers: HeaderMap,
     ) -> Result<Buffered> {
+        self.send_buffered_within(method, path, bytes, headers, None)
+            .await
+    }
+
+    // As `send_buffered`, with a deadline for the answer in place of the one
+    // the route implies.
+    async fn send_buffered_within(
+        &self,
+        method: Method,
+        path: &str,
+        bytes: Bytes,
+        headers: HeaderMap,
+        deadline: Option<Duration>,
+    ) -> Result<Buffered> {
         let attempts = match &self.endpoint {
             Endpoint::Https(https) => https.servers(),
             _ => 1,
@@ -465,7 +480,14 @@ impl Client {
                 .map_err(|never| match never {})
                 .boxed_unsync();
             let sent = self
-                .send_with_headers(method.clone(), path, body, length, headers.clone())
+                .send_with_headers(
+                    method.clone(),
+                    path,
+                    body,
+                    length,
+                    headers.clone(),
+                    deadline,
+                )
                 .await;
             if sent.result.is_ok() || attempt >= attempts || !sent.refused_by_follower {
                 return sent.result;
@@ -482,6 +504,7 @@ impl Client {
         body: Body,
         length: u64,
         headers: HeaderMap,
+        deadline: Option<Duration>,
     ) -> Sent {
         let mut refused_by_follower = false;
         let result = self
@@ -491,6 +514,7 @@ impl Client {
                 body,
                 length,
                 headers,
+                deadline,
                 &mut refused_by_follower,
             )
             .await;
@@ -500,6 +524,10 @@ impl Client {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request's parts, its deadline, and the follower flag the retry reads"
+    )]
     async fn exchange_with_headers(
         &self,
         method: Method,
@@ -507,6 +535,7 @@ impl Client {
         body: Body,
         length: u64,
         headers: HeaderMap,
+        deadline: Option<Duration>,
         refused_by_follower: &mut bool,
     ) -> Result<Buffered> {
         // An artifact upload verifies bounded image data. Give it the upload
@@ -526,7 +555,9 @@ impl Client {
         let ledger_wait = method == Method::GET
             && route::within(route::LEDGERS, path)
             && path.contains("/entries");
-        let deadline = if commit {
+        let deadline = if let Some(deadline) = deadline {
+            deadline
+        } else if commit {
             COMMIT_TIMEOUT
         } else if activation {
             // The daemon answers within the class's own ready timeout.
@@ -616,21 +647,22 @@ impl Client {
             .bytes)
     }
 
-    pub async fn delete<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
-        let reply = self
+    pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let bytes = self
             .send_buffered(Method::DELETE, path, Bytes::new(), HeaderMap::new())
-            .await?;
-        Ok(serde_json::from_slice(&reply.bytes)?)
+            .await?
+            .bytes;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
-    // Streams the body of a GET into `sink` and returns the answer's status
-    // and headers; a 304 has no body.
+    // Streams the body of a GET into `sink`; a 304 has no body.
     pub async fn download(
         &self,
         path: &str,
         headers: HeaderMap,
         sink: &mut (impl AsyncWrite + Unpin),
-    ) -> Result<(StatusCode, HeaderMap)> {
+    ) -> Result<StatusCode> {
+        self.seek_leader().await?;
         let mut request =
             exchange::build(self.request(Method::GET, path), Full::new(Bytes::new()))?;
         request.headers_mut().extend(headers);
@@ -643,7 +675,6 @@ impl Client {
             return Err(reply.rejection().await);
         }
 
-        let answer = reply.response.headers().clone();
         let mut body = reply.response.into_body();
         while let Some(frame) =
             with_deadline(BODY_STALL_TIMEOUT, "download body", body.frame()).await?
@@ -656,7 +687,7 @@ impl Client {
         }
 
         sink.flush().await?;
-        Ok((status, answer))
+        Ok(status)
     }
 
     // Every record of a list that comes in pages.
@@ -682,6 +713,29 @@ impl Client {
     ) -> Result<R> {
         let bytes = serde_json::to_vec(value)?;
         self.post_bytes(path, bytes).await
+    }
+
+    // Writes an object of `bytes` whose pieces the controller holds; the
+    // answer waits until a majority of controllers hold them too.
+    pub async fn put_object<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        bytes: u64,
+    ) -> Result<T> {
+        let deadline = bucket::majority_wait(bytes) + CONTROL_TIMEOUT;
+        Ok(serde_json::from_slice(
+            &self
+                .send_buffered_within(
+                    Method::PUT,
+                    path,
+                    Bytes::from(body),
+                    HeaderMap::new(),
+                    Some(deadline),
+                )
+                .await?
+                .bytes,
+        )?)
     }
 
     pub async fn put_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {

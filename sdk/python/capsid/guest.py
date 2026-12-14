@@ -135,13 +135,14 @@ class Client:
         if query:
             target += "?" + urllib.parse.urlencode(query)
         connection = self._connection()
-        connection.request(method, target, headers=dict(headers or {}))
-        response = connection.getresponse()
-        if not 200 <= response.status < 300:
-            try:
+        try:
+            connection.request(method, target, headers=dict(headers or {}))
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
                 raise (failure or _error)(response.status, response.read())
-            finally:
-                connection.close()
+        except BaseException:
+            connection.close()
+            raise
         return response
 
 

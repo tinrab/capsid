@@ -12,11 +12,11 @@ use capsid_protocol::ContentDigest;
 use super::*;
 use crate::testing;
 
+const NOW: UnixMillis = UnixMillis::from_ms(1_000);
+
 fn refusal<T>(result: capsid_database::Result<T>) -> Option<Category> {
     result.err().map(|error| error.category())
 }
-
-const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 fn write(key: &str, content: &str, bytes: u64) -> Write {
     Write {
@@ -208,7 +208,7 @@ fn test_a_quota_refuses_new_bytes_only() -> Result {
             .put_object(bucket.id, &write("c", "other", 2 * MIB), None, NOW)
             .is_err()
     );
-    // An overwrite with smaller bytes fits once the old ones go.
+    // A smaller object still fits beside the first.
     store.put_object(bucket.id, &write("c", "small", MIB), None, NOW)?;
     Ok(())
 }

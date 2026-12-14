@@ -37,12 +37,7 @@ use crate::{
 const PIECE_TIMEOUT: Duration = Duration::from_secs(120);
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Bucket>> {
-    state
-        .reply(control::Create {
-            request_id: request.request_id,
-            name: request.name,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Bucket>>> {
@@ -74,7 +69,7 @@ async fn receive(
     Query(piece): Query<Piece>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let (bucket, _) = state
+    let bucket = state
         .call(control::Admit {
             target,
             digest: piece.digest.clone(),
@@ -112,7 +107,7 @@ async fn put_object(
 ) -> Result<Json<Object>> {
     let PutRequest { request_id, write } = request;
     write.validate()?;
-    let (bucket, _) = state
+    let bucket = state
         .call(control::Admit {
             target: target.clone(),
             digest: write.digest.clone(),
@@ -144,21 +139,20 @@ fn conditions(headers: &HeaderMap, if_match: Option<&str>) -> Result<Conditions>
     )?)
 }
 
-fn value(text: &str) -> Result<HeaderValue> {
+fn header_value(text: &str) -> Result<HeaderValue> {
     HeaderValue::from_str(text)
         .map_err(|error| Error::invalid("a header value is not valid").with_source(error))
 }
 
-// The headers that describe an object.
 fn described(object: &Object) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, value(&object.content_type)?);
-    headers.insert(header::ETAG, value(&object.etag())?);
+    headers.insert(header::CONTENT_TYPE, header_value(&object.content_type)?);
+    headers.insert(header::ETAG, header_value(&object.etag())?);
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     for (name, text) in &object.metadata {
         let name = HeaderName::try_from(format!("{METADATA_HEADER_PREFIX}{name}"))
             .map_err(|error| Error::invalid("a metadata name is not valid").with_source(error))?;
-        headers.insert(name, value(text)?);
+        headers.insert(name, header_value(text)?);
     }
     Ok(headers)
 }
@@ -200,7 +194,7 @@ async fn get_object(
     let status = if range.is_some() {
         let end = start + length.saturating_sub(1);
         let content_range = format!("bytes {start}-{end}/{}", object.bytes);
-        answer.insert(header::CONTENT_RANGE, value(&content_range)?);
+        answer.insert(header::CONTENT_RANGE, header_value(&content_range)?);
         StatusCode::PARTIAL_CONTENT
     } else {
         StatusCode::OK

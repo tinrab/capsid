@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, env, ptr, time::Instant};
 
 use capsid_core::{ErrorReport, units::mib};
-use capsid_model::{durable::METHOD_HEADER, script::LoadedVersion};
-use capsid_protocol::network::BROKER_URL;
+use capsid_model::{bucket::METADATA_HEADER_PREFIX, durable::METHOD_HEADER, script::LoadedVersion};
+use capsid_protocol::{guest::REQUEST_HEADER, network::BROKER_URL};
 use serde::Serialize;
 use v8::json;
 
@@ -28,6 +28,18 @@ struct DurableBindings<'a> {
     method_header: &'a str,
 
     socket_header: &'a str,
+}
+
+// The version's bucket bindings in `env`, with the headers the guest API
+// reads.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BucketBindings<'a> {
+    bindings: Vec<&'a str>,
+
+    metadata_prefix: &'a str,
+
+    request_header: &'a str,
 }
 
 // One version of a script in its own isolate, with the runtime layer and the
@@ -230,7 +242,11 @@ fn runtime<'s>(
         method_header: METHOD_HEADER,
         socket_header: SOCKET_HEADER,
     })?;
-    let buckets = serde_json::to_string(&version.buckets.keys().collect::<Vec<_>>())?;
+    let buckets = serde_json::to_string(&BucketBindings {
+        bindings: version.buckets.keys().map(String::as_str).collect(),
+        metadata_prefix: METADATA_HEADER_PREFIX,
+        request_header: REQUEST_HEADER,
+    })?;
     let (Some(source), Some(values), Some(durables), Some(buckets)) = (
         v8::String::new(tc, RUNTIME),
         v8::String::new(tc, &values),

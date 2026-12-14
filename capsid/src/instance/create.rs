@@ -14,8 +14,7 @@ use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
     RequestId, Resources, RunSpec, Runtime, Selector, VolumeMountRequest, WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
-    bucket::Binding as BucketBinding,
-    bundle,
+    bucket, bundle,
     cluster::Labels,
     dataset, event, gpu,
     ledger::Binding,
@@ -116,7 +115,7 @@ pub(crate) struct RunArgs {
         long = "bucket",
         help = "A bucket the sandbox reads and writes, as NAME, or NAME:read to only read it"
     )]
-    buckets: Vec<BucketBinding>,
+    buckets: Vec<bucket::Binding>,
 
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
@@ -353,7 +352,7 @@ struct Settings {
     private_network: Option<Attachment>,
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
-    buckets: Vec<BucketBinding>,
+    buckets: Vec<bucket::Binding>,
     identity: Delivery,
     resources: Resources,
     runtime: Runtime,
@@ -447,7 +446,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     };
     validate_secrets(&secrets, &environment)?;
     Binding::validate_all(&args.ledgers)?;
-    BucketBinding::validate_all(&args.buckets)?;
+    bucket::Binding::validate_all(&args.buckets)?;
     PublishedPort::validate_all(&args.published_ports)?;
     args.restart.validate(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {

@@ -1,5 +1,6 @@
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 
+use capsid_artifact::blob::Blobs;
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
@@ -85,28 +86,26 @@ pub(crate) async fn blob(
         ));
     };
 
-    let root = Arc::clone(&connection.root);
+    let files = Blobs::of(&connection.root, project);
+    let transfers = &connection.operations;
     match step {
         BlobStep::Append {
             upload,
             offset,
             data,
             ..
-        } => blobs::blocking(&root, project, move |blobs| {
-            blobs.append(upload, offset, &data, most)
-        })
-        .await
-        .map(BlobReply::Held),
+        } => transfers
+            .transfer(move || files.append(upload, offset, &data, most))
+            .await
+            .map(BlobReply::Held),
         BlobStep::Finish { upload } => {
-            let (digest, bytes) =
-                blobs::blocking(&root, project, move |blobs| blobs.finish(upload)).await?;
+            let (digest, bytes) = transfers.transfer(move || files.finish(upload)).await?;
             Ok(BlobReply::Blob { digest, bytes })
         }
         BlobStep::Join { upload, parts, .. } => {
-            let (digest, bytes) = blobs::blocking(&root, project, move |blobs| {
-                blobs.join(upload, &parts, most)
-            })
-            .await?;
+            let (digest, bytes) = transfers
+                .transfer(move || files.join(upload, &parts, most))
+                .await?;
             Ok(BlobReply::Blob { digest, bytes })
         }
         BlobStep::Spread { digest, bytes } => {
@@ -115,12 +114,17 @@ pub(crate) async fn blob(
                 digest: &digest,
                 bytes,
             };
-            let held =
-                blobs::spread(&root, &connection.authority, &connection.controllers, blob).await?;
+            let held = blobs::spread(
+                &connection.root,
+                &connection.authority,
+                &connection.controllers,
+                blob,
+            )
+            .await?;
             Ok(BlobReply::Spread(held))
         }
         BlobStep::Discard { upload } => {
-            blobs::blocking(&root, project, move |blobs| blobs.discard(upload)).await?;
+            transfers.transfer(move || files.discard(upload)).await?;
             Ok(BlobReply::Done)
         }
         BlobStep::Read {
@@ -135,7 +139,7 @@ pub(crate) async fn blob(
             };
             let until = Some(Instant::now() + SLICE);
             let held = blobs::obtain(
-                &root,
+                &connection.root,
                 &connection.authority,
                 &connection.controllers,
                 blob,
@@ -148,11 +152,10 @@ pub(crate) async fn blob(
                 ));
             }
 
-            blobs::blocking(&root, project, move |blobs| {
-                blobs.read(&digest, offset, CHUNK_BYTES)
-            })
-            .await
-            .map(BlobReply::Data)
+            transfers
+                .transfer(move || files.read(&digest, offset, CHUNK_BYTES))
+                .await
+                .map(BlobReply::Data)
         }
     }
 }

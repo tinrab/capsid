@@ -1110,7 +1110,8 @@
 
   // Buckets, in the shape of R2's binding, over the guest API's bucket routes.
 
-  const META_PREFIX = "x-capsid-meta-";
+  const METADATA_PREFIX = buckets.metadataPrefix;
+  const REQUEST_HEADER = buckets.requestHeader;
 
   const quoteEtag = (etag) => {
     const text = String(etag);
@@ -1137,15 +1138,6 @@
     const offset = range.offset ?? 0;
     if (range.length !== undefined) return `bytes=${offset}-${offset + range.length - 1}`;
     return `bytes=${offset}-`;
-  };
-
-  const failure = async (response, what) => {
-    const text = await response.text();
-    let message = text;
-    try {
-      message = JSON.parse(text).error ?? text;
-    } catch {}
-    return new Error(message.trim() || `${what} answered ${response.status}`);
   };
 
   class BucketObject {
@@ -1203,10 +1195,20 @@
     };
     const keyPath = (route, key) => `/${route}?key=${encodeURIComponent(String(key))}`;
 
+    // The guest API's `error` from a response that is not OK.
+    const failed = async (response) => {
+      const text = await response.text();
+      let message = text;
+      try {
+        message = JSON.parse(text).error ?? text;
+      } catch {}
+      return new Error(message.trim() || `bucket ${binding} answered ${response.status}`);
+    };
+
     const head = async (key) => {
       const response = await send("GET", keyPath("head", key));
       if (response.status === 404) return null;
-      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      if (!response.ok) throw await failed(response);
       return new BucketObject(await response.json());
     };
 
@@ -1219,10 +1221,10 @@
       if (response.status === 404) return null;
       // A condition that fails gives the object without its body, as R2 does.
       if (response.status === 304 || response.status === 412) return head(key);
-      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      if (!response.ok) throw await failed(response);
       const metadata = {};
       for (const [name, text] of response.headers) {
-        if (name.startsWith(META_PREFIX)) metadata[name.slice(META_PREFIX.length)] = text;
+        if (name.startsWith(METADATA_PREFIX)) metadata[name.slice(METADATA_PREFIX.length)] = text;
       }
       let size = Number(response.headers.get("content-length"));
       let returned;
@@ -1249,26 +1251,26 @@
       conditionHeaders(options.onlyIf, headers);
       const http = options.httpMetadata;
       const contentType = http instanceof Headers ? http.get("content-type") : http?.contentType;
-      if (contentType) headers.set("content-type", contentType);
+      // Set even when the script gives none, so a string is not stored as text.
+      headers.set("content-type", contentType || "application/octet-stream");
       for (const [name, text] of Object.entries(options.customMetadata ?? {})) {
-        headers.set(`${META_PREFIX}${name}`, String(text));
+        headers.set(`${METADATA_PREFIX}${name}`, String(text));
       }
-      headers.set("x-capsid-request-id", randomUUID());
+      headers.set(REQUEST_HEADER, randomUUID());
       const body =
         value instanceof Response || value instanceof Request
           ? await value.arrayBuffer()
           : (value ?? new Uint8Array());
-      if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
       const response = await send("PUT", keyPath("objects", key), { headers, body });
       if (response.status === 412) return null;
-      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      if (!response.ok) throw await failed(response);
       return new BucketObject(await response.json());
     };
 
     const remove = async (keys) => {
       for (const key of Array.isArray(keys) ? keys : [keys]) {
         const response = await send("DELETE", keyPath("objects", key));
-        if (!response.ok) throw await failure(response, `bucket ${binding}`);
+        if (!response.ok) throw await failed(response);
       }
     };
 
@@ -1276,11 +1278,11 @@
       const query = new URLSearchParams();
       if (options.prefix) query.set("prefix", options.prefix);
       if (options.delimiter) query.set("delimiter", options.delimiter);
-      if (options.cursor) query.set("after", options.cursor);
-      if (options.startAfter && !options.cursor) query.set("after", options.startAfter);
+      const after = options.cursor || options.startAfter;
+      if (after) query.set("after", after);
       if (options.limit !== undefined) query.set("limit", String(options.limit));
       const response = await send("GET", `/list?${query}`);
-      if (!response.ok) throw await failure(response, `bucket ${binding}`);
+      if (!response.ok) throw await failed(response);
       const listing = await response.json();
       const truncated = listing.next != null;
       return {
@@ -1295,7 +1297,7 @@
   };
 
   const bucketBindings = Object.fromEntries(
-    buckets.map((binding) => [binding, bucketBinding(binding)]),
+    buckets.bindings.map((binding) => [binding, bucketBinding(binding)]),
   );
 
   const env = Object.freeze({ ...values, ...bindings, ...bucketBindings });

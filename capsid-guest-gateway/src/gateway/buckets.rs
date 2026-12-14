@@ -33,16 +33,119 @@ use crate::{
 };
 
 // A read waits this long for the leader to fetch an object it lacks.
-const READ_WAIT: Duration = Duration::from_secs(600);
+const READ_TIMEOUT: Duration = Duration::from_secs(600);
 
-const READ_RETRY: Duration = Duration::from_millis(500);
+// How long a busy read or a spread that reached no majority waits to try
+// again.
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 // A copy names its source and target in JSON.
 const MAX_COPY_BYTES: usize = 16 * 1024;
 
+// What an object is, apart from its bytes.
+#[derive(Clone)]
+pub(crate) struct Description {
+    pub(crate) key: String,
+
+    pub(crate) content_type: String,
+
+    pub(crate) metadata: BTreeMap<String, String>,
+
+    pub(crate) conditions: Conditions,
+}
+
 pub(crate) fn name(text: &str) -> Result<Name> {
     text.parse()
         .map_err(|error| Error::not_found(format!("no bucket is named {text}")).with_source(error))
+}
+
+// The object a write of `key` describes in its headers, its metadata under
+// `prefix`.
+pub(crate) fn description(key: &str, headers: &HeaderMap, prefix: &str) -> Result<Description> {
+    let description = Description {
+        key: key.to_owned(),
+        content_type: content_type(headers)?,
+        metadata: metadata(headers, prefix)?,
+        conditions: conditions(headers)?,
+    };
+    bucket::validate_key(&description.key)?;
+    bucket::validate_metadata(&description.content_type, &description.metadata)?;
+    Ok(description)
+}
+
+fn metadata(headers: &HeaderMap, prefix: &str) -> Result<BTreeMap<String, String>> {
+    let mut metadata = BTreeMap::new();
+    for (name, value) in headers {
+        if let Some(name) = name.as_str().strip_prefix(prefix) {
+            let value = value
+                .to_str()
+                .map_err(|error| Error::invalid("metadata is not text").with_source(error))?;
+            metadata.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    Ok(metadata)
+}
+
+pub(crate) fn conditions(headers: &HeaderMap) -> Result<Conditions> {
+    let text = |name| net::header::<String>(headers, name, "condition");
+    Ok(Conditions::parse(
+        text(header::IF_MATCH)?.as_deref(),
+        text(header::IF_NONE_MATCH)?.as_deref(),
+    )?)
+}
+
+fn range(headers: &HeaderMap) -> Result<Option<Range>> {
+    Ok(net::header::<String>(headers, header::RANGE, "range")?
+        .map(|text| Range::parse(&text))
+        .transpose()?
+        .flatten())
+}
+
+fn content_type(headers: &HeaderMap) -> Result<String> {
+    Ok(
+        net::header::<String>(headers, header::CONTENT_TYPE, "content type")?
+            .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()),
+    )
+}
+
+pub(crate) fn declared(headers: &HeaderMap) -> Result<Option<u64>> {
+    Ok(net::header(
+        headers,
+        header::CONTENT_LENGTH,
+        "content length",
+    )?)
+}
+
+pub(crate) fn header_value(text: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(text)
+        .map_err(|error| Error::invalid("a header value is not valid").with_source(error))
+}
+
+// The authority's answer to an operation on an object of `bucket`, as the
+// kind of reply it gives.
+pub(crate) async fn operate<T: TryFrom<GuestReply, Error = Error>>(
+    context: &Context,
+    bucket: &Name,
+    operation: BucketOperation,
+) -> Result<T> {
+    let operation = GuestOperation::Bucket {
+        bucket: bucket.clone(),
+        operation,
+    };
+    authority(context, operation).await?.try_into()
+}
+
+pub(crate) async fn bound(context: &Context) -> Result<Vec<Bucket>> {
+    authority(context, GuestOperation::Buckets)
+        .await?
+        .try_into()
+}
+
+async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
+    let operation = BucketOperation::Head {
+        key: key.to_owned(),
+    };
+    operate(context, bucket, operation).await
 }
 
 // A step of an object's bytes, which the leader takes or serves.
@@ -63,31 +166,6 @@ pub(crate) async fn blob(context: &Context, bucket: &Name, step: BlobStep) -> Re
         gateway.link.call(&request),
     )
     .await?
-}
-
-pub(crate) async fn operate(
-    context: &Context,
-    bucket: &Name,
-    operation: BucketOperation,
-) -> Result<GuestReply> {
-    let operation = GuestOperation::Bucket {
-        bucket: bucket.clone(),
-        operation,
-    };
-    authority(context, operation).await
-}
-
-pub(crate) async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
-    let operation = BucketOperation::Head {
-        key: key.to_owned(),
-    };
-    operate(context, bucket, operation).await?.try_into()
-}
-
-pub(crate) async fn bound(context: &Context) -> Result<Vec<Bucket>> {
-    authority(context, GuestOperation::Buckets)
-        .await?
-        .try_into()
 }
 
 // Sends a body to the leader in pieces under a new upload, which becomes a
@@ -129,7 +207,7 @@ async fn send(
         }
 
         // The first piece starts the upload, so an empty body sends one too.
-        while buffer.len() >= CHUNK_BYTES || ended && (!buffer.is_empty() || !started) {
+        while buffer.len() >= CHUNK_BYTES || (ended && (!buffer.is_empty() || !started)) {
             let rest = buffer.split_off(buffer.len().min(CHUNK_BYTES));
             let data = mem::replace(&mut buffer, rest);
             let length = len_u64(data.len());
@@ -163,7 +241,7 @@ async fn send(
 }
 
 // Waits until a majority of controllers holds the blob.
-pub(crate) async fn spread(
+async fn spread(
     context: &Context,
     bucket: &Name,
     digest: &ContentDigest,
@@ -177,7 +255,9 @@ pub(crate) async fn spread(
         };
         match blob(context, bucket, step).await? {
             BlobReply::Spread(true) => return Ok(()),
-            BlobReply::Spread(false) if Instant::now() < deadline => {}
+            BlobReply::Spread(false) if Instant::now() < deadline => {
+                time::sleep(RETRY_INTERVAL).await;
+            }
             BlobReply::Spread(false) => {
                 return Err(Error::timed_out(
                     "a majority of controllers did not take the object in time; send it again",
@@ -186,17 +266,6 @@ pub(crate) async fn spread(
             _ => return Err(unexpected()),
         }
     }
-}
-
-// What an object is, apart from its bytes.
-pub(crate) struct Description {
-    pub(crate) key: String,
-
-    pub(crate) content_type: String,
-
-    pub(crate) metadata: BTreeMap<String, String>,
-
-    pub(crate) conditions: Conditions,
 }
 
 // Records an object whose blob is on the leader, once a majority holds it.
@@ -216,9 +285,7 @@ pub(crate) async fn commit(
         metadata: description.metadata,
         conditions: description.conditions,
     };
-    operate(context, bucket, BucketOperation::Put { request, write })
-        .await?
-        .try_into()
+    operate(context, bucket, BucketOperation::Put { request, write }).await
 }
 
 pub(crate) async fn write(
@@ -229,7 +296,8 @@ pub(crate) async fn write(
     declared: Option<u64>,
     request: Option<RequestId>,
 ) -> Result<Object> {
-    // A body that a condition refuses is not sent.
+    // A body that a condition refuses is not sent, unless the object is this
+    // request's own from an earlier try.
     if !description.conditions.is_empty() {
         let current = match head(context, bucket, &description.key).await {
             Ok(object) => Some(object),
@@ -250,21 +318,22 @@ pub(crate) async fn write(
 async fn piece(
     context: &Context,
     bucket: &Name,
-    object: (&ContentDigest, u64),
+    digest: &ContentDigest,
+    bytes: u64,
     offset: u64,
 ) -> Result<Vec<u8>> {
-    let deadline = Instant::now() + READ_WAIT;
+    let deadline = Instant::now() + READ_TIMEOUT;
     loop {
         let step = BlobStep::Read {
-            digest: object.0.clone(),
-            bytes: object.1,
+            digest: digest.clone(),
+            bytes,
             offset,
         };
         match blob(context, bucket, step).await {
             Ok(BlobReply::Data(data)) => return Ok(data),
             Ok(_) => return Err(unexpected()),
             Err(error) if error.is_busy() && Instant::now() < deadline => {
-                time::sleep(READ_RETRY).await;
+                time::sleep(RETRY_INTERVAL).await;
             }
             Err(error) => return Err(error),
         }
@@ -273,13 +342,7 @@ async fn piece(
 
 // The bytes of an object from `start`, `length` of them, read from the leader
 // as the body is sent.
-pub(crate) fn stream(
-    context: Arc<Context>,
-    bucket: Name,
-    object: &Object,
-    start: u64,
-    length: u64,
-) -> Body {
+fn stream(context: Arc<Context>, bucket: Name, object: &Object, start: u64, length: u64) -> Body {
     let (digest, bytes, end) = (object.digest.clone(), object.bytes, start + length);
     let pieces = stream::try_unfold(start, move |offset| {
         let (context, bucket, digest) = (Arc::clone(&context), bucket.clone(), digest.clone());
@@ -288,7 +351,7 @@ pub(crate) fn stream(
                 return Ok(None);
             }
 
-            let mut data = piece(&context, &bucket, (&digest, bytes), offset).await?;
+            let mut data = piece(&context, &bucket, &digest, bytes, offset).await?;
             if data.is_empty() {
                 return Err(Error::internal("an object ended before its size"));
             }
@@ -305,57 +368,8 @@ pub(crate) fn stream(
     Body::from_stream(pieces)
 }
 
-pub(crate) fn header_value(text: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(text)
-        .map_err(|error| Error::invalid("a header value is not valid").with_source(error))
-}
-
-// User metadata from the headers that start with `prefix`.
-pub(crate) fn metadata(headers: &HeaderMap, prefix: &str) -> Result<BTreeMap<String, String>> {
-    let mut metadata = BTreeMap::new();
-    for (name, value) in headers {
-        if let Some(name) = name.as_str().strip_prefix(prefix) {
-            let value = value
-                .to_str()
-                .map_err(|error| Error::invalid("metadata is not text").with_source(error))?;
-            metadata.insert(name.to_owned(), value.to_owned());
-        }
-    }
-    Ok(metadata)
-}
-
-pub(crate) fn conditions(headers: &HeaderMap) -> Result<Conditions> {
-    let text = |name| net::header::<String>(headers, name, "condition");
-    Ok(Conditions::parse(
-        text(header::IF_MATCH)?.as_deref(),
-        text(header::IF_NONE_MATCH)?.as_deref(),
-    )?)
-}
-
-pub(crate) fn range(headers: &HeaderMap) -> Result<Option<Range>> {
-    Ok(net::header::<String>(headers, header::RANGE, "range")?
-        .map(|text| Range::parse(&text))
-        .transpose()?
-        .flatten())
-}
-
-pub(crate) fn content_type(headers: &HeaderMap) -> Result<String> {
-    Ok(
-        net::header::<String>(headers, header::CONTENT_TYPE, "content type")?
-            .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()),
-    )
-}
-
-pub(crate) fn declared(headers: &HeaderMap) -> Result<Option<u64>> {
-    Ok(net::header(
-        headers,
-        header::CONTENT_LENGTH,
-        "content length",
-    )?)
-}
-
 // The headers that describe an object, its metadata under `prefix`.
-pub(crate) fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
+fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, header_value(&object.content_type)?);
     headers.insert(header::ETAG, header_value(&object.etag())?);
@@ -416,9 +430,10 @@ pub(crate) async fn get_object(
     headers: HeaderMap,
 ) -> Result<Response> {
     let query = parameters(query)?;
+    let bucket = name(&bucket)?;
     read(
         context,
-        name(&bucket)?,
+        bucket,
         &query.key,
         &headers,
         METADATA_HEADER_PREFIX,
@@ -434,14 +449,7 @@ pub(crate) async fn put_object(
     body: Body,
 ) -> Result<Json<Object>> {
     let query = parameters(query)?;
-    let description = Description {
-        key: query.key,
-        content_type: content_type(&headers)?,
-        metadata: metadata(&headers, METADATA_HEADER_PREFIX)?,
-        conditions: conditions(&headers)?,
-    };
-    bucket::validate_key(&description.key)?;
-    bucket::validate_metadata(&description.content_type, &description.metadata)?;
+    let description = description(&query.key, &headers, METADATA_HEADER_PREFIX)?;
     let request = net::header(&headers, REQUEST_HEADER, "request ID")?;
     let declared = declared(&headers)?;
     let bucket = name(&bucket)?;
@@ -465,8 +473,7 @@ pub(crate) async fn delete_object(
         key: query.key,
         conditions,
     };
-    let deleted = operate(&context, &name(&bucket)?, operation).await?;
-    Ok(Json(deleted.try_into()?))
+    Ok(Json(operate(&context, &name(&bucket)?, operation).await?))
 }
 
 pub(crate) async fn head_object(
@@ -488,8 +495,7 @@ pub(crate) async fn copy_object(
         request: request.request_id,
         copy: request.copy,
     };
-    let copied = operate(&context, &name(&bucket)?, operation).await?;
-    Ok(Json(copied.try_into()?))
+    Ok(Json(operate(&context, &name(&bucket)?, operation).await?))
 }
 
 pub(crate) async fn list_objects(
@@ -497,7 +503,9 @@ pub(crate) async fn list_objects(
     Path(bucket): Path<String>,
     query: Parameters<ListQuery>,
 ) -> Result<Json<Listing>> {
-    let query = parameters(query)?;
-    let listing = operate(&context, &name(&bucket)?, BucketOperation::List { query }).await?;
-    Ok(Json(listing.try_into()?))
+    let operation = BucketOperation::List {
+        query: parameters(query)?,
+    };
+    let listing: Listing = operate(&context, &name(&bucket)?, operation).await?;
+    Ok(Json(listing))
 }

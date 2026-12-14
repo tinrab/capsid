@@ -317,7 +317,7 @@ def main():
             and ("500" in egress.stderr or "504" in egress.stderr),
         )
 
-        session.json("bucket", "create", "assets")
+        session.command("bucket", "create", "assets")
         stored = script(
             "stored",
             """export default {
