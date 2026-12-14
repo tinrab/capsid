@@ -169,6 +169,7 @@ fn unescape(text: &str) -> Result<String> {
         plain.push(character);
         rest = &rest[start + end + 1..];
     }
+
     plain.push_str(rest);
     Ok(plain)
 }
@@ -232,6 +233,7 @@ fn failure(error: &Error, target: &Target) -> Response {
     if let Some(bucket) = &target.bucket {
         let _ = write!(body, "<BucketName>{}</BucketName>", escape(bucket));
     }
+
     if let Some(key) = &target.key {
         let _ = write!(body, "<Key>{}</Key>", escape(key));
     }
@@ -299,8 +301,9 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
     let upload = target
         .get("uploadId")
         .map(|id| {
-            id.parse::<UploadId>()
-                .map_err(|_| Error::not_found(format!("upload {id} is not here")))
+            id.parse::<UploadId>().map_err(|error| {
+                Error::not_found(format!("upload {id} is not here")).with_source(error)
+            })
         })
         .transpose()?;
     match (method, upload) {
@@ -348,6 +351,7 @@ async fn list_buckets(context: &Context) -> Result<Response> {
             bucket.created_at.timestamp()
         );
     }
+
     let owner = "<Owner><ID>capsid</ID><DisplayName>capsid</DisplayName></Owner>";
     Ok(xml(
         StatusCode::OK,
@@ -387,7 +391,7 @@ fn untoken(token: &str) -> Result<String> {
                 .ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>>>()?;
-    String::from_utf8(bytes).map_err(|_| invalid())
+    String::from_utf8(bytes).map_err(|error| invalid().with_source(error))
 }
 
 async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Result<Response> {
@@ -397,7 +401,7 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
         .get("max-keys")
         .map(|keys| {
             keys.parse::<u32>()
-                .map_err(|_| Error::invalid("max-keys is a number"))
+                .map_err(|error| Error::invalid("max-keys is a number").with_source(error))
         })
         .transpose()?
         .unwrap_or(MAX_LIST)
@@ -441,6 +445,7 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
     if let Some(delimiter) = &query.delimiter {
         let _ = write!(body, "<Delimiter>{}</Delimiter>", text(delimiter));
     }
+
     if let Some(token) = continuation {
         let _ = write!(
             body,
@@ -448,9 +453,11 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
             escape(token)
         );
     }
+
     if let Some(start_after) = start_after {
         let _ = write!(body, "<StartAfter>{}</StartAfter>", text(start_after));
     }
+
     if let Some(next) = &listing.next {
         let _ = write!(
             body,
@@ -458,9 +465,11 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
             token(next)
         );
     }
+
     if url {
         body.push_str("<EncodingType>url</EncodingType>");
     }
+
     for object in &listing.objects {
         let _ = write!(
             body,
@@ -471,6 +480,7 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
             object.bytes
         );
     }
+
     for prefix in &listing.prefixes {
         let _ = write!(
             body,
@@ -578,7 +588,9 @@ async fn delete_object(
 async fn delete_objects(context: &Context, bucket: &Name, body: Body) -> Result<Response> {
     let body = body::to_bytes(body, MAX_DELETE_BYTES)
         .await
-        .map_err(|_| Error::invalid("the list of keys to delete is too long"))?;
+        .map_err(|error| {
+            Error::invalid("the list of keys to delete is too long").with_source(error)
+        })?;
     let request = String::from_utf8(body.to_vec())
         .map_err(|error| Error::invalid("the request is not UTF-8").with_source(error))?;
     let quiet = element(&request, "Quiet").is_some_and(|quiet| quiet.trim() == "true");
@@ -592,14 +604,12 @@ async fn delete_objects(context: &Context, bucket: &Name, body: Body) -> Result<
     let mut answer = String::new();
     for object in objects {
         let key = unescape(&element(object, "Key").unwrap_or_default())?;
-        let conditions = element(object, "ETag")
-            .map(|etag| parse_etag(&unescape(&etag)?).map_err(Error::from))
-            .transpose()?
-            .map(|digest| bucket::Conditions {
-                if_match: Some(digest),
-                if_none_match: None,
-            })
-            .unwrap_or_default();
+        let conditions = bucket::Conditions {
+            if_match: element(object, "ETag")
+                .map(|etag| parse_etag(&unescape(&etag)?).map_err(Error::from))
+                .transpose()?,
+            if_none_match: None,
+        };
         let operation = BucketOperation::Delete {
             key: key.clone(),
             conditions,
@@ -649,6 +659,7 @@ fn create_multipart(
             },
         );
     }
+
     let body = format!(
         "<Bucket>{}</Bucket><Key>{}</Key><UploadId>{upload}</UploadId>",
         escape(bucket.as_str()),
@@ -696,6 +707,7 @@ async fn upload_part(
             .ok_or_else(|| missing_upload(upload))?;
         multipart.parts.insert(number, (digest.clone(), bytes));
     }
+
     let mut response = StatusCode::OK.into_response();
     response
         .headers_mut()
@@ -735,8 +747,10 @@ fn listed(request: &str, multipart: &Multipart) -> Result<Vec<(ContentDigest, u6
         {
             return Err(Error::invalid(format!("part {number} has another ETag")));
         }
+
         parts.push((digest.clone(), *bytes));
     }
+
     if parts.is_empty() {
         return Err(Error::invalid("a completion lists at least one part"));
     }
@@ -753,7 +767,7 @@ async fn complete_multipart(
     check(context, bucket, key, upload)?;
     let body = body::to_bytes(body, MAX_COMPLETE_BYTES)
         .await
-        .map_err(|_| Error::invalid("the list of parts is too long"))?;
+        .map_err(|error| Error::invalid("the list of parts is too long").with_source(error))?;
     let request = String::from_utf8(body.to_vec())
         .map_err(|error| Error::invalid("the request is not UTF-8").with_source(error))?;
     let (parts, description) = {

@@ -16,7 +16,6 @@ from acceptance_suite import REPO
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
-import capsid  # noqa: E402
 import capsid.bucket  # noqa: E402
 
 METADATA = capsid.bucket.METADATA_PREFIX

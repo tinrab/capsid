@@ -7,6 +7,10 @@ use capsid_protocol::ContentDigest;
 
 use super::*;
 
+fn refusal<T>(result: capsid_error::Result<T>) -> Option<Category> {
+    result.err().map(|error| error.category())
+}
+
 fn blobs() -> Result<(tempfile::TempDir, StateRoot, Blobs)> {
     let directory = tempfile::tempdir()?;
     let root = StateRoot::new(directory.path());
@@ -48,23 +52,20 @@ fn test_uploads_are_named_by_their_digest_when_they_finish() -> Result {
     let upload = UploadId::new();
     assert_eq!(blobs.append(upload, 0, b"part one, ", 100)?, 10);
     assert_eq!(
-        blobs.append(upload, 3, b"x", 100).unwrap_err().category(),
-        Category::Conflict
+        refusal(blobs.append(upload, 3, b"x", 100)),
+        Some(Category::Conflict)
     );
     assert_eq!(blobs.append(upload, 10, b"part two", 100)?, 18);
     let (digest, bytes) = blobs.finish(upload)?;
     assert_eq!(digest, ContentDigest::of(b"part one, part two"));
     assert_eq!(bytes, 18);
     assert!(blobs.holds(&digest));
-    assert_eq!(
-        blobs.finish(upload).unwrap_err().category(),
-        Category::NotFound
-    );
+    assert_eq!(refusal(blobs.finish(upload)), Some(Category::NotFound));
 
     let big = UploadId::new();
     assert_eq!(
-        blobs.append(big, 0, b"too long", 4).unwrap_err().category(),
-        Category::QuotaExceeded
+        refusal(blobs.append(big, 0, b"too long", 4)),
+        Some(Category::QuotaExceeded)
     );
     Ok(())
 }
@@ -85,11 +86,8 @@ fn test_parts_join_in_order() -> Result {
     assert!(blobs.join(UploadId::new(), &parts, 5).is_err());
     let missing = [ContentDigest::of(b"missing")];
     assert_eq!(
-        blobs
-            .join(UploadId::new(), &missing, 100)
-            .unwrap_err()
-            .category(),
-        Category::NotFound
+        refusal(blobs.join(UploadId::new(), &missing, 100)),
+        Some(Category::NotFound)
     );
     Ok(())
 }

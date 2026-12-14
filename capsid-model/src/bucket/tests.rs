@@ -63,8 +63,10 @@ fn test_write_conditions() -> Result {
         ..Conditions::default()
     };
     create.admit_write(None)?;
-    let refused = create.admit_write(Some(&current)).unwrap_err();
-    assert_eq!(refused.category(), Category::PreconditionFailed);
+    assert!(matches!(
+        create.admit_write(Some(&current)),
+        Err(error) if error.category() == Category::PreconditionFailed
+    ));
 
     let swap = Conditions {
         if_match: Some(current.digest.clone()),
@@ -90,10 +92,10 @@ fn test_read_conditions() -> Result {
         if_match: Some(ContentDigest::of(b"other")),
         ..Conditions::default()
     };
-    assert_eq!(
-        pinned.admit_read(&current).unwrap_err().category(),
-        Category::PreconditionFailed
-    );
+    assert!(matches!(
+        pinned.admit_read(&current),
+        Err(error) if error.category() == Category::PreconditionFailed
+    ));
     Ok(())
 }
 

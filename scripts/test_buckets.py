@@ -393,7 +393,7 @@ def cluster(args):
             first.command(
                 "cluster", "token", "--role", "controller", "--output", enrollment
             )
-            subprocess.run(
+            joined = subprocess.run(
                 [
                     controller.capsid, "node", "join-controller",
                     "--state-dir", controller.root,
@@ -402,10 +402,12 @@ def cluster(args):
                     "--api-listen", controller.api,
                 ],
                 capture_output=True,
-                check=True,
+                text=True,
                 timeout=30,
                 env=controller.environment,
             )  # fmt: skip
+            if joined.returncode != 0:
+                raise RuntimeError(f"join-controller failed: {joined.stderr}")
             controller.start()
 
         def running(controller):

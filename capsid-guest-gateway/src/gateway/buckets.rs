@@ -42,7 +42,7 @@ const MAX_COPY_BYTES: usize = 16 * 1024;
 
 pub(crate) fn name(text: &str) -> Result<Name> {
     text.parse()
-        .map_err(|_| Error::not_found(format!("no bucket is named {text}")))
+        .map_err(|error| Error::not_found(format!("no bucket is named {text}")).with_source(error))
 }
 
 // A step of an object's bytes, which the leader takes or serves.
@@ -297,6 +297,7 @@ pub(crate) fn stream(
             if let Ok(wanted) = usize::try_from(end - offset) {
                 data.truncate(wanted);
             }
+
             let next = offset + len_u64(data.len());
             Ok::<_, Error>(Some((Bytes::from(data), next)))
         }

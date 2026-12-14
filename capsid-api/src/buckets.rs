@@ -84,11 +84,12 @@ async fn receive(
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
         let data = body::to_bytes(body, to_usize(PIECE_BYTES, "bucket piece limit")?)
             .await
-            .map_err(|_| {
+            .map_err(|error| {
                 Error::quota_exceeded(format!(
                     "a piece of an object exceeds {} MiB",
                     PIECE_BYTES / MIB
                 ))
+                .with_source(error)
             })?;
         let permit = state.session(&state.uploads, "bucket upload")?;
         let blobs = Blobs::of(&state.root, bucket.project);

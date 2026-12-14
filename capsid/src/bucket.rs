@@ -23,7 +23,11 @@ use hyper::{
     header::{HeaderMap, HeaderValue, IF_MATCH, RANGE},
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use tokio::{fs, io::AsyncWrite, task};
+use tokio::{
+    fs,
+    io::{AsyncWrite, stdout},
+    task,
+};
 
 use crate::{
     cli::{RequestArgs, TargetArgs, parse},
@@ -261,8 +265,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => {
             let mut path = format!("{}?key={}", route::bucket_objects(&bucket), encode(&key));
             if let Some(expected) = if_match {
-                path.push_str(&format!("&if_match={}", encode(&expected)));
+                path = format!("{path}&if_match={}", encode(&expected));
             }
+
             let deleted: Option<Object> = client.delete(&path).await?;
             output.show(&deleted, |out| match &deleted {
                 Some(object) => writeln!(out, "{}", object.key),
@@ -406,7 +411,7 @@ async fn get(
 
     let path = format!("{}?key={}", route::bucket_objects(bucket), encode(key));
     if file.as_os_str() == STANDARD {
-        download(client, &path, headers, &mut tokio::io::stdout()).await?;
+        download(client, &path, headers, &mut stdout()).await?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -451,15 +456,15 @@ async fn objects(
             encode(&query.prefix)
         );
         if let Some(delimiter) = &query.delimiter {
-            path.push_str(&format!("&delimiter={}", encode(delimiter)));
+            path = format!("{path}&delimiter={}", encode(delimiter));
         }
 
         if let Some(after) = &query.after {
-            path.push_str(&format!("&after={}", encode(after)));
+            path = format!("{path}&after={}", encode(after));
         }
 
         if let Some(limit) = query.limit {
-            path.push_str(&format!("&limit={limit}"));
+            path = format!("{path}&limit={limit}");
         }
 
         let page: Listing = client.get(&path).await?;

@@ -12,6 +12,10 @@ use capsid_protocol::ContentDigest;
 use super::*;
 use crate::testing;
 
+fn refusal<T>(result: capsid_database::Result<T>) -> Option<Category> {
+    result.err().map(|error| error.category())
+}
+
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 fn write(key: &str, content: &str, bytes: u64) -> Write {
@@ -78,10 +82,8 @@ fn test_conditional_writes_and_their_retries() -> Result {
         store.put_object(bucket.id, &create, Some(request), NOW)?,
         first
     );
-    let refused = store
-        .put_object(bucket.id, &create, Some(RequestId::new()), NOW)
-        .unwrap_err();
-    assert_eq!(refused.category(), Category::PreconditionFailed);
+    let refused = store.put_object(bucket.id, &create, Some(RequestId::new()), NOW);
+    assert_eq!(refusal(refused), Some(Category::PreconditionFailed));
     assert!(store.put_object(bucket.id, &create, None, NOW).is_err());
 
     let mut swap = write("lock", "agent 2", 7);
@@ -103,8 +105,8 @@ fn test_conditional_writes_and_their_retries() -> Result {
         None
     );
     assert_eq!(
-        store.find_object(bucket.id, "lock").unwrap_err().category(),
-        Category::NotFound
+        refusal(store.find_object(bucket.id, "lock")),
+        Some(Category::NotFound)
     );
     Ok(())
 }
@@ -136,7 +138,7 @@ fn test_lists_page_through_keys_and_common_prefixes() -> Result {
     assert_eq!(second.prefixes, ["c/"]);
     query.after = second.next;
     let last = store.list_objects(bucket.id, &query)?;
-    assert!(last.objects.is_empty());
+    assert_eq!(last.objects, []);
     assert_eq!(last.prefixes, ["e/"]);
     assert_eq!(last.next, None);
 
@@ -189,10 +191,8 @@ fn test_a_quota_refuses_new_bytes_only() -> Result {
     )?;
     store.set_scope(Scope::Project(project.id));
     let bucket = store.create_bucket(RequestId::new(), &"reports".parse()?, NOW)?;
-    let refused = store
-        .create_bucket(RequestId::new(), &"logs".parse()?, NOW)
-        .unwrap_err();
-    assert_eq!(refused.category(), Category::QuotaExceeded);
+    let refused = store.create_bucket(RequestId::new(), &"logs".parse()?, NOW);
+    assert_eq!(refusal(refused), Some(Category::QuotaExceeded));
 
     store.put_object(bucket.id, &write("a", "model", 3 * MIB), None, NOW)?;
     // The same bytes under another key add nothing.
@@ -224,9 +224,7 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     let mut spec = testing::spec("reader");
     spec.buckets = bindings.to_vec();
     store.create_instance(testing::new_instance(RequestId::new(), spec))?;
-    let refused = store
-        .remove_bucket(bucket.id, RequestId::new())
-        .unwrap_err();
-    assert_eq!(refused.category(), Category::Conflict);
+    let refused = store.remove_bucket(bucket.id, RequestId::new());
+    assert_eq!(refusal(refused), Some(Category::Conflict));
     Ok(())
 }

@@ -654,6 +654,7 @@ impl Client {
                 sink.write_all(&data).await?;
             }
         }
+
         sink.flush().await?;
         Ok((status, answer))
     }

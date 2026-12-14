@@ -95,17 +95,36 @@ const FULL: &str = "this controller serves as many connections as it can; retry 
 
 const NODE_FULL: &str = "this node has too many connections to its controller; retry later";
 
+// What a listener shares with the service that starts it, and with the
+// listeners that replace it.
+pub(crate) struct Shared {
+    pub(crate) authority: Authority,
+
+    pub(crate) operations: Operations,
+
+    pub(crate) execution: Arc<OnceLock<ExecutionHandle>>,
+
+    pub(crate) attachments: Arc<Broker>,
+
+    pub(crate) keyring: Keyring,
+
+    pub(crate) connections: Arc<controllers::ControllerConnections>,
+}
+
 impl Listener {
     pub(crate) async fn start(
         root: StateRoot,
-        authority: Authority,
         identity: Arc<Identity>,
-        operations: Operations,
-        execution: Arc<OnceLock<ExecutionHandle>>,
-        attachments: Arc<Broker>,
-        keyring: Keyring,
-        connections: Arc<controllers::ControllerConnections>,
+        shared: Shared,
     ) -> Result<Self> {
+        let Shared {
+            authority,
+            operations,
+            execution,
+            attachments,
+            keyring,
+            connections,
+        } = shared;
         if let Some(expected) = identity.info.libp2p
             && capsid_p2p::Identity::load(&root.peer())?.peer_id() != expected
         {

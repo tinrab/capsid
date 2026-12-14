@@ -75,7 +75,6 @@ impl Category {
         match self {
             Self::NotFound => io::ErrorKind::NotFound,
             Self::Conflict => io::ErrorKind::AlreadyExists,
-            Self::PreconditionFailed => io::ErrorKind::Other,
             Self::Busy => io::ErrorKind::WouldBlock,
             Self::QuotaExceeded => io::ErrorKind::QuotaExceeded,
             Self::StorageFull => io::ErrorKind::StorageFull,
@@ -83,7 +82,7 @@ impl Category {
             Self::PermissionDenied | Self::Unauthenticated => io::ErrorKind::PermissionDenied,
             Self::TimedOut => io::ErrorKind::TimedOut,
             Self::Unsupported => io::ErrorKind::Unsupported,
-            Self::Internal => io::ErrorKind::Other,
+            Self::PreconditionFailed | Self::Internal => io::ErrorKind::Other,
         }
     }
 

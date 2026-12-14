@@ -42,7 +42,10 @@ use crate::{
         ControllerConnections,
         blobs::{self, Blob},
     },
-    transport::{Operations, listener::Listener},
+    transport::{
+        Operations,
+        listener::{Listener, Shared},
+    },
 };
 
 const MAX_PEER_STREAMS: usize = 32;
@@ -270,13 +273,15 @@ impl Service {
         *listener = Some(
             Listener::start(
                 self.root.clone(),
-                self.authority.clone(),
                 identity,
-                self.operations.clone(),
-                Arc::clone(&self.execution),
-                Arc::clone(&self.attachments),
-                self.keyring.clone(),
-                Arc::clone(&self.controllers),
+                Shared {
+                    authority: self.authority.clone(),
+                    operations: self.operations.clone(),
+                    execution: Arc::clone(&self.execution),
+                    attachments: Arc::clone(&self.attachments),
+                    keyring: self.keyring.clone(),
+                    connections: Arc::clone(&self.controllers),
+                },
             )
             .await?,
         );
