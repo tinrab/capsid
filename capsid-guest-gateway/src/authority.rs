@@ -161,15 +161,15 @@ fn dispatch(
             durable(root, store, instance, class, key, now).map(GuestReply::Durable)
         }
         GuestOperation::Buckets => buckets(store, instance).map(GuestReply::Buckets),
+        GuestOperation::Bucket { bucket, operation } => {
+            bucket_operation(store, instance, bucket, operation, now)
+        }
         GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::CheckpointKey(
             store
                 .checkpoint_key(keyring, instance.attempt, *checkpoint)?
                 .expose()
                 .to_vec(),
         )),
-        GuestOperation::Bucket { bucket, operation } => {
-            bucket_operation(store, instance, bucket, operation, now)
-        }
     }
 }
 

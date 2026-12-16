@@ -15,7 +15,7 @@ use crate::{
     secret::{KEY_BYTES, SealingKey, read_private},
 };
 
-const MEMORY: &str = "/dev/shm";
+pub const MEMORY: &str = "/dev/shm";
 
 const TMPFS_MAGIC: u64 = 0x0102_1994;
 
@@ -46,10 +46,9 @@ impl KeyDirectory {
         &self.0
     }
 
-    // Whether the directory's filesystem keeps its files in memory.
-    pub fn in_memory(&self) -> Result<bool> {
-        let parent = self.0.parent().unwrap_or(&self.0);
-        match statfs(parent) {
+    // Whether `MEMORY` is a tmpfs, which keeps its files in memory.
+    pub fn memory_backed() -> Result<bool> {
+        match statfs(MEMORY) {
             Ok(found) => Ok(u64::try_from(found.f_type).ok() == Some(TMPFS_MAGIC)),
             Err(Errno::NOENT) => Ok(false),
             Err(error) => Err(error.into()),
@@ -90,13 +89,6 @@ impl KeyDirectory {
             return Ok(None);
         };
         SealingKey::from_bytes(&bytes).map(Some)
-    }
-
-    // Reads the key under `name` and removes it, so it is read once.
-    pub fn take(&self, name: &str) -> Result<Option<SealingKey>> {
-        let key = self.read(name)?;
-        self.remove(name)?;
-        Ok(key)
     }
 
     pub fn remove(&self, name: &str) -> Result<()> {

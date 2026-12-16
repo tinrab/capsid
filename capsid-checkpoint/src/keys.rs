@@ -55,9 +55,8 @@ const HOST_KEY: &str = "host.key";
 // Makes the host key when the key directory is in memory; elsewhere the host
 // keeps no setup snapshots.
 pub fn ensure_host_key(root: &StateRoot) -> Result<()> {
-    let directory = KeyDirectory::of(root);
-    if directory.in_memory()? {
-        directory.ensure(HOST_KEY)?;
+    if KeyDirectory::memory_backed()? {
+        KeyDirectory::of(root).ensure(HOST_KEY)?;
     }
     Ok(())
 }
@@ -79,6 +78,17 @@ pub fn hand_over(
     key: &SealingKey,
 ) -> Result<()> {
     Ok(KeyDirectory::of(root).write(&name(attempt, checkpoint), key)?)
+}
+
+pub fn is_handed_over(
+    root: &StateRoot,
+    attempt: AttemptId,
+    checkpoint: CheckpointId,
+) -> Result<bool> {
+    Ok(KeyDirectory::of(root)
+        .path()
+        .join(name(attempt, checkpoint))
+        .try_exists()?)
 }
 
 pub(crate) fn handed_over(

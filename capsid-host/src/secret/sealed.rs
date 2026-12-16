@@ -15,15 +15,15 @@ use zeroize::Zeroizing;
 use crate::{
     conversion::to_usize,
     error::{Error, Result},
-    secret::{Context, MAX_SECRET_BYTES, SealingKey, Value},
+    secret::{Context, ENVELOPE_OVERHEAD, MAX_SECRET_BYTES, SealingKey, Value},
 };
 
-// A sealed record: up to one chunk and the envelope around it.
-pub const MAX_RECORD_BYTES: usize = MAX_SECRET_BYTES + 64;
+// What each record adds to its chunk: the flags, the length prefix, and the
+// envelope's header, nonce, and tag.
+const RECORD_OVERHEAD: usize = 1 + frame::HEADER_BYTES + ENVELOPE_OVERHEAD;
 
-// What each record adds to its chunk on disk: the flags, the length prefix,
-// and the envelope's header, nonce, and tag.
-pub const RECORD_OVERHEAD: u64 = 1 + frame::HEADER_BYTES as u64 + 8 + 12 + 16;
+// A sealed record's envelope: up to one chunk and what seals it.
+const MAX_RECORD_BYTES: usize = MAX_SECRET_BYTES + ENVELOPE_OVERHEAD;
 
 const MAGIC: &[u8; 8] = b"CAPSIDF1";
 
@@ -311,5 +311,5 @@ pub fn sealed_bound(length: u64) -> u64 {
     let records = length.div_ceil(len_u64(MAX_SECRET_BYTES)).saturating_add(1);
     len_u64(MAGIC.len())
         .saturating_add(length)
-        .saturating_add(records.saturating_mul(RECORD_OVERHEAD))
+        .saturating_add(records.saturating_mul(len_u64(RECORD_OVERHEAD)))
 }

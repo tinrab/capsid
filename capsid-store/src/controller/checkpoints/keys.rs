@@ -27,29 +27,42 @@ const HAS_KEYRING: &str = "SELECT EXISTS(SELECT 1 FROM keyring_terms)";
 // The generation of a key stored plain, by a cluster without a keyring.
 const PLAIN: u64 = 0;
 
-// Where a stored checkpoint key is: its checkpoint, project, and generation.
-pub(crate) type Stored = (CheckpointId, ProjectId, u64);
+// A stored checkpoint key: its checkpoint, the project whose key sealed it,
+// and that key's generation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoredKey {
+    pub(crate) checkpoint: CheckpointId,
 
-fn stored(connection: &Connection, checkpoint: CheckpointId) -> Result<Option<(Stored, Vec<u8>)>> {
+    pub(crate) project: ProjectId,
+
+    pub(crate) generation: u64,
+}
+
+impl StoredKey {
+    fn context(self, authority: Uuid) -> Result<Context> {
+        Ok(Context::checkpoint_key(
+            authority,
+            self.project.as_uuid(),
+            self.checkpoint.as_uuid(),
+            self.generation,
+        )?)
+    }
+}
+
+fn stored(
+    connection: &Connection,
+    checkpoint: CheckpointId,
+) -> Result<Option<(StoredKey, Vec<u8>)>> {
     records::row(connection, KEY, [checkpoint], |row| {
         Ok((
-            (
+            StoredKey {
                 checkpoint,
-                row.get::<_, ProjectId>(0)?,
-                row.get::<_, u64>(1)?,
-            ),
+                project: row.get(0)?,
+                generation: row.get(1)?,
+            },
             row.get::<_, Vec<u8>>(2)?,
         ))
     })
-}
-
-fn context(authority: Uuid, (checkpoint, project, generation): Stored) -> Result<Context> {
-    Ok(Context::checkpoint_key(
-        authority,
-        project.as_uuid(),
-        checkpoint.as_uuid(),
-        generation,
-    )?)
 }
 
 // Opens a stored key; only a plain one opens without `root`.
@@ -57,18 +70,17 @@ pub(crate) fn open(
     connection: &Connection,
     root: Option<&SealingKey>,
     authority: Uuid,
-    key: Stored,
+    key: StoredKey,
     envelope: &[u8],
 ) -> Result<SealingKey> {
-    let (_, project, generation) = key;
-    if generation == PLAIN {
+    if key.generation == PLAIN {
         return Ok(SealingKey::from_bytes(envelope)?);
     }
 
     let root = root.ok_or_else(|| StoreError::busy("the keyring is sealed; see capsid keyring"))?;
     Ok(
-        project_key(connection, root, authority, project, generation)?
-            .open_key(context(authority, key)?, envelope)?,
+        project_key(connection, root, authority, key.project, key.generation)?
+            .open_key(key.context(authority)?, envelope)?,
     )
 }
 
@@ -82,7 +94,12 @@ pub(crate) fn seal(
     key: &SealingKey,
 ) -> Result<()> {
     let (generation, sealer) = current_project_key(connection, root, authority, project)?;
-    let envelope = sealer.seal_key(context(authority, (checkpoint, project, generation))?, key)?;
+    let stored = StoredKey {
+        checkpoint,
+        project,
+        generation,
+    };
+    let envelope = sealer.seal_key(stored.context(authority)?, key)?;
     records::execute(
         connection,
         PUT_KEY,

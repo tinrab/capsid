@@ -9,7 +9,10 @@ use std::{
 };
 
 use capsid_core::{ErrorReport, poll_until};
-use capsid_host::{effective_capabilities, find_executable, secret::KeyDirectory};
+use capsid_host::{
+    effective_capabilities, find_executable,
+    secret::{KeyDirectory, MEMORY},
+};
 use capsid_model::{RuntimeMode, versions};
 use capsid_preparation as preparation;
 use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
@@ -234,21 +237,10 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
 // Keys that seal snapshots after a setup, and that a worker hands its
 // supervisors, live only in memory.
 fn key_directory() -> Result<String, ProbeError> {
-    let directory = KeyDirectory::of(Path::new("/"));
-    let parent = directory
-        .path()
-        .parent()
-        .unwrap_or_else(|| directory.path());
-    if !directory
-        .in_memory()
-        .map_err(failed("statfs of the key directory's parent"))?
-    {
-        return Err(ProbeError::Unmet(format!(
-            "{} is not a tmpfs",
-            parent.display()
-        )));
+    if !KeyDirectory::memory_backed().map_err(failed(format!("statfs {MEMORY}")))? {
+        return Err(ProbeError::Unmet(format!("{MEMORY} is not a tmpfs")));
     }
-    Ok(format!("{} is a tmpfs", parent.display()))
+    Ok(format!("{MEMORY} is a tmpfs"))
 }
 
 fn inspect_docker(socket: &Path, report: &mut DoctorReport) {

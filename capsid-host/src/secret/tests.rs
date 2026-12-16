@@ -498,7 +498,7 @@ fn test_sealed_file_refuses_changed_reordered_cut_off_or_moved_records() -> test
 }
 
 #[test]
-fn test_a_key_directory_hands_a_key_over_once_and_refuses_a_shared_directory() -> testing::Result {
+fn test_a_key_directory_keeps_private_keys_and_refuses_a_shared_directory() -> testing::Result {
     let parent = tempfile::tempdir()?;
     let directory = KeyDirectory::at(parent.path().join("keys"));
     assert!(directory.read("missing.key")?.is_none());
@@ -511,11 +511,12 @@ fn test_a_key_directory_hands_a_key_over_once_and_refuses_a_shared_directory() -
     );
     assert_eq!(
         directory
-            .take("handed.key")?
-            .map(|taken| taken.expose().to_vec()),
+            .read("handed.key")?
+            .map(|read| read.expose().to_vec()),
         Some(key.expose().to_vec())
     );
-    assert!(directory.take("handed.key")?.is_none());
+    directory.remove("handed.key")?;
+    assert!(directory.read("handed.key")?.is_none());
 
     directory.ensure("host.key")?;
     let host = directory.read("host.key")?.ok_or("no host key")?;

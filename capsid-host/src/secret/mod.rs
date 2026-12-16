@@ -29,15 +29,12 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
-pub use directory::KeyDirectory;
+pub use directory::{KeyDirectory, MEMORY};
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
 pub use random::random_hex;
-pub use sealed::{
-    Binding, MAX_RECORD_BYTES, RECORD_OVERHEAD, Record, SealedReader, SealedWriter, open_file,
-    seal_file, sealed_bound,
-};
+pub use sealed::{Binding, Record, SealedReader, SealedWriter, open_file, seal_file, sealed_bound};
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
 
@@ -46,6 +43,9 @@ use crate::error::{Error, Result};
 const HEADER: &[u8; 8] = b"CAPSIDK1";
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
+
+// What `SealingKey::seal` adds to its plaintext.
+pub(crate) const ENVELOPE_OVERHEAD: usize = HEADER.len() + NONCE_BYTES + TAG_BYTES;
 pub(crate) const KEY_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

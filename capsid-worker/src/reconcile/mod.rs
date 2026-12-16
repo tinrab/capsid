@@ -491,7 +491,11 @@ impl Worker {
                 return Ok(());
             }
 
-            if !directory.launch_intent().exists() {
+            // A lookup hands a key out once, so one that waits for admission
+            // keeps the key it was handed.
+            if !directory.launch_intent().exists()
+                && !keys::is_handed_over(&self.root, instance.attempt, source.checkpoint)?
+            {
                 let request = KeyRequest {
                     instance: instance.id,
                     attempt: instance.attempt,

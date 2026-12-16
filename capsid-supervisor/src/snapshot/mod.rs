@@ -343,22 +343,23 @@ pub(crate) fn claim(
             }
 
             fs::remove_file(vm.join(target)).ignore_not_found()?;
-            let Some(key) = &key else {
-                fs::hard_link(source.join(name), vm.join(target))?;
-                continue;
-            };
-            // Each restore opens its own copy, which only its VMM reads.
-            let file = keys::open(
-                key,
-                keys::binding(manifest.checkpoint, name)?,
-                &source.join(name),
-                &vm.join(target),
-            )?;
-            if config.mode == RuntimeMode::Jailed {
-                capsid_host::fchown_nobody(&file)?;
-            }
+            match &key {
+                None => fs::hard_link(source.join(name), vm.join(target))?,
+                // Each restore opens its own copy, which only its VMM reads.
+                Some(key) => {
+                    let file = keys::open(
+                        key,
+                        keys::binding(manifest.checkpoint, name)?,
+                        &source.join(name),
+                        &vm.join(target),
+                    )?;
+                    if config.mode == RuntimeMode::Jailed {
+                        capsid_host::fchown_nobody(&file)?;
+                    }
 
-            file.set_permissions(fs::Permissions::from_mode(0o400))?;
+                    file.set_permissions(fs::Permissions::from_mode(0o400))?;
+                }
+            }
         }
 
         let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
@@ -878,7 +879,7 @@ mod tests {
 
             sealed.host_key = Some(ContentDigest::of(b"a key this host never had"));
             assert!(matches!(opening(&state_root, &sealed)?, Opening::Stale));
-            if !directory.in_memory()? {
+            if !KeyDirectory::memory_backed()? {
                 return Ok(());
             }
 

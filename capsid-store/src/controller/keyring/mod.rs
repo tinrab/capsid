@@ -9,7 +9,10 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use crate::{
-    controller::{ControllerStore, checkpoints::keys as checkpoint_keys},
+    controller::{
+        ControllerStore,
+        checkpoints::keys::{self as checkpoint_keys, StoredKey},
+    },
     conversion::to_u8,
 };
 
@@ -499,7 +502,11 @@ impl ControllerStore {
                 &tx,
                 Some(root),
                 authority,
-                (checkpoint, project, generation),
+                StoredKey {
+                    checkpoint,
+                    project,
+                    generation,
+                },
                 &envelope,
             )?;
             checkpoint_keys::seal(&tx, root, authority, checkpoint, project, &key)?;
