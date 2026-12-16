@@ -8,13 +8,14 @@ use capsid_model::{
     Valid,
     certificate::{
         AcmeAccount, AcmeSpec, Certificate, CertificateState, EdgeTls, IssuedCertificate,
+        RenewalWindow,
     },
     edge::{LOCAL_DOMAIN, within},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -28,7 +29,7 @@ const PUT_ACCOUNT: &str = "
 
 const REMOVE_ACCOUNT: &str = "DELETE FROM acme_account";
 
-const ALL: &str = "SELECT host, record, envelope FROM edge_certificates ORDER BY host";
+const ALL: &str = "SELECT record, envelope FROM edge_certificates ORDER BY host";
 
 const ONE: &str = "SELECT record, envelope FROM edge_certificates WHERE host = ?1";
 
@@ -237,36 +238,30 @@ pub enum Renewal {
     Failed,
 }
 
-// The CA's suggested renewal window, and when to ask again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RenewalWindow {
-    pub start: UnixMillis,
-
-    pub end: UnixMillis,
-
-    pub ask_again: Duration,
-}
-
 // Whether a host can have a certificate from a public CA at all.
 fn orderable(host: &str) -> bool {
     host.parse::<IpAddr>().is_err() && !within(host, LOCAL_DOMAIN)
 }
 
+// A record and its envelope, as each table keeps them.
+type Row<T> = (String, T);
+
+fn decoded<R: DeserializeOwned, T>((record, envelope): Row<T>) -> Result<(R, T)> {
+    Ok((records::decode(&record)?, envelope))
+}
+
 fn stored(connection: &Connection, host: &str) -> Result<Option<(Stored, Option<Vec<u8>>)>> {
     records::row(connection, ONE, [host], |row| {
-        Ok((row.get::<_, String>(0)?, row.get(1)?))
+        Ok((row.get(0)?, row.get(1)?))
     })?
-    .map(|(record, envelope)| Ok((records::decode(&record)?, envelope)))
+    .map(decoded)
     .transpose()
 }
 
 fn all(connection: &Connection) -> Result<Vec<(Stored, Option<Vec<u8>>)>> {
-    let rows: Vec<(String, String, Option<Vec<u8>>)> = records::rows(connection, ALL, [], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })?;
-    rows.into_iter()
-        .map(|(_, record, envelope)| Ok((records::decode(&record)?, envelope)))
-        .collect()
+    let rows: Vec<Row<Option<Vec<u8>>>> =
+        records::rows(connection, ALL, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.into_iter().map(decoded).collect()
 }
 
 fn put(connection: &Connection, stored: &Stored, envelope: Option<&[u8]>) -> Result<()> {
@@ -280,9 +275,9 @@ fn put(connection: &Connection, stored: &Stored, envelope: Option<&[u8]>) -> Res
 
 fn account(connection: &Connection) -> Result<Option<(StoredAccount, Vec<u8>)>> {
     records::row(connection, ACCOUNT, [], |row| {
-        Ok((row.get::<_, String>(0)?, row.get(1)?))
+        Ok((row.get(0)?, row.get(1)?))
     })?
-    .map(|(record, envelope)| Ok((records::decode(&record)?, envelope)))
+    .map(decoded)
     .transpose()
 }
 
@@ -416,11 +411,18 @@ impl ControllerStore {
         Ok(view(&record))
     }
 
-    pub fn acme_account(&self, keyring: &Keyring) -> Result<Option<AcmeAccount>> {
+    // `edges` are the TLS reports of the edges allowed to serve.
+    pub fn acme_account(
+        &self,
+        keyring: &Keyring,
+        edges: &[EdgeTls],
+    ) -> Result<Option<AcmeAccount>> {
         Ok(account(&self.connection)?.map(|(account, _)| {
             let mut view = view(&account);
             if keyring.is_sealed() {
                 view.idle = Some("the keyring is sealed".to_owned());
+            } else if !edges.iter().any(|edge| edge.acme) {
+                view.idle = Some(NO_EDGE.to_owned());
             }
             view
         }))
@@ -585,9 +587,12 @@ impl ControllerStore {
         Ok(())
     }
 
+    // Ignored when the account has moved to another directory since the
+    // order began; the certificate is still due from the new one.
     pub fn record_certificate(
         &mut self,
         keyring: &Keyring,
+        directory: &str,
         host: &str,
         ordered: Ordered<'_>,
         now: UnixMillis,
@@ -595,6 +600,10 @@ impl ControllerStore {
         let root = keyring.root()?;
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
+        if account(&tx)?.is_none_or(|(account, _)| account.directory != directory) {
+            return Ok(());
+        }
+
         let Some((mut stored, envelope)) = stored(&tx, host)? else {
             return Ok(());
         };

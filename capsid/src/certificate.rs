@@ -17,7 +17,6 @@ pub(crate) enum Command {
     #[command(subcommand, about = "The cluster's account with the ACME CA")]
     Acme(AcmeCommand),
 
-    #[command(about = "Lists the certificates of route hosts that edges serve")]
     Ls,
 
     Inspect {

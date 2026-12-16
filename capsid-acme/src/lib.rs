@@ -6,10 +6,11 @@ use std::{borrow::Cow, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use capsid_identity::acme::{generate_key, signing_request};
-use capsid_model::time::UnixMillis;
+use capsid_model::{certificate::RenewalWindow, time::UnixMillis};
 use instant_acme::{
-    Account, AccountCredentials, AuthorizationStatus, CertificateIdentifier, ChallengeType,
-    ExternalAccountKey, Identifier, NewAccount, NewOrder, Order, OrderStatus, RetryPolicy,
+    Account, AccountBuilder, AccountCredentials, AuthorizationStatus, CertificateIdentifier,
+    ChallengeType, ExternalAccountKey, Identifier, NewAccount, NewOrder, Order, OrderStatus,
+    RetryPolicy,
 };
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
@@ -49,16 +50,6 @@ pub struct Obtained {
     pub key: Zeroizing<Vec<u8>>,
 }
 
-// When the CA suggests renewing a certificate, and when to ask again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Window {
-    pub start: UnixMillis,
-
-    pub end: UnixMillis,
-
-    pub ask_again: Duration,
-}
-
 // Registers a new account and returns its credentials, which hold its key, as
 // JSON for the caller to keep sealed.
 pub async fn register(
@@ -79,18 +70,17 @@ pub async fn register(
             Ok::<_, Error>(ExternalAccountKey::new(binding.key_id.clone(), &key))
         })
         .transpose()?;
-    let (_, credentials) =
-        Account::builder_with_http(Box::new(Http::create(directory.roots.as_deref())?))
-            .create(
-                &NewAccount {
-                    contact: &[&contact],
-                    terms_of_service_agreed: true,
-                    only_return_existing: false,
-                },
-                directory.url.clone(),
-                binding.as_ref(),
-            )
-            .await?;
+    let (_, credentials) = builder(directory)?
+        .create(
+            &NewAccount {
+                contact: &[&contact],
+                terms_of_service_agreed: true,
+                only_return_existing: false,
+            },
+            directory.url.clone(),
+            binding.as_ref(),
+        )
+        .await?;
     Ok(Zeroizing::new(
         serde_json::to_string(&credentials).map_err(Error::Credentials)?,
     ))
@@ -99,11 +89,13 @@ pub async fn register(
 async fn account(directory: &Directory, credentials: &str) -> Result<Account> {
     let credentials: AccountCredentials =
         serde_json::from_str(credentials).map_err(Error::Credentials)?;
-    Ok(
-        Account::builder_with_http(Box::new(Http::create(directory.roots.as_deref())?))
-            .from_credentials(credentials)
-            .await?,
-    )
+    Ok(builder(directory)?.from_credentials(credentials).await?)
+}
+
+fn builder(directory: &Directory) -> Result<AccountBuilder> {
+    Ok(Account::builder_with_http(Box::new(Http::create(
+        directory.roots.as_deref(),
+    )?)))
 }
 
 // Orders a certificate for `host`, answers its TLS-ALPN-01 challenge through
@@ -189,13 +181,13 @@ pub async fn renewal(
     directory: &Directory,
     credentials: &str,
     renewal_id: &str,
-) -> Result<Option<Window>> {
+) -> Result<Option<RenewalWindow>> {
     let Some(id) = identifier(renewal_id) else {
         return Ok(None);
     };
     let account = account(directory, credentials).await?;
     match account.renewal_info(&id).await {
-        Ok((info, ask_again)) => Ok(Some(Window {
+        Ok((info, ask_again)) => Ok(Some(RenewalWindow {
             start: unix_millis(info.suggested_window.start),
             end: unix_millis(info.suggested_window.end),
             ask_again,

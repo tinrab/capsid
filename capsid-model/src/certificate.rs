@@ -1,9 +1,10 @@
 use std::{
     collections::BTreeSet,
     fmt::{self, Formatter},
+    time::Duration,
 };
 
-use capsid_core::{named_enum, units::KIB};
+use capsid_core::{len_u64, named_enum, units::KIB};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -60,15 +61,15 @@ pub struct Binding {
 
 impl Validate for AcmeSpec {
     fn validate(&self) -> Result<()> {
-        let directory = Url::parse(&self.directory).ok().filter(|url| {
-            self.directory.len() <= MAX_URL_BYTES
-                && url.scheme() == "https"
-                && url.host_str().is_some_and(|host| !host.is_empty())
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-        });
-        if directory.is_none() {
+        let valid_directory = self.directory.len() <= MAX_URL_BYTES
+            && Url::parse(&self.directory).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some_and(|host| !host.is_empty())
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()
+            });
+        if !valid_directory {
             return Err(Error::invalid(
                 "an ACME directory is an HTTPS URL such as https://acme-v02.api.letsencrypt.org/directory",
             ));
@@ -110,7 +111,7 @@ impl Validate for AcmeSpec {
         }
 
         if let Some(roots) = &self.roots
-            && (roots.len() as u64 > MAX_ROOTS_BYTES
+            && (len_u64(roots.len()) > MAX_ROOTS_BYTES
                 || !roots.contains("-----BEGIN CERTIFICATE-----"))
         {
             return Err(Error::invalid(format!(
@@ -154,6 +155,16 @@ named_enum! {
         // Never issued, and the last order failed.
         Failed = "failed",
     }
+}
+
+// When the CA suggests renewing a certificate, and when to ask it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenewalWindow {
+    pub start: UnixMillis,
+
+    pub end: UnixMillis,
+
+    pub ask_again: Duration,
 }
 
 // The certificate of one host that edges serve.

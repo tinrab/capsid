@@ -126,7 +126,7 @@ Since the edge asks during the handshake, the challenge never has to reach every
 Certificates aren't in the table, since a few hundred of them would fill it.
 The table names each ready host with the SHA-256 digest of its chain, and an edge fetches a chain it doesn't have from the leader.
 It keeps each one in a file of its own under its state directory, readable only by the daemon's user, and removes those the table no longer names.
-The edge looks in the directory first, then in what it fetched, by exact name and then by wildcard.
+The edge looks in the directory first, by exact name and then by wildcard, and then in what it fetched, by exact name.
 
 Renewal follows the CA's renewal information when it has some, and otherwise starts when a third of the lifetime is left.
 A failed order waits a minute before the next, twice as long each time, up to a day.

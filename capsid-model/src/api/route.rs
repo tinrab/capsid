@@ -268,8 +268,9 @@ routes! {
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
 
         EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
-        CERTIFICATE, certificate = "/v1/certificates/{host}" (host);
         EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);
+
+        CERTIFICATE, certificate = "/v1/certificates/{host}" (host);
 
         API_KEY_REMOVE, api_key_remove = "/v1/api-keys/{name}/remove" (name);
 

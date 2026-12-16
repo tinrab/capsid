@@ -13,6 +13,7 @@ use capsid_controller::{Context, Request};
 use capsid_core::{
     ErrorReport as _, IgnoreNotFound as _, diagnostic,
     files::{atomic_write, private_directory},
+    units::KIB,
 };
 use capsid_edge::Managed;
 use capsid_error::{Error, Result};
@@ -30,7 +31,7 @@ use crate::dispatch::{Caller, check_edge};
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 // A chain, its key, and JSON around them.
-const MAX_FILE_BYTES: u64 = 64 * 1024;
+const MAX_FILE_BYTES: u64 = 64 * KIB;
 
 const SUFFIX: &str = "json";
 
@@ -158,8 +159,7 @@ impl Keeper {
     }
 
     pub(crate) async fn challenge(&self, host: String) -> Result<Option<Vec<u8>>> {
-        let answer = self.ask(Ask::Challenge { host }).await?;
-        match answer {
+        match self.ask(Ask::Challenge { host }).await? {
             Answer::Challenge { digest } => Ok(digest.map(|digest| digest.bytes)),
             Answer::Certificate { .. } => {
                 Err(Error::internal("the leader answered another question"))
@@ -222,7 +222,11 @@ impl Keeper {
                 digest: digest.clone(),
                 issued,
             };
-            self.store(&kept)?;
+            if let Err(error) = self.store(&kept) {
+                failed = Some(error);
+                break;
+            }
+
             held.insert(host.clone(), digest.clone());
             managed.insert(host.clone(), Arc::new(kept.issued));
             changed = true;

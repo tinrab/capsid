@@ -6,12 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_acme::{Binding, Challenges, Directory, Obtained, Window};
+use capsid_acme::{Binding, Challenges, Directory, Obtained};
 use capsid_cluster_registry::placement::edge_tls;
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
-use capsid_store::{AcmePlan, Due, Ordered, Renewal, RenewalWindow};
+use capsid_model::certificate::RenewalWindow;
+use capsid_store::{AcmePlan, Due, Ordered, Renewal};
 use zeroize::Zeroizing;
 
 use crate::runtime;
@@ -43,7 +44,7 @@ enum Done {
     Checked {
         host: String,
         renewal_id: String,
-        window: result::Result<Option<Window>, String>,
+        window: result::Result<Option<RenewalWindow>, String>,
     },
 }
 
@@ -138,6 +139,7 @@ impl Certificates {
                 match obtained {
                     Ok(obtained) => store.record_certificate(
                         keyring,
+                        &directory,
                         &host,
                         Ordered::Issued {
                             chain: &obtained.chain,
@@ -150,6 +152,7 @@ impl Certificates {
                     }
                     Err(failure) => store.record_certificate(
                         keyring,
+                        &directory,
                         &host,
                         Ordered::Failed(&failure.reason),
                         now,
@@ -163,11 +166,7 @@ impl Certificates {
             } => {
                 self.running.remove(&host);
                 let renewal = match window {
-                    Ok(Some(window)) => Renewal::Window(RenewalWindow {
-                        start: window.start,
-                        end: window.end,
-                        ask_again: window.ask_again,
-                    }),
+                    Ok(Some(window)) => Renewal::Window(window),
                     Ok(None) => Renewal::Unsupported,
                     Err(reason) => {
                         diagnostic::warning!("renewal information for {host}: {reason}");

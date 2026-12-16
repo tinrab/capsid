@@ -13,8 +13,8 @@ pub use controller::{
     FunctionMeasures, GrantReport, HostChange, Interruption, LedgerMeasures, LogSource,
     ManagementLease, Measures, Membership, NewInstance, NewSeal, Observation, OpenSink, Ordered,
     Parent, PathHook, Placement, PoolAccess, ProjectMeasures, Reach, Readable, RecoveryOwnership,
-    Renewal, RenewalWindow, Resolved, RouteMeasures, Scaled, ShardMeasures, Spent,
-    VolumeReferences, WorkerContact, WorkerPresence,
+    Renewal, Resolved, RouteMeasures, Scaled, ShardMeasures, Spent, VolumeReferences,
+    WorkerContact, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};
