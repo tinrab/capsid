@@ -5,6 +5,7 @@ mod bucket;
 mod build;
 mod bundle;
 mod call_output;
+mod certificate;
 mod checkpoint;
 mod cli;
 mod cluster;

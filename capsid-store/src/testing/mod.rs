@@ -155,6 +155,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         restore: None,
         peer_network: None,
         edge: None,
+        edge_tls: None,
         capabilities: capabilities.iter().copied().collect(),
         ingress: None,
         scheduling: None,

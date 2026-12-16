@@ -44,7 +44,10 @@ use zeroize::Zeroizing;
 use crate::{
     controllers::{self, artifacts, keyring},
     dispatch::{Caller, DirectCall, ImageRequest, WorkerCall, WorkerReport, WorkerRequest},
-    edge::calls::{self, RouteCallRequest},
+    edge::{
+        calls::{self, RouteCallRequest},
+        certificates,
+    },
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     log_export::LogSinksRequest,
     transport::{Connection, require_peer},
@@ -107,6 +110,7 @@ pub(crate) async fn handle(
         Route::Enroll => reply(enroll(request, connection).await, JSON),
         Route::Guest => json_reply(guest(request, peer, connection).await),
         Route::Edge => json_reply(edge_call(request, peer, connection).await),
+        Route::EdgeCertificate => json_reply(edge_certificate(request, peer, connection).await),
         Route::LogSinks => {
             worker_call::<LogSinksRequest>(
                 request,
@@ -309,6 +313,25 @@ async fn guest(
         || submit(connection, peer.clone(), request.clone()),
     )
     .await
+}
+
+async fn edge_certificate(
+    request: Request<Incoming>,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+) -> Result<certificates::Answer> {
+    let peer = connection.admit(Route::EdgeCertificate, peer).await?;
+    let request: certificates::CertificateRequest = parse(
+        &body(request, Route::EdgeCertificate).await?,
+        "invalid certificate request",
+    )?;
+    let caller = Caller {
+        peer,
+        epoch: connection.epoch,
+    };
+    connection
+        .call(certificates::Asked { caller, request })
+        .await
 }
 
 async fn edge_call(

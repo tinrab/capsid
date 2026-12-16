@@ -87,6 +87,9 @@ pub enum Error {
 
     #[error(transparent)]
     Identity(capsid_identity::Error),
+
+    #[error(transparent)]
+    Acme(#[from] capsid_acme::Error),
 }
 
 impl From<capsid_identity::Error> for Error {
@@ -262,6 +265,7 @@ impl Error {
             Self::Egress(error) => error.category(),
             Self::Runtime(error) => error.category(),
             Self::Identity(error) => error.category(),
+            Self::Acme(error) => error.category(),
         }
     }
 

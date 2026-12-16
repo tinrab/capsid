@@ -5,6 +5,7 @@ pub mod api;
 pub mod autoscale;
 pub mod bucket;
 pub mod bundle;
+pub mod certificate;
 pub mod checkpoint;
 pub mod cluster;
 mod conversion;

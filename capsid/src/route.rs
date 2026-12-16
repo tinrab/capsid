@@ -201,12 +201,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let routes: Vec<Route> = client.get(route::ROUTES).await?;
-            let mut table = Table::listing(client, "NAME\tURL\tTARGET\tACCESS").await?;
+            let mut table =
+                Table::listing(client, "NAME\tURL\tTARGET\tACCESS\tCERTIFICATE").await?;
             for route in &routes {
                 table.project_row(
                     route.project,
                     format_args!(
-                        "{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}",
                         route.name,
                         // Without an edge, the name says where it will be.
                         route
@@ -214,7 +215,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                             .clone()
                             .unwrap_or_else(|| format!("{}{}", route.host, route.spec.path)),
                         route.spec.target,
-                        route.spec.access
+                        route.spec.access,
+                        route
+                            .certificate
+                            .map_or_else(|| "-".to_owned(), |state| state.to_string())
                     ),
                 );
             }

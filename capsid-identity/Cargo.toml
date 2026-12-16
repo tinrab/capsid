@@ -14,6 +14,7 @@ include.workspace = true
 
 [features]
 sql = ["capsid-core/sql"]
+testing = []
 
 [dependencies]
 capsid-core.workspace = true

@@ -25,7 +25,7 @@ use capsid_workload::{
 };
 use capsid_workspace_host as workspace;
 
-use crate::{contacts::Contacts, issuers::Issuers, keyring::Sealing};
+use crate::{certificates::Certificates, contacts::Contacts, issuers::Issuers, keyring::Sealing};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -63,6 +63,7 @@ pub(crate) struct Actor {
     pub(crate) durables: Every,
     pub(crate) contacts: Contacts,
     pub(crate) issuers: Issuers,
+    pub(crate) certificates: Certificates,
 }
 
 // Logs a failed step of the control loop, which goes on with the next one.
@@ -203,6 +204,7 @@ impl Actor {
             durables,
             contacts,
             issuers,
+            certificates,
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
@@ -276,6 +278,7 @@ impl Actor {
         report("automatic restart", restart::poll(&mut context, sweep));
         report("usage metering", meter(&mut context));
         report("issued credentials", issuers.poll(&mut context));
+        report("edge certificates", certificates.poll(&mut context));
         if durables.due() {
             report(
                 "durable sandboxes",

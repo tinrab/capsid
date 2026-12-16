@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 use capsid_core::len_u64;
 use capsid_model::{
     ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime,
+    certificate::{EdgeTls, MAX_COVERED_NAMES},
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
     edge::Entrance,
@@ -67,6 +68,9 @@ pub struct Report {
     pub edge: Option<Entrance>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_tls: Option<EdgeTls>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<Scheduling>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +130,16 @@ impl Report {
                 || scheduling.gpu_headroom_percent > 100)
         {
             return Err(Error::invalid("invalid worker scheduling budget"));
+        }
+
+        if self
+            .edge_tls
+            .as_ref()
+            .is_some_and(|tls| self.edge.is_none() || tls.covered.len() > MAX_COVERED_NAMES)
+        {
+            return Err(Error::invalid(format!(
+                "an edge reports at most {MAX_COVERED_NAMES} names of its own certificates"
+            )));
         }
 
         if !self.native_platform()

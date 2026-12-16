@@ -242,6 +242,7 @@ impl Controllers {
                 pool_claims: capsid_controller::PoolClaimWaiters::default(),
                 failures: capsid_controller::Failures::default(),
                 keyring,
+                challenges: Default::default(),
             },
             publishers: self.publishers,
             workspaces,
@@ -256,6 +257,7 @@ impl Controllers {
             durables: Every::new(DURABLE_INTERVAL),
             contacts: Default::default(),
             issuers: Default::default(),
+            certificates: Default::default(),
         }
     }
 }

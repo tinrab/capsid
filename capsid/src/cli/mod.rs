@@ -9,11 +9,11 @@ use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rule
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, bucket, build, bundle, checkpoint, cluster, context, daemon, dataset,
-    doctor, durable, egress, events, function, hook, identity, image, instance, issuer, job_group,
-    keyring, ledger, limits, log_sink, node, output::Output, peer, pending, pool, price,
-    private_network, profile, project, proxy, recovery, registry, route, script, secret, service,
-    session, ssh, token, top, usage, volume, workload, workspace,
+    access, activity, api, bucket, build, bundle, certificate, checkpoint, cluster, context,
+    daemon, dataset, doctor, durable, egress, events, function, hook, identity, image, instance,
+    issuer, job_group, keyring, ledger, limits, log_sink, node, output::Output, peer, pending,
+    pool, price, private_network, profile, project, proxy, recovery, registry, route, script,
+    secret, service, session, ssh, token, top, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -22,8 +22,8 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit build pool bundle
-  Resources            volume dataset bucket network route key secret issuer keyring identity
-                       egress workspace ledger hook log-sink
+  Resources            volume dataset bucket network route key certificate secret issuer keyring
+                       identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version";
 
@@ -188,6 +188,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
+        about = "Certificates that edges serve for route hosts, from the cluster's ACME CA"
+    )]
+    Certificate(certificate::Command),
+
+    #[command(
+        subcommand,
         about = "Admission hooks: scripts or HTTPS endpoints that may refuse or change each deploy, create, and run"
     )]
     Hook(hook::Command),
@@ -298,6 +304,7 @@ impl DaemonCommands {
             Self::Issuer(command) => issuer::run(command, client, output).await,
             Self::Route(command) => route::run(command, client, output).await,
             Self::Key(command) => route::run_key(command, client, output).await,
+            Self::Certificate(command) => certificate::run(command, client, output).await,
             Self::Hook(command) => hook::run(command, client, output).await,
             Self::Identity(command) => identity::run(command, client, output).await,
             Self::LogSink(command) => log_sink::run(command, client, output).await,

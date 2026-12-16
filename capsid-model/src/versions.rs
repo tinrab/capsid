@@ -9,7 +9,7 @@ pub const DOCTOR_REPORT: u32 = 1;
 
 pub const ARTIFACT_CACHE: u32 = 1;
 
-pub const STORE_SCHEMA: u32 = 23;
+pub const STORE_SCHEMA: u32 = 24;
 
 pub const PREPARATION_STORAGE: u32 = 1;
 

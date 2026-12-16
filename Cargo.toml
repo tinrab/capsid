@@ -3,6 +3,7 @@ resolver = "3"
 
 members = [
     "capsid",
+    "capsid-acme",
     "capsid-agent",
     "capsid-api",
     "capsid-artifact",
@@ -72,6 +73,7 @@ members = [
 
 default-members = [
     "capsid",
+    "capsid-acme",
     "capsid-agent",
     "capsid-api",
     "capsid-artifact",
@@ -156,6 +158,7 @@ capsid-cluster = { version = "0.1.0-alpha.3", path = "capsid-cluster" }
 capsid-guest-gateway = { version = "0.1.0-alpha.3", path = "capsid-guest-gateway" }
 capsid-workload = { version = "0.1.0-alpha.3", path = "capsid-workload" }
 capsid-relocation = { version = "0.1.0-alpha.3", path = "capsid-relocation" }
+capsid-acme = { version = "0.1.0-alpha.3", path = "capsid-acme" }
 capsid-issuer = { version = "0.1.0-alpha.3", path = "capsid-issuer" }
 capsid-job = { version = "0.1.0-alpha.3", path = "capsid-job" }
 capsid-workspace-host = { version = "0.1.0-alpha.3", path = "capsid-workspace-host" }
@@ -210,6 +213,7 @@ aws-lc-rs = "1.18.2"
 axum = "0.8"
 base64 = "0.22"
 bollard = { version = "0.21", default-features = false, features = ["pipe"] }
+bytes = "1"
 clap = { version = "4.5", features = ["derive", "env"] }
 croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
 flate2 = "1"
@@ -217,11 +221,13 @@ fluent-uri = "0.4"
 futures-util = "0.3"
 goblin = "0.10"
 hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio"] }
+http = "1"
 http-auth = { version = "=0.1.10", default-features = false }
 http-body-util = "0.1"
 httparse = "1.10.1"
 hyper = "1"
 hyper-util = "0.1"
+instant-acme = { version = "0.8.6", default-features = false }
 ipnet = "2.12.2"
 jiff = { version = "1.1", default-features = false, features = [
     "std",

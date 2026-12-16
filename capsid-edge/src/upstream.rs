@@ -1,9 +1,10 @@
-use std::{num::NonZeroU16, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU16, pin::Pin, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::Result;
 use capsid_model::{
     RouteId, WorkloadId,
+    certificate::IssuedCertificate,
     durable::ObjectCall,
     edge::{
         Table, Used,
@@ -16,6 +17,15 @@ use tokio::sync::watch;
 pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Connected>> + Send + 'a>>;
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
+
+// The SHA-256 digest of a TLS-ALPN-01 key authorization, if the leader waits
+// on a challenge for the host.
+pub type Challenging<'a> = Pin<Box<dyn Future<Output = Result<Option<Vec<u8>>>> + Send + 'a>>;
+
+pub type Syncing<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
+// The ACME certificates the leader gave the edge, by host.
+pub type Managed = BTreeMap<String, Arc<IssuedCertificate>>;
 
 // Counts a request as waiting until it is dropped.
 pub type Waiting = Box<dyn Send + Sync>;
@@ -55,4 +65,13 @@ pub trait Upstream: Send + Sync + 'static {
 
     // Takes a step of a call to a function, which only a leader can.
     fn call(&self, call: RouteCall) -> Calling<'_>;
+
+    fn challenge(&self, host: String) -> Challenging<'_>;
+
+    // The ACME certificates the edge holds, which it keeps on disk.
+    fn certificates(&self) -> watch::Receiver<Arc<Managed>>;
+
+    // Fetches the certificates the table names and the edge doesn't have,
+    // and drops those it no longer names.
+    fn sync_certificates(&self) -> Syncing<'_>;
 }

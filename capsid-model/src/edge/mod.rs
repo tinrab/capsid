@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ApiKeyId, DurableClassId, FunctionId, Name, NodeId, ProjectId, ReporterId, RequestId, RouteId,
     Validate, WorkloadId,
+    certificate::CertificateState,
     durable::HEADER_PREFIX as DURABLE_HEADER_PREFIX,
     error::{Error, Result},
     identity::Jwks,
@@ -384,6 +385,10 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 
+    // The state of the host's ACME certificate, in answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<CertificateState>,
+
     pub spec: RouteSpec,
 
     pub created_at: UnixMillis,
@@ -552,6 +557,11 @@ pub struct Table {
 
     // What signs the identity tokens of sandboxes.
     pub identity: Jwks,
+
+    // The SHA-256 digest of the chain of each host's ACME certificate, which
+    // edges fetch from the leader.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub certificates: BTreeMap<String, String>,
 }
 
 impl Table {
@@ -709,6 +719,7 @@ mod tests {
             ],
             keys: BTreeMap::new(),
             identity: Jwks::default(),
+            certificates: BTreeMap::new(),
         };
         let found = |host, path| table.find(host, path).map(|route| route.path.as_str());
         assert_eq!(found("a.example", "/v1/models"), Some("/v1"));

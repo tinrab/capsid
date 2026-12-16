@@ -1,10 +1,12 @@
 use capsid_controller::{Context, Request};
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     ApiKeyId, Name, RequestId, Valid, Validate as _,
     access::{Action, Object, ObjectKind, Verb},
+    certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{self, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec, Target},
 };
+use capsid_store::ControllerStore;
 
 use crate::tokens::{Caller, new_secret, secret_digest};
 
@@ -56,8 +58,18 @@ impl Request for List {
     type Reply = Vec<Route>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Route>> {
-        Ok(context.store.list_routes()?)
+        let mut routes = context.store.list_routes()?;
+        for route in &mut routes {
+            certified(context.store, route)?;
+        }
+        Ok(routes)
     }
+}
+
+// A project sees the state of its own hosts' certificates, not of others'.
+fn certified(store: &ControllerStore, route: &mut Route) -> Result<()> {
+    route.certificate = store.certificate_state(&route.host)?;
+    Ok(())
 }
 
 pub(crate) struct Get {
@@ -68,7 +80,9 @@ impl Request for Get {
     type Reply = Route;
 
     fn run(self, context: Context<'_>) -> Result<Route> {
-        Ok(context.store.find_route(&self.target)?)
+        let mut route = context.store.find_route(&self.target)?;
+        certified(context.store, &mut route)?;
+        Ok(route)
     }
 }
 
@@ -136,5 +150,64 @@ impl Request for RemoveKey {
 
     fn run(self, context: Context<'_>) -> Result<ApiKey> {
         Ok(context.store.remove_api_key(&self.target)?)
+    }
+}
+
+pub(crate) struct SetAcme {
+    pub spec: AcmeSpec,
+}
+
+impl Request for SetAcme {
+    type Reply = AcmeAccount;
+
+    fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
+        let spec = Valid::create(self.spec)?;
+        Ok(context
+            .store
+            .set_acme_account(context.keyring, spec, context.wall)?)
+    }
+}
+
+pub(crate) struct ShowAcme;
+
+impl Request for ShowAcme {
+    type Reply = AcmeAccount;
+
+    fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
+        context.store.acme_account(context.keyring)?.ok_or_else(|| {
+            Error::not_found("no ACME account is set; set one with `capsid certificate acme set`")
+        })
+    }
+}
+
+pub(crate) struct RemoveAcme;
+
+impl Request for RemoveAcme {
+    type Reply = AcmeAccount;
+
+    fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
+        Ok(context.store.remove_acme_account()?)
+    }
+}
+
+pub(crate) struct Certificates;
+
+impl Request for Certificates {
+    type Reply = Vec<Certificate>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Certificate>> {
+        Ok(context.store.certificates()?)
+    }
+}
+
+pub(crate) struct ShowCertificate {
+    pub host: String,
+}
+
+impl Request for ShowCertificate {
+    type Reply = Certificate;
+
+    fn run(self, context: Context<'_>) -> Result<Certificate> {
+        Ok(context.store.certificate(&self.host)?)
     }
 }

@@ -236,6 +236,7 @@ impl Worker {
             restore: self.restore_compatibility(),
             peer_network: self.budget.peer_network(),
             edge: None,
+            edge_tls: None,
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(Scheduling {

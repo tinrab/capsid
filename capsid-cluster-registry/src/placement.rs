@@ -1,7 +1,7 @@
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{NodeId, checkpoint::Manifest, cluster::Role};
+use capsid_model::{NodeId, certificate::EdgeTls, checkpoint::Manifest, cluster::Role};
 use capsid_placement::{
     Candidate,
     node::{Capability, Report},
@@ -63,6 +63,29 @@ pub fn worker_inventory(
     let epoch = accepted_epoch(&registry.connection)?;
     let nodes = registry.nodes(epoch, capsid_host::boot_time()?.ms)?;
     Ok(Some((epoch.get(), nodes)))
+}
+
+// What the edges that may serve say about their TLS: whether they take ACME
+// certificates, and the names they have certificates of their own for. An
+// edge that went offline still counts, so its names aren't ordered while it
+// restarts.
+pub fn edge_tls(root: &StateRoot, store: &ControllerStore) -> Result<Vec<EdgeTls>> {
+    let Some(registry) = Registry::load_if_initialized(root, store)? else {
+        return Ok(Vec::new());
+    };
+    let mut allowed = store.edge_nodes()?;
+    allowed.extend(registry.controller_nodes()?);
+    let epoch = accepted_epoch(&registry.connection)?;
+    Ok(registry
+        .nodes(epoch, capsid_host::boot_time()?.ms)?
+        .into_iter()
+        .filter(|node| {
+            allowed.contains(&node.id)
+                && node.role == Role::Worker
+                && node.availability != Availability::Revoked
+        })
+        .filter_map(|node| node.report?.edge_tls)
+        .collect())
 }
 
 pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result<Vec<Candidate>> {

@@ -14,4 +14,6 @@ mod server;
 mod upstream;
 
 pub use server::{Edge, Listen};
-pub use upstream::{Calling, Connected, Connecting, Upstream, Waiting};
+pub use upstream::{
+    Calling, Challenging, Connected, Connecting, Managed, Syncing, Upstream, Waiting,
+};

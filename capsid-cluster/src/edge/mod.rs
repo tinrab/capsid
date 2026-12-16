@@ -1,4 +1,5 @@
 pub(crate) mod calls;
+pub(crate) mod certificates;
 mod traffic;
 
 use std::{
@@ -12,7 +13,9 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
 use capsid_core::{IgnoreNotFound as _, diagnostic, len_u64};
 use capsid_durable_storage::Shards;
-use capsid_edge::{Calling, Connected, Connecting, Upstream, Waiting};
+use capsid_edge::{
+    Calling, Challenging, Connected, Connecting, Managed, Syncing, Upstream, Waiting,
+};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::Sender;
 use capsid_host::{
@@ -38,7 +41,7 @@ use tokio_rustls::server;
 
 use crate::{
     durables,
-    edge::{calls::RouteCallRequest, traffic::Uncounted},
+    edge::{calls::RouteCallRequest, certificates::Keeper, traffic::Uncounted},
     private_calls::CallCounter,
 };
 
@@ -314,6 +317,7 @@ pub(crate) struct Replicas {
     calls: CallCounter,
     link: MemberLink,
     session: watch::Receiver<Option<WorkerSession>>,
+    certificates: Keeper,
 }
 
 impl Replicas {
@@ -323,11 +327,13 @@ impl Replicas {
         link: MemberLink,
         session: watch::Receiver<Option<WorkerSession>>,
     ) -> Self {
+        let certificates = Keeper::open(&shares.root, link.clone(), session.clone());
         Self {
             shares,
             calls,
             link,
             session,
+            certificates,
         }
     }
 
@@ -406,6 +412,21 @@ impl Upstream for Replicas {
         };
         Box::pin(async move {
             capsid_host::with_deadline(LEADER_TIMEOUT, "call through a route", deciding).await?
+        })
+    }
+
+    fn challenge(&self, host: String) -> Challenging<'_> {
+        Box::pin(self.certificates.challenge(host))
+    }
+
+    fn certificates(&self) -> watch::Receiver<Arc<Managed>> {
+        self.certificates.subscribe()
+    }
+
+    fn sync_certificates(&self) -> Syncing<'_> {
+        Box::pin(async move {
+            let table = Arc::clone(&self.shares.table.borrow());
+            self.certificates.sync(&table).await
         })
     }
 }

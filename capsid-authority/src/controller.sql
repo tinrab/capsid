@@ -535,6 +535,16 @@ CREATE TABLE IF NOT EXISTS edge_routes (
     UNIQUE(host, path)
 );
 CREATE TABLE IF NOT EXISTS edge_nodes (node TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS acme_account (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    record TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS edge_certificates (
+    host TEXT PRIMARY KEY,
+    record TEXT NOT NULL,
+    envelope BLOB
+);
 CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
