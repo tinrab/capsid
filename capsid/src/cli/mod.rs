@@ -182,7 +182,7 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
-        about = "Certificate authorities of a project, for TLS between its own services"
+        about = "Certificate authorities of a project, for TLS between its services and SSH logins"
     )]
     Ca(ca::Command),
 

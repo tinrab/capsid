@@ -61,20 +61,20 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Encrypts the input and prints the ciphertext")]
-    Encrypt(DataArgs),
+    Encrypt(SealArgs),
 
     #[command(about = "Decrypts a ciphertext from the input and writes the plaintext")]
-    Decrypt(DataArgs),
+    Decrypt(SealArgs),
 
     #[command(about = "Encrypts a ciphertext from the input again under the newest version")]
-    Rewrap(DataArgs),
+    Rewrap(SealArgs),
 
     #[command(about = "Prints a new 256-bit key in base64 and its ciphertext under the key")]
     DataKey {
         name: String,
 
-        #[arg(long, help = "Text that decrypting the ciphertext must name again")]
-        encryption_context: Option<String>,
+        #[command(flatten)]
+        context: ContextArgs,
     },
 
     #[command(about = "Signs the input and prints the signature")]
@@ -122,12 +122,32 @@ pub(crate) struct DataArgs {
 
     #[arg(long, help = "A file to read; without it, stdin")]
     input: Option<PathBuf>,
+}
 
+#[derive(Args)]
+pub(crate) struct ContextArgs {
     #[arg(
         long,
         help = "Text bound into a ciphertext, which decrypting must name again"
     )]
     encryption_context: Option<String>,
+}
+
+impl ContextArgs {
+    fn bytes(&self) -> Vec<u8> {
+        self.encryption_context
+            .as_ref()
+            .map_or_else(Vec::new, |text| text.as_bytes().to_vec())
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct SealArgs {
+    #[command(flatten)]
+    data: DataArgs,
+
+    #[command(flatten)]
+    context: ContextArgs,
 }
 
 impl DataArgs {
@@ -155,14 +175,6 @@ impl DataArgs {
             .map_err(|error| Error::invalid("the input isn't text").with_source(error))?;
         Ok(text.trim_end().to_owned())
     }
-
-    fn context(&self) -> Vec<u8> {
-        context(self.encryption_context.as_deref())
-    }
-}
-
-fn context(text: Option<&str>) -> Vec<u8> {
-    text.map_or_else(Vec::new, |text| text.as_bytes().to_vec())
 }
 
 fn when(ms: Option<u64>) -> String {
@@ -232,10 +244,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let key: KmsKey = client.post_empty(&route::kms_key_remove(&name)).await?;
             output.describe(&key)?;
         }
-        Command::Encrypt(data) => {
+        Command::Encrypt(SealArgs { data, context }) => {
             let operation = Operation::Encrypt {
                 plaintext: data.read()?,
-                context: data.context(),
+                context: context.bytes(),
             };
             let answer = operate(client, &data.name, &operation).await?;
             let Answer::Ciphertext { ciphertext } = &answer else {
@@ -243,10 +255,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             output.show(&answer, |out| writeln!(out, "{ciphertext}"))?;
         }
-        Command::Rewrap(data) => {
+        Command::Rewrap(SealArgs { data, context }) => {
             let operation = Operation::Rewrap {
                 ciphertext: data.text()?,
-                context: data.context(),
+                context: context.bytes(),
             };
             let answer = operate(client, &data.name, &operation).await?;
             let Answer::Ciphertext { ciphertext } = &answer else {
@@ -254,10 +266,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             output.show(&answer, |out| writeln!(out, "{ciphertext}"))?;
         }
-        Command::Decrypt(data) => {
+        Command::Decrypt(SealArgs { data, context }) => {
             let operation = Operation::Decrypt {
                 ciphertext: data.text()?,
-                context: data.context(),
+                context: context.bytes(),
             };
             let answer = operate(client, &data.name, &operation).await?;
             let Answer::Plaintext { plaintext } = &answer else {
@@ -265,12 +277,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             output.show(&answer, |out| out.write_all(plaintext))?;
         }
-        Command::DataKey {
-            name,
-            encryption_context: text,
-        } => {
+        Command::DataKey { name, context } => {
             let operation = Operation::DataKey {
-                context: context(text.as_deref()),
+                context: context.bytes(),
             };
             let answer = operate(client, &name, &operation).await?;
             output.describe(&answer)?;

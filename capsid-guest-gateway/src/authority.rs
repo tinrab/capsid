@@ -8,7 +8,7 @@ use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Validate as _,
+    DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Valid, Validate as _,
     bucket::{Access, Bucket},
     ca::{self, CertificateKind},
     durable::SandboxCall,
@@ -112,9 +112,8 @@ impl Caller<'_> {
             Some((_, spec)) => spec
                 .ca
                 .values()
-                .filter(|binding| binding.name == *name)
-                .map(|binding| binding.access)
-                .max(),
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.access),
             None => self
                 .instance
                 .spec
@@ -137,16 +136,13 @@ impl Caller<'_> {
             })
     }
 
-    // What the caller may do with the KMS key `name`; a script may bind one
-    // key under several names.
     fn kms(&self, name: &Name) -> Option<kms::Access> {
         match &self.script {
             Some((_, spec)) => spec
                 .kms
                 .values()
-                .filter(|binding| binding.name == *name)
-                .map(|binding| binding.access)
-                .max(),
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.access),
             None => self
                 .instance
                 .spec
@@ -248,7 +244,7 @@ fn ca(
         CaOperation::Issue(request)
             if access == Some(ca::Access::Issue) || caller.delivers(name, request) =>
         {
-            Ok(GuestReply::Issued(store.issue_certificate(
+            Ok(GuestReply::Issued(store.issue_ca_certificate(
                 keyring,
                 project,
                 name.as_str(),
@@ -257,7 +253,7 @@ fn ca(
             )?))
         }
         CaOperation::SignHost(request) if access == Some(ca::Access::Issue) => {
-            Ok(GuestReply::Signed(store.sign_ssh_certificate(
+            Ok(GuestReply::Signed(store.sign_ca_ssh_certificate(
                 keyring,
                 project,
                 name.as_str(),
@@ -294,8 +290,8 @@ fn kms(
         )));
     }
 
-    operation.validate()?;
-    Ok(store.use_kms_key(keyring, caller.instance.project, name.as_str(), operation)?)
+    let operation = Valid::create(operation.clone())?;
+    Ok(store.use_kms_key(keyring, caller.instance.project, name.as_str(), &operation)?)
 }
 
 // Where the instance's request to a durable of a class its spec lists goes.

@@ -1,5 +1,8 @@
 use aws_lc_rs::signature::{ED25519 as EDDSA, UnparsedPublicKey};
-use capsid_core::{testing::Result, units::HOUR_MS};
+use capsid_core::{
+    testing::Result,
+    units::{HOUR_MS, MINUTE_MS},
+};
 
 use super::*;
 
@@ -33,7 +36,7 @@ impl<'a> Reader<'a> {
 }
 
 fn user_key() -> Result<String> {
-    Ok(generate_authority("user@laptop")?.public)
+    Ok(generate_root("user@laptop")?.public_key)
 }
 
 fn blob(line: &str) -> Result<Vec<u8>> {
@@ -43,20 +46,21 @@ fn blob(line: &str) -> Result<Vec<u8>> {
 
 #[test]
 fn test_a_user_certificate_carries_the_key_principals_and_a_valid_signature() -> Result {
-    let authority = generate_authority("capsid-ca-ops")?;
+    let authority = generate_root("capsid-ca-ops")?;
     let user = user_key()?;
     let principals = vec!["alice".to_owned(), "deploy".to_owned()];
     let line = sign(
-        &authority.private,
+        &authority.key,
         &CertificateSpec {
             kind: CertificateKind::User,
             public_key: &user,
             key_id: "alice@ops",
             principals: &principals,
-            valid_after: NOW,
-            valid_before: NOW.after(HOUR_MS),
+            lifetime_ms: HOUR_MS,
+            now: NOW,
         },
-    )?;
+    )?
+    .line;
     assert!(line.starts_with("ssh-ed25519-cert-v01@openssh.com "));
     let certificate = blob(&line)?;
     let mut reader = Reader(&certificate);
@@ -70,14 +74,14 @@ fn test_a_user_certificate_carries_the_key_principals_and_a_valid_signature() ->
     let mut listed = Reader(reader.string()?);
     assert_eq!(listed.string()?, b"alice");
     assert_eq!(listed.string()?, b"deploy");
-    assert_eq!(reader.u64()?, NOW.as_secs());
+    assert_eq!(reader.u64()?, NOW.before(5 * MINUTE_MS).as_secs());
     assert_eq!(reader.u64()?, NOW.after(HOUR_MS).as_secs());
     assert_eq!(reader.string()?, b"");
     let mut extensions = Reader(reader.string()?);
     assert_eq!(extensions.string()?, b"permit-X11-forwarding");
     reader.string()?;
     let signer = reader.string()?;
-    assert_eq!(signer, blob(&authority.public)?.as_slice());
+    assert_eq!(signer, blob(&authority.public_key)?.as_slice());
     let signed = certificate.len() - reader.0.len();
     let mut signature = Reader(reader.string()?);
     assert_eq!(signature.string()?, ED25519.as_bytes());
@@ -94,20 +98,21 @@ fn test_a_user_certificate_carries_the_key_principals_and_a_valid_signature() ->
 
 #[test]
 fn test_a_host_certificate_has_no_extensions() -> Result {
-    let authority = generate_authority("capsid-ca-hosts")?;
+    let authority = generate_root("capsid-ca-hosts")?;
     let host = user_key()?;
     let names = vec!["db.internal.acme.example".to_owned()];
     let line = sign(
-        &authority.private,
+        &authority.key,
         &CertificateSpec {
             kind: CertificateKind::Host,
             public_key: &host,
             key_id: "db",
             principals: &names,
-            valid_after: NOW,
-            valid_before: NOW.after(HOUR_MS),
+            lifetime_ms: HOUR_MS,
+            now: NOW,
         },
-    )?;
+    )?
+    .line;
     let certificate = blob(&line)?;
     let mut reader = Reader(&certificate);
     for _ in 0..3 {
@@ -125,24 +130,28 @@ fn test_a_host_certificate_has_no_extensions() -> Result {
 }
 
 #[test]
-fn test_keys_of_unknown_types_or_mismatched_blobs_are_refused() -> Result {
-    let authority = generate_authority("capsid-ca-ops")?;
+fn test_keys_of_unknown_types_mismatched_blobs_or_extra_fields_are_refused() -> Result {
+    let authority = generate_root("capsid-ca-ops")?;
     let spec = |public_key| CertificateSpec {
         kind: CertificateKind::User,
         public_key,
         key_id: "x",
         principals: &[],
-        valid_after: NOW,
-        valid_before: NOW.after(HOUR_MS),
+        lifetime_ms: HOUR_MS,
+        now: NOW,
     };
     let user = user_key()?;
     let renamed = user.replacen("ssh-ed25519", "ssh-rsa", 1);
+    let mut extended = blob(&user)?;
+    extended.extend_from_slice(&[0, 0, 0, 1, b'x']);
+    let extended = format!("ssh-ed25519 {}", STANDARD.encode(&extended));
     for line in [
         "ssh-dss AAAAB3NzaC1kc3M= old",
         renamed.as_str(),
         "ssh-ed25519 !!!",
+        extended.as_str(),
     ] {
-        assert!(sign(&authority.private, &spec(line)).is_err(), "{line}");
+        assert!(sign(&authority.key, &spec(line)).is_err(), "{line}");
     }
     Ok(())
 }

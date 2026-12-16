@@ -119,7 +119,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long = "kms",
-        help = "A KMS key the sandbox uses, as NAME, or NAME:encrypt to only encrypt and verify"
+        help = "A KMS key the sandbox uses, as NAME, or NAME:encrypt for only what reveals no plaintext and signs nothing"
     )]
     kms: Vec<kms::Binding>,
 

@@ -75,9 +75,9 @@ impl Delivery {
         }
 
         if self.certificates.len() > MAX_CERTIFICATE_FILES {
-            return Err(Error::invalid(
-                "an attempt takes at most 16 certificate files",
-            ));
+            return Err(Error::invalid(format!(
+                "an attempt takes at most {MAX_CERTIFICATE_FILES} certificate files"
+            )));
         }
 
         for (index, file) in self.certificates.iter().enumerate() {
@@ -112,7 +112,9 @@ impl CertificateFile {
     pub fn validate(&self) -> Result<()> {
         validate_file_name(&self.name, "a certificate file name")?;
         if self.names.is_empty() || self.names.len() > MAX_CERTIFICATE_NAMES {
-            return Err(Error::invalid("a certificate file names 1 to 32 DNS names"));
+            return Err(Error::invalid(format!(
+                "a certificate file names 1 to {MAX_CERTIFICATE_NAMES} DNS names"
+            )));
         }
         Ok(())
     }

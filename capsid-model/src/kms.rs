@@ -19,7 +19,7 @@ pub const MAX_KMS_KEYS: u64 = 256;
 pub const MAX_VERSIONS: u32 = 64;
 
 // What one operation takes in; larger data goes through a data key.
-pub const MAX_INPUT_BYTES: u64 = 64 * KIB;
+const MAX_INPUT_BYTES: u64 = 64 * KIB;
 
 const MAX_CONTEXT_BYTES: u64 = KIB;
 
@@ -43,12 +43,12 @@ named_enum! {
 }
 
 impl KeyType {
-    pub fn encrypts(self) -> bool {
+    fn encrypts(self) -> bool {
         self == Self::Aes256Gcm
     }
 
     // Signs with a private key whose public half anyone may have.
-    pub fn asymmetric(self) -> bool {
+    fn asymmetric(self) -> bool {
         matches!(self, Self::EcdsaP256 | Self::Ed25519)
     }
 }
@@ -202,6 +202,10 @@ impl KmsKey {
         self.rotate_every_ms
             .is_some_and(|every| self.rotated_at.after(every).reached_by(now))
     }
+
+    pub fn at_version_cap(&self) -> bool {
+        self.version - self.min_decrypt_version + 1 >= MAX_VERSIONS
+    }
 }
 
 // One use of a key. A `context` is bound into a ciphertext, and decrypting
@@ -331,12 +335,15 @@ impl Validate for Operation {
             Self::Verify { message, signature } => (message.len(), 0, signature.len()),
             Self::PublicKey => (0, 0, 0),
         };
-        if len_u64(input) > MAX_INPUT_BYTES
-            || len_u64(context) > MAX_CONTEXT_BYTES
-            || len_u64(sealed) > MAX_SEALED_BYTES
-        {
+        if len_u64(input) > MAX_INPUT_BYTES || len_u64(context) > MAX_CONTEXT_BYTES {
             return Err(Error::invalid(format!(
                 "a KMS operation takes at most {MAX_INPUT_BYTES} bytes of data and {MAX_CONTEXT_BYTES} of context; encrypt more through a data key"
+            )));
+        }
+
+        if len_u64(sealed) > MAX_SEALED_BYTES {
+            return Err(Error::invalid(format!(
+                "a ciphertext or signature takes at most {MAX_SEALED_BYTES} bytes"
             )));
         }
         Ok(())

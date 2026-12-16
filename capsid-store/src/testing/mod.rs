@@ -11,7 +11,7 @@ use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
-    ClusterId, InstanceSpec, NodeId, RequestId, Resources, Runtime,
+    ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime,
     cluster::{Labels, Role, WorkerSession},
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
@@ -25,7 +25,7 @@ use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 use uuid::Uuid;
 
-use crate::{ControllerStore, NewInstance, NewSeal};
+use crate::{ControllerStore, NewInstance, NewSeal, scope::Scope};
 
 // The worker that has a fixture's instances and volumes, unless a test names
 // another.
@@ -71,8 +71,8 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         secrets: Default::default(),
         ledgers: Default::default(),
         buckets: Default::default(),
-        kms: Vec::new(),
-        ca: Vec::new(),
+        kms: Default::default(),
+        ca: Default::default(),
         children: None,
         restart: Default::default(),
         auto_remove: false,
@@ -132,6 +132,22 @@ pub fn keyring(store: &mut ControllerStore) -> capsid_database::Result<Keyring> 
         UnixMillis::from_ms(1),
     )?;
     Ok(Keyring::unsealed(root))
+}
+
+// A store with an unsealed keyring, scoped to a new project `acme`.
+pub fn keyed_project() -> Result<(ControllerStore, Keyring, ProjectId)> {
+    let mut store = store()?;
+    let keyring = keyring(&mut store)?;
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        path: "acme".into(),
+        kind: None,
+        profile: None,
+        labels: Default::default(),
+    };
+    let project = store.create_project(&request, UnixMillis::from_ms(1))?.id;
+    store.set_scope(Scope::Project(project));
+    Ok((store, keyring, project))
 }
 
 // Opens the worker journal at `path` as a worker enrolled in a new cluster

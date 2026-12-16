@@ -224,6 +224,8 @@ mod tests {
         assert!(recorded(Method::POST, route::PROJECTS));
         assert!(!recorded(Method::GET, route::VOLUMES));
         assert!(!recorded(Method::POST, route::CLUSTER_RECOVER));
+        assert!(!recorded(Method::POST, route::KMS_KEY_USE));
+        assert!(recorded(Method::POST, route::AUTHORITY_ISSUE));
         assert!(!recorded(Method::POST, "/v1/unlisted"));
     }
 

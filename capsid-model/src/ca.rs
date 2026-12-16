@@ -44,13 +44,29 @@ named_enum! {
     }
 }
 
+struct Lifetimes {
+    default_ms: u64,
+
+    max_ms: u64,
+
+    // The highest maximum an authority may set.
+    highest_ms: u64,
+}
+
 impl Kind {
-    // The default lifetime, the default maximum, and the highest maximum. SSH
-    // user certificates are for people, who sign again each working day.
-    fn lifetimes(self) -> (u64, u64, u64) {
+    // SSH user certificates are for people, who sign again each working day.
+    fn lifetimes(self) -> Lifetimes {
         match self {
-            Self::Tls => (DAY_MS, 30 * DAY_MS, 365 * DAY_MS),
-            Self::Ssh => (8 * HOUR_MS, DAY_MS, DAY_MS),
+            Self::Tls => Lifetimes {
+                default_ms: DAY_MS,
+                max_ms: 30 * DAY_MS,
+                highest_ms: 365 * DAY_MS,
+            },
+            Self::Ssh => Lifetimes {
+                default_ms: 8 * HOUR_MS,
+                max_ms: DAY_MS,
+                highest_ms: DAY_MS,
+            },
         }
     }
 }
@@ -117,14 +133,14 @@ impl Binding {
 }
 
 // A DNS name for a leaf: a host name, or `*.` and one.
-pub fn validate_name(name: &str) -> Result<()> {
+fn validate_name(name: &str) -> Result<()> {
     validate_host(name.strip_prefix("*.").unwrap_or(name))
         .map_err(|error| Error::invalid(format!("{name} is not a DNS name")).with_source(error))
 }
 
 // Whether `domains` permit `name`: the name is a domain or under one, and a
 // wildcard covers names under a domain or under a name below it.
-pub fn permits(domains: &[String], name: &str) -> bool {
+fn permits(domains: &[String], name: &str) -> bool {
     let base = name.strip_prefix("*.").unwrap_or(name);
     domains.iter().any(|domain| {
         base == domain
@@ -135,7 +151,7 @@ pub fn permits(domains: &[String], name: &str) -> bool {
 }
 
 fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
-    let (_, _, highest) = kind.lifetimes();
+    let highest = kind.lifetimes().highest_ms;
     if !(MIN_MAX_LIFETIME_MS..=highest).contains(&max_ms) {
         return Err(Error::invalid(format!(
             "a {kind} authority's maximum lifetime is from an hour to {} hours",
@@ -212,9 +228,11 @@ impl Validate for AuthoritySpec {
 
 impl AuthoritySpec {
     pub fn lifetimes(&self) -> (u64, u64) {
-        let (default, max, _) = self.kind.lifetimes();
-        let max = self.max_lifetime_ms.unwrap_or(max);
-        let default = self.default_lifetime_ms.unwrap_or_else(|| default.min(max));
+        let defaults = self.kind.lifetimes();
+        let max = self.max_lifetime_ms.unwrap_or(defaults.max_ms);
+        let default = self
+            .default_lifetime_ms
+            .unwrap_or_else(|| defaults.default_ms.min(max));
         (default, max)
     }
 }
@@ -254,8 +272,9 @@ pub struct AuthorityUpdate {
     pub principals: Option<Vec<String>>,
 }
 
-// One root of an authority. A root that a rotation replaced stays trusted
-// until the last leaf it could have signed expires.
+// One root of an authority: a certificate in PEM, or for SSH a public key
+// as an `authorized_keys` line, which doesn't expire. A root that a rotation
+// replaced stays trusted until the last leaf it could have signed expires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Root {
@@ -265,7 +284,8 @@ pub struct Root {
 
     pub created_at: UnixMillis,
 
-    pub expires_at: UnixMillis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<UnixMillis>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_until: Option<UnixMillis>,
@@ -273,7 +293,10 @@ pub struct Root {
 
 impl Root {
     fn trusted(&self, now: UnixMillis) -> bool {
-        self.trusted_until.is_none_or(|until| now < until) && now < self.expires_at
+        [self.trusted_until, self.expires_at]
+            .into_iter()
+            .flatten()
+            .all(|until| now < until)
     }
 }
 
@@ -330,9 +353,11 @@ impl Authority {
             .retain(|root| Some(root.number) == newest || root.trusted(now));
     }
 
-    // The lifetime of a leaf that asks for `requested`.
-    pub fn lifetime(&self, requested: Option<u64>) -> Result<u64> {
-        let lifetime = requested.unwrap_or(self.default_lifetime_ms);
+    // The lifetime of a certificate that asks for `requested_seconds`.
+    pub fn lifetime(&self, requested_seconds: Option<u32>) -> Result<u64> {
+        let lifetime = requested_seconds.map_or(self.default_lifetime_ms, |seconds| {
+            u64::from(seconds) * SECOND_MS
+        });
         if !(MIN_LIFETIME_MS..=self.max_lifetime_ms).contains(&lifetime) {
             return Err(Error::invalid(format!(
                 "a certificate of {} lives from 10 minutes to {} seconds",
@@ -365,8 +390,10 @@ impl Authority {
 
     // The users of an SSH certificate, each one the authority allows.
     pub fn check_principals(&self, principals: &[String]) -> Result<()> {
-        if principals.is_empty() {
-            return Err(Error::invalid("an SSH certificate names its principals"));
+        if principals.is_empty() || principals.len() > MAX_PRINCIPALS {
+            return Err(Error::invalid(format!(
+                "an SSH certificate names 1 to {MAX_PRINCIPALS} principals"
+            )));
         }
 
         for principal in principals {

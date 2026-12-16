@@ -37,7 +37,8 @@ pub struct Scope<'a> {
 
 impl Scope<'_> {
     fn associated(&self, version: u32) -> Vec<u8> {
-        let mut data = Vec::with_capacity(36 + self.context.len());
+        let mut data =
+            Vec::with_capacity(2 * size_of::<Uuid>() + size_of::<u32>() + self.context.len());
         data.extend_from_slice(self.project.as_bytes());
         data.extend_from_slice(self.key.as_bytes());
         data.extend_from_slice(&version.to_be_bytes());
@@ -82,8 +83,11 @@ fn split(sealed: &str) -> Result<(u32, &str)> {
     sealed
         .strip_prefix(PREFIX)
         .and_then(|rest| rest.split_once(':'))
+        // Digits only, with no leading zero, so each version has one text.
+        .filter(|(version, _)| {
+            !version.starts_with('0') && version.bytes().all(|byte| byte.is_ascii_digit())
+        })
         .and_then(|(version, body)| Some((version.parse().ok()?, body)))
-        .filter(|(version, _)| *version > 0)
         .ok_or_else(|| Error::invalid("not a KMS ciphertext or signature: it starts capsid:v<N>:"))
 }
 

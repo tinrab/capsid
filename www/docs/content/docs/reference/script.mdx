@@ -27,7 +27,7 @@ FILES = "uploads"
 
 [kms]
 ORDERS = "orders"
-SIGNER = "signer:encrypt"
+SIGNER = "signer"
 
 [ca]
 INTERNAL = "internal"
@@ -46,22 +46,22 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field         | Meaning                                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------------------- |
-| `name`        | Required                                                                                                      |
-| `main`        | The module that exports the handlers, `index.js` by default                                                   |
-| `modules`     | The module files to deploy, relative to `script.toml`; by default every module file in the folder             |
-| `crons`       | Up to 4 cron expressions, in UTC                                                                              |
-| `events`      | The kinds of the project's [events](#events) that the `event` handler gets                                    |
-| `[vars]`      | Plain values for `env`, up to 5 KiB each                                                                      |
-| `[secrets]`   | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                            |
-| `[durables]`  | [Durable classes](#durables) for `env`, by class name                                                         |
-| `[buckets]`   | [Buckets](#buckets) for `env`, by bucket name                                                                 |
-| `[ca]`        | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots |
-| `[kms]`       | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` to only encrypt and verify                         |
-| `[functions]` | [Functions](#functions) for `env`, by function name                                                           |
-| `[sandboxes]` | A budget for the script's [sandboxes](#sandboxes)                                                             |
-| `[limits]`    | See [Limits](#limits)                                                                                         |
+| Field         | Meaning                                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------- |
+| `name`        | Required                                                                                                        |
+| `main`        | The module that exports the handlers, `index.js` by default                                                     |
+| `modules`     | The module files to deploy, relative to `script.toml`; by default every module file in the folder               |
+| `crons`       | Up to 4 cron expressions, in UTC                                                                                |
+| `events`      | The kinds of the project's [events](#events) that the `event` handler gets                                      |
+| `[vars]`      | Plain values for `env`, up to 5 KiB each                                                                        |
+| `[secrets]`   | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                              |
+| `[durables]`  | [Durable classes](#durables) for `env`, by class name                                                           |
+| `[buckets]`   | [Buckets](#buckets) for `env`, by bucket name                                                                   |
+| `[kms]`       | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` for only what reveals no plaintext and signs nothing |
+| `[ca]`        | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots   |
+| `[functions]` | [Functions](#functions) for `env`, by function name                                                             |
+| `[sandboxes]` | A budget for the script's [sandboxes](#sandboxes)                                                               |
+| `[limits]`    | See [Limits](#limits)                                                                                           |
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
@@ -242,7 +242,7 @@ A version reaches only the buckets it binds, though every script of a project ru
 
 `[kms]` binds names in `env` to [KMS keys](/docs/reference/kms) of the script's project, which must exist when the version deploys.
 `NAME:encrypt` allows only what reveals nothing: `encrypt`, `rewrap`, `dataKey`, `verify`, and `publicKey`.
-If a version binds one key under several names, each name has the widest access among them.
+A version binds each key under one name only.
 
 ```js title="index.js"
 export default {

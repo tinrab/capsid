@@ -34,6 +34,10 @@ LOOPBACK = ("127.0.0.1", 7377)
 VERSION = "/v1"
 
 
+def _bytes(value: bytes | str) -> bytes:
+    return value.encode() if isinstance(value, str) else bytes(value)
+
+
 def _milliseconds(seconds):
     """The API takes waits in milliseconds; the SDK takes seconds."""
     return round(seconds * 1000)
