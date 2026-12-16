@@ -29,6 +29,16 @@ sys.path.insert(0, str(REPO / "sdk/python"))
 
 import capsid  # noqa: E402
 
+MARKER_WRITE = (
+    "import os;open('/root/marker', 'w').write(os.urandom(16).hex());os.sync()"
+)
+
+MARKER_HOLD = (
+    "import time;"
+    "held = [open('/root/marker').read() * 64 for _ in range(16)];"
+    "time.sleep(1e9)"
+)
+
 SERVER_PROBE = (
     "import urllib.request;"
     "print(urllib.request.urlopen('http://127.0.0.1:8000/served.txt', timeout=2).read().decode())"
@@ -43,6 +53,28 @@ def ticking(sandbox):
 
 def machine(sandbox):
     return sandbox.exec("sh", "-c", "cat /etc/machine-id 2>/dev/null").text.strip()
+
+
+def remember_marker(sandbox):
+    """Write a random marker to the sandbox's disk and keep copies in its memory."""
+    sandbox.exec("python3", "-c", MARKER_WRITE, check=True)
+    holder = sandbox.spawn("python3", "-c", MARKER_HOLD)
+    return sandbox.read("/root/marker").decode(), holder
+
+
+def holds(directory, marker):
+    """Whether a file under `directory` has `marker` in it."""
+    needle = marker.encode()
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file():
+            continue
+        with path.open("rb") as file:
+            tail = b""
+            while chunk := file.read(1 << 24):
+                if needle in tail + chunk:
+                    return True
+                tail = chunk[-len(needle) :]
+    return False
 
 
 def cluster(
@@ -150,7 +182,13 @@ def cluster(
     with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CliError):
         ticker.kill()
 
+    marker, holder = remember_marker(box)
     checkpoint = box.checkpoint()
+    report.check(
+        "a checkpoint's files on its worker hold no copy of the guest's memory or disk",
+        len(marker) == 32
+        and not holds(root / "worker0" / "checkpoints" / checkpoint.id, marker),
+    )
     started = time.monotonic()
     spread = checkpoint.fork(4)
     report["cluster_spread_fork_seconds"] = round(time.monotonic() - started, 3)
@@ -169,6 +207,11 @@ def cluster(
         "an exported checkpoint is held by the controllers",
         record.get("export") == "ready",
     )
+    report.check(
+        "the controllers' copy of a checkpoint holds no copy of the guest's memory or disk",
+        not holds(root / "checkpoints" / checkpoint.id, marker),
+    )
+    holder.kill()
     box.stop()
     source = workers[0]
     stop(source)
@@ -178,6 +221,13 @@ def cluster(
             "an exported checkpoint forks while its source worker is stopped",
             orphan.inspect()["worker"] == nodes[1]
             and orphan.read("before.txt") == b"written before the fork\n",
+        )
+        fetched = root / "worker1" / "checkpoints" / checkpoint.id
+        report.check(
+            "a fetched copy of a checkpoint holds no copy of the guest's memory or disk, and the fork has it",
+            fetched.is_dir()
+            and not holds(fetched, marker)
+            and orphan.read("/root/marker").decode() == marker,
         )
         orphan.remove()
     finally:
@@ -424,6 +474,21 @@ def main():
         ticker = box.spawn(
             "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
         )
+
+        marker, holder = remember_marker(box)
+        saved = box.checkpoint()
+        report.check(
+            "a checkpoint's files hold no copy of the guest's memory or disk",
+            len(marker) == 32 and not holds(root / "checkpoints" / saved.id, marker),
+        )
+        [opened] = saved.fork(1)
+        report.check(
+            "a fork opens the sealed checkpoint with the guest's memory and disk",
+            opened.read("/root/marker").decode() == marker,
+        )
+        opened.remove()
+        saved.remove()
+        holder.kill()
 
         started = time.monotonic()
         forks = box.fork(4)

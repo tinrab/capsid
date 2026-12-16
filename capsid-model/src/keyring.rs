@@ -54,6 +54,10 @@ pub struct Status {
 
     // Secret revisions still sealed under an older project key.
     pub values_to_rewrap: u64,
+
+    // Checkpoint keys stored plain, from before the keyring, or sealed under
+    // an older project key.
+    pub checkpoint_keys_to_rewrap: u64,
 }
 
 // A seal to add: this controller's seal file, or a new split of the root key.

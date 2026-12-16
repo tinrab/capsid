@@ -1,5 +1,6 @@
 mod brokers;
 mod buckets;
+mod checkpoints;
 mod children;
 mod events;
 mod identity;

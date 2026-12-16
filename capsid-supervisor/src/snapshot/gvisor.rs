@@ -163,6 +163,7 @@ pub(crate) fn freeze(
             host_boot_id: capsid_host::boot_id()?,
             compatibility: None,
             sockets: sockets(&sandbox.channel)?,
+            host_key: None,
             memory_bytes,
             machine_bytes: 0,
             disk_bytes: match config.mode {

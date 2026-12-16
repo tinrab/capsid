@@ -1,7 +1,11 @@
 use std::fs;
 
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::{CaptureFailure, CaptureIntent, verify_manifest};
+use capsid_checkpoint::{
+    CaptureFailure, CaptureIntent,
+    keys::{self, KeyRequest, Keys, Lookup},
+    verify_manifest,
+};
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
@@ -73,11 +77,11 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-pub fn poll_worker(root: &StateRoot, journal: &mut WorkerJournal) -> Result<()> {
+pub fn poll_worker(root: &StateRoot, keys: &dyn Keys, journal: &mut WorkerJournal) -> Result<()> {
     for record in journal.list_checkpoint_work()? {
         let mut next = record.clone();
         match &record.state {
-            State::Creating => capture_or_explain(root, &mut next),
+            State::Creating => capture_or_explain(root, keys, &mut next),
             State::Deleting => delete(root, &mut next)?,
             _ => {}
         }
@@ -88,8 +92,8 @@ pub fn poll_worker(root: &StateRoot, journal: &mut WorkerJournal) -> Result<()> 
     Ok(())
 }
 
-fn capture_or_explain(root: &StateRoot, record: &mut Checkpoint) {
-    if let Err(error) = capture(root, record) {
+fn capture_or_explain(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) {
+    if let Err(error) = capture(root, keys, record) {
         // Missing or unreadable observations cannot release ownership.
         // Preserve the accepted operation and expose why it is pending.
         record.last_error = Some(reason::truncate(&format!(
@@ -110,7 +114,7 @@ fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
     Ok(())
 }
 
-fn capture(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
+fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
     let failure = capsid_host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
         .filter(|failure| failure.checkpoint == record.id);
@@ -172,6 +176,24 @@ fn capture(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
             capsid_host::terminate_process(process)?;
         }
     } else if !attempt.checkpoint_intent().try_exists()? {
+        // The supervisor seals the capture with the checkpoint's key, so the
+        // intent waits for it.
+        let request = KeyRequest {
+            instance: record.instance,
+            attempt: record.source_attempt,
+            checkpoint: record.id,
+        };
+        match keys.lookup(request) {
+            Lookup::Ready(key) => keys::hand_over(root, record.source_attempt, record.id, &key)?,
+            Lookup::Waiting => return Ok(()),
+            Lookup::Refused(reason) => {
+                record.last_error = Some(reason::truncate(&format!(
+                    "waiting for the checkpoint's key: {reason}"
+                )));
+                return Ok(());
+            }
+        }
+
         capsid_host::atomic_json(
             &attempt.checkpoint_intent(),
             &CaptureIntent {

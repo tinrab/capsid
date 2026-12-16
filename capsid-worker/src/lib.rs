@@ -16,13 +16,17 @@ use std::{
     num::NonZeroU8,
     path::PathBuf,
     process::Child,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     thread,
     time::Instant,
 };
 
 use capsid_attempt::network::NetworkOptions;
-use capsid_checkpoint::{self as checkpoint, ledger};
+use capsid_checkpoint::{
+    self as checkpoint,
+    keys::{Keys, NoKeys, ensure_host_key},
+    ledger,
+};
 use capsid_core::{files, len_u64, procfs, units::GIB};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
@@ -96,6 +100,10 @@ pub struct WorkerConfig {
 
     // The budget to share with the controller on this host.
     pub budget: Option<HostBudget>,
+
+    // Where the keys of the checkpoints this worker captures and restores
+    // come from.
+    pub checkpoint_keys: Arc<dyn Keys>,
 }
 
 impl WorkerConfig {
@@ -107,6 +115,7 @@ impl WorkerConfig {
             private_socket: None,
             egress: None,
             budget: None,
+            checkpoint_keys: Arc::new(NoKeys),
         }
     }
 }
@@ -117,6 +126,7 @@ pub struct Worker {
     private_socket: Option<PathBuf>,
     egress: Option<Source>,
     budget: HostBudget,
+    checkpoint_keys: Arc<dyn Keys>,
     pub root: StateRoot,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
@@ -150,6 +160,10 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
 };
 
 impl Worker {
+    pub fn checkpoint_keys(&self) -> &dyn Keys {
+        &*self.checkpoint_keys
+    }
+
     fn egress(&self) -> Result<&Source> {
         self.egress
             .as_ref()
@@ -262,6 +276,7 @@ impl Worker {
             private_socket,
             egress,
             budget,
+            checkpoint_keys,
         } = config;
         network.validate()?;
         if mode == RuntimeMode::Jailed && !process::geteuid().is_root() {
@@ -286,6 +301,7 @@ impl Worker {
         }
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
+        ensure_host_key(&root)?;
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,
@@ -301,6 +317,7 @@ impl Worker {
             private_socket,
             egress,
             budget,
+            checkpoint_keys,
             workspace_gateway,
             guest_gateway,
             root,

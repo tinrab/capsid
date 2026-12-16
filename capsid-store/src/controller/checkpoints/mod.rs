@@ -1,3 +1,5 @@
+pub(crate) mod keys;
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, ObservedState,

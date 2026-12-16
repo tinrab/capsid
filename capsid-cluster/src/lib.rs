@@ -2,6 +2,7 @@ pub mod agent;
 mod artifacts;
 pub mod attachments;
 mod bootstrap;
+mod checkpoint_keys;
 pub mod controllers;
 mod conversion;
 mod delivery;

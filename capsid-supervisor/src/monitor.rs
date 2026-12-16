@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent};
-use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent};
+use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent, keys};
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -366,6 +366,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn capture_failed(&mut self, intent: &CaptureIntent, error: Error) -> Result<()> {
         let state = self.attempt.state;
         let config = self.attempt.config;
+        keys::discard(state, config.attempt)?;
         let published = state.checkpoint(intent.id).join(MANIFEST).try_exists()?;
         let resumed = !published && checkpoint::cancel_capture(config, self.root, intent).is_ok();
         if !published {

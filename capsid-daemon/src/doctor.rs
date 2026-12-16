@@ -9,7 +9,10 @@ use std::{
 };
 
 use capsid_core::{ErrorReport, poll_until};
-use capsid_host::{effective_capabilities, find_executable};
+use capsid_host::{
+    effective_capabilities, find_executable,
+    secret::{KeyDirectory, MEMORY},
+};
 use capsid_model::{RuntimeMode, versions};
 use capsid_preparation as preparation;
 use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
@@ -224,6 +227,20 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         storage(options),
         "Select an existing writable storage directory with sufficient free space using --storage-path.",
     ));
+    report.checks.push(Check::from_result(
+        "key_directory",
+        key_directory(),
+        "Mount a tmpfs on /dev/shm; without one the worker keeps no snapshots taken after an application's setup.",
+    ));
+}
+
+// Keys that seal snapshots after a setup, and that a worker hands its
+// supervisors, live only in memory.
+fn key_directory() -> Result<String, ProbeError> {
+    if !KeyDirectory::memory_backed().map_err(failed(format!("statfs {MEMORY}")))? {
+        return Err(ProbeError::Unmet(format!("{MEMORY} is not a tmpfs")));
+    }
+    Ok(format!("{MEMORY} is a tmpfs"))
 }
 
 fn inspect_docker(socket: &Path, report: &mut DoctorReport) {

@@ -7,10 +7,14 @@ signals the process when it changes. The guest agent fetches them before the
 process starts. A new revision rewrites the file and signals the process; the
 environment keeps its value until the next attempt, which takes the newest
 followed revision and the pinned one. A service whose binding restarts on a
-change replaces its replica with one that reads the new value.
+change replaces its replica with one that reads the new value. A fork of a
+checkpoint waits for the checkpoint's key while the keyring is sealed, and
+starts once it is unsealed.
 """
 
+import json
 import subprocess
+import uuid
 
 from acceptance_arguments import APP_READINESS, suite_parser
 from acceptance_suite import suite
@@ -191,6 +195,40 @@ def main():
         assert read(second["id"], "/tmp/token") == "third"
         assert len(session.json("workload", "revisions", "web")) == 2
         report.check("a_service_that_restarts_on_change_replaces_its_replica")
+
+        saved = session.json(
+            "checkpoint", "create", "app", "--name", "saved", timeout=300
+        )
+        session.stop_daemon()
+        session.daemon_args = ()
+        session.start()
+        assert session.json("keyring", "inspect")["sealed"]
+        connection = session.send(
+            f"/v1/checkpoints/{saved['id']}/fork",
+            {"request_id": str(uuid.uuid4()), "names": ["forked"]},
+        )
+        response = connection.getresponse()
+        assert response.status < 300, response.read()
+        connection.close()
+
+        def waiting_for_key():
+            observed = session.json("inspect", "forked")["observed"]
+            return observed.get("reason") == "checkpoint_key" or None
+
+        session.wait(waiting_for_key, 60)
+        report.check("a_fork_waits_for_the_checkpoint_key_while_the_keyring_is_sealed")
+
+        session.stop_daemon()
+        session.daemon_args = ("--seal-file", key)
+        session.start()
+        session.wait(lambda: running("forked"), 180)
+        assert read("forked", "/tmp/env") == "second first"
+        (report.directory / "forked.json").write_text(
+            json.dumps(session.json("inspect", "forked"))
+        )
+        session.command("stop", "forked", timeout=120)
+        session.command("checkpoint", "rm", "saved", timeout=120)
+        report.check("the_fork_starts_from_the_checkpoint_once_the_keyring_is_unsealed")
         report.succeed()
 
 

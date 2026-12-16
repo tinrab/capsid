@@ -220,7 +220,7 @@ impl Runtime {
             diagnostic::error!("worker management cleanup: {}", error.report());
         }
 
-        if let Err(error) = capture::poll_worker(&worker.root, intents) {
+        if let Err(error) = capture::poll_worker(&worker.root, worker.checkpoint_keys(), intents) {
             diagnostic::error!("worker checkpoints: {}", error.report());
         }
 

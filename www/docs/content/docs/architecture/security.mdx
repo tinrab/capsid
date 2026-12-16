@@ -78,11 +78,32 @@ Either a **seal file** on the controllers opens it, or it's split into shares th
 So nobody can read secrets from a copy of the database without the seal.
 Don't store the seal file next to your snapshots.
 
+## Checkpoints and setup snapshots
+
+A checkpoint holds a sandbox's memory and disk, and so any secret the sandbox read.
+Its files are encrypted wherever they are stored: on the worker that captured it, on the controllers that hold its export, and on any worker that fetched a copy to fork it.
+Each checkpoint has a key of its own, and the project's key encrypts that key in the controller's database.
+Rotating the project's key moves checkpoint keys along with secrets, and purging the project deletes them, so a copy of a checkpoint left anywhere can't be opened after that.
+
+The leader gives a checkpoint's key only to the worker that captures it or to a worker that starts a sandbox from it, and only while the keyring is unsealed.
+A restore or fork waits while the keyring is sealed.
+The worker passes the key to the attempt's VM supervisor in a file under `/dev/shm`, which is kept in memory, and the supervisor deletes it once read.
+
+A cluster without a keyring still encrypts checkpoints, but keeps their keys unencrypted in the controller's database until a keyring exists; then the leader encrypts them in the background.
+A stolen worker disk reveals nothing either way; a copy of the controller's database does without a keyring.
+
+A Firecracker snapshot taken after an application's setup holds what the setup read too.
+It is encrypted under a key that each host keeps in `/dev/shm`, and a host restart loses that key along with the snapshots, which a restart ends anyway.
+`capsid doctor` checks that `/dev/shm` is a tmpfs; without one a host keeps no such snapshots.
+A snapshot of a guest that has booted and waits for its launch is not encrypted: it holds nothing of the launch.
+
+What a running sandbox uses is not encrypted: its disk, and the copy of a checkpoint's memory it was started from.
+Nor are the blocks that an unencrypted file of a capture leaves on the disk after it is deleted.
+
 ## What Capsid doesn't do
 
 - **Encrypt disks.**
-  Private disks, volumes, volume backups, and checkpoints are plain files.
-  A checkpoint also contains memory, with any secrets that were in it.
+  Private disks of running sandboxes, volumes, and volume backups are plain files, as are gVisor snapshots taken after a setup.
   Use disk encryption on the hosts.
 - **Check image signatures.**
   Capsid checks that an image's contents match its digest, not who built it.

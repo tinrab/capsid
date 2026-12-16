@@ -1,6 +1,5 @@
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -9,7 +8,7 @@ use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::{files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, secret::sealed_bound};
 use capsid_model::{
     CheckpointId, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
@@ -28,12 +27,9 @@ use capsid_runtime::{
     label,
 };
 use capsid_transfer::{MANIFEST, inspect_artifact, open_file};
-use rustix::{
-    fs::fchown,
-    process::{getegid, geteuid},
-};
 
 use crate::{
+    keys,
     ledger::{self, Reservation},
     manifest::{CaptureIntent, compatibility, validate},
 };
@@ -70,8 +66,11 @@ pub fn reserve(
     let private_bytes = open_file(&root.instance(config.instance).private_disk())?
         .metadata()?
         .len();
-    let needed = mib(u64::from(config.spec.resources.memory_mib))
-        .saturating_add(private_bytes)
+    // The plain memory in the stage, until it is sealed, and the sealed copies.
+    let memory = mib(u64::from(config.spec.resources.memory_mib));
+    let needed = memory
+        .saturating_add(sealed_bound(memory))
+        .saturating_add(sealed_bound(private_bytes))
         .saturating_add(RESERVE_SLACK_BYTES);
     ledger::reserve(
         root,
@@ -81,7 +80,8 @@ pub fn reserve(
     )
 }
 
-// Captures the VM into the space that `reserve` promised.
+// Captures the VM into the space that `reserve` promised, sealed under the
+// key the worker handed over.
 pub fn capture(
     root: &StateRoot,
     config: &SupervisorConfig,
@@ -95,22 +95,40 @@ pub fn capture(
         return Err(Error::conflict("checkpoint capture storage already exists"));
     }
 
+    let key = keys::handed_over(root, config.attempt, intent.id)?;
     let sources = inspect_sources(root, config)?;
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
     quiesce(config, vm, intent.id)?;
-    snapshot_machine(config, vm, &stage, &destination)?;
+    pause_and_snapshot(config, vm, CHECKPOINT_STAGE)?;
     // The paused guest's memory expects the volumes as they are now; they
     // must reach the disk with it.
     for index in 0..config.spec.mounts.len() {
         open_file(&vm.join(firecracker::volume_disk(index)))?.sync_all()?;
     }
 
-    let private_disk = destination.join(PRIVATE_DISK);
-    capsid_host::clone_private(&disk, &private_disk, None)?.sync_all()?;
+    // The guest stays paused, so its disk holds still while it is sealed.
+    for (source, name) in [
+        (stage.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY),
+        (stage.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE),
+        (disk, PRIVATE_DISK),
+    ] {
+        keys::seal(
+            &key,
+            keys::binding(intent.id, name)?,
+            &source,
+            &destination.join(name),
+        )?;
+    }
+
+    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
+        fs::remove_file(stage.join(name))?;
+    }
+
+    capsid_host::sync_directory(&stage)?;
     let manifest = Manifest {
         mode: config.mode,
-        version: versions::STATE_RECORD,
+        version: versions::CHECKPOINT,
         id: intent.id,
         project: config.project,
         instance: config.instance,
@@ -119,7 +137,7 @@ pub fn capture(
         compatibility: sources.compatibility,
         memory: inspect_artifact(&destination.join(SNAPSHOT_MEMORY))?,
         machine_state: inspect_artifact(&destination.join(SNAPSHOT_MACHINE))?,
-        private_disk: inspect_artifact(&private_disk)?,
+        private_disk: inspect_artifact(&destination.join(PRIVATE_DISK))?,
         kernel: sources.kernel,
         runtime: sources.runtime,
         application: sources.application,
@@ -127,6 +145,7 @@ pub fn capture(
     capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
     capsid_host::sync_directory(&destination)?;
     capsid_host::sync_directory(root.checkpoints())?;
+    keys::forget(root, config.attempt, intent.id)?;
     Ok(manifest)
 }
 
@@ -210,26 +229,6 @@ pub fn release(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -
         return Err(Error::invalid(
             "guest did not confirm the release of its checkpoint barrier",
         ));
-    }
-    Ok(())
-}
-
-fn snapshot_machine(
-    config: &SupervisorConfig,
-    vm: &Path,
-    stage: &Path,
-    destination: &Path,
-) -> Result<()> {
-    pause_and_snapshot(config, vm, CHECKPOINT_STAGE)?;
-    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-        let file = open_file(&stage.join(name))?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        if config.mode == RuntimeMode::Jailed {
-            fchown(&file, Some(geteuid()), Some(getegid()))?;
-        }
-
-        file.sync_all()?;
-        fs::rename(stage.join(name), destination.join(name))?;
     }
     Ok(())
 }

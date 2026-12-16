@@ -158,7 +158,7 @@ const KINDS: [Kind; 19] = [
     },
     Kind {
         expired: "SELECT id FROM checkpoints WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[],
+        children: &["DELETE FROM checkpoint_keys WHERE checkpoint = ?1"],
         parent: "DELETE FROM checkpoints WHERE id = ?1",
     },
     // A backup outlives its volume, and finding it needs the volume's row.

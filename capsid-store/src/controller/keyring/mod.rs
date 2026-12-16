@@ -1,16 +1,22 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{self, Context, Keyring, SealingKey, Share};
 use capsid_model::{
-    ProjectId,
+    CheckpointId, ProjectId,
     keyring::{Seal, SealKind, Status, Term},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::{controller::ControllerStore, conversion::to_u8};
+use crate::{
+    controller::{
+        ControllerStore,
+        checkpoints::keys::{self as checkpoint_keys, StoredKey},
+    },
+    conversion::to_u8,
+};
 
-// The most project keys and secret values one pass rewraps, so that no pass
+// The most project keys, secret values, and checkpoint keys one pass rewraps, so that no pass
 // holds the controller database for long after a rotation.
 const REWRAP_BATCH: u32 = 64;
 
@@ -59,6 +65,7 @@ const REWRAP_PENDING: &str = "
         OR EXISTS(SELECT 1 FROM keyring_terms t
             WHERE t.number < (SELECT MAX(number) FROM keyring_terms)
                 AND NOT EXISTS (SELECT 1 FROM project_keys k WHERE k.term = t.number))
+        OR EXISTS(SELECT 1 FROM checkpoint_keys WHERE generation = 0)
         OR EXISTS(SELECT 1 FROM project_keys k
             WHERE k.generation < (SELECT MAX(generation) FROM project_keys newer
                 WHERE newer.project = k.project))";
@@ -95,7 +102,23 @@ const DROP_PROJECT_KEYS: &str = "
             WHERE s.project = project_keys.project AND r.generation = project_keys.generation)
         AND NOT EXISTS (
             SELECT 1 FROM credentials c
+            WHERE c.project = project_keys.project AND c.generation = project_keys.generation)
+        AND NOT EXISTS (
+            SELECT 1 FROM checkpoint_keys c
             WHERE c.project = project_keys.project AND c.generation = project_keys.generation)";
+
+// Checkpoint keys stored plain before the cluster had a keyring, or sealed
+// under an older key of their project than its newest.
+const STALE_CHECKPOINT_KEYS: &str = "
+    SELECT checkpoint, project, generation, envelope FROM checkpoint_keys c
+    WHERE generation < COALESCE(
+        (SELECT MAX(generation) FROM project_keys k WHERE k.project = c.project), 1)
+    LIMIT ?1";
+
+const COUNT_STALE_CHECKPOINT_KEYS: &str = "
+    SELECT COUNT(*) FROM checkpoint_keys c
+    WHERE generation < COALESCE(
+        (SELECT MAX(generation) FROM project_keys k WHERE k.project = c.project), 1)";
 
 const DROP_TERMS: &str = "
     DELETE FROM keyring_terms
@@ -270,6 +293,7 @@ impl ControllerStore {
             seals,
             terms,
             values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
+            checkpoint_keys_to_rewrap: records::count(&tx, COUNT_STALE_CHECKPOINT_KEYS, [])?,
         })
     }
 
@@ -466,6 +490,26 @@ impl ControllerStore {
                 REWRAP_VALUE,
                 params![secret, revision, newest, envelope],
             )?;
+            moved += 1;
+        }
+
+        let keys: Vec<(CheckpointId, ProjectId, u64, Vec<u8>)> =
+            records::rows(&tx, STALE_CHECKPOINT_KEYS, [REWRAP_BATCH], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+        for (checkpoint, project, generation, envelope) in keys {
+            let key = checkpoint_keys::open(
+                &tx,
+                Some(root),
+                authority,
+                StoredKey {
+                    checkpoint,
+                    project,
+                    generation,
+                },
+                &envelope,
+            )?;
+            checkpoint_keys::seal(&tx, root, authority, checkpoint, project, &key)?;
             moved += 1;
         }
 

@@ -9,10 +9,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{
-    RuntimeMode,
-    checkpoint::{Artifact, Manifest},
-};
+use capsid_model::{RuntimeMode, checkpoint::Manifest};
 use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
@@ -24,11 +21,12 @@ use capsid_runtime::{
         RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState,
     },
 };
-use capsid_transfer::{MANIFEST, open_file};
+use capsid_transfer::MANIFEST;
 
 use crate::{
     capture,
     conversion::to_u64,
+    keys,
     manifest::{validate, verify_manifest},
 };
 
@@ -53,6 +51,8 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
     for path in files {
         fs::remove_file(path).ignore_not_found()?;
     }
+
+    keys::discard(root, config.attempt)?;
 
     if vm.try_exists()? {
         if stage.try_exists()? {
@@ -93,46 +93,35 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     }
 
     verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
-    // The VMM maps the memory privately, so every restore can share one file.
+    // Each restore opens its own copy, which only this attempt's VMM reads.
+    let key = keys::handed_over(root, config.attempt, restore.checkpoint)?;
     for (source, name) in [
         (SNAPSHOT_MEMORY, RESTORE_MEMORY),
         (SNAPSHOT_MACHINE, RESTORE_MACHINE),
+        (PRIVATE_DISK, RESTORE_PRIVATE),
     ] {
         fs::remove_file(vm.join(name)).ignore_not_found()?;
-        fs::hard_link(directory.join(source), vm.join(name))?;
-    }
-
-    copy(
-        &directory.join(PRIVATE_DISK),
-        &vm.join(RESTORE_PRIVATE),
-        &manifest.private_disk,
-    )?;
-
-    for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
-        let file = open_file(&vm.join(name))?;
+        let file = keys::open(
+            &key,
+            keys::binding(restore.checkpoint, source)?,
+            &directory.join(source),
+            &vm.join(name),
+        )?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&file)?;
         }
 
-        file.set_permissions(fs::Permissions::from_mode(0o400))?;
-    }
-
-    if config.mode == RuntimeMode::Jailed {
-        let file = open_file(&vm.join(RESTORE_PRIVATE))?;
-        capsid_host::fchown_nobody(&file)?;
+        if name != RESTORE_PRIVATE {
+            file.set_permissions(fs::Permissions::from_mode(0o400))?;
+        }
     }
 
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
         &root.instance(config.instance).private_disk(),
     )?;
+    keys::forget(root, config.attempt, restore.checkpoint)?;
     Ok(())
-}
-
-// verify_manifest hashed the checkpoint's files just before; their size
-// guards the clone against a file replaced in between.
-fn copy(source: &Path, target: &Path, expected: &Artifact) -> Result<()> {
-    Ok(capsid_host::clone_private(source, target, Some(expected.size_bytes))?.sync_all()?)
 }
 
 pub fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {

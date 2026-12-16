@@ -1,5 +1,6 @@
 mod capture;
 mod conversion;
+pub mod keys;
 pub mod ledger;
 mod manifest;
 pub mod restore;

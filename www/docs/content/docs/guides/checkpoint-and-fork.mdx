@@ -101,7 +101,7 @@ If the copies can't start, the original still continues.
 - Checkpoints may take a quarter of the host's disk. One that doesn't fit is refused with what it needs and what is free, and the sandbox keeps running. Remove old checkpoints, or start the daemon with a larger `--checkpoint-storage`.
 - Connections to other machines don't survive. The program sees them break and has to connect again.
 - Copies start with the same memory, so anything random that your program generated before is the same in each.
-- A checkpoint contains secrets that were in memory.
+- A checkpoint contains secrets that were in memory. Its files are encrypted under a key that the leader gives out only while the [keyring](/docs/architecture/security#checkpoints-and-setup-snapshots) is unsealed, so a fork waits while it is sealed.
 - It works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
 - Sandboxes with volumes, shared workspaces, or a private network can't be checkpointed.
 

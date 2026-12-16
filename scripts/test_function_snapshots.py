@@ -3,8 +3,9 @@
 
 The setup of the test class takes a while and draws a random token, so a sandbox
 that has the token of another one was made from it. The suite checks what a copy
-has of its own, that a new revision has another snapshot, and that a class whose
-copies crash goes on without them.
+has of its own, that a new revision has another snapshot, that a class whose
+copies crash goes on without them, and that a Firecracker snapshot's files hold
+no copy of the token that its memory and disk had.
 """
 
 import json
@@ -121,6 +122,20 @@ if __name__ == "__main__":
 """
 
 
+def holds(directory, needle):
+    """Whether a file under `directory` has `needle` in it."""
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as file:
+            tail = b""
+            while chunk := file.read(1 << 24):
+                if needle in tail + chunk:
+                    return True
+                tail = chunk[-len(needle) :]
+    return False
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
@@ -207,6 +222,12 @@ def main():
         assert {copy["token"] for copy in copies} == {first["token"]}, copies
         assert {copy["file"] for copy in copies} == {first["token"]}, copies
         report.check("later_sandboxes_start_from_it_with_its_memory_and_files")
+
+        if args.runtime == "firecracker":
+            token = first["token"].encode()
+            assert any((root / "snapshots").iterdir()), "no snapshot is stored"
+            assert not holds(root / "snapshots", token), "a snapshot holds the token"
+            report.check("a_snapshot_after_a_setup_holds_no_copy_of_what_it_read")
 
         everyone = [first, *copies]
         assert all(one["instance"] == one["asked"] for one in everyone), everyone

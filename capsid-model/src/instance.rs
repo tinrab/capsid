@@ -92,6 +92,11 @@ pub enum PendingReason {
 
     #[error("instance preparation is temporarily unavailable")]
     PreparationUnavailable,
+
+    #[error(
+        "the worker is waiting for the checkpoint's key, which the leader gives only while the keyring is unsealed"
+    )]
+    CheckpointKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
