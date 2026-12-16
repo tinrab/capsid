@@ -61,6 +61,9 @@ pub struct Status {
 
     // Versions of KMS keys sealed under an older project key.
     pub kms_versions_to_rewrap: u64,
+
+    // Root keys of certificate authorities sealed under an older project key.
+    pub authority_keys_to_rewrap: u64,
 }
 
 // A seal to add: this controller's seal file, or a new split of the root key.

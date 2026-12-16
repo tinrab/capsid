@@ -29,6 +29,7 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         ledgers: Default::default(),
         buckets: Default::default(),
         kms: Vec::new(),
+        ca: Vec::new(),
         children: None,
         restart: Default::default(),
         auto_remove: false,

@@ -181,6 +181,17 @@ curl --unix-socket /run/capsid/capsid.sock http://capsid/v1/kms/orders \
   -d '{"op": "encrypt", "plaintext": "'"$(printf secret | base64)"'"}'
 ```
 
+## Certificate authorities
+
+A sandbox issues certificates from the [authorities](/docs/reference/ca) in its `ca` setting, and from those its `[[identity.certificates]]` name, for the names listed there.
+
+| Request                  | Does                                                                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/ca/NAME/issue` | Takes `names`, or `csr` in PEM, and optionally `lifetime_seconds`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at_ms` |
+| `GET /v1/ca/NAME/bundle` | Returns `bundle`, the roots in PEM                                                                                                             |
+
+A `trust` binding gets 403 for `issue`.
+
 ## Function calls
 
 A sandbox can call the [functions](/docs/reference/function) in its `functions` setting.
@@ -312,7 +323,7 @@ The worker sends it to the host that owns the key's shard, on this worker or ano
 A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
 
 A host acts for one of its scripts by naming it in `x-capsid-script`.
-`/v1/children`, `/v1/functions`, `/v1/kms`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
+`/v1/children`, `/v1/functions`, `/v1/kms`, `/v1/ca`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
 
 | Request                        | Does                                                                                                                              |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |

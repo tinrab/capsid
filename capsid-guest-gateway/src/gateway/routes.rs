@@ -15,8 +15,8 @@ use capsid_core::{files, millis};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    AttemptId, CallId, ChildBudget, EgressPolicy, FunctionId, InstanceId, NodeId, RequestId,
-    Resources, Validate,
+    AttemptId, CallId, ChildBudget, EgressPolicy, FunctionId, InstanceId, Name, NodeId, RequestId,
+    Resources, Validate, ca,
     event::{Page as EventPage, Query as EventQuery},
     function::{
         Answer, AnswersRequest, CancelRequest, KeptPart, Next, Part, PartRequest, Payload, Receipt,
@@ -42,7 +42,8 @@ use capsid_protocol::{
         STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
     },
     identity::{
-        CERTIFICATE_PATH, Certificate, CertificateRequest, TOKEN_PATH, Token, TokenRequest,
+        CERTIFICATE_PATH, Certificate, CertificateRequest, IssueRequest, Issued, TOKEN_PATH, Token,
+        TokenRequest,
     },
     secrets::{
         self, CredentialValues, CredentialsRequest, SecretValues, SecretsRequest, credentials,
@@ -56,8 +57,8 @@ use tokio::{
 };
 
 use crate::{
-    Broker, ChildOperation, FunctionOperation, GuestOperation, GuestReply, MAX_DECISION_WAIT,
-    ScriptOperation,
+    Broker, CaOperation, ChildOperation, FunctionOperation, GuestOperation, GuestReply,
+    MAX_DECISION_WAIT, ScriptOperation,
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api,
@@ -192,6 +193,8 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/buckets/{bucket}/copy", post(buckets::copy_object))
         .route("/buckets/{bucket}/list", get(buckets::list_objects))
         .route("/kms/{name}", post(kms_operation))
+        .route("/ca/{name}/issue", post(ca_issue))
+        .route("/ca/{name}/bundle", get(ca_bundle))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/tail", get(tail))
@@ -311,6 +314,35 @@ async fn token(
     Json(request): Json<TokenRequest>,
 ) -> Reply<Token> {
     Ok(Json(ask(&context, GuestOperation::Token(request)).await?))
+}
+
+fn authority_name(name: &str) -> Result<Name> {
+    name.parse().map_err(|error| {
+        Error::not_found(format!("no certificate authority is named {name}")).with_source(error)
+    })
+}
+
+async fn ca_issue(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    Json(request): Json<IssueRequest>,
+) -> Reply<Issued> {
+    let operation = GuestOperation::Ca {
+        name: authority_name(&name)?,
+        operation: CaOperation::Issue(request),
+    };
+    Ok(Json(ask(&context, operation).await?))
+}
+
+async fn ca_bundle(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+) -> Reply<ca::Bundle> {
+    let operation = GuestOperation::Ca {
+        name: authority_name(&name)?,
+        operation: CaOperation::Bundle,
+    };
+    Ok(Json(ask(&context, operation).await?))
 }
 
 async fn kms_operation(

@@ -198,13 +198,20 @@ impl Context {
         )
     }
 
-    // One root key of a project's certificate authority, sealed by the
+    // Root `root` of a project's certificate authority `ca`, sealed by the
     // project's data key of `generation`.
-    pub fn ca_key(authority: Uuid, project: Uuid, root: Uuid, generation: u64) -> Result<Self> {
+    pub fn ca_key(
+        authority: Uuid,
+        project: Uuid,
+        ca: Uuid,
+        root: u64,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(root)?;
         nonzero(generation)?;
         identity(project)?;
-        identity(root)?;
-        Self::create(Purpose::CaKey, authority, project, root, [generation, 0])
+        identity(ca)?;
+        Self::create(Purpose::CaKey, authority, project, ca, [root, generation])
     }
 
     // The key of one snapshot file's payload, sealed by the root key.

@@ -17,6 +17,7 @@
     "profiles",
     "roles",
     "kms",
+    "ca",
     "---Operations---",
     "metrics",
     "---Inside a sandbox---",

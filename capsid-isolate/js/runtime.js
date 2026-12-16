@@ -1446,6 +1446,34 @@
     });
   };
 
+  // A certificate authority of the project: certificates for DNS names with
+  // a new key or for a CSR, and the roots that verify them.
+  const caBinding = (binding, name) => {
+    const what = `certificate authority ${binding}`;
+    const path = (route) => `/ca/${encodeURIComponent(name)}/${route}`;
+    return Object.freeze({
+      issue: async ({ names, csr, lifetimeSeconds } = {}) => {
+        const issued = await guestJson(
+          "POST",
+          path("issue"),
+          { names, csr, lifetime_seconds: lifetimeSeconds },
+          what,
+        );
+        return {
+          certificate: issued.certificate,
+          key: issued.key ?? null,
+          bundle: issued.bundle,
+          expiresAt: issued.expires_at_ms,
+        };
+      },
+      bundle: async () => (await guestJson("GET", path("bundle"), undefined, what)).bundle,
+    });
+  };
+
+  const caBindings = Object.fromEntries(
+    Object.entries(guest.ca).map(([binding, name]) => [binding, caBinding(binding, name)]),
+  );
+
   const kmsBindings = Object.fromEntries(
     Object.entries(guest.kms).map(([binding, name]) => [binding, kmsBinding(binding, name)]),
   );
@@ -1531,6 +1559,7 @@
     ...bucketBindings,
     ...functionBindings,
     ...kmsBindings,
+    ...caBindings,
     [guest.api]: api,
     ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes(guest.sandboxes) } : {}),
   });

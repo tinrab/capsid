@@ -256,6 +256,10 @@ struct Definition {
     #[serde(default)]
     kms: BTreeMap<String, String>,
 
+    // Certificate authorities by `env` name, written NAME or NAME:trust.
+    #[serde(default)]
+    ca: BTreeMap<String, String>,
+
     #[serde(default)]
     functions: BTreeMap<String, Name>,
 
@@ -467,6 +471,11 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
             .kms
             .into_iter()
             .map(|(binding, key)| Ok((binding, key.parse()?)))
+            .collect::<Result<_>>()?,
+        ca: definition
+            .ca
+            .into_iter()
+            .map(|(binding, authority)| Ok((binding, authority.parse()?)))
             .collect::<Result<_>>()?,
         functions: definition.functions,
         sandboxes: definition.sandboxes,

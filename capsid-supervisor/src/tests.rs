@@ -44,6 +44,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             ledgers: Default::default(),
             buckets: Default::default(),
             kms: Vec::new(),
+            ca: Vec::new(),
             children: None,
             restart: Default::default(),
             auto_remove: false,

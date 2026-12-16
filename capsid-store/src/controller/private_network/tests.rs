@@ -562,6 +562,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         secrets: Default::default(),
         buckets: Vec::new(),
         kms: Vec::new(),
+        ca: Vec::new(),
         ledgers: Default::default(),
         children: None,
         restart: Default::default(),

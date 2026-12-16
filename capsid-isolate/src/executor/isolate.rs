@@ -45,6 +45,8 @@ struct GuestBindings<'a> {
 
     kms: BTreeMap<&'a str, &'a str>,
 
+    ca: BTreeMap<&'a str, &'a str>,
+
     sandboxes: Option<&'a str>,
 
     api: &'a str,
@@ -265,6 +267,11 @@ fn runtime<'s>(
             .kms
             .iter()
             .map(|(binding, key)| (binding.as_str(), key.as_str()))
+            .collect(),
+        ca: version
+            .ca
+            .iter()
+            .map(|(binding, authority)| (binding.as_str(), authority.as_str()))
             .collect(),
         sandboxes: version.sandboxes.then_some(SANDBOXES_BINDING),
         api: API_BINDING,

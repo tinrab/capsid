@@ -120,6 +120,15 @@ A binding with `encrypt` access can't decrypt or sign, so a sandbox that only wr
 A ciphertext's associated data names the project, the key, and the version, so one copied into another project or key doesn't open there.
 The leader doesn't log operations; an attacker who holds a binding can use the key as often as the sandbox can, until the binding goes.
 
+## Certificate authorities
+
+A project's [authority](/docs/reference/ca) keeps its root key sealed under the project's key, and opens it on the leader only to sign one certificate.
+Each root carries X.509 name constraints for the authority's domains, so a stolen root key can't make a certificate for another name that a checking client accepts.
+A rotation deletes the old root's key at once; its certificate stays in the bundle only until the last leaf it signed expires.
+
+Certificates are not stored and can't be revoked: their 24-hour default lifetime stands in for revocation.
+A key made for a sandbox is generated on the leader and sent to the guest agent over the guest channel, as workload identity keys are; a CSR keeps the key where it was made.
+
 ## What Capsid doesn't do
 
 - **Encrypt disks.**

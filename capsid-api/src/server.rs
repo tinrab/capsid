@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ApiState, PeerSocket,
     access::{self, Gate, Routes, Transport},
-    activity, buckets, bundles, cache, checkpoints, cluster, commits,
+    activity, authorities, buckets, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
     images, instances, issuers, keyring, kms, ledgers, log_sinks, metrics, networks, pools,
@@ -192,6 +192,7 @@ pub(crate) fn routes() -> Routes {
         edge::routes(),
         issuers::routes(),
         kms::routes(),
+        authorities::routes(),
         hooks::routes(),
         commits::routes(),
         registry_logins::routes(),

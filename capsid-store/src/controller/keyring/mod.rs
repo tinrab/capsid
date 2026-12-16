@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, authorities,
         checkpoints::keys::{self as checkpoint_keys, StoredKey},
         kms,
     },
@@ -110,7 +110,10 @@ const DROP_PROJECT_KEYS: &str = "
             WHERE c.project = project_keys.project AND c.generation = project_keys.generation)
         AND NOT EXISTS (
             SELECT 1 FROM kms_key_versions v
-            WHERE v.project = project_keys.project AND v.generation = project_keys.generation)";
+            WHERE v.project = project_keys.project AND v.generation = project_keys.generation)
+        AND NOT EXISTS (
+            SELECT 1 FROM authority_keys a
+            WHERE a.project = project_keys.project AND a.generation = project_keys.generation)";
 
 // Checkpoint keys stored plain before the cluster had a keyring, or sealed
 // under an older key of their project than its newest.
@@ -300,6 +303,7 @@ impl ControllerStore {
             values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
             checkpoint_keys_to_rewrap: records::count(&tx, COUNT_STALE_CHECKPOINT_KEYS, [])?,
             kms_versions_to_rewrap: records::count(&tx, kms::COUNT_STALE, [])?,
+            authority_keys_to_rewrap: records::count(&tx, authorities::COUNT_STALE, [])?,
         })
     }
 
@@ -520,6 +524,7 @@ impl ControllerStore {
         }
 
         moved += kms::rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += authorities::rewrap(&tx, root, authority, REWRAP_BATCH)?;
         records::execute(&tx, DROP_PROJECT_KEYS, [])?;
         records::execute(&tx, DROP_TERMS, [])?;
         tx.commit()?;

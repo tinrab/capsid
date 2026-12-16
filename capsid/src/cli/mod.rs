@@ -9,7 +9,7 @@ use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rule
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, bucket, build, bundle, certificate, checkpoint, cluster, context,
+    access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
     daemon, dataset, doctor, durable, egress, events, function, hook, identity, image, instance,
     issuer, job_group, keyring, kms, ledger, limits, log_sink, node, output::Output, peer, pending,
     pool, price, private_network, profile, project, proxy, recovery, registry, route, script,
@@ -22,7 +22,7 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit build pool bundle
-  Resources            volume dataset bucket network route key certificate secret kms issuer
+  Resources            volume dataset bucket network route key certificate secret kms ca issuer
                        keyring identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version";
@@ -182,6 +182,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
+        about = "Certificate authorities of a project, for TLS between its own services"
+    )]
+    Ca(ca::Command),
+
+    #[command(
+        subcommand,
         about = "Database credentials made for each attempt and dropped when it ends"
     )]
     Issuer(issuer::Command),
@@ -308,6 +314,7 @@ impl DaemonCommands {
             Self::Ledger(command) => ledger::run(command, client, output).await,
             Self::Secret(command) => secret::run(command, client, output).await,
             Self::Kms(command) => kms::run(command, client, output).await,
+            Self::Ca(command) => ca::run(command, client, output).await,
             Self::Issuer(command) => issuer::run(command, client, output).await,
             Self::Route(command) => route::run(command, client, output).await,
             Self::Key(command) => route::run_key(command, client, output).await,

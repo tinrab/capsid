@@ -1,0 +1,77 @@
+---
+title: Issue certificates for internal services
+description: Give a project's services TLS certificates from its own Capsid certificate authority, renewed for them, and let clients trust only that authority.
+---
+
+In this guide, an API service serves HTTPS under a private name, and a worker calls it trusting only the project's own authority.
+Neither needs a public CA or a certificate copied around by hand: the guest agent writes each certificate and replaces it before it expires.
+
+## Create the authority
+
+```sh
+capsid ca create internal --domain internal.acme.example
+```
+
+The root may certify only `internal.acme.example` and names under it.
+A certificate for any other name fails verification in OpenSSL and rustls, even if someone signs one with the root key.
+
+## Give the API its certificate
+
+```toml title="api.toml"
+name = "api"
+kind = "service"
+image = "api"
+argv = ["/app/api", "--tls-cert", "/run/capsid/certificates/api/certificate.pem", "--tls-key", "/run/capsid/certificates/api/key.pem"]
+
+[[identity.certificates]]
+name = "api"
+ca = "internal"
+names = ["api.internal.acme.example"]
+```
+
+```sh
+capsid deploy api.toml
+```
+
+Before the program starts, `/run/capsid/certificates/api/` holds `certificate.pem`, `key.pem`, and `bundle.pem`.
+The certificate lives 24 hours and is replaced after 12; reload it when the file changes, or restart on a schedule shorter than a day.
+
+## Trust only the authority
+
+The worker binds the authority to read its roots, and nothing more:
+
+```toml title="worker.toml"
+[[ca]]
+name = "internal"
+access = "trust"
+```
+
+```python
+import ssl
+
+import capsid
+
+context = ssl.create_default_context(cadata=capsid.CertificateAuthority("internal").bundle())
+```
+
+The same bundle is in `bundle.pem` next to each delivered certificate, and `capsid ca bundle internal` prints it for programs outside Capsid.
+
+## Use your own key
+
+A program that makes its own key sends a CSR, and the key never leaves it:
+
+```sh
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout db.key -subj /CN=db -addext subjectAltName=DNS:db.internal.acme.example -out db.csr
+capsid ca issue internal --csr db.csr --output-dir ./db
+```
+
+## Rotate the root
+
+```sh
+capsid ca rotate internal
+```
+
+New certificates come from the new root at once.
+The bundle lists both roots for the next 30 days, the longest a certificate of the old root can live, so clients that reread the bundle keep accepting both.
+See [Certificate authorities](/docs/reference/ca) for every option and limit.

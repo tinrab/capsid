@@ -2,6 +2,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     DurableClassId, FunctionId, NodeId, ProjectId, ScriptId,
     bucket::{Bucket, Listing, Object},
+    ca,
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
@@ -11,7 +12,7 @@ use capsid_model::{
 };
 use capsid_protocol::{
     GuestResult,
-    identity::{Certificate, Token},
+    identity::{Certificate, Issued, Token},
     secrets::{CredentialValues, SecretValues},
 };
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,10 @@ pub enum GuestReply {
 
     Kms(kms::Answer),
 
+    Issued(Issued),
+
+    Bundle(ca::Bundle),
+
     Done,
 }
 
@@ -171,6 +176,8 @@ replies! {
     Deleted(object) => Option<Object> = object.map(|object| *object);
     Listing(listing) => Listing = listing;
     Kms(answer) => kms::Answer = answer;
+    Issued(issued) => Issued = issued;
+    Bundle(bundle) => ca::Bundle = bundle;
 }
 
 impl TryFrom<GuestReply> for Next {

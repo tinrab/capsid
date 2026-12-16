@@ -10,6 +10,7 @@ mod inspection;
 mod membership;
 mod names;
 mod pem;
+pub mod project_ca;
 mod tls;
 pub mod workload;
 

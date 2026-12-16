@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca,
     cluster::Labels,
     dataset,
     durable::MAX_CLASSES,
@@ -184,6 +184,9 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kms: Vec<kms::Binding>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ca: Vec<ca::Binding>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,
 
@@ -263,6 +266,7 @@ impl Launch {
             ledgers: Vec::new(),
             buckets: Vec::new(),
             kms: Vec::new(),
+            ca: Vec::new(),
             children: None,
             identity: Delivery::default(),
             resources: Resources::default(),
@@ -326,11 +330,13 @@ impl Validate for Launch {
         Binding::validate_all(&self.ledgers)?;
         bucket::Binding::validate_all(&self.buckets)?;
         kms::Binding::validate_all(self.kms.iter())?;
+        ca::Binding::validate_all(self.ca.iter())?;
         if let Some(budget) = &self.children {
             budget.validate()?;
         }
 
         self.identity.validate()?;
+        ca::validate_delivery(&self.identity)?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;
         }
@@ -458,6 +464,7 @@ impl RunSpec {
             ledgers: launch.ledgers.clone(),
             buckets: launch.buckets.clone(),
             kms: launch.kms.clone(),
+            ca: launch.ca.clone(),
             children: launch.children.clone(),
             identity: launch.identity.clone(),
             resources: launch.resources.clone(),
@@ -561,6 +568,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kms: Vec<kms::Binding>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ca: Vec<ca::Binding>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,
 
@@ -642,6 +652,7 @@ impl Validate for InstanceSpec {
         self.restart.validate(self.auto_remove)?;
         validate_lifetime(self.lifetime_ms)?;
         self.identity.validate()?;
+        ca::validate_delivery(&self.identity)?;
         self.placement.validate()?;
         VolumeMount::validate_all(&self.mounts)?;
         WorkspaceMount::validate_all(&self.workspaces)?;

@@ -14,7 +14,7 @@ use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
     RequestId, Resources, RunSpec, Runtime, Selector, VolumeMountRequest, WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
-    bucket, bundle,
+    bucket, bundle, ca,
     cluster::Labels,
     dataset, event, gpu, kms,
     ledger::Binding,
@@ -27,7 +27,7 @@ use capsid_model::{
 };
 use capsid_protocol::{
     Probe, Signal,
-    identity::{Delivery, TokenFile},
+    identity::{CertificateFile, Delivery, TokenFile},
     lifecycle::InitStep,
     secrets,
 };
@@ -122,6 +122,12 @@ pub(crate) struct RunArgs {
         help = "A KMS key the sandbox uses, as NAME, or NAME:encrypt to only encrypt and verify"
     )]
     kms: Vec<kms::Binding>,
+
+    #[arg(
+        long = "ca",
+        help = "A certificate authority of the project the sandbox issues from, as NAME, or NAME:trust to only read its roots"
+    )]
+    ca: Vec<ca::Binding>,
 
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
@@ -268,6 +274,13 @@ pub(crate) struct RunArgs {
     )]
     identity_certificate: bool,
 
+    #[arg(
+        long = "certificate",
+        value_name = "NAME=CA:DNS[,DNS...]",
+        help = "A certificate of a project authority for the names, written under /run/capsid/certificates/NAME and renewed"
+    )]
+    certificates: Vec<CertificateFile>,
+
     #[command(flatten)]
     request: RequestArgs,
 
@@ -360,6 +373,7 @@ struct Settings {
     ledgers: Vec<Binding>,
     buckets: Vec<bucket::Binding>,
     kms: Vec<kms::Binding>,
+    ca: Vec<ca::Binding>,
     identity: Delivery,
     resources: Resources,
     runtime: Runtime,
@@ -455,6 +469,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     Binding::validate_all(&args.ledgers)?;
     bucket::Binding::validate_all(&args.buckets)?;
     kms::Binding::validate_all(args.kms.iter())?;
+    ca::Binding::validate_all(args.ca.iter())?;
     PublishedPort::validate_all(&args.published_ports)?;
     args.restart.validate(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {
@@ -510,9 +525,11 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         ledgers: args.ledgers,
         buckets: args.buckets,
         kms: args.kms,
+        ca: args.ca,
         identity: Delivery {
             tokens: args.identity_tokens,
             certificate: args.identity_certificate,
+            certificates: args.certificates,
         },
         resources: Resources {
             vcpus: args.cpus,
@@ -578,6 +595,7 @@ fn run_spec(
             ledgers: settings.ledgers,
             buckets: settings.buckets,
             kms: settings.kms,
+            ca: settings.ca,
             children: None,
             identity: settings.identity,
             resources: settings.resources,

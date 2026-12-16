@@ -24,6 +24,53 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::KMS_KEYS],
         dispatch(kms_keys::List, &mut world.core),
     )?;
+    cases.empty(
+        &[route::AUTHORITIES],
+        dispatch(authorities::List, &mut world.core),
+    )?;
+    let internal = || "internal".to_owned();
+    cases.hidden(
+        &[route::AUTHORITY],
+        dispatch(authorities::Inspect { target: internal() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::AUTHORITY],
+        dispatch(
+            authorities::Update {
+                target: internal(),
+                update: ca::AuthorityUpdate::default(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_ROTATE],
+        dispatch(authorities::Rotate { target: internal() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_BUNDLE],
+        dispatch(
+            authorities::ReadBundle { target: internal() },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_ISSUE],
+        dispatch(
+            authorities::Issue {
+                target: internal(),
+                request: IssueRequest {
+                    names: vec!["api.internal.acme.example".to_owned()],
+                    ..IssueRequest::default()
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_REMOVE],
+        dispatch(authorities::Remove { target: internal() }, &mut world.core),
+    );
     let orders = || "orders".to_owned();
     cases.hidden(
         &[route::KMS_KEY],

@@ -1,0 +1,122 @@
+use capsid_controller::{Context, Request};
+use capsid_error::Result;
+use capsid_model::{
+    Valid,
+    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle},
+};
+use capsid_protocol::identity::{IssueRequest, Issued};
+
+pub(crate) struct Create {
+    pub spec: AuthoritySpec,
+}
+
+impl Request for Create {
+    type Reply = Authority;
+
+    fn run(self, context: Context<'_>) -> Result<Authority> {
+        let spec = Valid::create(self.spec)?;
+        Ok(context
+            .store
+            .create_ca(context.keyring, spec, context.wall)?)
+    }
+}
+
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<Authority>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Authority>> {
+        Ok(context.store.list_cas()?)
+    }
+}
+
+pub(crate) struct Inspect {
+    pub target: String,
+}
+
+impl Request for Inspect {
+    type Reply = Authority;
+
+    fn run(self, context: Context<'_>) -> Result<Authority> {
+        Ok(context.store.find_ca(&self.target)?)
+    }
+}
+
+pub(crate) struct Rotate {
+    pub target: String,
+}
+
+impl Request for Rotate {
+    type Reply = Authority;
+
+    fn run(self, context: Context<'_>) -> Result<Authority> {
+        Ok(context
+            .store
+            .rotate_ca(context.keyring, &self.target, context.wall)?)
+    }
+}
+
+pub(crate) struct Update {
+    pub target: String,
+
+    pub update: AuthorityUpdate,
+}
+
+impl Request for Update {
+    type Reply = Authority;
+
+    fn run(self, context: Context<'_>) -> Result<Authority> {
+        Ok(context.store.update_ca(&self.target, &self.update)?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub target: String,
+}
+
+impl Request for Remove {
+    type Reply = Authority;
+
+    fn run(self, context: Context<'_>) -> Result<Authority> {
+        Ok(context.store.remove_ca(&self.target)?)
+    }
+}
+
+pub(crate) struct Issue {
+    pub target: String,
+
+    pub request: IssueRequest,
+}
+
+impl Request for Issue {
+    type Reply = Issued;
+
+    fn run(self, context: Context<'_>) -> Result<Issued> {
+        let project = context.store.project();
+        Ok(context.store.issue_certificate(
+            context.keyring,
+            project,
+            &self.target,
+            &self.request,
+            context.wall,
+        )?)
+    }
+}
+
+pub(crate) struct ReadBundle {
+    pub target: String,
+}
+
+impl Request for ReadBundle {
+    type Reply = Bundle;
+
+    fn run(self, context: Context<'_>) -> Result<Bundle> {
+        let project = context.store.project();
+        Ok(Bundle {
+            bundle: context
+                .store
+                .ca_bundle(project, &self.target, context.wall)?,
+        })
+    }
+}

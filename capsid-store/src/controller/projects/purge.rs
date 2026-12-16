@@ -80,6 +80,8 @@ const SECRETS: &str = "SELECT name FROM managed_secrets WHERE project = ?1";
 
 const KMS_KEYS: &str = "SELECT name FROM kms_keys WHERE project = ?1";
 
+const AUTHORITIES: &str = "SELECT name FROM authorities WHERE project = ?1";
+
 // The first refusal of a pass, which the project shows until a pass ends
 // without one.
 #[derive(Default)]
@@ -290,6 +292,13 @@ impl ControllerStore {
 
         for name in ids::<String>(&self.connection, KMS_KEYS, id)? {
             refusals.note(format_args!("KMS key {name}"), self.remove_kms_key(&name));
+        }
+
+        for name in ids::<String>(&self.connection, AUTHORITIES, id)? {
+            refusals.note(
+                format_args!("certificate authority {name}"),
+                self.remove_ca(&name),
+            );
         }
 
         self.settle_removal(id, refusals.0)

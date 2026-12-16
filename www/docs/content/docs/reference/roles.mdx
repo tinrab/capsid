@@ -25,19 +25,19 @@ You can't change or remove these.
 
 An action is a kind and a verb, such as `instance.exec`.
 
-| Verb     | Allows                                                                                                                                                                  |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`   | Listing and inspecting                                                                                                                                                  |
-| `write`  | Creating, changing, and removing                                                                                                                                        |
-| `output` | Logs, results, and command output, which often contain secrets                                                                                                          |
-| `exec`   | Running commands, copying files, and forwarding ports                                                                                                                   |
-| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function or a durable, claiming from a pool, or using a [KMS key](/docs/reference/kms) |
+| Verb     | Allows                                                                                                                                                                                                                              |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`   | Listing and inspecting                                                                                                                                                                                                              |
+| `write`  | Creating, changing, and removing                                                                                                                                                                                                    |
+| `output` | Logs, results, and command output, which often contain secrets                                                                                                                                                                      |
+| `exec`   | Running commands, copying files, and forwarding ports                                                                                                                                                                               |
+| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function or a durable, claiming from a pool, using a [KMS key](/docs/reference/kms), or issuing from a [certificate authority](/docs/reference/ca) |
 
 `durable.act` lets a caller send requests to the keys of a durable class with `capsid durable fetch`, which starts an image class's sandbox if needed, without the rest of `durable.write`; the [class reference](/docs/reference/durable-class#access) lists what each verb allows.
 
 The kinds are:
 
-- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `egress`, `route`
+- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, `egress`, `route`
 - **To manage it:** `project`, `token`, `api_key`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
 - **For the whole cluster:** `cluster`, `metrics`
 
@@ -73,7 +73,7 @@ It belongs to the project you create it in, and you can grant it there and below
 | `project` or `project/NAME` | That project, and the ones below it |
 | `instance/web`, for example | That one object                     |
 
-You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, and `kms`.
+You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, and `ca`.
 A token with grants only on some objects sees only those in lists.
 
 You can't give away more than you have.

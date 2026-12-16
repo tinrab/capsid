@@ -1,6 +1,7 @@
 mod access;
 mod activity;
 mod admission;
+mod authorities;
 mod autoscale;
 mod autoscale_queue;
 mod buckets;

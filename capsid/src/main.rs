@@ -4,6 +4,7 @@ mod api;
 mod bucket;
 mod build;
 mod bundle;
+mod ca;
 mod call_output;
 mod certificate;
 mod checkpoint;

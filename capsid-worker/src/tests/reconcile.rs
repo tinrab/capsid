@@ -377,6 +377,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
             ledgers: Default::default(),
             buckets: Default::default(),
             kms: Vec::new(),
+            ca: Vec::new(),
             children: None,
             restart: Default::default(),
             auto_remove: false,

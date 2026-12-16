@@ -12,8 +12,9 @@ use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Result, transport::Transport};
 use capsid_protocol::{
     identity::{
-        BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, Certificate, CertificateRequest,
-        DIRECTORY, Delivery, KEY_FILE, TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest,
+        BUNDLE_FILE, CERTIFICATE_FILE, CERTIFICATE_PATH, CERTIFICATES_DIRECTORY, Certificate,
+        CertificateFile, CertificateRequest, DIRECTORY, Delivery, IssueRequest, Issued, KEY_FILE,
+        TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest, issue_path,
     },
     reason,
 };
@@ -45,6 +46,13 @@ impl Renewal {
     ) -> Result<Self> {
         let directory = guest_directory(DIRECTORY);
         prepare(&directory, owner)?;
+        for file in &delivery.certificates {
+            prepare(
+                &guest_directory(CERTIFICATES_DIRECTORY).join(&file.name),
+                owner,
+            )?;
+        }
+
         let progress = Arc::new(Mutex::new(Progress::default()));
         let (refresh, refreshed) = mpsc::channel();
         let shared = Arc::clone(&progress);
@@ -79,6 +87,7 @@ impl Renewal {
 enum Credential<'a> {
     Token(&'a TokenFile),
     Certificate,
+    Project(&'a CertificateFile),
 }
 
 // When a credential is next fetched, and whether it has been written once.
@@ -102,6 +111,7 @@ fn renew(
         .iter()
         .map(Credential::Token)
         .chain(certificate)
+        .chain(delivery.certificates.iter().map(Credential::Project))
         .map(|credential| Schedule {
             credential,
             due: None,
@@ -121,7 +131,12 @@ fn renew(
                     schedule.due = Some(now + renew_after(wall_ms(), expires_at_ms));
                 }
                 Err(failure) => {
-                    let message = format!("workload identity: {}", reason::of(&failure));
+                    let message = match schedule.credential {
+                        Credential::Project(file) => {
+                            format!("certificate {}: {}", file.name, reason::of(&failure))
+                        }
+                        _ => format!("workload identity: {}", reason::of(&failure)),
+                    };
                     diagnostic::warning!("{message}");
                     error = Some(message);
                     schedule.due = Some(now + RETRY);
@@ -175,7 +190,6 @@ fn write(
     directory: &Path,
     owner: &Identity,
 ) -> Result<u64> {
-    let handle = open_directory(directory)?;
     match credential {
         Credential::Token(file) => {
             let request = TokenRequest {
@@ -184,24 +198,69 @@ fn write(
             };
             let token: Token = call(transport, TOKEN_PATH, &request)?;
             let name = format!("{}.{TOKEN_EXTENSION}", file.name);
-            replace(&handle, &name, token.token.as_bytes(), owner)?;
+            replace(
+                &open_directory(directory)?,
+                &name,
+                token.token.as_bytes(),
+                owner,
+            )?;
             Ok(token.expires_at_ms)
         }
         Credential::Certificate => {
             let issued: Certificate =
                 call(transport, CERTIFICATE_PATH, &CertificateRequest::default())?;
-            // The key first, so a reader that sees the new certificate finds
-            // its key.
-            replace(&handle, KEY_FILE, issued.key.as_bytes(), owner)?;
-            replace(
-                &handle,
-                CERTIFICATE_FILE,
-                issued.certificate.as_bytes(),
-                owner,
-            )?;
-            replace(&handle, BUNDLE_FILE, issued.bundle.as_bytes(), owner)?;
+            let files = Files {
+                certificate: &issued.certificate,
+                key: Some(&issued.key),
+                bundle: &issued.bundle,
+            };
+            files.replace(directory, owner)?;
             Ok(issued.expires_at_ms)
         }
+        Credential::Project(file) => {
+            let request = IssueRequest {
+                names: file.names.clone(),
+                csr: None,
+                lifetime_seconds: file.lifetime_seconds,
+            };
+            let issued: Issued = call(transport, &issue_path(&file.ca), &request)?;
+            let files = Files {
+                certificate: &issued.certificate,
+                key: issued.key.as_deref(),
+                bundle: &issued.bundle,
+            };
+            files.replace(
+                &guest_directory(CERTIFICATES_DIRECTORY).join(&file.name),
+                owner,
+            )?;
+            Ok(issued.expires_at_ms)
+        }
+    }
+}
+
+// The files of one certificate in its directory.
+struct Files<'a> {
+    certificate: &'a str,
+    key: Option<&'a str>,
+    bundle: &'a str,
+}
+
+impl Files<'_> {
+    fn replace(&self, directory: &Path, owner: &Identity) -> Result<()> {
+        let handle = open_directory(directory)?;
+        // The key first, so a reader that sees the new certificate finds its
+        // key.
+        if let Some(key) = self.key {
+            replace(&handle, KEY_FILE, key.as_bytes(), owner)?;
+        }
+
+        replace(
+            &handle,
+            CERTIFICATE_FILE,
+            self.certificate.as_bytes(),
+            owner,
+        )?;
+        replace(&handle, BUNDLE_FILE, self.bundle.as_bytes(), owner)
     }
 }
 

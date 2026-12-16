@@ -10,6 +10,7 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Validate as _,
     bucket::{Access, Bucket},
+    ca,
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
@@ -18,7 +19,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{
-    identity::{CertificateRequest, TokenRequest},
+    identity::{CertificateRequest, IssueRequest, TokenRequest},
     network::PROXY_ADDRESS,
 };
 use capsid_store::{ControllerStore, EventFilter, Parent, Readable, Scope};
@@ -26,8 +27,8 @@ use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Broker, BucketOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply, Reach,
-    ScriptOperation, children,
+    Broker, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply,
+    Reach, ScriptOperation, children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended, and
@@ -102,6 +103,38 @@ impl Caller<'_> {
                 .iter()
                 .any(|own| own.as_str() == function),
         }
+    }
+
+    // What the caller may do with the authority `name`; a script may bind one
+    // authority under several names.
+    fn ca(&self, name: &Name) -> Option<ca::Access> {
+        match &self.script {
+            Some((_, spec)) => spec
+                .ca
+                .values()
+                .filter(|binding| binding.name == *name)
+                .map(|binding| binding.access)
+                .max(),
+            None => self
+                .instance
+                .spec
+                .ca
+                .iter()
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.access),
+        }
+    }
+
+    // Whether the instance's certificate files ask the authority `name` for
+    // every name of `request`, which lets the guest agent issue them
+    // without a binding.
+    fn delivers(&self, name: &Name, request: &IssueRequest) -> bool {
+        self.script.is_none()
+            && request.csr.is_none()
+            && self.instance.spec.identity.certificates.iter().any(|file| {
+                file.ca == name.as_str()
+                    && request.names.iter().all(|asked| file.names.contains(asked))
+            })
     }
 
     // What the caller may do with the KMS key `name`; a script may bind one
@@ -185,6 +218,7 @@ fn dispatch(
         GuestOperation::Bucket { bucket, operation } => {
             bucket_operation(store, instance, bucket, operation, now)
         }
+        GuestOperation::Ca { name, operation } => ca(store, keyring, caller, name, operation, now),
         GuestOperation::Kms { name, operation } => {
             kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
         }
@@ -194,6 +228,40 @@ fn dispatch(
                 .expose()
                 .to_vec(),
         )),
+    }
+}
+
+fn ca(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    caller: &Caller<'_>,
+    name: &Name,
+    operation: &CaOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let access = caller.ca(name);
+    let project = caller.instance.project;
+    match operation {
+        CaOperation::Bundle if access.is_some() => Ok(GuestReply::Bundle(ca::Bundle {
+            bundle: store.ca_bundle(project, name.as_str(), now)?,
+        })),
+        CaOperation::Issue(request)
+            if access == Some(ca::Access::Issue) || caller.delivers(name, request) =>
+        {
+            Ok(GuestReply::Issued(store.issue_certificate(
+                keyring,
+                project,
+                name.as_str(),
+                request,
+                now,
+            )?))
+        }
+        CaOperation::Issue(_) if access.is_some() => Err(Error::denied(format!(
+            "the caller binds certificate authority {name} only to trust it"
+        ))),
+        _ => Err(Error::denied(format!(
+            "the caller doesn't bind certificate authority {name}"
+        ))),
     }
 }
 

@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""KMS keys of a project from the CLI, from gVisor sandboxes, and from a script.
+"""KMS keys and certificate authorities of a project, from the CLI, gVisor sandboxes, and a script.
 
 The suite starts one daemon with a sealed keyring. It creates an AES-256-GCM
 key and an Ed25519 key, encrypts from standard input, and checks that a
 ciphertext opens only with its context. A sandbox bound with `:encrypt`
 encrypts and is refused a decrypt; a fully bound sandbox decrypts what the CLI
 encrypted, and the CLI decrypts what the sandbox encrypted. A script signs
-through its `env` binding, which holds only the keys it binds, and both the CLI and `openssl` verify the
-signature with the key's PEM public key. A rotation keeps the old ciphertext
-opening, a rewrap moves it to the new version, and raising the minimum asks
-for `--yes` and then refuses the old ciphertext. Last, a rotation of the
-project key rewraps the key's versions and every ciphertext still opens.
+through its `env` binding, which holds only the keys it binds, and both the
+CLI and `openssl` verify the signature with the key's PEM public key. A
+rotation keeps the old ciphertext opening, a rewrap moves it to the new
+version, and raising the minimum asks for `--yes` and then refuses the old
+ciphertext. A rotation of the project key rewraps the key's versions and
+every ciphertext still opens.
+
+A TLS authority for `internal.acme.example` then delivers certificate files to
+a sandbox, which pass `openssl verify` with the bundle; the same sandbox,
+bound only to trust the authority, reads the bundle and is refused other
+names. A name outside the domain is refused, a CSR made with `openssl` comes
+back signed for its own key, and after `ca rotate` the bundle holds both roots
+and the old leaf still verifies.
 
 Requires `runsc` for the sandboxes.
 """
@@ -56,6 +64,20 @@ SIGNER = """export default {
 };
 """
 
+DELIVERED = """
+import json, capsid
+directory = "/run/capsid/certificates/web/"
+files = {name: open(directory + name + ".pem").read()
+         for name in ("certificate", "key", "bundle")}
+internal = capsid.CertificateAuthority("internal")
+try:
+    internal.issue(["other.internal.acme.example"])
+    refused = None
+except capsid.CapsidError as error:
+    refused = error.category
+print(json.dumps({**files, "trusted": internal.bundle(), "refused": refused}))
+"""
+
 CONTEXT = ("--encryption-context", "order 7")
 
 
@@ -86,7 +108,9 @@ def cli(report, session):
 
     ciphertext = encrypt(session, "card on file", *CONTEXT)
     plain = decrypt(session, ciphertext, *CONTEXT).stdout
-    other = decrypt(session, ciphertext, "--encryption-context", "order 8", expected=None)
+    other = decrypt(
+        session, ciphertext, "--encryption-context", "order 8", expected=None
+    )
     bare = decrypt(session, ciphertext, expected=None)
     report.check(
         "a ciphertext carries its version and opens only with its context",
@@ -116,29 +140,30 @@ def sandboxes(report, session, root, args, ciphertext):
     session.command("dataset", "create", "packages")
     session.command("dataset", "put", "packages", packages, timeout=300)
 
-    def python(script, binding, *argv):
+    def python(script, *launch, argv=()):
         result = session.execute(
             "run", "--rm", "--runtime", "gvisor", "--memory-mib", "512",
             "--dataset", "packages=/packages", "--env", "PYTHONPATH=/packages",
-            "--kms", binding, "python", "--", "python3", "-c", script, *argv,
+            *launch, "python", "--", "python3", "-c", script, *argv,
             timeout=300,
         )  # fmt: skip
         return json.loads(result.stdout)
 
-    encrypted = python(ENCRYPTER, "orders:encrypt")
+    encrypted = python(ENCRYPTER, "--kms", "orders:encrypt")
     report.check(
         "a sandbox bound to encrypt encrypts and is refused a decrypt",
         encrypted["ciphertext"].startswith("capsid:v1:")
         and encrypted["refused"] == "permission_denied",
     )
 
-    decrypted = python(DECRYPTER, "orders", ciphertext)
+    decrypted = python(DECRYPTER, "--kms", "orders", argv=(ciphertext,))
     from_sandbox = decrypt(session, encrypted["ciphertext"], *CONTEXT).stdout
     report.check(
         "a fully bound sandbox decrypts what the CLI encrypted, and the reverse",
         decrypted == {"plaintext": "card on file", "data_key": 32, "wrapped": True}
         and from_sandbox == "from a sandbox",
     )
+    return python
 
 
 def script(report, session, root):
@@ -199,6 +224,87 @@ def script(report, session, root):
         and openssl.returncode == 0,
     )
     session.command("script", "rm", "signer")
+
+
+def openssl(*argv):
+    return subprocess.run(
+        ["openssl", *map(str, argv)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def authorities(report, session, root, python):
+    """A TLS authority: files in a sandbox, names, a CSR, and a rotation."""
+    created = session.json(
+        "ca", "create", "internal", "--domain", "internal.acme.example"
+    )
+    report.check(
+        "an authority is created with a root",
+        [root["number"] for root in created["roots"]] == [1],
+    )
+
+    delivered = python(
+        DELIVERED,
+        "--certificate", "web=internal:api.internal.acme.example",
+        "--ca", "internal:trust",
+    )  # fmt: skip
+    web = root / "web"
+    web.mkdir()
+    for name in ("certificate", "key", "bundle"):
+        (web / f"{name}.pem").write_text(delivered[name])
+    verified = openssl(
+        "verify", "-CAfile", web / "bundle.pem",
+        "-verify_hostname", "api.internal.acme.example", web / "certificate.pem",
+    )  # fmt: skip
+    report.check(
+        "a sandbox's certificate files verify with the bundle, and a trust binding only reads",
+        verified.returncode == 0
+        and delivered["key"].startswith("-----BEGIN PRIVATE KEY-----")
+        and delivered["bundle"] == delivered["trusted"]
+        and delivered["refused"] == "permission_denied",
+    )
+
+    outside = session.execute(
+        "ca", "issue", "internal", "--name", "bank.example", expected=None
+    )
+    report.check(
+        "a name outside the authority's domains is refused",
+        outside.returncode != 0 and "outside the domains" in outside.stderr,
+    )
+
+    request = root / "request.pem"
+    openssl(
+        "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+        "-nodes", "-keyout", root / "request.key", "-subj", "/CN=db",
+        "-addext", "subjectAltName=DNS:db.internal.acme.example", "-out", request,
+    )  # fmt: skip
+    signed = root / "signed"
+    session.command("ca", "issue", "internal", "--csr", request, "--output-dir", signed)
+    report.check(
+        "a CSR from the CLI comes back signed for its key, with no key of Capsid's",
+        openssl(
+            "verify", "-CAfile", signed / "bundle.pem", signed / "certificate.pem"
+        ).returncode
+        == 0
+        and not (signed / "key.pem").exists()
+        and openssl(
+            "x509", "-noout", "-pubkey", "-in", signed / "certificate.pem"
+        ).stdout
+        == openssl("pkey", "-pubout", "-in", root / "request.key").stdout,
+    )
+
+    session.command("ca", "rotate", "internal")
+    bundle = root / "rotated.pem"
+    bundle.write_text(session.command("ca", "bundle", "internal"))
+    report.check(
+        "after a rotation the bundle holds both roots, and the old leaf still verifies",
+        bundle.read_text().count("BEGIN CERTIFICATE") == 2
+        and openssl("verify", "-CAfile", bundle, web / "certificate.pem").returncode
+        == 0,
+    )
 
 
 def versions(report, session, ciphertext):
@@ -274,7 +380,8 @@ def main():
         session.start()
         ciphertext = cli(report, session)
         script(report, session, root)
-        sandboxes(report, session, root, args, ciphertext)
+        python = sandboxes(report, session, root, args, ciphertext)
+        authorities(report, session, root, python)
         versions(report, session, ciphertext)
         report.succeed(diagnostic=args.diagnostic_unjailed)
 

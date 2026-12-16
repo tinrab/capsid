@@ -359,9 +359,10 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 }
 
 // The guest API's paths a script reaches through `env`: the project API, its
-// sandboxes, and the functions and KMS keys it binds. The gateway checks each
-// against the script that `SCRIPT_HEADER` names.
-const GUEST_PATHS: [&str; 4] = ["/api/", "/children", "/functions/", "/kms/"];
+// sandboxes, and the functions, KMS keys, and certificate authorities it
+// binds. The gateway checks each against the script that `SCRIPT_HEADER`
+// names.
+const GUEST_PATHS: [&str; 5] = ["/api/", "/children", "/functions/", "/kms/", "/ca/"];
 
 // A request through the guest API on behalf of the calling script; `url` is
 // the path under `/v1`, such as `/api/projects`.

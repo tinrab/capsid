@@ -76,6 +76,7 @@ routes! {
         SECRETS = "/v1/secrets";
         ISSUERS = "/v1/issuers";
         KMS_KEYS = "/v1/kms";
+        AUTHORITIES = "/v1/ca";
         ROUTES = "/v1/routes";
         CERTIFICATES = "/v1/certificates";
         ACME_ACCOUNT = "/v1/certificates/acme";
@@ -272,6 +273,11 @@ routes! {
         KMS_KEY_ROTATE, kms_key_rotate = "/v1/kms/{target}/rotate" (target);
         KMS_KEY_REMOVE, kms_key_remove = "/v1/kms/{target}/remove" (target);
         KMS_KEY_USE, kms_key_use = "/v1/kms/{target}/use" (target);
+        AUTHORITY, authority = "/v1/ca/{target}" (target);
+        AUTHORITY_ROTATE, authority_rotate = "/v1/ca/{target}/rotate" (target);
+        AUTHORITY_REMOVE, authority_remove = "/v1/ca/{target}/remove" (target);
+        AUTHORITY_ISSUE, authority_issue = "/v1/ca/{target}/issue" (target);
+        AUTHORITY_BUNDLE, authority_bundle = "/v1/ca/{target}/bundle" (target);
 
         EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
         EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);
