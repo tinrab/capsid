@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::{self, Formatter},
     fs,
     path::{Path, PathBuf},
@@ -16,9 +16,12 @@ use capsid_identity::SubjectName;
 use rustls::{
     ServerConfig,
     crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
+
+use crate::upstream::Managed;
 
 const CERTIFICATE: &str = "crt";
 
@@ -26,11 +29,14 @@ const KEY: &str = "key";
 
 type Stamp = Vec<(PathBuf, SystemTime)>;
 
-// The certificates in a directory, each a `NAME.crt` with its chain and a
-// `NAME.key`, both in PEM. A certificate says itself which hosts it is for.
+// The certificates an edge serves: those in the operator's directory, each a
+// `NAME.crt` with its chain and a `NAME.key`, both in PEM, which say
+// themselves which hosts they are for; and those the leader got from an ACME
+// CA. The directory's win.
 pub(crate) struct Certificates {
-    directory: PathBuf,
+    directory: Option<PathBuf>,
     loaded: RwLock<Loaded>,
+    managed: RwLock<HashMap<String, Arc<CertifiedKey>>>,
 }
 
 #[derive(Default)]
@@ -50,22 +56,29 @@ impl fmt::Debug for Certificates {
 }
 
 impl Certificates {
-    pub(crate) fn open(directory: &Path) -> Result<Arc<Self>> {
-        let loaded = load(directory, stamp(directory)?)?;
+    pub(crate) fn open(directory: Option<&Path>) -> Result<Arc<Self>> {
+        let loaded = match directory {
+            Some(directory) => load(directory, stamp(directory)?)?,
+            None => Loaded::default(),
+        };
         Ok(Arc::new(Self {
-            directory: directory.to_owned(),
+            directory: directory.map(Path::to_owned),
             loaded: RwLock::new(loaded),
+            managed: RwLock::default(),
         }))
     }
 
     // Takes in files that changed. If one is broken, what was loaded stays, so
     // a half-written renewal doesn't take the hosts down.
     pub(crate) fn refresh(&self) {
-        let refreshed = stamp(&self.directory).and_then(|stamp| {
+        let Some(directory) = &self.directory else {
+            return;
+        };
+        let refreshed = stamp(directory).and_then(|stamp| {
             if stamp == read(&self.loaded).stamp {
                 return Ok(None);
             }
-            load(&self.directory, stamp).map(Some)
+            load(directory, stamp).map(Some)
         });
         match refreshed {
             Ok(Some(loaded)) => *write(&self.loaded) = loaded,
@@ -74,6 +87,32 @@ impl Certificates {
                 diagnostic::error!("the edge keeps its old certificates: {}", error.report());
             }
         }
+    }
+
+    // Takes the ACME certificates the edge holds now. One that doesn't parse
+    // is left out, and the rest serve.
+    pub(crate) fn manage(&self, managed: &Managed) {
+        let mut by_name = HashMap::new();
+        for (host, issued) in managed {
+            let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.key.clone()));
+            match certified(&issued.chain, key) {
+                Ok(certified) => {
+                    by_name.insert(host.clone(), Arc::new(certified));
+                }
+                Err(error) => {
+                    diagnostic::error!(
+                        "the edge can't serve the certificate of {host}: {}",
+                        error.report()
+                    );
+                }
+            }
+        }
+        *write(&self.managed) = by_name;
+    }
+
+    // The names the operator's directory has certificates for.
+    pub(crate) fn covered(&self) -> BTreeSet<String> {
+        read(&self.loaded).by_name.keys().cloned().collect()
     }
 
     pub(crate) fn server(self: &Arc<Self>) -> Result<ServerConfig> {
@@ -91,12 +130,15 @@ impl Certificates {
 
     fn find(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         let host = host.to_ascii_lowercase();
-        let loaded = read(&self.loaded);
-        loaded.by_name.get(&host).cloned().or_else(|| {
-            // A wildcard stands for one label.
-            let (_, domain) = host.split_once('.')?;
-            loaded.by_name.get(&format!("*.{domain}")).cloned()
-        })
+        let own = {
+            let loaded = read(&self.loaded);
+            loaded.by_name.get(&host).cloned().or_else(|| {
+                // A wildcard stands for one label.
+                let (_, domain) = host.split_once('.')?;
+                loaded.by_name.get(&format!("*.{domain}")).cloned()
+            })
+        };
+        own.or_else(|| read(&self.managed).get(&host).cloned())
     }
 }
 
@@ -104,6 +146,12 @@ impl ResolvesServerCert for Certificates {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         self.find(hello.server_name()?)
     }
+}
+
+fn certified(chain: &str, key: PrivateKeyDer<'static>) -> Result<CertifiedKey> {
+    let chain = capsid_identity::certificates(chain)?;
+    CertifiedKey::from_der(chain, key, &aws_lc_rs::default_provider())
+        .map_err(|error| Error::invalid("the certificate doesn't fit its key").with_source(error))
 }
 
 fn stamp(directory: &Path) -> Result<Stamp> {
@@ -134,17 +182,16 @@ fn load(directory: &Path, stamp: Stamp) -> Result<Loaded> {
             continue;
         }
 
-        let chain = capsid_identity::certificates(&fs::read_to_string(path)?)?;
+        let chain = fs::read_to_string(path)?;
         let key = capsid_identity::key(&fs::read_to_string(path.with_extension(KEY))?)?;
-        let leaf = chain
-            .first()
+        let leaf = capsid_identity::certificates(&chain)?
+            .into_iter()
+            .next()
             .ok_or_else(|| Error::invalid(format!("{} has no certificate", path.display())))?;
         let names = capsid_identity::inspect(leaf.as_ref())?.names;
-        let certified = CertifiedKey::from_der(chain, key, &aws_lc_rs::default_provider())
-            .map_err(|error| {
-                Error::invalid(format!("{} doesn't fit its key", path.display())).with_source(error)
-            })?;
-        let certified = Arc::new(certified);
+        let certified = Arc::new(certified(&chain, key).map_err(|error| {
+            Error::invalid(format!("{} doesn't fit its key", path.display())).with_source(error)
+        })?);
         for name in names {
             if let SubjectName::Dns(name) = name {
                 by_name.insert(name.to_ascii_lowercase(), Arc::clone(&certified));

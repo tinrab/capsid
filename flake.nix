@@ -238,6 +238,9 @@
             dnsmasq
             slirp4netns # Internet uplink for disposable rootless acceptance nodes.
 
+            # A test ACME CA and its mock DNS, for the edge's certificates.
+            pebble
+
             # Guest filesystem/image utilities.
             e2fsprogs
             util-linux

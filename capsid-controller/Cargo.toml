@@ -17,6 +17,7 @@ testing = ["dep:capsid-attempt", "dep:capsid-runtime", "capsid-runtime/testing"]
 
 [dependencies]
 capsid-core.workspace = true
+capsid-acme.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt = { workspace = true, optional = true }
 capsid-authority.workspace = true

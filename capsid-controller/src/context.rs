@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use capsid_acme::Challenges;
 use capsid_artifact::ArtifactCache;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -27,6 +28,7 @@ pub struct Core {
     pub pool_claims: PoolClaimWaiters,
     pub failures: Failures,
     pub keyring: Keyring,
+    pub challenges: Challenges,
 }
 
 impl Core {
@@ -41,6 +43,7 @@ impl Core {
             pool_claims: &mut self.pool_claims,
             failures: &mut self.failures,
             keyring: &self.keyring,
+            challenges: &self.challenges,
             now: Instant::now(),
             wall: fault::wall_clock(&self.root),
         })
@@ -57,6 +60,8 @@ pub struct Context<'a> {
     pub pool_claims: &'a mut PoolClaimWaiters,
     pub failures: &'a mut Failures,
     pub keyring: &'a Keyring,
+    // The TLS-ALPN-01 challenges the leader's ACME orders wait on.
+    pub challenges: &'a Challenges,
     pub now: Instant,
     pub wall: UnixMillis,
 }

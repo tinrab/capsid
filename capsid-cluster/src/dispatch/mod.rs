@@ -699,7 +699,11 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
 }
 
 // The workers beside controllers may run an edge, and those an operator allowed.
-fn check_edge(controllers: &BTreeSet<NodeId>, store: &ControllerStore, node: NodeId) -> Result<()> {
+pub(crate) fn check_edge(
+    controllers: &BTreeSet<NodeId>,
+    store: &ControllerStore,
+    node: NodeId,
+) -> Result<()> {
     if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
         return Err(Error::denied("the worker may not be an edge"));
     }

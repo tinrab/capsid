@@ -39,6 +39,7 @@ pub fn core(state: &StateRoot) -> Result<Core> {
         pool_claims: Default::default(),
         failures: Default::default(),
         keyring: Keyring::default(),
+        challenges: Default::default(),
     })
 }
 

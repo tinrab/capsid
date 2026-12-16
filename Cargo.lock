@@ -657,6 +657,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-acme"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "capsid-core",
+ "capsid-identity",
+ "capsid-model",
+ "http",
+ "http-body-util",
+ "instant-acme",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "capsid-agent"
 version = "0.1.0-alpha.3"
 dependencies = [
@@ -1010,6 +1030,7 @@ dependencies = [
 name = "capsid-controller"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "capsid-acme",
  "capsid-artifact",
  "capsid-attempt",
  "capsid-authority",
@@ -1050,6 +1071,7 @@ name = "capsid-daemon"
 version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
+ "capsid-acme",
  "capsid-api",
  "capsid-artifact",
  "capsid-attempt",
@@ -1196,6 +1218,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-util",
@@ -1255,6 +1278,7 @@ name = "capsid-error"
 version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
+ "capsid-acme",
  "capsid-client",
  "capsid-core",
  "capsid-database",
@@ -2566,6 +2590,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "derive_more"
@@ -3408,6 +3435,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -3695,6 +3724,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "instant-acme"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6960de33c1f8e1e4915a6fdf070c5c31d3befda6524a8f518b6e9a478e2f76e"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper-rustls",
+ "rcgen 0.14.10",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
 ]
 
 [[package]]

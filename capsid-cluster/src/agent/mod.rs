@@ -534,6 +534,7 @@ impl Agent {
         }
 
         report.edge = services.edge.as_ref().map(Edge::entrance);
+        report.edge_tls = services.edge.as_ref().and_then(Edge::tls);
 
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&self.settings.labels);

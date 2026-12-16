@@ -31,6 +31,8 @@ tokio-rustls.workspace = true
 tokio-util = { workspace = true, features = ["io", "rt"] }
 
 [dev-dependencies]
+capsid-identity = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

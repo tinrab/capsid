@@ -1,3 +1,4 @@
+pub mod acme;
 mod authority;
 mod cluster;
 mod conversion;

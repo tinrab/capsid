@@ -35,6 +35,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 capsid-authority = { workspace = true, features = ["testing"] }
+capsid-identity = { workspace = true, features = ["testing"] }
 capsid-model = { workspace = true, features = ["sql", "testing"] }
 capsid-p2p.workspace = true
 tempfile.workspace = true

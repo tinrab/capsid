@@ -118,6 +118,8 @@ directory! {
         // The private routes a worker's controller compiled for it.
         private_routes = "private-routes.json";
         edge_share = "edge.json";
+        // The certificates an edge got from the leader, one file each.
+        edge_certificates = "edge-certificates";
         network_protection = "network-protected.json";
         network_protection_lock = "network-protected.lock";
         faults = "faults";

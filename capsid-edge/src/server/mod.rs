@@ -1,19 +1,30 @@
 use std::{convert::Infallible, io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use capsid_client::Stream;
+use capsid_core::{ErrorReport as _, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net, net::Accept};
-use capsid_model::edge::{Entrance, HTTPS_PORT};
+use capsid_model::{
+    certificate::EdgeTls,
+    edge::{Entrance, HTTPS_PORT},
+};
 use hyper::service::service_fn;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
     server::conn::auto,
 };
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    server::{Acceptor, ClientHello},
+    sign::{CertifiedKey, SingleCertAndKey},
+};
 use tokio::{
+    io::AsyncWriteExt as _,
     net::{TcpListener, TcpStream},
     time,
 };
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{LazyConfigAcceptor, server::TlsStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -43,12 +54,20 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
+// The ALPN protocol of the TLS-ALPN-01 challenge, RFC 8737.
+const ACME_TLS: &[u8] = b"acme-tls/1";
+
 #[derive(Debug, Clone)]
 pub struct Listen {
     pub address: SocketAddr,
 
-    // Without one, the edge speaks plain HTTP.
+    // The operator's certificates. Without them or ACME, the edge speaks
+    // plain HTTP.
     pub certificates: Option<PathBuf>,
+
+    // The edge serves the certificates the leader gets from an ACME CA, and
+    // answers the CA's TLS-ALPN-01 challenges.
+    pub acme: bool,
 
     // A load balancer takes the clients' connections and ends TLS, so it says
     // who they are.
@@ -59,6 +78,8 @@ pub struct Listen {
 pub struct Edge {
     address: SocketAddr,
     entrance: Entrance,
+    acme: bool,
+    certificates: Option<Arc<Certificates>>,
     task: ServiceTask<Error>,
 }
 
@@ -72,18 +93,27 @@ impl Accept for Listener {
     }
 }
 
+// What a TLS edge answers with.
+#[derive(Clone)]
+struct Tls {
+    config: Arc<ServerConfig>,
+    acme: bool,
+}
+
 impl Edge {
     pub async fn start(listen: &Listen, upstream: Arc<dyn Upstream>) -> Result<Self> {
-        let certificates = listen
-            .certificates
-            .as_deref()
-            .map(Certificates::open)
+        let certificates = (listen.certificates.is_some() || listen.acme)
+            .then(|| Certificates::open(listen.certificates.as_deref()))
             .transpose()?;
         let tls = certificates
             .as_ref()
-            .map(Certificates::server)
-            .transpose()?
-            .map(|config| TlsAcceptor::from(Arc::new(config)));
+            .map(|certificates| -> Result<Tls> {
+                Ok(Tls {
+                    config: Arc::new(certificates.server()?),
+                    acme: listen.acme,
+                })
+            })
+            .transpose()?;
         let listener = TcpListener::bind(listen.address).await?;
         let address = listener.local_addr()?;
         let behind_tls = listen.behind_tls;
@@ -93,8 +123,10 @@ impl Edge {
             callers: Callers::default(),
             memory: Memory::default(),
         });
+        let refreshed = certificates.clone();
+        let acme = listen.acme;
         let task = ServiceTask::spawn("edge", move |stop| async move {
-            let refreshing = refresh(Arc::clone(&context), certificates, stop.clone());
+            let refreshing = refresh(Arc::clone(&context), refreshed, acme, stop.clone());
             let serving = net::serve_connections(
                 Listener(listener),
                 MAX_CONNECTIONS,
@@ -120,12 +152,14 @@ impl Edge {
         } else {
             Entrance {
                 port: address.port(),
-                secure: listen.certificates.is_some(),
+                secure: certificates.is_some(),
             }
         };
         Ok(Self {
             address,
             entrance,
+            acme,
+            certificates,
             task,
         })
     }
@@ -136,6 +170,15 @@ impl Edge {
 
     pub fn entrance(&self) -> Entrance {
         self.entrance
+    }
+
+    // What the edge tells the leader about its certificates.
+    pub fn tls(&self) -> Option<EdgeTls> {
+        let certificates = self.certificates.as_ref()?;
+        Some(EdgeTls {
+            acme: self.acme,
+            covered: certificates.covered(),
+        })
     }
 
     pub fn check(&self) -> Result<()> {
@@ -150,8 +193,11 @@ impl Edge {
 async fn refresh(
     context: Arc<Context>,
     certificates: Option<Arc<Certificates>>,
+    acme: bool,
     stop: CancellationToken,
 ) {
+    let mut managed = context.upstream.certificates();
+    managed.mark_changed();
     let mut interval = time::interval(REFRESH_INTERVAL);
     loop {
         tokio::select! {
@@ -160,6 +206,15 @@ async fn refresh(
         }
         if let Some(certificates) = &certificates {
             certificates.refresh();
+            if acme {
+                if let Err(error) = context.upstream.sync_certificates().await {
+                    diagnostic::warning!("the edge's ACME certificates: {}", error.report());
+                }
+
+                if managed.has_changed().unwrap_or_default() {
+                    certificates.manage(&managed.borrow_and_update());
+                }
+            }
         }
 
         let table = Arc::clone(&context.upstream.table().borrow());
@@ -170,20 +225,66 @@ async fn refresh(
 async fn accept(
     stream: TcpStream,
     client: Client,
-    tls: Option<TlsAcceptor>,
+    tls: Option<Tls>,
     context: Arc<Context>,
 ) -> Result<()> {
     net::configure_socket(&stream)?;
     match tls {
         Some(tls) => {
             // Anyone can connect and say nothing, or something else.
-            if let Ok(Ok(stream)) = time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await {
+            let handshake = handshake(stream, &tls, &context);
+            if let Ok(Ok(Some(stream))) = time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
                 serve(stream, client, context).await;
             }
         }
         None => serve(stream, client, context).await,
     }
     Ok(())
+}
+
+// Reads the client's hello first: a CA that checks a TLS-ALPN-01 challenge
+// gets the challenge's certificate and nothing else.
+async fn handshake(
+    stream: TcpStream,
+    tls: &Tls,
+    context: &Context,
+) -> Result<Option<TlsStream<TcpStream>>> {
+    let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
+    let hello = start.client_hello();
+    if !(tls.acme && is_challenge(&hello)) {
+        return Ok(Some(start.into_stream(Arc::clone(&tls.config)).await?));
+    }
+
+    let Some(host) = hello.server_name().map(str::to_ascii_lowercase) else {
+        return Ok(None);
+    };
+    let Some(digest) = context.upstream.challenge(host.clone()).await? else {
+        return Ok(None);
+    };
+    let (certificate, key) = capsid_identity::acme::challenge_certificate(&host, &digest)?;
+    let key = aws_lc_rs::sign::any_supported_type(&key)
+        .map_err(|error| Error::internal("the challenge key was refused").with_source(error))?;
+    // Not through `with_single_cert`, which refuses the certificate's critical
+    // acmeIdentifier extension.
+    let challenge = SingleCertAndKey::from(CertifiedKey::new(vec![certificate], key));
+    let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| {
+            Error::internal("TLS protocol versions are unavailable").with_source(error)
+        })?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(challenge));
+    config.alpn_protocols = vec![ACME_TLS.to_vec()];
+    let mut stream = start.into_stream(Arc::new(config)).await?;
+    // The CA only looks at the certificate.
+    let _ = stream.shutdown().await;
+    Ok(None)
+}
+
+fn is_challenge(hello: &ClientHello<'_>) -> bool {
+    hello.alpn().is_some_and(|mut protocols| {
+        protocols.next() == Some(ACME_TLS) && protocols.next().is_none()
+    })
 }
 
 async fn serve(stream: impl Stream + 'static, client: Client, context: Arc<Context>) {

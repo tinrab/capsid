@@ -225,6 +225,7 @@ named_enum! {
         Secret = "secret",
         Issuer = "issuer",
         Route = "route",
+        Certificate = "certificate",
         ApiKey = "API key",
         Role = "role",
         Profile = "profile",

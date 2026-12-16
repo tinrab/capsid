@@ -60,6 +60,8 @@ enum Purpose {
     SnapshotChunk = 8,
     FileRecord = 9,
     CheckpointKey = 10,
+    AcmeAccount = 11,
+    TlsKey = 12,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -150,6 +152,26 @@ impl Context {
     pub fn identity_key(authority: Uuid, key: Uuid) -> Result<Self> {
         identity(key)?;
         Self::create(Purpose::IdentityKey, authority, Uuid::nil(), key, [0, 0])
+    }
+
+    // The cluster's ACME account, its key and external binding, sealed by the
+    // root key.
+    pub fn acme_account(authority: Uuid, account: Uuid) -> Result<Self> {
+        identity(account)?;
+        Self::create(
+            Purpose::AcmeAccount,
+            authority,
+            Uuid::nil(),
+            account,
+            [0, 0],
+        )
+    }
+
+    // The private key of one certificate that edges serve, sealed by the root
+    // key.
+    pub fn tls_key(authority: Uuid, key: Uuid) -> Result<Self> {
+        identity(key)?;
+        Self::create(Purpose::TlsKey, authority, Uuid::nil(), key, [0, 0])
     }
 
     // The key of one snapshot file's payload, sealed by the root key.

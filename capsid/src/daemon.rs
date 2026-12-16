@@ -191,6 +191,14 @@ struct LabelArgs {
     #[arg(
         long,
         requires = "edge",
+        conflicts_with = "edge_behind_tls",
+        help = "Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme set` configures the CA"
+    )]
+    edge_acme: bool,
+
+    #[arg(
+        long,
+        requires = "edge",
         conflicts_with = "edge_certificates",
         help = "A load balancer ends TLS on port 443 and passes requests to the edge; only it may reach the edge"
     )]
@@ -205,6 +213,7 @@ impl LabelArgs {
             edge: self.edge.map(|address| Listen {
                 address,
                 certificates: self.edge_certificates,
+                acme: self.edge_acme,
                 behind_tls: self.edge_behind_tls,
             }),
         })

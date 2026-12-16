@@ -23,7 +23,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, certificates,
         durables::shard_routes,
         events::{self, Routed},
         functions::find_callable,
@@ -250,6 +250,17 @@ struct Serving {
     canary: Option<Canary>,
 }
 
+// The hosts of the routes that edges serve.
+pub(crate) fn served_hosts(connection: &Connection) -> Result<BTreeSet<String>> {
+    let mut hosts = BTreeSet::new();
+    for route in records::list::<Route>(connection, ALL_ROUTES, [])? {
+        if !hosts.contains(&route.host) && may_have(connection, route.project, &route.host)? {
+            hosts.insert(route.host);
+        }
+    }
+    Ok(hosts)
+}
+
 pub(crate) fn routes_in(connection: &Connection, scope: Scope) -> Result<Vec<Route>> {
     records::list(connection, LIST_ROUTES, [scope.glob()])
 }
@@ -327,6 +338,7 @@ impl ControllerStore {
             name: name.clone(),
             host,
             url: None,
+            certificate: None,
             created_at: old.as_ref().map_or(now, |old| old.created_at),
             spec,
         };
@@ -607,6 +619,7 @@ impl ControllerStore {
             routes,
             keys,
             identity: self.identity_jwks()?,
+            certificates: certificates::served(&self.connection, now)?,
         })
     }
 

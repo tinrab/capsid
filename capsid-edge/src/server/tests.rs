@@ -32,13 +32,13 @@ use hyper::{
     server::conn::http1,
 };
 use tokio::{
-    io::{self, AsyncReadExt as _, AsyncWriteExt as _},
+    io::{self, AsyncReadExt as _},
     sync::{Notify, watch},
     time::Instant,
 };
 
 use super::*;
-use crate::{Calling, Connected, Connecting, Waiting};
+use crate::{Calling, Challenging, Connected, Connecting, Managed, Syncing, Waiting};
 
 const SECRET: &str = "csk_test";
 
@@ -59,6 +59,9 @@ struct Fake {
     // generations whose owners answer that the shard moved.
     durables: Mutex<Vec<(Endpoint, ObjectCall)>>,
     moved: Mutex<Vec<u64>>,
+    // The leader's challenges, and the ACME certificates the edge holds.
+    challenges: Mutex<HashMap<String, Vec<u8>>>,
+    managed: watch::Sender<Arc<Managed>>,
 }
 
 impl Fake {
@@ -211,6 +214,18 @@ impl Upstream for Fake {
             Ok(self.step(call))
         })
     }
+
+    fn challenge(&self, host: String) -> Challenging<'_> {
+        Box::pin(async move { Ok(lock(&self.challenges).get(&host).cloned()) })
+    }
+
+    fn certificates(&self) -> watch::Receiver<Arc<Managed>> {
+        self.managed.subscribe()
+    }
+
+    fn sync_certificates(&self) -> Syncing<'_> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 async fn echo(
@@ -243,6 +258,15 @@ struct World {
 
 impl World {
     async fn create(replicas: u32, limits: Limits) -> Result<Self> {
+        Self::listening(replicas, limits, None, false).await
+    }
+
+    async fn listening(
+        replicas: u32,
+        limits: Limits,
+        certificates: Option<PathBuf>,
+        acme: bool,
+    ) -> Result<Self> {
         let project = ProjectId::new();
         let backends: Vec<Endpoint> = (0..replicas).map(|_| endpoint()).collect();
         let numbered = backends.iter().map(|backend| backend.attempt).zip(0..);
@@ -305,10 +329,13 @@ impl World {
             answers: Mutex::default(),
             durables: Mutex::default(),
             moved: Mutex::default(),
+            challenges: Mutex::default(),
+            managed: watch::Sender::new(Arc::default()),
         });
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
-            certificates: None,
+            certificates,
+            acme,
             behind_tls: false,
         };
         let upstream: Arc<dyn Upstream> = Arc::<Fake>::clone(&fake);
@@ -972,5 +999,200 @@ async fn test_a_durable_route_sends_each_key_to_its_shards_owner() -> Result {
         "{refused}"
     );
     assert!(started.elapsed() >= Duration::from_millis(900));
+    Ok(())
+}
+
+// Accepts any server certificate, so a test can look at what the edge sent.
+#[derive(Debug)]
+struct AnyCertificate;
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        aws_lc_rs::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn client(roots: Option<&str>, alpn: &[u8]) -> Result<tokio_rustls::TlsConnector> {
+    let builder =
+        rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?;
+    let mut config = match roots {
+        Some(roots) => {
+            let mut store = rustls::RootCertStore::empty();
+            for root in capsid_identity::certificates(roots)? {
+                store.add(root)?;
+            }
+            builder.with_root_certificates(store).with_no_client_auth()
+        }
+        None => builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate))
+            .with_no_client_auth(),
+    };
+    config.alpn_protocols = vec![alpn.to_vec()];
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+}
+
+// The certificate the edge presents for `host`, if the handshake succeeds.
+async fn presented(
+    world: &World,
+    connector: &tokio_rustls::TlsConnector,
+    host: &str,
+) -> Result<Option<Vec<u8>>> {
+    let stream = TcpStream::connect(world.edge.address()).await?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
+    let Ok(stream) = connector.connect(name, stream).await else {
+        return Ok(None);
+    };
+    let (_, connection) = stream.get_ref();
+    Ok(connection
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .map(|leaf| leaf.as_ref().to_vec()))
+}
+
+// A chain for `names` signed by a CA of its own, its key, and the CA's
+// certificate.
+fn chain(names: &[&str]) -> Result<(String, Vec<u8>, String)> {
+    let (chain, key) = capsid_identity::acme::test_chain(names, UnixMillis::now(), 3600)?;
+    let root = chain
+        .rfind("-----BEGIN CERTIFICATE-----")
+        .and_then(|start| chain.get(start..))
+        .ok_or("no root")?
+        .to_owned();
+    Ok((chain, key.to_vec(), root))
+}
+
+async fn until_presented(
+    world: &World,
+    connector: &tokio_rustls::TlsConnector,
+    host: &str,
+) -> Result<Vec<u8>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(leaf) = presented(world, connector, host).await? {
+            return Ok(leaf);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the edge never presented a certificate for {host}").into());
+        }
+        time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn test_an_acme_edge_serves_what_the_leader_gave_it() -> Result {
+    let world = World::listening(1, Limits::default(), None, true).await?;
+    assert_eq!(world.edge.entrance().secure, true);
+    let (issued, key, root) = chain(&["web.example"])?;
+    world.fake.managed.send_replace(Arc::new(Managed::from([(
+        "web.example".to_owned(),
+        Arc::new(capsid_model::certificate::IssuedCertificate { chain: issued, key }),
+    )])));
+    let connector = client(Some(&root), b"http/1.1")?;
+    until_presented(&world, &connector, "web.example").await?;
+    assert!(
+        presented(&world, &connector, "open.example")
+            .await?
+            .is_none()
+    );
+    let tls = world.edge.tls().ok_or("no TLS report")?;
+    assert!(tls.acme && tls.covered.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_challenge_hello_gets_the_challenge_certificate() -> Result {
+    let world = World::listening(1, Limits::default(), None, true).await?;
+    let digest = vec![9_u8; 32];
+    lock(&world.fake.challenges).insert("web.example".to_owned(), digest.clone());
+    let connector = client(None, ACME_TLS)?;
+    let leaf = presented(&world, &connector, "web.example")
+        .await?
+        .ok_or("no challenge certificate")?;
+    let mut carried = vec![0x04, 0x20];
+    carried.extend(&digest);
+    assert!(leaf.windows(carried.len()).any(|window| window == carried));
+    // No challenge waits for this host.
+    assert!(
+        presented(&world, &connector, "open.example")
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_the_operators_certificate_wins_over_acme() -> Result {
+    let directory = tempfile::tempdir()?;
+    let (own, own_key, own_root) = chain(&["web.example"])?;
+    std::fs::write(directory.path().join("site.crt"), own)?;
+    std::fs::write(
+        directory.path().join("site.key"),
+        capsid_identity::acme::test_key_pem(&own_key)?,
+    )?;
+    let world = World::listening(
+        1,
+        Limits::default(),
+        Some(directory.path().to_owned()),
+        true,
+    )
+    .await?;
+    let (issued, acme_key, acme_root) = chain(&["web.example"])?;
+    world.fake.managed.send_replace(Arc::new(Managed::from([(
+        "web.example".to_owned(),
+        Arc::new(capsid_model::certificate::IssuedCertificate {
+            chain: issued,
+            key: acme_key,
+        }),
+    )])));
+    until_presented(
+        &world,
+        &client(Some(&own_root), b"http/1.1")?,
+        "web.example",
+    )
+    .await?;
+    assert!(
+        presented(
+            &world,
+            &client(Some(&acme_root), b"http/1.1")?,
+            "web.example"
+        )
+        .await?
+        .is_none()
+    );
+    let tls = world.edge.tls().ok_or("no TLS report")?;
+    assert_eq!(tls.covered, ["web.example".to_owned()].into());
     Ok(())
 }
