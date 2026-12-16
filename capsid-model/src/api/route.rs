@@ -76,6 +76,9 @@ routes! {
         SECRETS = "/v1/secrets";
         ISSUERS = "/v1/issuers";
         ROUTES = "/v1/routes";
+        CERTIFICATES = "/v1/certificates";
+        ACME_ACCOUNT = "/v1/certificates/acme";
+        ACME_ACCOUNT_REMOVE = "/v1/certificates/acme/remove";
         API_KEYS = "/v1/api-keys";
         HOOKS = "/v1/hooks";
         LOG_SINK = "/v1/log-sink";
@@ -265,6 +268,7 @@ routes! {
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
 
         EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
+        CERTIFICATE, certificate = "/v1/certificates/{host}" (host);
         EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);
 
         API_KEY_REMOVE, api_key_remove = "/v1/api-keys/{name}/remove" (name);

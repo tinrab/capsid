@@ -21,7 +21,7 @@ const MAX_KEY_ID_BYTES: usize = 256;
 
 const MAX_HMAC_KEY_BYTES: usize = 256;
 
-const MAX_ROOTS_BYTES: usize = 64 * KIB as usize;
+const MAX_ROOTS_BYTES: u64 = 64 * KIB;
 
 // Names an edge's own directory may cover in its report.
 pub const MAX_COVERED_NAMES: usize = 1024;
@@ -110,7 +110,8 @@ impl Validate for AcmeSpec {
         }
 
         if let Some(roots) = &self.roots
-            && (roots.len() > MAX_ROOTS_BYTES || !roots.contains("-----BEGIN CERTIFICATE-----"))
+            && (roots.len() as u64 > MAX_ROOTS_BYTES
+                || !roots.contains("-----BEGIN CERTIFICATE-----"))
         {
             return Err(Error::invalid(format!(
                 "ACME roots are certificates in PEM, at most {MAX_ROOTS_BYTES} bytes"

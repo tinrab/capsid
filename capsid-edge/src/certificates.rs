@@ -107,6 +107,7 @@ impl Certificates {
                 }
             }
         }
+
         *write(&self.managed) = by_name;
     }
 

@@ -227,7 +227,7 @@ The route's address is in `url`, and the key in `secret`:
 curl http://web.localhost:8000 -H "Authorization: Bearer csk_…"
 ```
 
-On a server, let the edge listen on `0.0.0.0:443`, and give it a directory with your certificates:
+On a server, let the edge listen on `0.0.0.0:443`, and give it a directory with your certificates, or let Capsid [get them from Let's Encrypt](/docs/guides/serve-routes-over-https):
 
 ```sh
 sudo capsid daemon --edge 0.0.0.0:443 --edge-certificates /etc/capsid/certificates

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeSet, VecDeque},
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    result,
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -22,7 +23,7 @@ const MAX_RUNNING: usize = 4;
 // Let's Encrypt's 300 new orders in three hours for an account.
 const MAX_ORDERS_PER_HOUR: usize = 100;
 
-const HOUR: Duration = Duration::from_secs(60 * 60);
+const HOUR: Duration = Duration::from_hours(1);
 
 // How often the leader brings certificates in line with the routes.
 const PLAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -30,18 +31,19 @@ const PLAN_INTERVAL: Duration = Duration::from_secs(2);
 enum Done {
     Registered {
         directory: String,
-        credentials: std::result::Result<Zeroizing<String>, String>,
+        credentials: result::Result<Zeroizing<String>, String>,
     },
 
     Ordered {
         host: String,
         directory: String,
-        obtained: std::result::Result<Obtained, Failure>,
+        obtained: result::Result<Obtained, Failure>,
     },
 
     Checked {
         host: String,
-        window: std::result::Result<Option<Window>, String>,
+        renewal_id: String,
+        window: result::Result<Option<Window>, String>,
     },
 }
 
@@ -89,11 +91,8 @@ impl Default for Certificates {
 
 impl Certificates {
     pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
-        loop {
-            match self.done.try_recv() {
-                Ok(done) => self.record(context, done)?,
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(done) = self.done.try_recv() {
+            self.record(context, done)?;
         }
 
         if context.keyring.is_sealed() || !self.planned.due() {
@@ -157,7 +156,11 @@ impl Certificates {
                     )?,
                 }
             }
-            Done::Checked { host, window } => {
+            Done::Checked {
+                host,
+                renewal_id,
+                window,
+            } => {
                 self.running.remove(&host);
                 let renewal = match window {
                     Ok(Some(window)) => Renewal::Window(RenewalWindow {
@@ -171,7 +174,7 @@ impl Certificates {
                         Renewal::Failed
                     }
                 };
-                store.record_renewal(&host, renewal, now)?;
+                store.record_renewal(&host, &renewal_id, renewal, now)?;
             }
         }
         Ok(())
@@ -207,7 +210,7 @@ impl Certificates {
                 continue;
             }
 
-            let is_order = matches!(due, Due::Order { .. });
+            let is_order = !matches!(due, Due::Check { .. });
             if is_order && self.started.len() >= MAX_ORDERS_PER_HOUR {
                 continue;
             }
@@ -271,36 +274,40 @@ impl Task {
             challenges,
             due,
         } = self;
-        match due {
-            Due::Order { host, replaces } => {
-                let obtained = runtime::block_on(async {
-                    Ok(capsid_acme::order(
-                        &directory,
-                        &credentials,
-                        &host,
-                        replaces.as_deref(),
-                        &challenges,
-                    )
-                    .await)
-                })
-                .map_err(|error| Failure {
-                    reason: error.report().to_string(),
-                    missing_account: false,
-                })
-                .and_then(|ordered| ordered.map_err(Failure::from));
-                Done::Ordered {
-                    host,
-                    directory: directory.url,
-                    obtained,
-                }
-            }
+        let (host, replaces) = match due {
+            Due::Order { host } => (host, None),
+            Due::Renew { host, replaces } => (host, replaces),
             Due::Check { host, renewal_id } => {
                 let window = runtime::block_on(async {
                     Ok(capsid_acme::renewal(&directory, &credentials, &renewal_id).await?)
                 })
                 .map_err(|error| error.report().to_string());
-                Done::Checked { host, window }
+                return Done::Checked {
+                    host,
+                    renewal_id,
+                    window,
+                };
             }
+        };
+        let obtained = runtime::block_on(async {
+            Ok(capsid_acme::order(
+                &directory,
+                &credentials,
+                &host,
+                replaces.as_deref(),
+                &challenges,
+            )
+            .await)
+        })
+        .map_err(|error| Failure {
+            reason: error.report().to_string(),
+            missing_account: false,
+        })
+        .and_then(|ordered| ordered.map_err(Failure::from));
+        Done::Ordered {
+            host,
+            directory: directory.url,
+            obtained,
         }
     }
 }

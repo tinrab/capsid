@@ -288,6 +288,7 @@ class Cluster:
         self.session.wait(
             lambda: not any(process(identity) for identity in identities.values()),
             timeout=30,
+            daemon=False,
         )
 
     def restart(self, index, labels=(), **options):

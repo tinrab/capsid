@@ -85,6 +85,7 @@ HOST = [
     ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),
     ("autoscale", "cluster", "test_autoscale.py", [UNJAILED]),
     ("edge", "cluster", "test_edge.py", [UNJAILED]),
+    ("acme", "cluster", "test_acme.py", [UNJAILED]),
     ("service-zero", "cluster", "test_service_zero.py", [UNJAILED]),
     ("queue-autoscale", "cluster", "test_queue_autoscale.py", [UNJAILED]),
     ("scaling", "cluster", "test_scaling.py", [UNJAILED]),

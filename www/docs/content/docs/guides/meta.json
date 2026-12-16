@@ -34,6 +34,7 @@
     "---Network and secrets---",
     "restrict-outbound-traffic",
     "connect-services",
+    "serve-routes-over-https",
     "pass-secrets",
     "verify-sandbox-identity",
     "connect-to-a-database",

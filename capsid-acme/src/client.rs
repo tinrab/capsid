@@ -4,7 +4,7 @@ use bytes::{Bytes, BytesMut};
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use instant_acme::{BodyWrapper, BytesResponse, HttpClient};
-use reqwest::{Certificate, Client};
+use reqwest::{Certificate, Client, redirect::Policy};
 
 use crate::error::{Error, Result};
 
@@ -24,7 +24,7 @@ impl Http {
         let mut builder = Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none());
+            .redirect(Policy::none());
         if let Some(roots) = roots {
             let roots = Certificate::from_pem_bundle(roots.as_bytes()).map_err(Error::Roots)?;
             builder = builder.tls_certs_merge(roots);
@@ -63,6 +63,7 @@ async fn send(client: &Client, request: Request<BodyWrapper<Bytes>>) -> Result<B
                 "the ACME CA answered with more than {MAX_RESPONSE_BYTES} bytes"
             )));
         }
+
         bytes.extend_from_slice(&chunk);
     }
 

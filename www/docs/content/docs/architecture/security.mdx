@@ -100,6 +100,16 @@ A snapshot of a guest that has booted and waits for its launch is not encrypted:
 What a running sandbox uses is not encrypted: its disk, and the copy of a checkpoint's memory it was started from.
 Nor are the blocks that an unencrypted file of a capture leaves on the disk after it is deleted.
 
+## Edge certificates
+
+The keys of certificates that the leader gets from an ACME CA, and the key of the ACME account, are sealed in the controller's database under the keyring's root, as workload identity keys are.
+So the leader orders nothing while the keyring is sealed.
+They belong to the cluster's edges, not to a project, so a project's key doesn't cover them.
+
+An edge keeps the certificates it serves, keys included, as plain files under its state directory, readable only by the daemon's user, as the files in `--edge-certificates` are.
+It has to serve after a restart while no controller answers, so a key kept only in memory wouldn't do.
+The leader hands them only to allowed edges started with `--edge-acme`.
+
 ## What Capsid doesn't do
 
 - **Encrypt disks.**

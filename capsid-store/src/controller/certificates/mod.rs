@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS};
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey};
+use capsid_identity::acme;
 use capsid_model::{
     Valid,
     certificate::{
@@ -151,14 +152,11 @@ impl Stored {
 
         let host = certificate.host.clone();
         if self.chain.is_none() {
-            return Some(Due::Order {
-                host,
-                replaces: None,
-            });
+            return Some(Due::Order { host });
         }
 
         if certificate.renew_at.is_some_and(|at| at.reached_by(now)) {
-            return Some(Due::Order {
+            return Some(Due::Renew {
                 host,
                 replaces: self.renewal_id.clone(),
             });
@@ -193,8 +191,12 @@ pub struct AcmePlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Due {
-    // `replaces` names the certificate a renewal replaces.
     Order {
+        host: String,
+    },
+
+    // `replaces` names the certificate to the CA that issued it.
+    Renew {
         host: String,
         replaces: Option<String>,
     },
@@ -208,18 +210,12 @@ pub enum Due {
 impl Due {
     pub fn host(&self) -> &str {
         match self {
-            Self::Order { host, .. } | Self::Check { host, .. } => host,
+            Self::Order { host } | Self::Renew { host, .. } | Self::Check { host, .. } => host,
         }
     }
 
     pub fn renews(&self) -> bool {
-        matches!(
-            self,
-            Self::Order {
-                replaces: Some(_),
-                ..
-            }
-        )
+        matches!(self, Self::Renew { .. })
     }
 }
 
@@ -299,8 +295,8 @@ fn open_account(
     let opened = root
         .open(Context::acme_account(authority, account.key)?, envelope)
         .map_err(|_| StoreError::corrupt("the stored ACME account is corrupt"))?;
-    Ok(serde_json::from_slice(opened.expose())
-        .map_err(|_| StoreError::corrupt("the stored ACME account is corrupt"))?)
+    serde_json::from_slice(opened.expose())
+        .map_err(|_| StoreError::corrupt("the stored ACME account is corrupt"))
 }
 
 fn seal_account(
@@ -358,6 +354,7 @@ fn inside(window: RenewalWindow) -> UnixMillis {
     if span == 0 {
         return window.start;
     }
+
     let offset = Uuid::new_v4().as_u128() % u128::from(span);
     window
         .start
@@ -375,11 +372,12 @@ impl ControllerStore {
         &mut self,
         keyring: &Keyring,
         spec: Valid<AcmeSpec>,
+        now: UnixMillis,
     ) -> Result<AcmeAccount> {
         let root = keyring.root()?;
         let authority = self.authority_epoch()?.uuid();
         let spec = spec.into_inner();
-        let account = StoredAccount {
+        let record = StoredAccount {
             directory: spec.directory,
             contact: spec.contact,
             binding_key_id: spec.binding.as_ref().map(|binding| binding.key_id.clone()),
@@ -391,15 +389,31 @@ impl ControllerStore {
             credentials: None,
             hmac_key: spec.binding.map(|binding| binding.hmac_key),
         };
-        let envelope = seal_account(&root, authority, &account, &secrets)?;
+        let envelope = seal_account(&root, authority, &record, &secrets)?;
         let tx = self.connection.write()?;
+        let moved = account(&tx)?.is_some_and(|(old, _)| old.directory != record.directory);
         records::execute(
             &tx,
             PUT_ACCOUNT,
-            params![records::encode(&account)?, envelope],
+            params![records::encode(&record)?, envelope],
         )?;
+        // Certificates from the old CA are served until the new one replaces
+        // them. Its renewal information and `replaces` know nothing of theirs.
+        if moved {
+            for (mut stored, envelope) in all(&tx)? {
+                if stored.chain.is_some() {
+                    stored.certificate.renew_at = Some(now);
+                    stored.certificate.next_try = None;
+                    stored.certificate.failures = 0;
+                    stored.renewal_id = None;
+                    stored.check_at = None;
+                    put(&tx, &stored, envelope.as_deref())?;
+                }
+            }
+        }
+
         tx.commit()?;
-        Ok(view(&account))
+        Ok(view(&record))
     }
 
     pub fn acme_account(&self, keyring: &Keyring) -> Result<Option<AcmeAccount>> {
@@ -412,13 +426,13 @@ impl ControllerStore {
         }))
     }
 
-    pub fn remove_acme_account(&mut self) -> Result<()> {
+    pub fn remove_acme_account(&mut self) -> Result<AcmeAccount> {
         let tx = self.connection.write()?;
-        if records::execute(&tx, REMOVE_ACCOUNT, [])? == 0 {
-            return Err(StoreError::not_found("no ACME account is set"));
-        }
+        let (removed, _) =
+            account(&tx)?.ok_or_else(|| StoreError::not_found("no ACME account is set"))?;
+        records::execute(&tx, REMOVE_ACCOUNT, [])?;
         tx.commit()?;
-        Ok(())
+        Ok(view(&removed))
     }
 
     pub fn certificates(&self) -> Result<Vec<Certificate>> {
@@ -464,19 +478,16 @@ impl ControllerStore {
             .map(|entry| (entry.0.certificate.host.clone(), entry))
             .collect();
         for host in &wanted {
-            match held.get_mut(host) {
-                Some((stored, envelope)) => {
-                    let used = &mut stored.certificate.used_at;
-                    if now.as_ms().saturating_sub(used.as_ms()) >= USE_GRANULARITY_MS {
-                        *used = now;
-                        put(&tx, stored, envelope.as_deref())?;
-                    }
+            if let Some((stored, envelope)) = held.get_mut(host) {
+                let used = &mut stored.certificate.used_at;
+                if now.as_ms().saturating_sub(used.as_ms()) >= USE_GRANULARITY_MS {
+                    *used = now;
+                    put(&tx, stored, envelope.as_deref())?;
                 }
-                None => {
-                    let stored = Stored::new(host.clone(), now);
-                    put(&tx, &stored, None)?;
-                    held.insert(host.clone(), (stored, None));
-                }
+            } else {
+                let stored = Stored::new(host.clone(), now);
+                put(&tx, &stored, None)?;
+                held.insert(host.clone(), (stored, None));
             }
         }
 
@@ -485,7 +496,7 @@ impl ControllerStore {
                 .as_ms()
                 .saturating_sub(stored.certificate.used_at.as_ms())
                 >= UNUSED_MS;
-            !(unused && !wanted.contains(host))
+            !unused || wanted.contains(host)
         });
         let removed: Vec<String> = all(&tx)?
             .into_iter()
@@ -507,6 +518,7 @@ impl ControllerStore {
                     stored.certificate.error = Some(NO_EDGE.to_owned());
                     put(&tx, stored, envelope.as_deref())?;
                 }
+
                 continue;
             }
 
@@ -517,15 +529,15 @@ impl ControllerStore {
                 stored.certificate.state = CertificateState::Renewing;
                 put(&tx, stored, envelope.as_deref())?;
             }
+
             due.push(next);
         }
+
         tx.commit()?;
 
         due.sort_by_key(|due| match due {
-            Due::Order {
-                replaces: Some(_), ..
-            } => 0,
-            Due::Order { replaces: None, .. } => 1,
+            Due::Renew { .. } => 0,
+            Due::Order { .. } => 1,
             Due::Check { .. } => 2,
         });
         let secrets = open_account(&root, authority, &account, &envelope)?;
@@ -589,7 +601,7 @@ impl ControllerStore {
         let certificate = &mut stored.certificate;
         let envelope = match ordered {
             Ordered::Issued { chain, key } => {
-                let issued = capsid_identity::acme::issued(chain)?;
+                let issued = acme::issued(chain)?;
                 if !issued.names.iter().any(|name| name == host) {
                     return Err(StoreError::invalid(format!(
                         "the CA issued a certificate that doesn't name {host}"
@@ -629,11 +641,23 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn record_renewal(&mut self, host: &str, renewal: Renewal, now: UnixMillis) -> Result<()> {
+    // Ignored when the certificate is no longer the one `renewal_id` names,
+    // as after a renewal or a move to another CA.
+    pub fn record_renewal(
+        &mut self,
+        host: &str,
+        renewal_id: &str,
+        renewal: Renewal,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let Some((mut stored, envelope)) = stored(&tx, host)? else {
             return Ok(());
         };
+        if stored.renewal_id.as_deref() != Some(renewal_id) {
+            return Ok(());
+        }
+
         match renewal {
             Renewal::Window(window) => {
                 let lifetime_end = stored.certificate.not_after.unwrap_or(window.end);
@@ -644,12 +668,14 @@ impl ControllerStore {
                 if !within_window {
                     stored.certificate.renew_at = Some(inside(window).min(lifetime_end));
                 }
+
                 stored.check_at =
                     Some(now.after(clamp_ms(window.ask_again, MIN_CHECK_MS, MAX_CHECK_MS)));
             }
             Renewal::Unsupported => stored.check_at = None,
             Renewal::Failed => stored.check_at = Some(now.after(MIN_CHECK_MS)),
         }
+
         put(&tx, &stored, envelope.as_deref())?;
         tx.commit()?;
         Ok(())

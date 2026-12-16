@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    fs,
     num::NonZeroU16,
     sync::{
         Mutex,
@@ -9,10 +10,15 @@ use std::{
 
 use capsid_core::{len_u64, sync::lock, testing::Result};
 use capsid_host::net::Framed;
-use capsid_identity::workload::{generate_token_key, jwk, sign_token};
+use capsid_identity::{
+    acme::{test_chain, test_key_pem},
+    certificates,
+    workload::{generate_token_key, jwk, sign_token},
+};
 use capsid_model::{
     ApiKeyId, AttemptId, CallId, DurableClassId, FunctionId, InstanceId, NodeId, ProjectId,
     RouteId, WorkloadId,
+    certificate::IssuedCertificate,
     durable::{ObjectCall, shard_of},
     edge::{
         Access, Destination, KEY_PREFIX, KeyGrant, KeySource, Limits, ShardRoute, Table, TableKey,
@@ -31,11 +37,17 @@ use hyper::{
     body::{Bytes, Incoming},
     server::conn::http1,
 };
+use rustls::{
+    ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+};
 use tokio::{
     io::{self, AsyncReadExt as _},
     sync::{Notify, watch},
     time::Instant,
 };
+use tokio_rustls::TlsConnector;
 
 use super::*;
 use crate::{Calling, Challenging, Connected, Connecting, Managed, Syncing, Waiting};
@@ -1006,51 +1018,50 @@ async fn test_a_durable_route_sends_each_key_to_its_shards_owner() -> Result {
 #[derive(Debug)]
 struct AnyCertificate;
 
-impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+impl ServerCertVerifier for AnyCertificate {
     fn verify_server_cert(
         &self,
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &rustls::pki_types::ServerName<'_>,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
         _: &[u8],
-        _: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
         &self,
         _: &[u8],
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
     }
 
     fn verify_tls13_signature(
         &self,
         _: &[u8],
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
     }
 
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
 }
 
-fn client(roots: Option<&str>, alpn: &[u8]) -> Result<tokio_rustls::TlsConnector> {
-    let builder =
-        rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()?;
+fn client(roots: Option<&str>, alpn: &[u8]) -> Result<TlsConnector> {
+    let builder = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?;
     let mut config = match roots {
         Some(roots) => {
-            let mut store = rustls::RootCertStore::empty();
-            for root in capsid_identity::certificates(roots)? {
+            let mut store = RootCertStore::empty();
+            for root in certificates(roots)? {
                 store.add(root)?;
             }
             builder.with_root_certificates(store).with_no_client_auth()
@@ -1061,17 +1072,13 @@ fn client(roots: Option<&str>, alpn: &[u8]) -> Result<tokio_rustls::TlsConnector
             .with_no_client_auth(),
     };
     config.alpn_protocols = vec![alpn.to_vec()];
-    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+    Ok(TlsConnector::from(Arc::new(config)))
 }
 
 // The certificate the edge presents for `host`, if the handshake succeeds.
-async fn presented(
-    world: &World,
-    connector: &tokio_rustls::TlsConnector,
-    host: &str,
-) -> Result<Option<Vec<u8>>> {
+async fn presented(world: &World, connector: &TlsConnector, host: &str) -> Result<Option<Vec<u8>>> {
     let stream = TcpStream::connect(world.edge.address()).await?;
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
+    let name = ServerName::try_from(host.to_owned())?;
     let Ok(stream) = connector.connect(name, stream).await else {
         return Ok(None);
     };
@@ -1085,7 +1092,7 @@ async fn presented(
 // A chain for `names` signed by a CA of its own, its key, and the CA's
 // certificate.
 fn chain(names: &[&str]) -> Result<(String, Vec<u8>, String)> {
-    let (chain, key) = capsid_identity::acme::test_chain(names, UnixMillis::now(), 3600)?;
+    let (chain, key) = test_chain(names, UnixMillis::now(), 3600)?;
     let root = chain
         .rfind("-----BEGIN CERTIFICATE-----")
         .and_then(|start| chain.get(start..))
@@ -1094,11 +1101,7 @@ fn chain(names: &[&str]) -> Result<(String, Vec<u8>, String)> {
     Ok((chain, key.to_vec(), root))
 }
 
-async fn until_presented(
-    world: &World,
-    connector: &tokio_rustls::TlsConnector,
-    host: &str,
-) -> Result<Vec<u8>> {
+async fn until_presented(world: &World, connector: &TlsConnector, host: &str) -> Result<Vec<u8>> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(leaf) = presented(world, connector, host).await? {
@@ -1114,11 +1117,11 @@ async fn until_presented(
 #[tokio::test]
 async fn test_an_acme_edge_serves_what_the_leader_gave_it() -> Result {
     let world = World::listening(1, Limits::default(), None, true).await?;
-    assert_eq!(world.edge.entrance().secure, true);
+    assert!(world.edge.entrance().secure);
     let (issued, key, root) = chain(&["web.example"])?;
     world.fake.managed.send_replace(Arc::new(Managed::from([(
         "web.example".to_owned(),
-        Arc::new(capsid_model::certificate::IssuedCertificate { chain: issued, key }),
+        Arc::new(IssuedCertificate { chain: issued, key }),
     )])));
     let connector = client(Some(&root), b"http/1.1")?;
     until_presented(&world, &connector, "web.example").await?;
@@ -1157,11 +1160,8 @@ async fn test_a_challenge_hello_gets_the_challenge_certificate() -> Result {
 async fn test_the_operators_certificate_wins_over_acme() -> Result {
     let directory = tempfile::tempdir()?;
     let (own, own_key, own_root) = chain(&["web.example"])?;
-    std::fs::write(directory.path().join("site.crt"), own)?;
-    std::fs::write(
-        directory.path().join("site.key"),
-        capsid_identity::acme::test_key_pem(&own_key)?,
-    )?;
+    fs::write(directory.path().join("site.crt"), own)?;
+    fs::write(directory.path().join("site.key"), test_key_pem(&own_key)?)?;
     let world = World::listening(
         1,
         Limits::default(),
@@ -1172,7 +1172,7 @@ async fn test_the_operators_certificate_wins_over_acme() -> Result {
     let (issued, acme_key, acme_root) = chain(&["web.example"])?;
     world.fake.managed.send_replace(Arc::new(Managed::from([(
         "web.example".to_owned(),
-        Arc::new(capsid_model::certificate::IssuedCertificate {
+        Arc::new(IssuedCertificate {
             chain: issued,
             key: acme_key,
         }),

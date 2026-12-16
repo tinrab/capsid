@@ -501,6 +501,11 @@ test-remote *args:
 test-edge *args:
     {{ python }} scripts/test_edge.py "$@"
 
+# Certificates for route hosts from Pebble, a test ACME CA: issue, renewal, failures, and edges without a leader.
+[positional-arguments]
+test-acme *args:
+    {{ python }} scripts/test_acme.py "$@"
+
 # Wake services from zero through proxies and the leader while they fail.
 [positional-arguments]
 test-service-zero *args:

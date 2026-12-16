@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -253,7 +253,7 @@ fn load(directory: &Path) -> (BTreeMap<String, String>, Managed) {
     let (mut held, mut managed) = (BTreeMap::new(), Managed::new());
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (held, managed),
+        Err(error) if error.kind() == ErrorKind::NotFound => return (held, managed),
         Err(error) => {
             diagnostic::error!("the edge's kept certificates can't be read: {error}");
             return (held, managed);

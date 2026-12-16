@@ -4,6 +4,7 @@ use capsid_client::Stream;
 use capsid_core::{ErrorReport as _, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net, net::Accept};
+use capsid_identity::acme;
 use capsid_model::{
     certificate::EdgeTls,
     edge::{Entrance, HTTPS_PORT},
@@ -261,7 +262,7 @@ async fn handshake(
     let Some(digest) = context.upstream.challenge(host.clone()).await? else {
         return Ok(None);
     };
-    let (certificate, key) = capsid_identity::acme::challenge_certificate(&host, &digest)?;
+    let (certificate, key) = acme::challenge_certificate(&host, &digest)?;
     let key = aws_lc_rs::sign::any_supported_type(&key)
         .map_err(|error| Error::internal("the challenge key was refused").with_source(error))?;
     // Not through `with_single_cert`, which refuses the certificate's critical
