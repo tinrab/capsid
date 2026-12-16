@@ -94,7 +94,7 @@ impl Request for Issue {
 
     fn run(self, context: Context<'_>) -> Result<Issued> {
         let project = context.store.project();
-        Ok(context.store.issue_certificate(
+        Ok(context.store.issue_ca_certificate(
             context.keyring,
             project,
             &self.target,
@@ -116,7 +116,7 @@ impl Request for Sign {
 
     fn run(self, context: Context<'_>) -> Result<Signed> {
         let project = context.store.project();
-        Ok(context.store.sign_ssh_certificate(
+        Ok(context.store.sign_ca_ssh_certificate(
             context.keyring,
             project,
             &self.target,

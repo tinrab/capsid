@@ -1393,13 +1393,7 @@
   };
   const fromBase64 = (text) => Uint8Array.from(atob(text ?? ""), (char) => char.charCodeAt(0));
 
-  const kmsBytes = (value, what) => {
-    if (typeof value === "string") return encodeText(value);
-    if (value instanceof ArrayBuffer) return new Uint8Array(value);
-    if (ArrayBuffer.isView(value))
-      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-    throw new TypeError(`${what} takes a string or bytes`);
-  };
+  const kmsBytes = (value) => (typeof value === "string" ? encodeText(value) : viewBytes(value));
 
   // A KMS key of the project. The key stays on the leader; each method is
   // one operation there, with data and context as strings or bytes.
@@ -1407,13 +1401,13 @@
     const what = `KMS key ${binding}`;
     const use = (op) => guestJson("POST", `/kms/${encodeURIComponent(name)}`, op, what);
     const context = (options) =>
-      options?.context === undefined ? undefined : toBase64(kmsBytes(options.context, what));
+      options?.context === undefined ? undefined : toBase64(kmsBytes(options.context));
     return Object.freeze({
       encrypt: async (plaintext, options) =>
         (
           await use({
             op: "encrypt",
-            plaintext: toBase64(kmsBytes(plaintext, what)),
+            plaintext: toBase64(kmsBytes(plaintext)),
             context: context(options),
           })
         ).ciphertext,
@@ -1430,12 +1424,12 @@
         return { plaintext: fromBase64(answer.plaintext), ciphertext: answer.ciphertext };
       },
       sign: async (message) =>
-        (await use({ op: "sign", message: toBase64(kmsBytes(message, what)) })).signature,
+        (await use({ op: "sign", message: toBase64(kmsBytes(message)) })).signature,
       verify: async (message, signature) =>
         (
           await use({
             op: "verify",
-            message: toBase64(kmsBytes(message, what)),
+            message: toBase64(kmsBytes(message)),
             signature: String(signature),
           })
         ).valid,

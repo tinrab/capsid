@@ -46,6 +46,8 @@ fn test_a_ciphertext_opens_only_under_its_key_version_and_context() -> Result {
     assert!(decrypt(&material, &scope(b"order-7"), &join(3, &body)).is_err());
     assert!(version("vault:v1:abc").is_err());
     assert!(version("capsid:v0:abc").is_err());
+    assert!(version("capsid:v03:abc").is_err());
+    assert!(version("capsid:v+3:abc").is_err());
     Ok(())
 }
 

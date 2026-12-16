@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from capsid.guest import CapsidError, Client, _error, _milliseconds
+from capsid.guest import CapsidError, Client, _bytes, _error, _milliseconds
 
 ENTRIES = "application/x-capsid-entries"
 REQUEST_HEADER = "x-capsid-request-id"
@@ -142,10 +142,6 @@ def _snapshot(value: dict[str, Any] | None) -> SnapshotRef | None:
         epoch=value["epoch"],
         holder=value.get("holder"),
     )
-
-
-def _bytes(entry: bytes | str) -> bytes:
-    return entry.encode() if isinstance(entry, str) else bytes(entry)
 
 
 def _query(**values: Any) -> dict[str, Any]:

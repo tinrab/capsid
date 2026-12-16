@@ -10,8 +10,7 @@ through its `env` binding, which holds only the keys it binds, and both the
 CLI and `openssl` verify the signature with the key's PEM public key. A
 rotation keeps the old ciphertext opening, a rewrap moves it to the new
 version, and raising the minimum asks for `--yes` and then refuses the old
-ciphertext. A rotation of the project key rewraps the key's versions and
-every ciphertext still opens.
+ciphertext.
 
 A TLS authority for `internal.acme.example` then delivers certificate files to
 a sandbox, which pass `openssl verify` with the bundle; the same sandbox,
@@ -24,6 +23,10 @@ An SSH authority signs a user certificate that `ssh-keygen -L` reads with its
 principal, extensions, and the authority's key, and refuses a principal it
 doesn't allow; a sandbox gets a host certificate for its key and a name under
 the domain, and is refused one outside it.
+
+Last, a rotation of the project key rewraps the KMS key's versions and the
+authorities' root keys; every ciphertext still opens, and an authority still
+issues.
 
 Requires `runsc` for the sandboxes, and `openssl` and `ssh-keygen`.
 """
@@ -243,13 +246,13 @@ def script(report, session, root):
     session.command("script", "rm", "signer")
 
 
-def openssl(*argv):
+def openssl(*argv, check=False):
     return subprocess.run(
         ["openssl", *map(str, argv)],
         capture_output=True,
         text=True,
         timeout=30,
-        check=False,
+        check=check,
     )
 
 
@@ -297,6 +300,7 @@ def authorities(report, session, root, python):
         "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
         "-nodes", "-keyout", root / "request.key", "-subj", "/CN=db",
         "-addext", "subjectAltName=DNS:db.internal.acme.example", "-out", request,
+        check=True,
     )  # fmt: skip
     signed = root / "signed"
     session.command("ca", "issue", "internal", "--csr", request, "--output-dir", signed)
@@ -330,7 +334,7 @@ def keygen(*argv):
         capture_output=True,
         text=True,
         timeout=30,
-        check=False,
+        check=True,
     )
 
 
@@ -410,14 +414,23 @@ def versions(report, session, ciphertext):
     )
 
     session.command("project", "rotate-key", "default")
-    session.wait(
-        lambda: session.json("keyring", "inspect")["kms_versions_to_rewrap"] == 0,
-        30,
+
+    def rewrapped_all():
+        status = session.json("keyring", "inspect")
+        return (
+            status["kms_versions_to_rewrap"] == 0
+            and status["authority_keys_to_rewrap"] == 0
+        )
+
+    session.wait(rewrapped_all, 30)
+    issued = session.command(
+        "ca", "issue", "internal", "--name", "after.internal.acme.example"
     )
     report.check(
-        "a project key rotation rewraps the versions and every ciphertext opens",
+        "a project key rotation rewraps the versions and root keys, and both still work",
         decrypt(session, rewrapped, *CONTEXT).stdout == "card on file"
-        and decrypt(session, newer, *CONTEXT).stdout == "after rotation",
+        and decrypt(session, newer, *CONTEXT).stdout == "after rotation"
+        and "BEGIN CERTIFICATE" in issued,
     )
 
     session.command("kms", "rm", "orders")
@@ -432,7 +445,14 @@ def main():
         __doc__, "capsid", "assets", "diagnostic-unjailed", python_layout=PYTHON_LAYOUT
     )
     args = parser.parse_args()
-    with suite(args, "capsid-kms-", requires=runsc) as report:
+
+    def missing(unjailed):
+        for tool in ("openssl", "ssh-keygen"):
+            if shutil.which(tool) is None:
+                return f"{tool} is not on PATH; it comes with the dev shell"
+        return runsc(unjailed)
+
+    with suite(args, "capsid-kms-", requires=missing) as report:
         root = report.root
         (root / "state").mkdir(mode=0o700)
         seal = root / "seal.key"

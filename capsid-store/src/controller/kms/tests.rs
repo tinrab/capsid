@@ -1,33 +1,10 @@
 use capsid_core::{testing::Result, units::DAY_MS};
-use capsid_model::{
-    RequestId,
-    kms::{KeyType, KeyUpdate},
-    project::CreateRequest,
-};
+use capsid_model::kms::{KeyType, KeyUpdate};
 
 use super::*;
-use crate::{scope::Scope, testing};
+use crate::testing;
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
-
-fn store() -> Result<(ControllerStore, Keyring, ProjectId)> {
-    let mut store = testing::store()?;
-    let keyring = testing::keyring(&mut store)?;
-    let project = store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: "acme".into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            NOW,
-        )?
-        .id;
-    store.set_scope(Scope::Project(project));
-    Ok((store, keyring, project))
-}
 
 fn create(
     store: &mut ControllerStore,
@@ -56,10 +33,10 @@ fn encrypt(
         keyring,
         project,
         "orders",
-        &Operation::Encrypt {
+        &Valid::create(Operation::Encrypt {
             plaintext: plaintext.to_vec(),
             context: Vec::new(),
-        },
+        })?,
     )? {
         Answer::Ciphertext { ciphertext } => Ok(ciphertext),
         other => Err(format!("{other:?}").into()),
@@ -76,10 +53,10 @@ fn decrypt(
         keyring,
         project,
         "orders",
-        &Operation::Decrypt {
+        &Valid::create(Operation::Decrypt {
             ciphertext: ciphertext.to_owned(),
             context: Vec::new(),
-        },
+        })?,
     )? {
         Answer::Plaintext { plaintext } => Ok(plaintext),
         other => Err(format!("{other:?}").into()),
@@ -95,7 +72,7 @@ fn minimum(version: u32) -> Result<Valid<KeyUpdate>> {
 
 #[test]
 fn test_versions_decrypt_until_the_minimum_passes_them() -> Result {
-    let (mut store, keyring, project) = store()?;
+    let (mut store, keyring, project) = testing::keyed_project()?;
     create(&mut store, &keyring, "orders", KeyType::Aes256Gcm)?;
     let first = encrypt(&store, &keyring, project, b"card")?;
     assert!(first.starts_with("capsid:v1:"));
@@ -114,10 +91,10 @@ fn test_versions_decrypt_until_the_minimum_passes_them() -> Result {
         &keyring,
         project,
         "orders",
-        &Operation::Rewrap {
+        &Valid::create(Operation::Rewrap {
             ciphertext: first.clone(),
             context: Vec::new(),
-        },
+        })?,
     )? {
         Answer::Ciphertext { ciphertext } => ciphertext,
         other => return Err(format!("{other:?}").into()),
@@ -142,15 +119,15 @@ fn test_versions_decrypt_until_the_minimum_passes_them() -> Result {
 
 #[test]
 fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
-    let (mut store, keyring, project) = store()?;
+    let (mut store, keyring, project) = testing::keyed_project()?;
     create(&mut store, &keyring, "orders", KeyType::Ed25519)?;
     let signature = match store.use_kms_key(
         &keyring,
         project,
         "orders",
-        &Operation::Sign {
+        &Valid::create(Operation::Sign {
             message: b"hook".to_vec(),
-        },
+        })?,
     )? {
         Answer::Signature { signature } => signature,
         other => return Err(format!("{other:?}").into()),
@@ -159,15 +136,20 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
         &keyring,
         project,
         "orders",
-        &Operation::Verify {
+        &Valid::create(Operation::Verify {
             message: b"hook".to_vec(),
             signature,
-        },
+        })?,
     )?;
     assert_eq!(verified, Answer::Verified { valid: true });
     assert!(encrypt(&store, &keyring, project, b"card").is_err());
     assert!(matches!(
-        store.use_kms_key(&keyring, project, "orders", &Operation::PublicKey)?,
+        store.use_kms_key(
+            &keyring,
+            project,
+            "orders",
+            &Valid::create(Operation::PublicKey)?
+        )?,
         Answer::PublicKey { version: 1, .. }
     ));
     assert!(
@@ -176,7 +158,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
                 &Keyring::default(),
                 project,
                 "orders",
-                &Operation::PublicKey
+                &Valid::create(Operation::PublicKey)?
             )
             .is_err()
     );
@@ -186,7 +168,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
                 &keyring,
                 ProjectId::DEFAULT,
                 "orders",
-                &Operation::PublicKey
+                &Valid::create(Operation::PublicKey)?
             )
             .is_err(),
         "another project has no such key"
@@ -196,7 +178,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
 
 #[test]
 fn test_a_project_key_rotation_moves_versions_and_keeps_them_opening() -> Result {
-    let (mut store, keyring, project) = store()?;
+    let (mut store, keyring, project) = testing::keyed_project()?;
     create(&mut store, &keyring, "orders", KeyType::Aes256Gcm)?;
     let ciphertext = encrypt(&store, &keyring, project, b"card")?;
     let root = keyring.root()?;
@@ -225,7 +207,7 @@ fn test_a_project_key_rotation_moves_versions_and_keeps_them_opening() -> Result
 
 #[test]
 fn test_keys_rotate_on_their_period_and_are_removed_with_their_versions() -> Result {
-    let (mut store, keyring, _) = store()?;
+    let (mut store, keyring, _) = testing::keyed_project()?;
     store.create_kms_key(
         &keyring,
         Valid::create(KeySpec {

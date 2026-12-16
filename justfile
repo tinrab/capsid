@@ -416,7 +416,7 @@ test-projects *args:
 test-identity *args:
     {{ python }} scripts/test_identity.py "$@"
 
-# KMS keys from the CLI, gVisor sandboxes, and a script: access, rotation, rewrap, and the project key's rotation.
+# KMS keys and TLS and SSH authorities from the CLI, gVisor sandboxes, and a script: access, rotation, rewrap, and the project key's rotation.
 [positional-arguments]
 test-kms *args:
     {{ python }} scripts/test_kms.py "$@"

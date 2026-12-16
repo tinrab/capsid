@@ -1,5 +1,5 @@
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -47,10 +47,7 @@ impl Renewal {
         let directory = guest_directory(DIRECTORY);
         prepare(&directory, owner)?;
         for file in &delivery.certificates {
-            prepare(
-                &guest_directory(CERTIFICATES_DIRECTORY).join(&file.name),
-                owner,
-            )?;
+            prepare(&certificate_directory(file), owner)?;
         }
 
         let progress = Arc::new(Mutex::new(Progress::default()));
@@ -84,10 +81,14 @@ impl Renewal {
     }
 }
 
+fn certificate_directory(file: &CertificateFile) -> PathBuf {
+    guest_directory(CERTIFICATES_DIRECTORY).join(&file.name)
+}
+
 enum Credential<'a> {
     Token(&'a TokenFile),
     Certificate,
-    Project(&'a CertificateFile),
+    Authority(&'a CertificateFile),
 }
 
 // When a credential is next fetched, and whether it has been written once.
@@ -111,7 +112,7 @@ fn renew(
         .iter()
         .map(Credential::Token)
         .chain(certificate)
-        .chain(delivery.certificates.iter().map(Credential::Project))
+        .chain(delivery.certificates.iter().map(Credential::Authority))
         .map(|credential| Schedule {
             credential,
             due: None,
@@ -132,7 +133,7 @@ fn renew(
                 }
                 Err(failure) => {
                     let message = match schedule.credential {
-                        Credential::Project(file) => {
+                        Credential::Authority(file) => {
                             format!("certificate {}: {}", file.name, reason::of(&failure))
                         }
                         _ => format!("workload identity: {}", reason::of(&failure)),
@@ -217,7 +218,7 @@ fn write(
             files.replace(directory, owner)?;
             Ok(issued.expires_at_ms)
         }
-        Credential::Project(file) => {
+        Credential::Authority(file) => {
             let request = IssueRequest {
                 names: file.names.clone(),
                 csr: None,
@@ -229,10 +230,7 @@ fn write(
                 key: issued.key.as_deref(),
                 bundle: &issued.bundle,
             };
-            files.replace(
-                &guest_directory(CERTIFICATES_DIRECTORY).join(&file.name),
-                owner,
-            )?;
+            files.replace(&certificate_directory(file), owner)?;
             Ok(issued.expires_at_ms)
         }
     }

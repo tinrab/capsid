@@ -82,11 +82,17 @@ fn put(connection: &Connection, key: &KmsKey) -> Result<()> {
     Ok(())
 }
 
-fn context(key: &KmsKey, authority: Uuid, version: u32, generation: u64) -> Result<Context> {
+fn context(
+    authority: Uuid,
+    project: ProjectId,
+    key: KmsKeyId,
+    version: u32,
+    generation: u64,
+) -> Result<Context> {
     Ok(Context::kms_key(
         authority,
-        key.project.as_uuid(),
-        key.id.as_uuid(),
+        project.as_uuid(),
+        key.as_uuid(),
         u64::from(version),
         generation,
     )?)
@@ -103,7 +109,10 @@ fn add_version(
 ) -> Result<()> {
     let material = capsid_kms::generate(key.key_type)?;
     let (generation, sealer) = current_project_key(connection, root, authority, key.project)?;
-    let envelope = sealer.seal(context(key, authority, version, generation)?, &material)?;
+    let envelope = sealer.seal(
+        context(authority, key.project, key.id, version, generation)?,
+        &material,
+    )?;
     records::execute(
         connection,
         PUT_VERSION,
@@ -132,8 +141,10 @@ fn open_version(
         })?
         .ok_or_else(|| StoreError::corrupt("a stored KMS key version is missing"))?;
     Ok(
-        project_key(connection, root, authority, key.project, generation)?
-            .open(context(key, authority, version, generation)?, &envelope)?,
+        project_key(connection, root, authority, key.project, generation)?.open(
+            context(authority, key.project, key.id, version, generation)?,
+            &envelope,
+        )?,
     )
 }
 
@@ -144,7 +155,7 @@ fn rotate(
     mut key: KmsKey,
     now: UnixMillis,
 ) -> Result<KmsKey> {
-    if key.version - key.min_decrypt_version + 1 >= MAX_VERSIONS {
+    if key.at_version_cap() {
         return Err(StoreError::conflict(format!(
             "KMS key {} keeps {MAX_VERSIONS} versions; raise its minimum decrypt version first",
             key.name
@@ -179,24 +190,12 @@ pub(crate) fn rewrap(
     let mut moved = 0;
     for (id, version, project, generation, envelope) in stale {
         let material = project_key(connection, root, authority, project, generation)?.open(
-            Context::kms_key(
-                authority,
-                project.as_uuid(),
-                id.as_uuid(),
-                u64::from(version),
-                generation,
-            )?,
+            context(authority, project, id, version, generation)?,
             &envelope,
         )?;
         let (newest, sealer) = current_project_key(connection, root, authority, project)?;
         let envelope = sealer.seal(
-            Context::kms_key(
-                authority,
-                project.as_uuid(),
-                id.as_uuid(),
-                u64::from(version),
-                newest,
-            )?,
+            context(authority, project, id, version, newest)?,
             material.expose(),
         )?;
         records::execute(
@@ -327,7 +326,7 @@ impl ControllerStore {
         keyring: &Keyring,
         project: ProjectId,
         target: &str,
-        operation: &Operation,
+        operation: &Valid<Operation>,
     ) -> Result<Answer> {
         let key = by_target(&self.connection, project, target)?;
         operation.check(key.key_type)?;
@@ -339,7 +338,7 @@ impl ControllerStore {
             key: key.id.as_uuid(),
             context,
         };
-        Ok(match operation {
+        Ok(match &**operation {
             Operation::Encrypt { plaintext, context } => Answer::Ciphertext {
                 ciphertext: capsid_kms::encrypt(
                     open(key.version)?.expose(),
@@ -433,7 +432,7 @@ impl ControllerStore {
         for key in due {
             // A key at its version cap waits for its owner to raise the
             // minimum; the others still rotate.
-            if key.version - key.min_decrypt_version + 1 >= MAX_VERSIONS {
+            if key.at_version_cap() {
                 continue;
             }
 

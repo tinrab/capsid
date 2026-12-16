@@ -1,15 +1,14 @@
 use std::{
     fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
 
 use capsid_client::Client;
-use capsid_core::{millis, units::SECOND_MS};
-use capsid_error::{Error, Result};
+use capsid_core::{files::atomic_write, millis, units::SECOND_MS};
+use capsid_error::Result;
 use capsid_model::{
     Name,
     api::route,
@@ -20,10 +19,9 @@ use clap::Subcommand;
 
 use crate::{
     cli::parse,
+    conversion::to_u32,
     output::{Output, Table},
 };
-
-const KEY_MODE: u32 = 0o600;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -49,14 +47,14 @@ pub(crate) enum Command {
         #[arg(
             long,
             value_parser = parse::duration,
-            help = "How long a certificate lives unless it asks otherwise, 24h by default"
+            help = "How long a certificate lives unless it asks otherwise: 24h for TLS, 8h for SSH by default"
         )]
         default_lifetime: Option<Duration>,
 
         #[arg(
             long,
             value_parser = parse::duration,
-            help = "The longest a certificate may live, from 1h to 365d, 30d by default"
+            help = "The longest a certificate may live: from 1h to 365d, 30d by default, for TLS; from 1h to 1d, 1d by default, for SSH"
         )]
         max_lifetime: Option<Duration>,
     },
@@ -149,8 +147,7 @@ pub(crate) enum Command {
 }
 
 fn seconds(duration: Duration) -> Result<u32> {
-    u32::try_from(duration.as_secs())
-        .map_err(|error| Error::out_of_range("the certificate lifetime").with_source(error))
+    to_u32(duration.as_secs(), "--lifetime")
 }
 
 fn when(ms: u64) -> String {
@@ -160,17 +157,19 @@ fn when(ms: u64) -> String {
 fn write_files(directory: &Path, issued: &Issued) -> Result<()> {
     fs::create_dir_all(directory)?;
     if let Some(key) = &issued.key {
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(KEY_MODE)
-            .open(directory.join(KEY_FILE))?
-            .write_all(key.as_bytes())?;
+        atomic_write(&directory.join(KEY_FILE), |file| {
+            file.write_all(key.as_bytes())
+        })?;
     }
 
-    fs::write(directory.join(CERTIFICATE_FILE), &issued.certificate)?;
-    fs::write(directory.join(BUNDLE_FILE), &issued.bundle)?;
+    for (name, contents) in [
+        (CERTIFICATE_FILE, &issued.certificate),
+        (BUNDLE_FILE, &issued.bundle),
+    ] {
+        atomic_write(&directory.join(name), |file| {
+            file.write_all(contents.as_bytes())
+        })?;
+    }
     Ok(())
 }
 

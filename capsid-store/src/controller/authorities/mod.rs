@@ -1,4 +1,3 @@
-use capsid_core::units::{MINUTE_MS, SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_identity::{
@@ -24,10 +23,6 @@ use crate::{
     },
     scope::in_scope,
 };
-
-// A certificate starts this long before it is signed, for clocks behind the
-// leader's.
-const CLOCK_SKEW_MS: u64 = 5 * MINUTE_MS;
 
 const BY_TARGET: &str =
     "SELECT record FROM authorities WHERE project = ?1 AND (id = ?2 OR name = ?2)";
@@ -124,12 +119,11 @@ fn add_root(
     let (certificate, key, expires_at) = match authority.kind {
         Kind::Tls => {
             let made = project_ca::generate_root(authority.name.as_str(), &authority.domains, now)?;
-            (made.certificate, made.key, made.expires_at)
+            (made.certificate, made.key, Some(made.expires_at))
         }
-        // An SSH key doesn't expire; it is trusted until a rotation retires it.
         Kind::Ssh => {
-            let made = ssh::generate_authority(&format!("capsid-ca-{}", authority.name))?;
-            (made.public, made.private, UnixMillis::from_ms(u64::MAX))
+            let made = ssh::generate_root(&format!("capsid-ca-{}", authority.name))?;
+            (made.public_key, made.key, None)
         }
     };
     let (generation, sealer) = current_project_key(connection, sealing, epoch, authority.project)?;
@@ -323,7 +317,7 @@ impl ControllerStore {
 
     // A leaf of the authority named `target` in the project, signed on the
     // leader; neither the leaf nor its key is stored.
-    pub fn issue_certificate(
+    pub fn issue_ca_certificate(
         &self,
         keyring: &Keyring,
         project: ProjectId,
@@ -352,11 +346,7 @@ impl ControllerStore {
             None => request.names.clone(),
         };
         authority.check_names(&names)?;
-        let lifetime_ms = authority.lifetime(
-            request
-                .lifetime_seconds
-                .map(|seconds| u64::from(seconds) * SECOND_MS),
-        )?;
+        let lifetime_ms = authority.lifetime(request.lifetime_seconds)?;
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
         let key = open_key(&self.connection, &sealing, epoch, &authority)?;
@@ -381,7 +371,7 @@ impl ControllerStore {
     // An SSH certificate of the authority named `target` in the project: a
     // user's, for principals the authority allows, or a host's, for names
     // under its domains.
-    pub fn sign_ssh_certificate(
+    pub fn sign_ca_ssh_certificate(
         &self,
         keyring: &Keyring,
         project: ProjectId,
@@ -403,29 +393,24 @@ impl ControllerStore {
             CertificateKind::Host => authority.check_names(&request.principals)?,
         }
 
-        let lifetime_ms = authority.lifetime(
-            request
-                .lifetime_seconds
-                .map(|seconds| u64::from(seconds) * SECOND_MS),
-        )?;
+        let lifetime_ms = authority.lifetime(request.lifetime_seconds)?;
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
         let key = open_key(&self.connection, &sealing, epoch, &authority)?;
-        let valid_before = now.after(lifetime_ms);
         let certificate = ssh::sign(
             key.expose(),
             &ssh::CertificateSpec {
                 kind,
                 public_key: &request.public_key,
-                key_id: &request.principals.join(","),
+                key_id: &format!("{}:{}", authority.name, request.principals.join(",")),
                 principals: &request.principals,
-                valid_after: now.before(CLOCK_SKEW_MS),
-                valid_before,
+                lifetime_ms,
+                now,
             },
         )?;
         Ok(Signed {
-            certificate,
-            expires_at_ms: valid_before.as_ms(),
+            certificate: certificate.line,
+            expires_at_ms: certificate.expires_at.as_ms(),
         })
     }
 

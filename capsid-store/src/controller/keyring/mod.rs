@@ -17,8 +17,8 @@ use crate::{
     conversion::to_u8,
 };
 
-// The most project keys, secret values, checkpoint keys, and KMS key versions
-// one pass rewraps of each, so that no pass holds the controller database for
+// The most project keys, secret values, checkpoint keys, KMS key versions,
+// and authority root keys one pass rewraps of each, so that no pass holds the controller database for
 // long after a rotation.
 const REWRAP_BATCH: u32 = 64;
 

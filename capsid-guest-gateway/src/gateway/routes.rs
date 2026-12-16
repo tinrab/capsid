@@ -317,10 +317,10 @@ async fn token(
     Ok(Json(ask(&context, GuestOperation::Token(request)).await?))
 }
 
-fn authority_name(name: &str) -> Result<Name> {
-    name.parse().map_err(|error| {
-        Error::not_found(format!("no certificate authority is named {name}")).with_source(error)
-    })
+// The name of a bound resource in a path; one that can't parse isn't bound.
+fn bound_name(name: &str, what: &str) -> Result<Name> {
+    name.parse()
+        .map_err(|error| Error::not_found(format!("no {what} is named {name}")).with_source(error))
 }
 
 async fn ca_issue(
@@ -329,7 +329,7 @@ async fn ca_issue(
     Json(request): Json<IssueRequest>,
 ) -> Reply<Issued> {
     let operation = GuestOperation::Ca {
-        name: authority_name(&name)?,
+        name: bound_name(&name, "certificate authority")?,
         operation: CaOperation::Issue(request),
     };
     Ok(Json(ask(&context, operation).await?))
@@ -341,7 +341,7 @@ async fn ca_sign_host(
     Json(request): Json<ca::SignRequest>,
 ) -> Reply<ca::Signed> {
     let operation = GuestOperation::Ca {
-        name: authority_name(&name)?,
+        name: bound_name(&name, "certificate authority")?,
         operation: CaOperation::SignHost(request),
     };
     Ok(Json(ask(&context, operation).await?))
@@ -352,7 +352,7 @@ async fn ca_bundle(
     Path(name): Path<String>,
 ) -> Reply<ca::Bundle> {
     let operation = GuestOperation::Ca {
-        name: authority_name(&name)?,
+        name: bound_name(&name, "certificate authority")?,
         operation: CaOperation::Bundle,
     };
     Ok(Json(ask(&context, operation).await?))
@@ -363,9 +363,7 @@ async fn kms_operation(
     Path(name): Path<String>,
     Json(operation): Json<kms::Operation>,
 ) -> Reply<kms::Answer> {
-    let name = name.parse().map_err(|error| {
-        Error::not_found(format!("no KMS key is named {name}")).with_source(error)
-    })?;
+    let name = bound_name(&name, "KMS key")?;
     Ok(Json(
         ask(&context, GuestOperation::Kms { name, operation }).await?,
     ))
