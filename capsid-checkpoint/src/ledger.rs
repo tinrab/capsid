@@ -14,6 +14,8 @@ use capsid_runtime::firecracker::{RESTORE_MACHINE, RESTORE_MEMORY};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::opened;
+
 const BLOCK_BYTES: u64 = 512;
 
 // Space that a capture or a transfer is about to fill in its directories. The
@@ -85,8 +87,11 @@ impl Ledger {
             );
         }
 
-        for directory in capsid_host::sorted_entries(&root.checkpoints())? {
-            if promised.contains(&directory) {
+        // Opened copies come first, so a restore's link to one counts there.
+        let mut directories = capsid_host::sorted_entries(&root.opened())?;
+        directories.extend(capsid_host::sorted_entries(&root.checkpoints())?);
+        for directory in directories {
+            if promised.contains(&directory) || !fs::symlink_metadata(&directory)?.is_dir() {
                 continue;
             }
 
@@ -228,10 +233,17 @@ pub fn reserve(
     files::private_directory(&root.checkpoints())?;
     files::private_directory(&root.checkpoint_promises())?;
     let _lock = capsid_host::lock_file(&root.checkpoint_lock())?;
-    let ledger = Ledger::read(root)?;
     let limits = StorageLimits::load(root)?;
-    let held = ledger.projects.get(&project).copied().unwrap_or_default();
-    check(limits, ledger.all, project, held, bytes)?;
+    let admitted = |ledger: &Ledger| {
+        let held = ledger.projects.get(&project).copied().unwrap_or_default();
+        check(limits, ledger.all, project, held, bytes)
+    };
+    // Opened copies that no sandbox maps only save the next restore some work.
+    if admitted(&Ledger::read(root)?).is_err() {
+        opened::evict_unused(root)?;
+    }
+
+    admitted(&Ledger::read(root)?)?;
 
     let path = root.checkpoint_promises().join(Uuid::new_v4().to_string());
     let lock = capsid_host::lock_file(&path)?;

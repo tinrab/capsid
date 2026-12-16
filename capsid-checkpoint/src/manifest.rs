@@ -14,7 +14,7 @@ use capsid_runtime::{
     Purpose,
     firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY},
 };
-use capsid_transfer::{inspect_artifact, verify_artifact};
+use capsid_transfer::inspect_artifact;
 use rustix::process::geteuid;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,9 @@ pub struct CaptureIntent {
     pub in_place: bool,
 }
 
+// Checks that this host can restore the checkpoint `manifest` describes. Its
+// sealed files are not hashed: each record's seal binds the checkpoint, the
+// file, the record's place, and the end, so a damaged file fails as it opens.
 pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path) -> Result<()> {
     if manifest.version != versions::CHECKPOINT
         || manifest.compatibility != compatibility(firecracker)?
@@ -67,13 +70,26 @@ pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path
         (SNAPSHOT_MACHINE, &manifest.machine_state),
         (PRIVATE_DISK, &manifest.private_disk),
     ] {
-        verify_artifact(expected, &directory.join(file))?;
+        if fs::metadata(directory.join(file))?.len() != expected.size_bytes {
+            return Err(Error::invalid(format!(
+                "the checkpoint's {file} file is not the size its manifest records"
+            )));
+        }
     }
 
+    // Opening the prepared image verifies its files.
     let prepared = PreparedImage::open(root, &manifest.spec.image)?;
-    verify_artifact(&manifest.kernel, &prepared.kernel.path)?;
-    verify_artifact(&manifest.runtime, &prepared.runtime.path)?;
-    verify_artifact(&manifest.application, &prepared.application.path)?;
+    for (prepared, captured) in [
+        (&prepared.kernel, &manifest.kernel),
+        (&prepared.runtime, &manifest.runtime),
+        (&prepared.application, &manifest.application),
+    ] {
+        if prepared.digest != captured.digest || prepared.size_bytes != captured.size_bytes {
+            return Err(Error::invalid(
+                "the checkpoint was captured from another prepared image",
+            ));
+        }
+    }
     Ok(())
 }
 

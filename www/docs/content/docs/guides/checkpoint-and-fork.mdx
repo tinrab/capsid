@@ -55,7 +55,8 @@ capsid checkpoint fork ready --name idea --count 3
 This starts `idea-1`, `idea-2`, and `idea-3`.
 If there isn't room for all of them, or one fails to start, none is left.
 
-They don't share anything after that, so whatever one does, the others don't see.
+They start on the worker that keeps the checkpoint, where they share the memory they haven't changed.
+Whatever one does, the others don't see.
 
 ## Go back
 

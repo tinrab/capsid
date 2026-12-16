@@ -6,7 +6,7 @@ use std::{
 
 use capsid_artifact::{ArtifactCache, image::transfer_objects};
 use capsid_bundle as bundle;
-use capsid_checkpoint::transfer as checkpoints;
+use capsid_checkpoint::{opened, transfer as checkpoints};
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_core::{Category, ErrorReport, throttle::Every, units};
 use capsid_dataset::{self as dataset, Key, Output};
@@ -303,6 +303,7 @@ impl Transfers {
             .map(|(_, source)| source.checkpoint)
             .collect();
         checkpoints::sweep(&self.root, &restores)?;
+        opened::sweep(&self.root)?;
         snapshot::sweep(&self.root)?;
         Ok(())
     }

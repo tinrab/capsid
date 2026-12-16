@@ -9,10 +9,11 @@ Restore it, and the programs inside carry on in the middle of whatever they were
 ## Taking one
 
 1. The worker gets the checkpoint's key from the leader and hands it to the VM's supervisor.
-2. The guest agent closes open connections and pauses the programs in the VM.
-3. Firecracker pauses the VM and writes out its memory and CPU state.
-4. The supervisor encrypts the memory, the CPU state, and the private disk into the checkpoint, deletes the unencrypted memory, and writes a list of all the files with their hashes.
-5. The VM is stopped.
+2. The guest agent closes its own connections to the host and pauses the programs in the VM; connections the programs hold stay open, and break later.
+3. Firecracker pauses the VM and writes out its memory and CPU state, and the supervisor clones the private disk beside them.
+4. The supervisor encrypts the memory, the CPU state, and the disk into the checkpoint, and writes a list of all the files with their hashes.
+5. The unencrypted files become the checkpoint's opened copy, which the next restores and forks on this host use.
+6. The VM is stopped.
 
 The files are encrypted in 64 KiB pieces, each bound to its place in its file, and runs of zeros take a few bytes, so the empty part of memory costs nothing.
 [Security](/docs/architecture/security#checkpoints-and-setup-snapshots) says who gets the key.
@@ -28,6 +29,14 @@ If something fails along the way, the VM is resumed instead.
 **Fork** starts a new instance from the checkpoint, with its own name and its own disk.
 You can fork one checkpoint many times, and the forks all begin at the same moment.
 One request can start several forks, and it places all of them or none.
+Forks go to the worker that keeps the checkpoint unless you place them elsewhere.
+
+Every restore and fork of a checkpoint on a host uses one **opened copy** of it: its memory, CPU state, and disk, decrypted once.
+The VMs map the memory file, and Firecracker reads each page when the guest first touches it, so the forks share every page that none of them wrote, and a fork starts without copying memory.
+A fork's disk is a clone of the opened disk, which shares its blocks on a filesystem with reflinks, such as XFS or Btrfs, and is a copy of its data elsewhere.
+The capture leaves its unencrypted files as the opened copy, so forks right after a capture decrypt nothing.
+A restore that finds no opened copy makes one from the encrypted checkpoint; a restore checks the encryption of each piece as it reads it, so it hashes nothing.
+A host keeps an opened copy while a sandbox uses it and for ten minutes after the last one stops, and removes it with its checkpoint.
 
 **Move** takes a checkpoint, restores it on another worker under the same name, and removes the original.
 If the restore fails, the original is brought back.
@@ -79,7 +88,9 @@ A capture, or a copy from another host, first reserves the sandbox's whole memor
 If that doesn't fit, it's refused while the sandbox still runs.
 When it's done, the checkpoint counts with the blocks it really takes, so the empty part of a disk is free.
 
-Each restore and fork decrypts its own copy of the checkpoint's memory, which counts toward the storage while the sandbox runs, and its own private disk, which counts as the disk of any other instance.
+An opened copy counts toward the storage once, however many sandboxes use it; making one reserves its space first.
+When a capture or a copy doesn't fit, the host first removes the opened copies that no sandbox uses.
+A fork's disk counts as the disk of any other instance.
 
 A project other than `default` can use a quarter of a host's checkpoint storage, so that one project can't fill it.
 
@@ -107,7 +118,8 @@ The guest agent sees that and tells the supervisor, which saves the sandbox and 
 The next sandbox on that worker starts from the copy.
 The agent gets the new instance's identity first, and only then continues the program.
 
-Under Firecracker, the copy is the VM's memory and its disk, encrypted under a key that the host keeps in `/dev/shm`, and each sandbox decrypts its own copy.
+Under Firecracker, the copy is the VM's memory and its disk, encrypted under a key that the host keeps in `/dev/shm`.
+The first sandbox to start from it decrypts it once, and the next ones share that copy as forks share an opened checkpoint.
 Under gVisor, it's what `runsc checkpoint` writes, and the files that the sandbox changed, unencrypted.
 gVisor can't save a socket in a directory of the host, so the agent closes its own before and opens them again after.
 

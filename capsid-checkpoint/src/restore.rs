@@ -1,6 +1,5 @@
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
@@ -9,7 +8,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{RuntimeMode, checkpoint::Manifest};
+use capsid_model::checkpoint::Manifest;
 use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
@@ -28,6 +27,7 @@ use crate::{
     conversion::to_u64,
     keys,
     manifest::{validate, verify_manifest},
+    opened,
 };
 
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -37,7 +37,8 @@ const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()> {
     let vm = capsid_runtime::directory(root, &config.launch());
     let stage = vm.join(CHECKPOINT_STAGE);
-    // Snapshot clones link restore-memory and restore-machine too.
+    // Restores link restore-memory and restore-machine to an opened copy, and
+    // starts from a boot snapshot link them to the snapshot.
     let mut files = vec![
         stage.join(SNAPSHOT_MEMORY),
         stage.join(SNAPSHOT_MACHINE),
@@ -93,29 +94,13 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     }
 
     verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
-    // Each restore opens its own copy, which only this attempt's VMM reads.
+    // Every restore of the checkpoint on this host maps one opened copy, so
+    // their VMs share the pages none of them wrote.
     let key = keys::handed_over(root, config.attempt, restore.checkpoint)?;
-    for (source, name) in [
-        (SNAPSHOT_MEMORY, RESTORE_MEMORY),
-        (SNAPSHOT_MACHINE, RESTORE_MACHINE),
-        (PRIVATE_DISK, RESTORE_PRIVATE),
-    ] {
-        fs::remove_file(vm.join(name)).ignore_not_found()?;
-        let file = keys::open(
-            &key,
-            keys::binding(restore.checkpoint, source)?,
-            &directory.join(source),
-            &vm.join(name),
-        )?;
-        if config.mode == RuntimeMode::Jailed {
-            capsid_host::fchown_nobody(&file)?;
-        }
-
-        if name != RESTORE_PRIVATE {
-            file.set_permissions(fs::Permissions::from_mode(0o400))?;
-        }
-    }
-
+    let lock = opened::lock(root, restore.checkpoint)?;
+    let copy = opened::ensure(root, &manifest, &key, &lock)?;
+    opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
+    drop(lock);
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
         &root.instance(config.instance).private_disk(),

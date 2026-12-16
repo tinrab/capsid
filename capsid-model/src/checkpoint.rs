@@ -3,8 +3,8 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, Operation, ProjectId, RequestId,
-    RuntimeMode, access::Principal, placement::Rules,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
+    RequestId, RuntimeMode, access::Principal, placement::Rules,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +155,10 @@ pub struct Checkpoint {
     pub name: Option<String>,
 
     pub instance: InstanceId,
+
+    // The worker that captured it and keeps its files; the instance may move
+    // on and leave them there.
+    pub holder: NodeId,
 
     pub source_attempt: AttemptId,
 

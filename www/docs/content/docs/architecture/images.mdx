@@ -65,6 +65,7 @@ So a hundred VMs from the same image store it once.
 
 Everything in the cache is named by the hash of its content.
 If two images share a file, such as the kernel, it's stored once.
+A VM's start checks its kernel and disks against their hashes; a file that passed keeps a note of it in an extended attribute, with its size and modification time, and later starts skip the hash while those are unchanged.
 
 Capsid also remembers conversions: this image, with this version of the guest tools, became that disk.
 When a second tag points to an image you've already converted, the builder stops as soon as it has worked out which image it is.

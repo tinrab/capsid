@@ -12,6 +12,7 @@ back, and move off a draining worker.
 
 import contextlib
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -43,6 +44,12 @@ SERVER_PROBE = (
     "import urllib.request;"
     "print(urllib.request.urlopen('http://127.0.0.1:8000/served.txt', timeout=2).read().decode())"
 )
+
+
+# The inode of the memory file a sandbox's VM maps.
+def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
+    attempt = sandbox.inspect()["attempt"]
+    return (root / "attempts" / attempt / "vm" / "restore-memory").stat().st_ino
 
 
 def ticking(sandbox):
@@ -125,7 +132,7 @@ def cluster(
         "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
     )
     started = time.monotonic()
-    forks = box.fork(2, spread=False)
+    forks = box.fork(2)
     report["cluster_fork_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "forks of a sandbox kept beside it start on the same worker",
@@ -190,12 +197,12 @@ def cluster(
         and not holds(root / "worker0" / "checkpoints" / checkpoint.id, marker),
     )
     started = time.monotonic()
-    spread = checkpoint.fork(4)
+    spread = checkpoint.fork(4, spread=True)
     report["cluster_spread_fork_seconds"] = round(time.monotonic() - started, 3)
     placed = [fork.inspect()["worker"] for fork in spread]
     report["cluster_spread_workers"] = placed
     report.check(
-        "forks of a sandbox on a worker spread over both workers by default",
+        "forks of a sandbox on a worker spread over both workers when asked",
         set(placed) == set(nodes),
     )
     for fork in spread:
@@ -481,13 +488,39 @@ def main():
             "a checkpoint's files hold no copy of the guest's memory or disk",
             len(marker) == 32 and not holds(root / "checkpoints" / saved.id, marker),
         )
+        copy = root / "opened" / saved.id
+        report.check(
+            "a capture keeps its plaintext as the checkpoint's opened copy",
+            (copy / "memory").exists() and (copy / "private.ext4").exists(),
+        )
         [opened] = saved.fork(1)
         report.check(
             "a fork opens the sealed checkpoint with the guest's memory and disk",
             opened.read("/root/marker").decode() == marker,
         )
-        opened.remove()
+        report.check(
+            "the source and a fork map the one opened copy of the checkpoint",
+            restore_inode(root, opened)
+            == restore_inode(root, box)
+            == (copy / "memory").stat().st_ino,
+        )
+        # As if the sweep had removed the idle copy: the next fork opens it again.
+        shutil.rmtree(copy)
+        [again] = saved.fork(1)
+        report.check(
+            "a fork with no opened copy opens the sealed checkpoint once more",
+            again.read("/root/marker").decode() == marker
+            and restore_inode(root, again) == (copy / "memory").stat().st_ino,
+        )
         saved.remove()
+        report.check(
+            "removing a checkpoint removes its opened copy, and its forks keep running",
+            not copy.exists()
+            and opened.read("/root/marker").decode() == marker
+            and again.exec("true").returncode == 0,
+        )
+        opened.remove()
+        again.remove()
         holder.kill()
 
         started = time.monotonic()

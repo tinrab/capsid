@@ -123,9 +123,12 @@ if __name__ == "__main__":
 
 
 def holds(directory, needle):
-    """Whether a file under `directory` has `needle` in it."""
+    """Whether a sealed file under `directory` has `needle` in it.
+
+    The opened copy that a snapshot's clones share is plain on purpose.
+    """
     for path in sorted(directory.rglob("*")):
-        if not path.is_file() or path.is_symlink():
+        if not path.is_file() or path.is_symlink() or "opened" in path.parts:
             continue
         with path.open("rb") as file:
             tail = b""
@@ -228,6 +231,9 @@ def main():
             assert any((root / "snapshots").iterdir()), "no snapshot is stored"
             assert not holds(root / "snapshots", token), "a snapshot holds the token"
             report.check("a_snapshot_after_a_setup_holds_no_copy_of_what_it_read")
+            opened = list((root / "snapshots").glob("*/opened/memory"))
+            assert len(opened) == 1, opened
+            report.check("the_copies_share_one_opened_copy_of_the_snapshot")
 
         everyone = [first, *copies]
         assert all(one["instance"] == one["asked"] for one in everyone), everyone

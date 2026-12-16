@@ -129,13 +129,13 @@ class Checkpoint:
         *,
         names: Iterable[str] | None = None,
         node: str | None = None,
-        spread: bool = True,
+        spread: bool = False,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this checkpoint and return them running.
 
-        Every fork starts, or none is left. They spread over every worker that
-        can restore the checkpoint, unless `spread=False` keeps them beside the source or `node` names one
-        worker.
+        Every fork starts, or none is left. They start beside the checkpoint,
+        where they share its memory, unless `spread=True` places them on any
+        worker that can restore it or `node` names one worker.
         """
         names = list(
             names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
@@ -396,7 +396,7 @@ class Sandbox:
         *,
         names: Iterable[str] | None = None,
         node: str | None = None,
-        spread: bool = True,
+        spread: bool = False,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 

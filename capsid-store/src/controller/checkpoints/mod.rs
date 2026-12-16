@@ -298,8 +298,7 @@ pub(crate) fn admit_fork(
         ));
     }
 
-    let source = instances::find(connection, record.instance)?;
-    if source.worker != fork.worker && record.export.is_none() {
+    if record.holder != fork.worker && record.export.is_none() {
         request_export(&mut record)?;
     }
 
@@ -444,6 +443,7 @@ pub(crate) fn insert(
         id: CheckpointId::new(),
         name: request.name.clone(),
         instance: instance.id,
+        holder: instance.worker,
         source_attempt: instance.attempt,
         create_request: request.request_id,
         state: State::Creating,

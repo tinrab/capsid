@@ -32,6 +32,7 @@ use crate::{
     keys,
     ledger::{self, Reservation},
     manifest::{CaptureIntent, compatibility, validate},
+    opened,
 };
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
@@ -66,9 +67,13 @@ pub fn reserve(
     let private_bytes = open_file(&root.instance(config.instance).private_disk())?
         .metadata()?
         .len();
-    // The plain memory in the stage, until it is sealed, and the sealed copies.
+    // The plain memory in the stage, the sealed copies, and, unless the
+    // checkpoint stays in place, the clone of the disk that the opened copy
+    // keeps with the memory.
     let memory = mib(u64::from(config.spec.resources.memory_mib));
+    let kept_disk = if intent.in_place { 0 } else { private_bytes };
     let needed = memory
+        .saturating_add(kept_disk)
         .saturating_add(sealed_bound(memory))
         .saturating_add(sealed_bound(private_bytes))
         .saturating_add(RESERVE_SLACK_BYTES);
@@ -76,7 +81,11 @@ pub fn reserve(
         root,
         config.project,
         needed,
-        vec![root.checkpoint(intent.id).into(), vm.join(CHECKPOINT_STAGE)],
+        vec![
+            root.checkpoint(intent.id).into(),
+            vm.join(CHECKPOINT_STAGE),
+            opened::directory(root, intent.id),
+        ],
     )
 }
 
@@ -107,7 +116,15 @@ pub fn capture(
         open_file(&vm.join(firecracker::volume_disk(index)))?.sync_all()?;
     }
 
-    // The guest stays paused, so its disk holds still while it is sealed.
+    // The guest stays paused, so its disk holds still while it is cloned
+    // for the opened copy, or sealed in place.
+    let disk = if intent.in_place {
+        disk
+    } else {
+        let clone = stage.join(PRIVATE_DISK);
+        capsid_host::clone_private(&disk, &clone, None)?.sync_all()?;
+        clone
+    };
     for (source, name) in [
         (stage.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY),
         (stage.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE),
@@ -121,11 +138,6 @@ pub fn capture(
         )?;
     }
 
-    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-        fs::remove_file(stage.join(name))?;
-    }
-
-    capsid_host::sync_directory(&stage)?;
     let manifest = Manifest {
         mode: config.mode,
         version: versions::CHECKPOINT,
@@ -145,17 +157,33 @@ pub fn capture(
     capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
     capsid_host::sync_directory(&destination)?;
     capsid_host::sync_directory(root.checkpoints())?;
+    // An idle checkpoint gives the sandbox's resources up, so it keeps no
+    // plaintext; any other keeps it for the restores and forks that follow.
+    if intent.in_place {
+        for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
+            fs::remove_file(stage.join(name))?;
+        }
+    } else {
+        opened::keep(root, &manifest, &stage)?;
+    }
+
+    capsid_host::sync_directory(&stage)?;
     keys::forget(root, config.attempt, intent.id)?;
     Ok(manifest)
 }
 
 fn inspect_sources(root: &StateRoot, config: &SupervisorConfig) -> Result<Sources> {
+    // Opening the prepared image verifies its files.
     let image = PreparedImage::open(root, &config.spec.image)?;
+    let artifact = |file: &capsid_runtime::Artifact| Artifact {
+        size_bytes: file.size_bytes,
+        digest: file.digest.clone(),
+    };
     Ok(Sources {
         compatibility: compatibility(&config.runtime.firecracker()?.firecracker)?,
-        kernel: inspect_artifact(&image.kernel.path)?,
-        runtime: inspect_artifact(&image.runtime.path)?,
-        application: inspect_artifact(&image.application.path)?,
+        kernel: artifact(&image.kernel),
+        runtime: artifact(&image.runtime),
+        application: artifact(&image.application),
     })
 }
 

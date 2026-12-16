@@ -334,9 +334,9 @@ fn receive_checkpoint(
     progress: &Progress,
 ) -> Result<UploadTarget> {
     let record = store.find_checkpoint(id)?;
-    if store.find_instance(record.instance)?.worker != node {
+    if record.holder != node {
         return Err(Error::denied(
-            "the upload belongs to an instance of another worker",
+            "the upload is of a checkpoint that another worker keeps",
         ));
     }
 

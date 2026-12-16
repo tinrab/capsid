@@ -15,6 +15,7 @@ fn record(state: State, export: Option<Export>) -> Checkpoint {
         id: CheckpointId::from_uuid(uuid::Uuid::nil()),
         name: None,
         instance: InstanceId::new(),
+        holder: capsid_model::NodeId::new(),
         source_attempt: AttemptId::new(),
         create_request: RequestId::new(),
         state,

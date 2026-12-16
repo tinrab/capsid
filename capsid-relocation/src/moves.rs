@@ -240,7 +240,7 @@ fn replace(
         .as_ref()
         .ok_or_else(|| Error::conflict("the checkpoint has no complete manifest"))?;
     let draining = draining(store)?;
-    let candidates: Vec<_> = restore_candidates(root, store, manifest)?
+    let candidates: Vec<_> = restore_candidates(root, store, manifest, checkpoint.holder)?
         .into_iter()
         .filter(|candidate| candidate.node != source.worker && !draining.contains(&candidate.node))
         .collect();
