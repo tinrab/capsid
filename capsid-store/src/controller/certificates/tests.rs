@@ -20,11 +20,13 @@ use crate::{scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
+const DIRECTORY: &str = "https://acme.example/directory";
+
 const LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
 
 fn spec() -> Result<Valid<AcmeSpec>> {
     Ok(Valid::create(AcmeSpec {
-        directory: "https://acme.example/directory".to_owned(),
+        directory: DIRECTORY.to_owned(),
         contact: "ops@example.com".to_owned(),
         agree_terms: true,
         binding: None,
@@ -104,6 +106,7 @@ fn issue(store: &mut ControllerStore, keyring: &Keyring, host: &str, now: UnixMi
     let (chain, key) = test_chain(&[host], now, LIFETIME_SECS)?;
     store.record_certificate(
         keyring,
+        DIRECTORY,
         host,
         Ordered::Issued {
             chain: &chain,
@@ -138,18 +141,22 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
     assert!(!shown.registered);
     assert_eq!(
         store
-            .acme_account(&Keyring::default())?
+            .acme_account(&Keyring::default(), &acme_edge())?
             .ok_or("gone")?
             .idle
             .as_deref(),
         Some("the keyring is sealed")
     );
+    assert_eq!(
+        store
+            .acme_account(&keyring, &[])?
+            .ok_or("gone")?
+            .idle
+            .as_deref(),
+        Some(NO_EDGE)
+    );
 
-    store.record_registration(
-        &keyring,
-        "https://acme.example/directory",
-        Some("{\"id\":1}"),
-    )?;
+    store.record_registration(&keyring, DIRECTORY, Some("{\"id\":1}"))?;
     let plan = store
         .acme_plan(&keyring, &acme_edge(), NOW)?
         .ok_or("no plan")?;
@@ -163,14 +170,24 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
             .map(|(id, key)| (id.as_str(), key.as_str())),
         Some(("kid-1", "c2VjcmV0"))
     );
-    assert!(store.acme_account(&keyring)?.ok_or("gone")?.registered);
+    assert!(
+        store
+            .acme_account(&keyring, &acme_edge())?
+            .ok_or("gone")?
+            .registered
+    );
 
     // A registration for a directory set before doesn't stick.
     store.record_registration(&keyring, "https://old.example/directory", None)?;
-    assert!(store.acme_account(&keyring)?.ok_or("gone")?.registered);
+    assert!(
+        store
+            .acme_account(&keyring, &acme_edge())?
+            .ok_or("gone")?
+            .registered
+    );
 
     store.remove_acme_account()?;
-    assert!(store.acme_account(&keyring)?.is_none());
+    assert!(store.acme_account(&keyring, &acme_edge())?.is_none());
     assert!(store.acme_plan(&keyring, &acme_edge(), NOW)?.is_none());
     Ok(())
 }
@@ -272,6 +289,7 @@ fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
     // A failed renewal keeps serving the certificate.
     store.record_certificate(
         &keyring,
+        DIRECTORY,
         "shop.example.com",
         Ordered::Failed("refused"),
         renew_at,
@@ -326,7 +344,13 @@ fn test_failed_orders_back_off() -> Result {
     let mut waits = Vec::new();
     for _ in 0..12 {
         assert_eq!(due(&mut store, &keyring, now)?, [order("shop.example.com")]);
-        store.record_certificate(&keyring, "shop.example.com", Ordered::Failed("no"), now)?;
+        store.record_certificate(
+            &keyring,
+            DIRECTORY,
+            "shop.example.com",
+            Ordered::Failed("no"),
+            now,
+        )?;
         let certificate = store.certificate("shop.example.com")?;
         assert_eq!(certificate.state, CertificateState::Failed);
         let next = certificate.next_try.ok_or("no next try")?;
@@ -391,6 +415,14 @@ fn test_a_new_directory_replaces_what_the_old_ca_issued() -> Result {
     let mut moved = spec()?.into_inner();
     moved.directory = "https://other.example/directory".to_owned();
     store.set_acme_account(&keyring, Valid::create(moved)?, later)?;
+    // An order from the old directory that ends now changes nothing.
+    store.record_certificate(
+        &keyring,
+        DIRECTORY,
+        "web.example.com",
+        Ordered::Failed("late"),
+        later,
+    )?;
     assert_eq!(
         due(&mut store, &keyring, later)?,
         [Due::Renew {

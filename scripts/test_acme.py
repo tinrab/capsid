@@ -66,13 +66,8 @@ def signed(directory, name, sans):
     )
     openssl(
         *("x509", "-req", "-in", directory / f"{name}.csr", "-days", "2"),
-        *(
-            "-CA",
-            directory / "ca.crt",
-            "-CAkey",
-            directory / "ca.key",
-            "-CAcreateserial",
-        ),
+        *("-CA", directory / "ca.crt", "-CAkey", directory / "ca.key"),
+        "-CAcreateserial",
         *("-extfile", extensions, "-out", directory / f"{name}.crt"),
     )
 
@@ -154,14 +149,18 @@ def main():
         # Every name resolves to 127.0.0.1 unless the suite says otherwise.
         background(
             "challtestsrv",
-            ["pebble-challtestsrv", "-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""]
-            + [
-                "-dns01",
-                f"127.0.0.1:{dns}",
-                "-management",
-                f"127.0.0.1:{dns_management}",
-            ]
-            + ["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", ""],
+            [
+                *(
+                    "pebble-challtestsrv",
+                    "-defaultIPv4",
+                    "127.0.0.1",
+                    "-defaultIPv6",
+                    "",
+                ),
+                *("-dns01", f"127.0.0.1:{dns}"),
+                *("-management", f"127.0.0.1:{dns_management}"),
+                *("-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", ""),
+            ],
         )
         background(
             "pebble",
@@ -182,13 +181,10 @@ def main():
             args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=[
-                "--seal-file",
-                key,
-                "--edge",
-                f"127.0.0.1:{edge}",
-                "--edge-acme",
-            ]
-            + ["--edge-certificates", own],
+                *("--seal-file", key),
+                *("--edge", f"127.0.0.1:{edge}", "--edge-acme"),
+                *("--edge-certificates", own),
+            ],
         )
         cluster = Cluster(report, session, 1, cpus=None)
         subprocess.run(
@@ -206,8 +202,8 @@ def main():
             with urllib.request.urlopen(url, context=pebble, timeout=10) as response:
                 return response.read()
 
-        (files / "issuer.pem").write_bytes(pebble_get("/roots/0"))
         issuer = files / "issuer.pem"
+        issuer.write_bytes(pebble_get("/roots/0"))
 
         session.command(
             *("certificate", "acme", "set"),
@@ -273,10 +269,12 @@ port = 8080
         session.wait(lambda: state_of(web) == "ready", timeout=120)
         first = session.wait(lambda: served(edge, web, issuer), timeout=30)
         answered = subprocess.run(
-            ["curl", "--silent", "--show-error", "--max-time", "60"]
-            + ["--cacert", str(issuer), "--resolve", f"{web}:{edge}:127.0.0.1"]
-            + ["--header", f"Authorization: Bearer {api_key}"]
-            + [f"https://{web}:{edge}/data"],
+            [
+                *("curl", "--silent", "--show-error", "--max-time", "60"),
+                *("--cacert", issuer, "--resolve", f"{web}:{edge}:127.0.0.1"),
+                *("--header", f"Authorization: Bearer {api_key}"),
+                f"https://{web}:{edge}/data",
+            ],
             capture_output=True,
             text=True,
             check=False,

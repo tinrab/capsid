@@ -1,3 +1,4 @@
+use capsid_cluster_registry::placement::edge_tls;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -174,9 +175,15 @@ impl Request for ShowAcme {
     type Reply = AcmeAccount;
 
     fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
-        context.store.acme_account(context.keyring)?.ok_or_else(|| {
-            Error::not_found("no ACME account is set; set one with `capsid certificate acme set`")
-        })
+        let edges = edge_tls(context.root, context.store)?;
+        context
+            .store
+            .acme_account(context.keyring, &edges)?
+            .ok_or_else(|| {
+                Error::not_found(
+                    "no ACME account is set; set one with `capsid certificate acme set`",
+                )
+            })
     }
 }
 

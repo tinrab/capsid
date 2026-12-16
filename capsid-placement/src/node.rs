@@ -132,14 +132,16 @@ impl Report {
             return Err(Error::invalid("invalid worker scheduling budget"));
         }
 
-        if self
-            .edge_tls
-            .as_ref()
-            .is_some_and(|tls| self.edge.is_none() || tls.covered.len() > MAX_COVERED_NAMES)
-        {
-            return Err(Error::invalid(format!(
-                "an edge reports at most {MAX_COVERED_NAMES} names of its own certificates"
-            )));
+        if let Some(tls) = &self.edge_tls {
+            if self.edge.is_none() {
+                return Err(Error::invalid("only an edge reports its TLS"));
+            }
+
+            if tls.covered.len() > MAX_COVERED_NAMES {
+                return Err(Error::invalid(format!(
+                    "an edge reports at most {MAX_COVERED_NAMES} names of its own certificates"
+                )));
+            }
         }
 
         if !self.native_platform()

@@ -22,12 +22,12 @@ sudo capsid daemon --edge 0.0.0.0:443 --edge-acme
 ```
 
 `--edge-acme` works on `capsid worker` too.
-A worker's edge needs `capsid node allow-edge` first, as every edge does.
+A worker's edge needs `capsid node allow-edge` first; the daemon's own edge doesn't.
 
 ## Set the account
 
 Try the CA's staging directory first.
-Its certificates aren't trusted by browsers, but its limits are far higher, so mistakes cost nothing:
+Browsers don't trust its certificates, but its limits are far higher, so a mistake doesn't use up the real ones:
 
 ```sh
 capsid certificate acme set \
