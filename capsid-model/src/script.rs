@@ -13,12 +13,13 @@ use crate::{
     WorkloadId,
     access::Principal,
     autoscale::{Policy, Source},
-    bucket,
+    bucket, ca,
     conversion::to_u32,
     durable,
     error::{Error, Result},
     event,
     job::schedule::Schedule,
+    kms,
     profile::{Ceiling, Terms},
     spec::Launch,
     time::UnixMillis,
@@ -126,6 +127,14 @@ pub struct Spec {
     // Names in `env` bound to buckets of the project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buckets: BTreeMap<String, Name>,
+
+    // Names in `env` bound to KMS keys of the project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kms: BTreeMap<String, kms::Binding>,
+
+    // Names in `env` bound to certificate authorities of the project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ca: BTreeMap<String, ca::Binding>,
 
     // Names in `env` bound to functions of the project, called with JSON.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -325,6 +334,8 @@ impl Validate for Spec {
             .chain(self.secrets.keys())
             .chain(self.durables.keys())
             .chain(self.buckets.keys())
+            .chain(self.kms.keys())
+            .chain(self.ca.keys())
             .chain(self.functions.keys())
             .collect();
         if names.len() > MAX_BINDINGS {
@@ -354,6 +365,9 @@ impl Validate for Spec {
         for bucket in self.buckets.values() {
             bucket::validate_name(bucket)?;
         }
+
+        kms::Binding::validate_all(self.kms.values())?;
+        ca::Binding::validate_all(self.ca.values())?;
 
         if let Some(budget) = &self.sandboxes {
             budget.validate()?;
@@ -958,6 +972,14 @@ pub struct LoadedVersion {
     // The buckets bound in `env`, by binding name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buckets: BTreeMap<String, Name>,
+
+    // The KMS keys bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kms: BTreeMap<String, Name>,
+
+    // The certificate authorities bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ca: BTreeMap<String, Name>,
 
     // The functions bound in `env`, by binding name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

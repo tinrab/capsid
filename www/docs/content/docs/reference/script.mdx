@@ -25,6 +25,13 @@ ROOMS = "rooms"
 [buckets]
 FILES = "uploads"
 
+[kms]
+ORDERS = "orders"
+SIGNER = "signer:encrypt"
+
+[ca]
+INTERNAL = "internal"
+
 [functions]
 EMBED = "embed"
 
@@ -39,24 +46,26 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field         | Meaning                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------- |
-| `name`        | Required                                                                                          |
-| `main`        | The module that exports the handlers, `index.js` by default                                       |
-| `modules`     | The module files to deploy, relative to `script.toml`; by default every module file in the folder |
-| `crons`       | Up to 4 cron expressions, in UTC                                                                  |
-| `events`      | The kinds of the project's [events](#events) that the `event` handler gets                        |
-| `[vars]`      | Plain values for `env`, up to 5 KiB each                                                          |
-| `[secrets]`   | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                |
-| `[durables]`  | [Durable classes](#durables) for `env`, by class name                                             |
-| `[buckets]`   | [Buckets](#buckets) for `env`, by bucket name                                                     |
-| `[functions]` | [Functions](#functions) for `env`, by function name                                               |
-| `[sandboxes]` | A budget for the script's [sandboxes](#sandboxes)                                                 |
-| `[limits]`    | See [Limits](#limits)                                                                             |
+| Field         | Meaning                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------- |
+| `name`        | Required                                                                                                      |
+| `main`        | The module that exports the handlers, `index.js` by default                                                   |
+| `modules`     | The module files to deploy, relative to `script.toml`; by default every module file in the folder             |
+| `crons`       | Up to 4 cron expressions, in UTC                                                                              |
+| `events`      | The kinds of the project's [events](#events) that the `event` handler gets                                    |
+| `[vars]`      | Plain values for `env`, up to 5 KiB each                                                                      |
+| `[secrets]`   | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                            |
+| `[durables]`  | [Durable classes](#durables) for `env`, by class name                                                         |
+| `[buckets]`   | [Buckets](#buckets) for `env`, by bucket name                                                                 |
+| `[ca]`        | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots |
+| `[kms]`       | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` to only encrypt and verify                         |
+| `[functions]` | [Functions](#functions) for `env`, by function name                                                           |
+| `[sandboxes]` | A budget for the script's [sandboxes](#sandboxes)                                                             |
+| `[limits]`    | See [Limits](#limits)                                                                                         |
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
-Variables, secrets, and durable, bucket, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
+Variables, secrets, and durable, bucket, KMS, authority, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
 A name can be bound only once, and `CAPSID` and `SANDBOXES` are Capsid's own: see [The project API](#the-project-api) and [Sandboxes](#sandboxes).
 
 ## The script host
@@ -228,6 +237,52 @@ A description has `key`, `size`, `etag` (the SHA-256 in hex), `httpEtag`, `uploa
 A value is a string, an `ArrayBuffer`, a typed array, or a `Response`; the runtime has no streams, so a body is read whole, and a `get` reads at most 32 MiB.
 Each call counts as one of the invocation's subrequests.
 A version reaches only the buckets it binds, though every script of a project runs in the same host.
+
+## KMS keys
+
+`[kms]` binds names in `env` to [KMS keys](/docs/reference/kms) of the script's project, which must exist when the version deploys.
+`NAME:encrypt` allows only what reveals nothing: `encrypt`, `rewrap`, `dataKey`, `verify`, and `publicKey`.
+If a version binds one key under several names, each name has the widest access among them.
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const sealed = await env.ORDERS.encrypt('card on file', { context: 'order-7' });
+    const plain = await env.ORDERS.decrypt(sealed, { context: 'order-7' });
+    const signature = await env.SIGNER.sign(await request.text());
+    return Response.json({ sealed, text: new TextDecoder().decode(plain), signature });
+  },
+};
+```
+
+| Method                             | Returns                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------- |
+| `encrypt(data, { context })`       | The ciphertext, `capsid:v<N>:...`                                      |
+| `decrypt(ciphertext, { context })` | The plaintext as a `Uint8Array`                                        |
+| `rewrap(ciphertext, { context })`  | The ciphertext encrypted again under the newest version                |
+| `dataKey({ context })`             | `plaintext`, a new 256-bit key as a `Uint8Array`, and its `ciphertext` |
+| `sign(data)`                       | The signature                                                          |
+| `verify(data, signature)`          | Whether the signature holds                                            |
+| `publicKey()`                      | `publicKey` in PEM and its `version`                                   |
+
+Data and contexts are strings, sent as UTF-8, or an `ArrayBuffer` or a typed array.
+Each call counts as one of the invocation's subrequests.
+
+## Certificate authorities
+
+`[ca]` binds names in `env` to [certificate authorities](/docs/reference/ca) of the script's project, which must exist when the version deploys.
+`NAME:trust` allows only `bundle`.
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const issued = await env.INTERNAL.issue({ names: ['api.internal.acme.example'] });
+    return Response.json({ certificate: issued.certificate, roots: await env.INTERNAL.bundle() });
+  },
+};
+```
+
+`issue({ names, csr, lifetimeSeconds })` returns `certificate`, `key` (`null` for a CSR), `bundle`, and `expiresAt` in milliseconds; `bundle()` returns the roots in PEM.
 
 ## Functions
 

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, access, durables, events, functions,
+        ControllerStore, access, authorities, durables, events, functions, kms,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -221,6 +221,22 @@ fn bound_buckets(connection: &Connection, project: ProjectId, spec: &Spec) -> Re
     Ok(())
 }
 
+// The KMS keys a version binds must exist when it deploys.
+fn bound_kms_keys(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
+    for binding in spec.kms.values() {
+        kms::by_target(connection, project, binding.name.as_str())?;
+    }
+    Ok(())
+}
+
+// The certificate authorities a version binds must exist when it deploys.
+fn bound_authorities(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
+    for binding in spec.ca.values() {
+        authorities::by_target(connection, project, binding.name.as_str())?;
+    }
+    Ok(())
+}
+
 // The functions a version binds must be callable from its project when it
 // deploys.
 fn bound_functions(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
@@ -326,6 +342,8 @@ impl ControllerStore {
 
         bound_classes(&tx, project, &spec)?;
         bound_buckets(&tx, project, &spec)?;
+        bound_kms_keys(&tx, project, &spec)?;
+        bound_authorities(&tx, project, &spec)?;
         bound_functions(&tx, project, &spec)?;
         let name = Target::Name(spec.name.as_str().to_owned());
         let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
@@ -611,6 +629,18 @@ impl ControllerStore {
             script: script.name,
             durables: bound_classes(&tx, project, &version.spec)?,
             buckets: version.spec.buckets.clone(),
+            kms: version
+                .spec
+                .kms
+                .iter()
+                .map(|(binding, key)| (binding.clone(), key.name.clone()))
+                .collect(),
+            ca: version
+                .spec
+                .ca
+                .iter()
+                .map(|(binding, authority)| (binding.clone(), authority.name.clone()))
+                .collect(),
             functions: version.spec.functions.clone(),
             sandboxes: version.spec.sandboxes.is_some(),
             events: version.spec.events.clone(),

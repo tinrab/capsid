@@ -62,6 +62,8 @@ enum Purpose {
     CheckpointKey = 10,
     AcmeAccount = 11,
     TlsKey = 12,
+    KmsKey = 13,
+    CaKey = 14,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -172,6 +174,44 @@ impl Context {
     pub fn tls_key(authority: Uuid, key: Uuid) -> Result<Self> {
         identity(key)?;
         Self::create(Purpose::TlsKey, authority, Uuid::nil(), key, [0, 0])
+    }
+
+    // One version of a project's KMS key, sealed by the project's data key of
+    // `generation`.
+    pub fn kms_key(
+        authority: Uuid,
+        project: Uuid,
+        key: Uuid,
+        version: u64,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(version)?;
+        nonzero(generation)?;
+        identity(project)?;
+        identity(key)?;
+        Self::create(
+            Purpose::KmsKey,
+            authority,
+            project,
+            key,
+            [version, generation],
+        )
+    }
+
+    // Root `root` of a project's certificate authority `ca`, sealed by the
+    // project's data key of `generation`.
+    pub fn ca_key(
+        authority: Uuid,
+        project: Uuid,
+        ca: Uuid,
+        root: u64,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(root)?;
+        nonzero(generation)?;
+        identity(project)?;
+        identity(ca)?;
+        Self::create(Purpose::CaKey, authority, project, ca, [root, generation])
     }
 
     // The key of one snapshot file's payload, sealed by the root key.

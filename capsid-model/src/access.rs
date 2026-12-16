@@ -50,6 +50,10 @@ named_enum! {
         Dataset = "dataset",
         Workspace = "workspace",
         Secret = "secret",
+        // A project's KMS keys; `act` uses one.
+        Kms = "kms",
+        // A project's certificate authorities; `act` issues or signs.
+        Ca = "ca",
         Egress = "egress",
         Token = "token",
         Access = "access",
@@ -88,6 +92,8 @@ impl ObjectKind {
                 | Self::Dataset
                 | Self::Workspace
                 | Self::Secret
+                | Self::Kms
+                | Self::Ca
         )
     }
 }
@@ -103,7 +109,8 @@ named_enum! {
         // Interactive access into a guest: exec, files, and forwarded TCP.
         Exec = "exec",
         // The commands a workload's manifest declares, calls of a function,
-        // claims from a pool, and requests to durables, and nothing else.
+        // claims from a pool, requests to durables, uses of a KMS key, and
+        // certificates from an authority, and nothing else.
         Act = "act",
     }
 }
@@ -239,7 +246,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 21] = [
+const PROJECT_KINDS: [ObjectKind; 23] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -260,6 +267,8 @@ const PROJECT_KINDS: [ObjectKind; 21] = [
     ObjectKind::Dataset,
     ObjectKind::Workspace,
     ObjectKind::Secret,
+    ObjectKind::Kms,
+    ObjectKind::Ca,
     ObjectKind::Egress,
 ];
 

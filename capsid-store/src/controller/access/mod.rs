@@ -315,6 +315,26 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
                 ")"
             ),
         ),
+        ObjectKind::Kms => (
+            Resource::KmsKey,
+            concat!(
+                "SELECT id, project, name FROM kms_keys
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
+        ObjectKind::Ca => (
+            Resource::Authority,
+            concat!(
+                "SELECT id, project, name FROM authorities
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
         ObjectKind::Dataset => (
             Resource::Dataset,
             concat!(

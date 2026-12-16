@@ -301,6 +301,8 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         private_network: None,
         secrets: Default::default(),
         buckets: Vec::new(),
+        kms: Vec::new(),
+        ca: Vec::new(),
         ledgers: bindings,
         children: None,
         restart: Default::default(),

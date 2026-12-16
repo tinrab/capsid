@@ -222,6 +222,7 @@ impl SettingsArgs {
             identity: Delivery {
                 tokens: self.identity_tokens,
                 certificate: self.identity_certificate,
+                certificates: Vec::new(),
             },
             files,
         };

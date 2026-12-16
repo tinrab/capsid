@@ -61,6 +61,8 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         env,
         durables: BTreeMap::new(),
         buckets: BTreeMap::new(),
+        kms: BTreeMap::new(),
+        ca: BTreeMap::new(),
         functions: BTreeMap::new(),
         sandboxes: false,
         events: BTreeSet::new(),
@@ -662,6 +664,41 @@ async fn test_env_binds_each_bucket_with_the_r2_methods() -> Result {
     let response = response(invoke(&pool, &loaded, get("/")).await?)?;
     let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
     assert_eq!(actual, serde_json::json!({ "files": true, "other": true }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_env_binds_each_kms_key_and_authority_with_its_operations() -> Result {
+    let pool = pool()?;
+    let mut loaded = version(
+        vec![esm(
+            "index.js",
+            r#"export default { fetch(request, env) {
+                const methods = [
+                    "encrypt", "decrypt", "rewrap", "dataKey", "sign", "verify", "publicKey",
+                ];
+                return Response.json({
+                    orders: methods.every((name) => typeof env.ORDERS[name] === "function"),
+                    internal: ["issue", "bundle"].every(
+                        (name) => typeof env.INTERNAL[name] === "function",
+                    ),
+                    other: env.OTHER === undefined,
+                });
+            } };"#,
+        )],
+        Limits::default(),
+    )?;
+    let version = Arc::make_mut(&mut loaded);
+    version.kms.insert("ORDERS".to_owned(), "orders".parse()?);
+    version
+        .ca
+        .insert("INTERNAL".to_owned(), "internal".parse()?);
+    let response = response(invoke(&pool, &loaded, get("/")).await?)?;
+    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    assert_eq!(
+        actual,
+        serde_json::json!({ "orders": true, "internal": true, "other": true })
+    );
     Ok(())
 }
 

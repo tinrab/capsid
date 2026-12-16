@@ -10,14 +10,16 @@ use uuid::Uuid;
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, authorities,
         checkpoints::keys::{self as checkpoint_keys, StoredKey},
+        kms,
     },
     conversion::to_u8,
 };
 
-// The most project keys, secret values, and checkpoint keys one pass rewraps, so that no pass
-// holds the controller database for long after a rotation.
+// The most project keys, secret values, checkpoint keys, and KMS key versions
+// one pass rewraps of each, so that no pass holds the controller database for
+// long after a rotation.
 const REWRAP_BATCH: u32 = 64;
 
 const NEWEST_TERM: &str = "SELECT MAX(number) FROM keyring_terms";
@@ -105,7 +107,13 @@ const DROP_PROJECT_KEYS: &str = "
             WHERE c.project = project_keys.project AND c.generation = project_keys.generation)
         AND NOT EXISTS (
             SELECT 1 FROM checkpoint_keys c
-            WHERE c.project = project_keys.project AND c.generation = project_keys.generation)";
+            WHERE c.project = project_keys.project AND c.generation = project_keys.generation)
+        AND NOT EXISTS (
+            SELECT 1 FROM kms_key_versions v
+            WHERE v.project = project_keys.project AND v.generation = project_keys.generation)
+        AND NOT EXISTS (
+            SELECT 1 FROM authority_keys a
+            WHERE a.project = project_keys.project AND a.generation = project_keys.generation)";
 
 // Checkpoint keys stored plain before the cluster had a keyring, or sealed
 // under an older key of their project than its newest.
@@ -294,6 +302,8 @@ impl ControllerStore {
             terms,
             values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
             checkpoint_keys_to_rewrap: records::count(&tx, COUNT_STALE_CHECKPOINT_KEYS, [])?,
+            kms_versions_to_rewrap: records::count(&tx, kms::COUNT_STALE, [])?,
+            authority_keys_to_rewrap: records::count(&tx, authorities::COUNT_STALE, [])?,
         })
     }
 
@@ -513,6 +523,8 @@ impl ControllerStore {
             moved += 1;
         }
 
+        moved += kms::rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += authorities::rewrap(&tx, root, authority, REWRAP_BATCH)?;
         records::execute(&tx, DROP_PROJECT_KEYS, [])?;
         records::execute(&tx, DROP_TERMS, [])?;
         tx.commit()?;

@@ -1,6 +1,7 @@
 mod access;
 mod activity;
 mod admission;
+mod authorities;
 mod autoscale;
 mod autoscale_queue;
 mod buckets;
@@ -26,6 +27,7 @@ mod job_groups;
 mod jobs;
 mod kept_logs;
 mod keyring;
+mod kms;
 mod ledgers;
 mod log_sinks;
 mod management;

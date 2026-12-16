@@ -54,6 +54,9 @@ pub enum StoreError {
 
     #[error(transparent)]
     Identity(capsid_identity::Error),
+
+    #[error(transparent)]
+    Kms(#[from] capsid_kms::Error),
 }
 
 impl From<capsid_identity::Error> for StoreError {
@@ -174,6 +177,7 @@ impl StoreError {
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
             Self::Identity(error) => error.category(),
+            Self::Kms(error) => error.category(),
             Self::Authority(_) | Self::Sqlite(_) | Self::Raft(_) | Self::Json(_) => {
                 Category::Internal
             }
@@ -225,6 +229,8 @@ named_enum! {
         Secret = "secret",
         Issuer = "issuer",
         Route = "route",
+        KmsKey = "KMS key",
+        Authority = "certificate authority",
         Certificate = "certificate",
         ApiKey = "API key",
         Role = "role",

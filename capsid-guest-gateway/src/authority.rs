@@ -10,14 +10,16 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Validate as _,
     bucket::{Access, Bucket},
+    ca::{self, CertificateKind},
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
+    kms,
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
 use capsid_protocol::{
-    identity::{CertificateRequest, TokenRequest},
+    identity::{CertificateRequest, IssueRequest, TokenRequest},
     network::PROXY_ADDRESS,
 };
 use capsid_store::{ControllerStore, EventFilter, Parent, Readable, Scope};
@@ -25,8 +27,8 @@ use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Broker, BucketOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply, Reach,
-    ScriptOperation, children,
+    Broker, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply,
+    Reach, ScriptOperation, children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended, and
@@ -103,6 +105,58 @@ impl Caller<'_> {
         }
     }
 
+    // What the caller may do with the authority `name`; a script may bind one
+    // authority under several names.
+    fn ca(&self, name: &Name) -> Option<ca::Access> {
+        match &self.script {
+            Some((_, spec)) => spec
+                .ca
+                .values()
+                .filter(|binding| binding.name == *name)
+                .map(|binding| binding.access)
+                .max(),
+            None => self
+                .instance
+                .spec
+                .ca
+                .iter()
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.access),
+        }
+    }
+
+    // Whether the instance's certificate files ask the authority `name` for
+    // every name of `request`, which lets the guest agent issue them
+    // without a binding.
+    fn delivers(&self, name: &Name, request: &IssueRequest) -> bool {
+        self.script.is_none()
+            && request.csr.is_none()
+            && self.instance.spec.identity.certificates.iter().any(|file| {
+                file.ca == name.as_str()
+                    && request.names.iter().all(|asked| file.names.contains(asked))
+            })
+    }
+
+    // What the caller may do with the KMS key `name`; a script may bind one
+    // key under several names.
+    fn kms(&self, name: &Name) -> Option<kms::Access> {
+        match &self.script {
+            Some((_, spec)) => spec
+                .kms
+                .values()
+                .filter(|binding| binding.name == *name)
+                .map(|binding| binding.access)
+                .max(),
+            None => self
+                .instance
+                .spec
+                .kms
+                .iter()
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.access),
+        }
+    }
+
     fn events(&self) -> &BTreeSet<event::Kind> {
         match &self.script {
             Some((_, spec)) => &spec.events,
@@ -164,6 +218,10 @@ fn dispatch(
         GuestOperation::Bucket { bucket, operation } => {
             bucket_operation(store, instance, bucket, operation, now)
         }
+        GuestOperation::Ca { name, operation } => ca(store, keyring, caller, name, operation, now),
+        GuestOperation::Kms { name, operation } => {
+            kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
+        }
         GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::CheckpointKey(
             store
                 .checkpoint_key(keyring, instance.attempt, *checkpoint)?
@@ -171,6 +229,73 @@ fn dispatch(
                 .to_vec(),
         )),
     }
+}
+
+fn ca(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    caller: &Caller<'_>,
+    name: &Name,
+    operation: &CaOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let access = caller.ca(name);
+    let project = caller.instance.project;
+    match operation {
+        CaOperation::Bundle if access.is_some() => Ok(GuestReply::Bundle(ca::Bundle {
+            bundle: store.ca_bundle(project, name.as_str(), now)?,
+        })),
+        CaOperation::Issue(request)
+            if access == Some(ca::Access::Issue) || caller.delivers(name, request) =>
+        {
+            Ok(GuestReply::Issued(store.issue_certificate(
+                keyring,
+                project,
+                name.as_str(),
+                request,
+                now,
+            )?))
+        }
+        CaOperation::SignHost(request) if access == Some(ca::Access::Issue) => {
+            Ok(GuestReply::Signed(store.sign_ssh_certificate(
+                keyring,
+                project,
+                name.as_str(),
+                CertificateKind::Host,
+                request,
+                now,
+            )?))
+        }
+        CaOperation::Issue(_) | CaOperation::SignHost(_) if access.is_some() => Err(Error::denied(
+            format!("the caller binds certificate authority {name} only to trust it"),
+        )),
+        _ => Err(Error::denied(format!(
+            "the caller doesn't bind certificate authority {name}"
+        ))),
+    }
+}
+
+fn kms(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    caller: &Caller<'_>,
+    name: &Name,
+    operation: &kms::Operation,
+) -> Result<kms::Answer> {
+    let Some(access) = caller.kms(name) else {
+        return Err(Error::denied(format!(
+            "the caller doesn't bind KMS key {name}"
+        )));
+    };
+    if operation.access() > access {
+        return Err(Error::denied(format!(
+            "the caller binds KMS key {name} only to encrypt, so it can't {}",
+            operation.name()
+        )));
+    }
+
+    operation.validate()?;
+    Ok(store.use_kms_key(keyring, caller.instance.project, name.as_str(), operation)?)
 }
 
 // Where the instance's request to a durable of a class its spec lists goes.

@@ -422,6 +422,8 @@ These use the [guest API](/docs/reference/guest-api).
 | `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all |
 | `capsid.Ledger(name)`                  | A shared ledger                                                     |
 | `capsid.Bucket(name)`                  | A bucket of the launch. `capsid.buckets()` lists their names        |
+| `capsid.KmsKey(name)`                  | A KMS key of the launch                                             |
+| `capsid.CertificateAuthority(name)`    | A certificate authority of the launch                               |
 | `capsid.Durable(class_name, key)`      | A key of a durable class in the launch's `durables`                 |
 
 A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
@@ -479,6 +481,34 @@ A `Bucket` reads and writes the objects of a [bucket](/docs/reference/guest-api#
 An `Object` has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.
 A failed `if_match` or `if_absent` raises `PreconditionFailed`.
 Pass your own `request_id` to retry a put whose answer was lost; the retry succeeds even when its condition no longer holds, because the object is its own earlier write.
+
+### KMS keys
+
+A `KmsKey` uses a [KMS key](/docs/reference/kms) the sandbox binds.
+Data and contexts are `bytes` or `str`, which is sent as UTF-8.
+
+| Method                                        | Does                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------- |
+| `encrypt(plaintext, context=None)`            | Returns the ciphertext, `capsid:v<N>:...`                               |
+| `decrypt(ciphertext, context=None)`           | Returns the plaintext as `bytes`                                        |
+| `rewrap(ciphertext, context=None)`            | Returns the ciphertext encrypted again under the newest version         |
+| `data_key(context=None)`                      | Returns a `DataKey` with a new 256-bit `plaintext` and its `ciphertext` |
+| `sign(message)`, `verify(message, signature)` | Returns the signature, or whether it holds                              |
+| `public_key()`                                | Returns the newest version's public key in PEM                          |
+
+A refused operation, such as `decrypt` through an `encrypt` binding, raises `CapsidError` with the category `permission_denied`.
+
+### Certificate authorities
+
+A `CertificateAuthority` issues from a [certificate authority](/docs/reference/ca) the sandbox binds.
+
+| Method                                        | Does                                                                                         |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `issue(names=None, csr=None, lifetime=None)`  | Returns `Issued` with `certificate`, `key` (`None` for a CSR), `bundle`, and `expires_at_ms` |
+| `sign_host(public_key, names, lifetime=None)` | Returns an SSH host certificate for the key, a line for `<key>-cert.pub`                     |
+| `bundle()`                                    | Returns the roots in PEM                                                                     |
+
+`lifetime` is in seconds.
 
 ## Connection and errors
 

@@ -7,18 +7,20 @@ use capsid_egress::{
 use capsid_model::{
     AttemptId, CallId, CheckpointId, FunctionId, InstanceId, Name, RequestId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
+    ca::SignRequest,
     event,
     function::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
+    kms,
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
 };
 use capsid_protocol::{
     ContentDigest,
-    identity::{CertificateRequest, TokenRequest},
+    identity::{CertificateRequest, IssueRequest, TokenRequest},
     secrets::{CredentialsRequest, SecretsRequest},
 };
 use serde::{Deserialize, Serialize};
@@ -84,6 +86,21 @@ pub enum GuestOperation {
         operation: BucketOperation,
     },
 
+    // A certificate or the roots of the authority `name`, which the caller
+    // binds.
+    Ca {
+        name: Name,
+
+        operation: CaOperation,
+    },
+
+    // A use of the KMS key that the caller binds as `name`.
+    Kms {
+        name: Name,
+
+        operation: kms::Operation,
+    },
+
     // A private service the instance's attachment allows, and how many of
     // its backends are ready; waits while the version is still `after`.
     Service {
@@ -99,6 +116,17 @@ pub enum GuestOperation {
     // The key of a checkpoint that the attempt captures or restores. The
     // worker asks for it; no guest route does.
     CheckpointKey(CheckpointId),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CaOperation {
+    Issue(IssueRequest),
+
+    // A host certificate of an SSH authority for the guest's own key.
+    SignHost(SignRequest),
+
+    Bundle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -110,6 +110,30 @@ An edge keeps the certificates it serves, keys included, as plain files under it
 It has to serve after a restart while no controller answers, so a key kept only in memory wouldn't do.
 The leader hands them only to allowed edges started with `--edge-acme`.
 
+## KMS keys
+
+A [KMS key](/docs/reference/kms)'s versions are sealed under its project's key, as secrets are, and opened only on the leader for one operation at a time.
+No request returns key material: sandboxes, scripts, and API callers send data and get back ciphertexts, plaintexts, or signatures.
+So a sandbox that leaks everything it holds leaks what it decrypted, not the key, and a key's minimum version or removal ends what the stolen ciphertexts open.
+A binding with `encrypt` access can't decrypt or sign, so a sandbox that only writes records can't read back what others wrote.
+
+A ciphertext's associated data names the project, the key, and the version, so one copied into another project or key doesn't open there.
+The leader doesn't log operations; an attacker who holds a binding can use the key as often as the sandbox can, until the binding goes.
+
+## Certificate authorities
+
+A project's [authority](/docs/reference/ca) keeps its root key sealed under the project's key, and opens it on the leader only to sign one certificate.
+Each root carries X.509 name constraints for the authority's domains, so a stolen root key can't make a certificate for another name that a checking client accepts.
+A rotation deletes the old root's key at once; its certificate stays in the bundle only until the last leaf it signed expires.
+
+Certificates are not stored and can't be revoked: their 24-hour default lifetime stands in for revocation.
+A key made for a sandbox is generated on the leader and sent to the guest agent over the guest channel, as workload identity keys are; a CSR keeps the key where it was made.
+
+An SSH authority's key has no name constraints, since OpenSSH has none.
+Its limits are checked when it signs: a user certificate only for principals in the authority's list, and a host certificate only for names under its domains.
+A host certificate signs only a key the sandbox sent, so the sandbox's host key never leaves it.
+A user certificate lives at most a day, and a host certificate as long, since OpenSSH can't revoke either without a list each server keeps.
+
 ## What Capsid doesn't do
 
 - **Encrypt disks.**
@@ -128,5 +152,6 @@ The leader hands them only to allowed edges started with `--edge-acme`.
 | ----------------- | ------------------------------------------- |
 | `capsid-host`     | Encryption and key shares, in `src/secret/` |
 | `capsid-identity` | Certificates and workload identity          |
+| `capsid-kms`      | The operations of KMS keys                  |
 | `capsid-api`      | Tokens, roles, and what each route requires |
 | `capsid-runtime`  | The jail and the containers                 |

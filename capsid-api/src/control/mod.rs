@@ -1,5 +1,6 @@
 pub(crate) mod access;
 pub(crate) mod activity;
+pub(crate) mod authorities;
 pub(crate) mod buckets;
 pub(crate) mod bundles;
 pub(crate) mod checkpoints;
@@ -18,6 +19,7 @@ pub(crate) mod images;
 pub(crate) mod instances;
 pub(crate) mod issuers;
 pub(crate) mod keyring;
+pub(crate) mod kms;
 pub(crate) mod ledgers;
 pub(crate) mod log_sinks;
 pub(crate) mod metrics;

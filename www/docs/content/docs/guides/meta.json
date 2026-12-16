@@ -36,6 +36,8 @@
     "connect-services",
     "serve-routes-over-https",
     "pass-secrets",
+    "encrypt-data-with-a-kms-key",
+    "issue-certificates-for-internal-services",
     "verify-sandbox-identity",
     "connect-to-a-database",
     "---Clusters---",

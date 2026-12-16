@@ -1393,6 +1393,91 @@
   };
   const fromBase64 = (text) => Uint8Array.from(atob(text ?? ""), (char) => char.charCodeAt(0));
 
+  const kmsBytes = (value, what) => {
+    if (typeof value === "string") return encodeText(value);
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value))
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    throw new TypeError(`${what} takes a string or bytes`);
+  };
+
+  // A KMS key of the project. The key stays on the leader; each method is
+  // one operation there, with data and context as strings or bytes.
+  const kmsBinding = (binding, name) => {
+    const what = `KMS key ${binding}`;
+    const use = (op) => guestJson("POST", `/kms/${encodeURIComponent(name)}`, op, what);
+    const context = (options) =>
+      options?.context === undefined ? undefined : toBase64(kmsBytes(options.context, what));
+    return Object.freeze({
+      encrypt: async (plaintext, options) =>
+        (
+          await use({
+            op: "encrypt",
+            plaintext: toBase64(kmsBytes(plaintext, what)),
+            context: context(options),
+          })
+        ).ciphertext,
+      decrypt: async (ciphertext, options) =>
+        fromBase64(
+          (await use({ op: "decrypt", ciphertext: String(ciphertext), context: context(options) }))
+            .plaintext,
+        ),
+      rewrap: async (ciphertext, options) =>
+        (await use({ op: "rewrap", ciphertext: String(ciphertext), context: context(options) }))
+          .ciphertext,
+      dataKey: async (options) => {
+        const answer = await use({ op: "data_key", context: context(options) });
+        return { plaintext: fromBase64(answer.plaintext), ciphertext: answer.ciphertext };
+      },
+      sign: async (message) =>
+        (await use({ op: "sign", message: toBase64(kmsBytes(message, what)) })).signature,
+      verify: async (message, signature) =>
+        (
+          await use({
+            op: "verify",
+            message: toBase64(kmsBytes(message, what)),
+            signature: String(signature),
+          })
+        ).valid,
+      publicKey: async () => {
+        const answer = await use({ op: "public_key" });
+        return { publicKey: answer.public_key, version: answer.version };
+      },
+    });
+  };
+
+  // A certificate authority of the project: certificates for DNS names with
+  // a new key or for a CSR, and the roots that verify them.
+  const caBinding = (binding, name) => {
+    const what = `certificate authority ${binding}`;
+    const path = (route) => `/ca/${encodeURIComponent(name)}/${route}`;
+    return Object.freeze({
+      issue: async ({ names, csr, lifetimeSeconds } = {}) => {
+        const issued = await guestJson(
+          "POST",
+          path("issue"),
+          { names, csr, lifetime_seconds: lifetimeSeconds },
+          what,
+        );
+        return {
+          certificate: issued.certificate,
+          key: issued.key ?? null,
+          bundle: issued.bundle,
+          expiresAt: issued.expires_at_ms,
+        };
+      },
+      bundle: async () => (await guestJson("GET", path("bundle"), undefined, what)).bundle,
+    });
+  };
+
+  const caBindings = Object.fromEntries(
+    Object.entries(guest.ca).map(([binding, name]) => [binding, caBinding(binding, name)]),
+  );
+
+  const kmsBindings = Object.fromEntries(
+    Object.entries(guest.kms).map(([binding, name]) => [binding, kmsBinding(binding, name)]),
+  );
+
   // A function of the project, called with JSON arguments; its JSON result
   // comes back as a value.
   const functionBinding = (binding, name) => {
@@ -1473,6 +1558,8 @@
     ...bindings,
     ...bucketBindings,
     ...functionBindings,
+    ...kmsBindings,
+    ...caBindings,
     [guest.api]: api,
     ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes(guest.sandboxes) } : {}),
   });

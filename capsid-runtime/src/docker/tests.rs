@@ -24,6 +24,8 @@ fn instance_spec() -> InstanceSpec {
         secrets: Default::default(),
         ledgers: Default::default(),
         buckets: Default::default(),
+        kms: Vec::new(),
+        ca: Vec::new(),
         children: None,
         restart: Default::default(),
         auto_remove: false,

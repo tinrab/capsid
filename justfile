@@ -416,6 +416,11 @@ test-projects *args:
 test-identity *args:
     {{ python }} scripts/test_identity.py "$@"
 
+# KMS keys from the CLI, gVisor sandboxes, and a script: access, rotation, rewrap, and the project key's rotation.
+[positional-arguments]
+test-kms *args:
+    {{ python }} scripts/test_kms.py "$@"
+
 # Bind secrets by name as environment and files, change them while the sandbox runs, and restart a service.
 [positional-arguments]
 test-secrets *args:

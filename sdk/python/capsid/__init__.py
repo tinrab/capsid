@@ -1,6 +1,7 @@
 """Capsid from Python: remote functions on the host, and the sandbox API inside a guest."""
 
 from capsid.app import App
+from capsid.authority import CertificateAuthority, Issued
 from capsid.bucket import Bucket, PreconditionFailed, buckets
 from capsid.bundle import BundleError
 from capsid.call import Call
@@ -26,6 +27,7 @@ from capsid.guest import (
 )
 from capsid.host import Cli, CliError
 from capsid.image import Image
+from capsid.kms import DataKey, KmsKey
 from capsid.ledger import (
     Appended,
     Conflict,
@@ -50,6 +52,7 @@ __all__ = [
     "BundleError",
     "Call",
     "CapsidError",
+    "CertificateAuthority",
     "Checkpoint",
     "Child",
     "Cli",
@@ -57,6 +60,7 @@ __all__ = [
     "Conflict",
     "Class",
     "Client",
+    "DataKey",
     "Dataset",
     "Durable",
     "Entry",
@@ -64,6 +68,8 @@ __all__ = [
     "ExecError",
     "Function",
     "Image",
+    "Issued",
+    "KmsKey",
     "Ledger",
     "LedgerReplica",
     "Page",

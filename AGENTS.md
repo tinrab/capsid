@@ -56,7 +56,7 @@ The layers, from the bottom:
 
 1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-acme`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, and `capsid-edge`.
@@ -86,10 +86,11 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, and the guest error type.
 - `capsid-durable-sqlite`: the SQLite database of one durable, which the script host and the guest agent of a durable sandbox share: it turns the pages each transaction changed into a commit for the replicas, and keeps user SQL off its hidden `_capsid_` tables.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
+  It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
-- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
+- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, KMS keys, certificate authorities, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
   It is not a default member, since it links V8.
 
 ### Host primitives
@@ -99,8 +100,12 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
+  Its `project_ca` module makes the roots of projects' certificate authorities, with name constraints for their domains, and their leaves, from DNS names or a CSR.
+  Its `ssh` module writes OpenSSH user and host certificates signed by an Ed25519 key, for projects' SSH authorities.
   Its `acme` module makes the keys, CSRs, and TLS-ALPN-01 challenge certificates of edge certificates, and reads an issued chain's dates and renewal ID.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
+- `capsid-kms`: the operations of a project's KMS keys on `aws-lc-rs`: key generation for each type, AES-256-GCM with the project, key, version, and the caller's context as associated data, signatures and HMACs, data keys, and the `capsid:v<N>:` text of ciphertexts and signatures.
+  The leader runs it; no key leaves the controller store.
 - `capsid-acme`: the ACME client the leader orders edge certificates with, over `instant-acme` and the workspace's `reqwest`: account registration, orders through TLS-ALPN-01, renewal information, and `Challenges`, the digests of the challenges waiting for an edge to answer.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
@@ -123,6 +128,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint.
+  Its `authorities` module keeps projects' certificate authorities, with the newest root's key sealed by the project's key, and issues their certificates.
+  Its `kms` module keeps the versions of KMS keys, each sealed by its project's key, rotates them on their period, and runs each operation for the API and the guest gateway.
   Its `certificates` module keeps the ACME account and the certificates of route hosts, with their keys sealed under the keyring's root, and plans what to order, renew, or check.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
@@ -171,7 +178,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-relocation`: checkpoint capture, automatic restarts, and sandbox moves.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
-- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, and the gateway each worker runs.
+- `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, uses of KMS keys, certificates of project authorities, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, and the gateway each worker runs.
   A script host's call acts for the script it names, checked against that script's active version, and `api` forwards a script's requests to the project API.
   Its `durables` module has the `Owners` trait that reaches a shard's owner, which `capsid-cluster` implements.
 - `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `controllers::blobs` the copies of bucket blobs that a write waits for on a majority of controllers, in `script_api` the `ScriptApi` trait through which the leader serves scripts' requests to the project API, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.

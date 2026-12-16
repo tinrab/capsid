@@ -5,6 +5,7 @@ pub mod api;
 pub mod autoscale;
 pub mod bucket;
 pub mod bundle;
+pub mod ca;
 pub mod certificate;
 pub mod checkpoint;
 pub mod cluster;
@@ -27,6 +28,7 @@ mod instance;
 pub mod issuer;
 pub mod job;
 pub mod keyring;
+pub mod kms;
 pub mod ledger;
 pub mod load;
 pub mod logs;
@@ -74,11 +76,11 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, ApiKeyId, BackupId, BucketId, CallId, ClusterId, CredentialId, DatasetId,
-    DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId,
-    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId,
-    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,
-    ServiceId, TicketId, TokenId, TransferId, UploadId, VolumeId, WorkloadId,
+    AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
+    DatasetId, DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId,
+    JobRunId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId,
+    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
+    RouteId, ScriptId, ServiceId, TicketId, TokenId, TransferId, UploadId, VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,

@@ -260,10 +260,11 @@ There can be at most 4.
 
 `[identity]` asks for proofs of who the workload is, in `/run/capsid/identity/`:
 
-| Field         | Meaning                                                                                                  |
-| ------------- | -------------------------------------------------------------------------------------------------------- |
-| `certificate` | `true` writes `certificate.pem`, `key.pem`, and `bundle.pem`                                             |
-| `tokens`      | Up to 8 tables with `name`, `audience`, and optionally `lifetime_seconds`. Each is written to `NAME.jwt` |
+| Field          | Meaning                                                                                                                                                                                                  |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `certificate`  | `true` writes `certificate.pem`, `key.pem`, and `bundle.pem`                                                                                                                                             |
+| `tokens`       | Up to 8 tables with `name`, `audience`, and optionally `lifetime_seconds`. Each is written to `NAME.jwt`                                                                                                 |
+| `certificates` | Up to 16 tables with `name`, `ca`, `names`, and optionally `lifetime_seconds`: a certificate of the project's [authority](/docs/reference/ca#bindings) `ca`, written to `/run/capsid/certificates/NAME/` |
 
 ## Placement
 
@@ -387,11 +388,13 @@ There can be at most 16.
 
 ## Access to Capsid from inside
 
-| Field         | Meaning                                                                                                    |
-| ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `[children]`  | Lets the program start sandboxes: `max` (up to 256), `vcpus`, `memory_mib`, and `images`. All are required |
-| `[[ledgers]]` | Up to 16 ledgers, each with `name` and `access`, which is `read` or `append`                               |
-| `[[buckets]]` | Up to 16 [buckets](/docs/concepts/buckets), each with `name` and `access`, which is `read` or `write`      |
-| `functions`   | The [functions](/docs/reference/function) it may call, by name                                             |
-| `durables`    | The [durable classes](/docs/reference/durable-class#requests) whose keys it may call, by name, up to 64    |
-| `events`      | The kinds of project events it may read, such as `["workload", "job_run"]`                                 |
+| Field         | Meaning                                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `[children]`  | Lets the program start sandboxes: `max` (up to 256), `vcpus`, `memory_mib`, and `images`. All are required                  |
+| `[[ledgers]]` | Up to 16 ledgers, each with `name` and `access`, which is `read` or `append`                                                |
+| `[[buckets]]` | Up to 16 [buckets](/docs/concepts/buckets), each with `name` and `access`, which is `read` or `write`                       |
+| `[[ca]]`      | Up to 16 [certificate authorities](/docs/reference/ca#bindings), each with `name` and `access`, which is `issue` or `trust` |
+| `[[kms]]`     | Up to 16 [KMS keys](/docs/reference/kms#bindings), each with `name` and `access`, which is `all` or `encrypt`               |
+| `functions`   | The [functions](/docs/reference/function) it may call, by name                                                              |
+| `durables`    | The [durable classes](/docs/reference/durable-class#requests) whose keys it may call, by name, up to 64                     |
+| `events`      | The kinds of project events it may read, such as `["workload", "job_run"]`                                                  |

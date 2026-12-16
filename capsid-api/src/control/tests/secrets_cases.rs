@@ -20,6 +20,106 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
+    cases.empty(
+        &[route::KMS_KEYS],
+        dispatch(kms_keys::List, &mut world.core),
+    )?;
+    cases.empty(
+        &[route::AUTHORITIES],
+        dispatch(authorities::List, &mut world.core),
+    )?;
+    let internal = || "internal".to_owned();
+    cases.hidden(
+        &[route::AUTHORITY],
+        dispatch(authorities::Inspect { target: internal() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::AUTHORITY],
+        dispatch(
+            authorities::Update {
+                target: internal(),
+                update: ca::AuthorityUpdate::default(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_ROTATE],
+        dispatch(authorities::Rotate { target: internal() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_BUNDLE],
+        dispatch(
+            authorities::ReadBundle { target: internal() },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_ISSUE],
+        dispatch(
+            authorities::Issue {
+                target: internal(),
+                request: IssueRequest {
+                    names: vec!["api.internal.acme.example".to_owned()],
+                    ..IssueRequest::default()
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_SIGN],
+        dispatch(
+            authorities::Sign {
+                target: internal(),
+                request: ca::SignRequest::default(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::AUTHORITY_REMOVE],
+        dispatch(authorities::Remove { target: internal() }, &mut world.core),
+    );
+    let orders = || "orders".to_owned();
+    cases.hidden(
+        &[route::KMS_KEY],
+        dispatch(kms_keys::Inspect { target: orders() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KMS_KEY_ROTATE],
+        dispatch(kms_keys::Rotate { target: orders() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KMS_KEY],
+        dispatch(
+            kms_keys::Update {
+                target: orders(),
+                update: kms::KeyUpdate {
+                    rotate_every_ms: None,
+                    manual_rotation: true,
+                    min_decrypt_version: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::KMS_KEY_USE],
+        dispatch(
+            kms_keys::Use {
+                target: orders(),
+                operation: kms::Operation::DataKey {
+                    context: Vec::new(),
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::KMS_KEY_REMOVE],
+        dispatch(kms_keys::Remove { target: orders() }, &mut world.core),
+    );
     cases.empty(&[route::ISSUERS], dispatch(issuers::List, &mut world.core))?;
     cases.empty(&[route::HOOKS], dispatch(hooks::List, &mut world.core))?;
     cases.hidden(
