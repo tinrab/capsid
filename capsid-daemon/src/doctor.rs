@@ -235,7 +235,10 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
 // supervisors, live only in memory.
 fn key_directory() -> Result<String, ProbeError> {
     let directory = KeyDirectory::of(Path::new("/"));
-    let parent = directory.path().parent().unwrap_or(directory.path());
+    let parent = directory
+        .path()
+        .parent()
+        .unwrap_or_else(|| directory.path());
     if !directory
         .in_memory()
         .map_err(failed("statfs of the key directory's parent"))?

@@ -94,7 +94,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Host primitives
 
-- `capsid-host`: durable files, versioned records, file locks, the state layout (`StateRoot` and its directory types), process identity, liveness, and boot time, owner binding and bounded child waits, systemd units, deadlines, service tasks, secret values, output capture, and in `net` the frame codec, stream relays, accept loops, permit admission, HTTP upgrades and header parsing, and hop-by-hop header rules.
+- `capsid-host`: durable files, versioned records, file locks, the state layout (`StateRoot` and its directory types), process identity, liveness, and boot time, owner binding and bounded child waits, systemd units, deadlines, service tasks, output capture, and in `net` the frame codec, stream relays, accept loops, permit admission, HTTP upgrades and header parsing, and hop-by-hop header rules.
+  Its `secret` module has the sealing keys and their contexts, secret values, key shares, the sealed stream that controller snapshots and checkpoint files use (64 KiB records and runs of zeros, each bound to its place), and `KeyDirectory`, the host's directory of keys in `/dev/shm`.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
@@ -119,6 +120,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
+  Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
 - `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
@@ -137,6 +139,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
+  The supervisor seals a capture and opens a restore with the checkpoint's key, which the worker gets from the leader through the `keys::Keys` trait, implemented in `capsid-cluster`, and hands over in the `KeyDirectory`; the same module keeps the host key that seals snapshots after a setup.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and in `snapshot` captures and restores snapshots of booted guests and of functions after their setup.

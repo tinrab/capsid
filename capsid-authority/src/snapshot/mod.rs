@@ -122,6 +122,7 @@ pub fn write_snapshot(
 
         writer.data(&chunk)?;
     }
+
     writer.finish()?;
     out.flush()?;
     Ok(header)

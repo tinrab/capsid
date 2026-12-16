@@ -183,6 +183,7 @@ impl<'a, R: Read> SealedReader<'a, R> {
         }
 
         let sealed = frame::read_prefixed(&mut self.input, MAX_RECORD_BYTES).map_err(truncated)?;
+        // no-slop-allow: no-discarded-error -- a failed open says only that authentication failed, which the message states
         let opened = self
             .key
             .open(self.binding.context(self.index, flags)?, &sealed)
@@ -245,8 +246,10 @@ pub fn seal_file(
         } else {
             writer.data(block)?;
         }
+
         offset += size;
     }
+
     writer.finish()?;
     Ok(())
 }

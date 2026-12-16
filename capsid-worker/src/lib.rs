@@ -24,7 +24,7 @@ use std::{
 use capsid_attempt::network::NetworkOptions;
 use capsid_checkpoint::{
     self as checkpoint,
-    keys::{Keys, NoKeys},
+    keys::{Keys, NoKeys, ensure_host_key},
     ledger,
 };
 use capsid_core::{files, len_u64, procfs, units::GIB};
@@ -301,7 +301,7 @@ impl Worker {
         }
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
-        checkpoint::keys::ensure_host_key(&root)?;
+        ensure_host_key(&root)?;
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,

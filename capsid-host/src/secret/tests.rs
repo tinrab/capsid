@@ -441,7 +441,7 @@ fn records(sealed: &[u8]) -> Vec<Vec<u8>> {
 fn test_sealed_file_refuses_changed_reordered_cut_off_or_moved_records() -> testing::Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("data");
-    let data: Vec<u8> = (0..200_000_u32).map(|i| (i % 251 + 1) as u8).collect();
+    let data: Vec<u8> = (1..=250_u8).cycle().take(200_000).collect();
     fs::write(&path, &data)?;
     let sealed = sealed_copy(&File::open(&path)?)?;
     let (_opened_directory, opened) = open_copy(&sealed, file_binding())?;

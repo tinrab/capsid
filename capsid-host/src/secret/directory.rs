@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     fs::{self, File},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -28,10 +29,12 @@ pub struct KeyDirectory(PathBuf);
 impl KeyDirectory {
     pub fn of(root: &Path) -> Self {
         let name = digest(&SHA256, root.as_os_str().as_encoded_bytes());
-        let name: String = name.as_ref()[..8]
+        let name = name.as_ref()[..8]
             .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+            .fold(String::new(), |mut text, byte| {
+                let _ = write!(text, "{byte:02x}");
+                text
+            });
         Self::at(Path::new(MEMORY).join(format!("capsid-{name}")))
     }
 

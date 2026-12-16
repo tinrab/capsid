@@ -140,6 +140,7 @@ impl ControllerStore {
                 params![checkpoint, record.project, PLAIN, key.expose()],
             )?;
         }
+
         tx.commit()?;
         Ok(key)
     }
