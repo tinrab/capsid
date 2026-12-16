@@ -101,6 +101,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
   Its `project_ca` module makes the roots of projects' certificate authorities, with name constraints for their domains, and their leaves, from DNS names or a CSR.
+  Its `ssh` module writes OpenSSH user and host certificates signed by an Ed25519 key, for projects' SSH authorities.
   Its `acme` module makes the keys, CSRs, and TLS-ALPN-01 challenge certificates of edge certificates, and reads an issued chain's dates and renewal ID.
   No other crate depends on `rcgen` or `x509-parser`; its `Error` carries a `Category`, which `capsid-error` keeps when it converts one.
 - `capsid-kms`: the operations of a project's KMS keys on `aws-lc-rs`: key generation for each type, AES-256-GCM with the project, key, version, and the caller's context as associated data, signatures and HMACs, data keys, and the `capsid:v<N>:` text of ciphertexts and signatures.
