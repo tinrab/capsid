@@ -1,10 +1,14 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateRoot;
-use capsid_model::{Instance, InstanceSpec, NodeId, restart::Policy};
+use capsid_database::records;
+use capsid_host::{
+    StateRoot,
+    secret::{Keyring, SealingKey},
+};
+use capsid_model::{Instance, InstanceSpec, NodeId, restart::Policy, time::UnixMillis};
 
 use crate::{
-    NewInstance, Placement,
+    NewInstance, NewSeal, Placement,
     controller::checkpoints::*,
     testing::{self, new_instance, spec},
 };
@@ -259,5 +263,106 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
         store.export_checkpoint("parked")?.export,
         Some(Export::Ready)
     );
+    Ok(())
+}
+
+fn key_rows(store: &ControllerStore, sql: &str) -> capsid_database::Result<u64> {
+    records::count(&store.connection, sql, [])
+}
+
+#[test]
+fn test_a_checkpoint_key_is_made_for_its_capture_rewrapped_and_reaped_with_it() -> Result {
+    let mut store = testing::store()?;
+    let source = running(&mut store, "session")?;
+    let created = store.create_checkpoint(&CreateRequest {
+        request_id: RequestId::new(),
+        instance: "session".into(),
+        name: Some("parked".into()),
+    })?;
+
+    // Without a keyring, the key is kept plain until one exists.
+    let none = Keyring::default();
+    let key = store.checkpoint_key(&none, source.attempt, created.id)?;
+    assert_eq!(
+        store
+            .checkpoint_key(&none, source.attempt, created.id)?
+            .expose(),
+        key.expose()
+    );
+    assert!(
+        store
+            .checkpoint_key(&none, AttemptId::new(), created.id)
+            .is_err()
+    );
+    let record = complete_capture(&mut store, created)?;
+    assert!(
+        store
+            .checkpoint_key(&none, source.attempt, record.id)
+            .is_err()
+    );
+
+    let fork = store
+        .create_instance(new_instance(RequestId::new(), spec("fork")).fork(record.id))?
+        .instance;
+    assert_eq!(
+        store
+            .checkpoint_key(&none, fork.attempt, record.id)?
+            .expose(),
+        key.expose()
+    );
+
+    // A keyring seals it under the project's key, and a rotation moves it on.
+    let root = SealingKey::random()?;
+    store.create_keyring(
+        &root,
+        &NewSeal::File(&SealingKey::random()?),
+        UnixMillis::from_ms(1),
+    )?;
+    let keyring = Keyring::unsealed(root.clone());
+    assert_eq!(store.keyring_status(&keyring)?.checkpoint_keys_to_rewrap, 1);
+    assert!(store.rewrap_keyring(&root)? >= 1);
+    assert_eq!(store.keyring_status(&keyring)?.checkpoint_keys_to_rewrap, 0);
+    assert_eq!(
+        key_rows(
+            &store,
+            "SELECT COUNT(*) FROM checkpoint_keys WHERE generation = 1"
+        )?,
+        1
+    );
+    assert!(
+        store
+            .checkpoint_key(&none, fork.attempt, record.id)
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .checkpoint_key(&keyring, fork.attempt, record.id)?
+            .expose(),
+        key.expose()
+    );
+
+    store.rotate_project_key(&root, record.project)?;
+    while store.rewrap_keyring(&root)? > 0 {}
+    assert_eq!(
+        key_rows(
+            &store,
+            "SELECT COUNT(*) FROM checkpoint_keys WHERE generation = 2"
+        )?,
+        1
+    );
+    assert_eq!(key_rows(&store, "SELECT COUNT(*) FROM project_keys")?, 1);
+    assert_eq!(
+        store
+            .checkpoint_key(&keyring, fork.attempt, record.id)?
+            .expose(),
+        key.expose()
+    );
+
+    let mut removed = store.remove_checkpoint("parked", RequestId::new())?;
+    removed.state = State::Deleted;
+    store.observe_checkpoint(&removed)?;
+    store.reap_removed(UnixMillis::from_ms(1))?;
+    store.reap_removed(UnixMillis::from_ms(u64::MAX / 2))?;
+    assert_eq!(key_rows(&store, "SELECT COUNT(*) FROM checkpoint_keys")?, 0);
     Ok(())
 }

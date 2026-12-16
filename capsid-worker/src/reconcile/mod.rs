@@ -9,7 +9,10 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot};
-use capsid_checkpoint::transfer as checkpoints;
+use capsid_checkpoint::{
+    keys::{self, KeyRequest, Lookup},
+    transfer as checkpoints,
+};
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_dataset as dataset;
 use capsid_disk as disk;
@@ -479,13 +482,30 @@ impl Worker {
         }
 
         // And a checkpoint that another worker captured, once the controllers
-        // hold its export.
-        if self
+        // hold its export, and its key, which the supervisor opens it with.
+        if let Some(source) = self
             .journal
             .checkpoint_restore_source(instance.id, instance.attempt)?
-            .is_some_and(|source| !checkpoints::present(&self.root, source.checkpoint))
         {
-            return Ok(());
+            if !checkpoints::present(&self.root, source.checkpoint) {
+                return Ok(());
+            }
+
+            if !directory.launch_intent().exists() {
+                let request = KeyRequest {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    checkpoint: source.checkpoint,
+                };
+                match self.checkpoint_keys.lookup(request) {
+                    Lookup::Ready(key) => {
+                        keys::hand_over(&self.root, instance.attempt, source.checkpoint, &key)?;
+                    }
+                    Lookup::Waiting | Lookup::Refused(_) => {
+                        return self.wait(instance, PendingReason::CheckpointKey);
+                    }
+                }
+            }
         }
 
         if directory.launch_intent().exists() {

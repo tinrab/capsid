@@ -4,9 +4,11 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{frame, len_u64};
+use capsid_core::{Category, frame, len_u64};
 use capsid_database::{AuthorityEpoch, Result, StoreError, records};
-use capsid_host::secret::{Context, MAX_SECRET_BYTES, SealingKey};
+use capsid_host::secret::{
+    Binding, Context, MAX_SECRET_BYTES, Record, SealedReader, SealedWriter, SealingKey,
+};
 use capsid_model::{
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
@@ -26,9 +28,6 @@ const MAGIC: &[u8; 8] = b"CAPSIDS1";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 const MAX_IDENTITY_BYTES: u64 = 1024 * 1024;
-
-// A sealed chunk: one plaintext chunk and the envelope around it.
-const MAX_CHUNK_BYTES: usize = MAX_SECRET_BYTES + 64;
 
 // Generations are counted within an era in the low 32 bits; a restore starts
 // the next era, so every generation it hands out is above any a worker saw
@@ -114,25 +113,25 @@ pub fn write_snapshot(
         .chain(length.as_slice())
         .chain(identity)
         .chain(backup);
-    let mut chunk = read_chunk(&mut payload)?;
-    let mut index = 0;
+    let mut writer = SealedWriter::new(&mut *out, &key, binding(&header));
     loop {
-        let next = read_chunk(&mut payload)?;
-        let last = next.is_empty();
-        let context = Context::snapshot_chunk(header.authority, header.id, index, last)?;
-        let sealed = key.seal(context, &chunk)?;
-        out.write_all(&[u8::from(last)])?;
-        frame::write_prefixed(out, &sealed, MAX_CHUNK_BYTES)?;
-        if last {
+        let chunk = read_chunk(&mut payload)?;
+        if chunk.is_empty() {
             break;
         }
 
-        chunk = next;
-        index += 1;
+        writer.data(&chunk)?;
     }
-
+    writer.finish()?;
     out.flush()?;
     Ok(header)
+}
+
+fn binding(header: &SnapshotHeader) -> Binding {
+    Binding::Snapshot {
+        authority: header.authority,
+        snapshot: header.id,
+    }
 }
 
 // The header without the sealed data key, as the payload repeats it.
@@ -182,45 +181,41 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
 
 // The decrypted payload of a snapshot file, read after its header.
 struct Payload<'a, R> {
-    input: R,
-    key: SealingKey,
-    header: &'a SnapshotHeader,
-    index: u64,
+    records: SealedReader<'a, R>,
     buffer: Vec<u8>,
     position: usize,
-    done: bool,
 }
 
 impl<R: Read> Payload<'_, R> {
-    fn next(&mut self) -> Result<()> {
-        let mut last = [0; 1];
-        self.input
-            .read_exact(&mut last)
-            .map_err(|_| invalid_snapshot("truncated"))?;
-        let sealed = read_frame(&mut self.input, MAX_CHUNK_BYTES)?;
-        let last = last[0] == 1;
-        let context =
-            Context::snapshot_chunk(self.header.authority, self.header.id, self.index, last)?;
-        let opened = self
-            .key
-            .open(context, &sealed)
-            .map_err(|_| invalid_snapshot("a chunk does not open; the file is damaged"))?;
-        self.buffer = opened.expose().to_vec();
-        self.position = 0;
-        self.index += 1;
-        self.done = last;
-        Ok(())
+    // Whether another chunk was read.
+    fn next(&mut self) -> Result<bool> {
+        let record = self.records.next_record().map_err(|error| {
+            if error.category() == Category::InvalidInput {
+                invalid_snapshot("a chunk does not open; the file is damaged")
+            } else {
+                error.into()
+            }
+        })?;
+        match record {
+            Some(Record::Data(chunk)) => {
+                self.buffer = chunk.expose().to_vec();
+                self.position = 0;
+                Ok(true)
+            }
+            Some(Record::Zeros(_)) => Err(invalid_snapshot(
+                "a chunk does not open; the file is damaged",
+            )),
+            None => Ok(false),
+        }
     }
 }
 
 impl<R: Read> Read for Payload<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         while self.position == self.buffer.len() {
-            if self.done {
+            if !self.next().map_err(StoreError::into_io)? {
                 return Ok(0);
             }
-
-            self.next().map_err(StoreError::into_io)?;
         }
 
         let count = out.len().min(self.buffer.len() - self.position);
@@ -257,13 +252,9 @@ pub fn restore_snapshot(
         )
         .map_err(|_| StoreError::denied("the key does not open this snapshot"))?;
     let mut payload = Payload {
-        input,
-        key,
-        header: &header,
-        index: 0,
+        records: SealedReader::new(input, &key, binding(&header)),
         buffer: Vec::new(),
         position: 0,
-        done: false,
     };
     let inner = read_frame(&mut payload, MAX_HEADER_BYTES)?;
     let inner: SnapshotHeader = serde_json::from_slice(&inner)?;

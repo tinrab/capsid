@@ -489,6 +489,13 @@ CREATE TABLE IF NOT EXISTS project_keys (
     PRIMARY KEY(project, generation)
 );
 CREATE INDEX IF NOT EXISTS project_keys_term ON project_keys(term);
+CREATE TABLE IF NOT EXISTS checkpoint_keys (
+    checkpoint TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation >= 0),
+    envelope BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS checkpoint_keys_project ON checkpoint_keys(project, generation);
 CREATE TABLE IF NOT EXISTS managed_secrets (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

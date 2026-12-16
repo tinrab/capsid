@@ -29,15 +29,16 @@ use crate::{
     ScriptOperation, children,
 };
 
-// A sandbox that was asked to stop may still say how its calls ended.
-fn ends_call(operation: &GuestOperation) -> bool {
+// A sandbox that was asked to stop may still say how its calls ended, and
+// its worker may still seal the checkpoint that stops it.
+fn after_stop(operation: &GuestOperation) -> bool {
     matches!(
         operation,
         GuestOperation::Function(
             FunctionOperation::Report(_)
                 | FunctionOperation::KeepPart { function: None, .. }
                 | FunctionOperation::RecordStep { .. }
-        )
+        ) | GuestOperation::CheckpointKey(_)
     )
 }
 
@@ -52,7 +53,7 @@ pub fn execute(
     let instance = store.find_instance(call.instance)?;
     if instance.worker != node
         || instance.attempt != call.attempt
-        || instance.desired != DesiredState::Running && !ends_call(&call.operation)
+        || instance.desired != DesiredState::Running && !after_stop(&call.operation)
     {
         return Err(Error::conflict(
             "guest call does not belong to the current running attempt",
@@ -160,6 +161,12 @@ fn dispatch(
             durable(root, store, instance, class, key, now).map(GuestReply::Durable)
         }
         GuestOperation::Buckets => buckets(store, instance).map(GuestReply::Buckets),
+        GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::CheckpointKey(
+            store
+                .checkpoint_key(keyring, instance.attempt, *checkpoint)?
+                .expose()
+                .to_vec(),
+        )),
         GuestOperation::Bucket { bucket, operation } => {
             bucket_operation(store, instance, bucket, operation, now)
         }

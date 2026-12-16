@@ -39,11 +39,12 @@ use capsid_workspace_host::gateway as workspace;
 pub use host::HostWorker;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
-use tokio::{sync::watch, time};
+use tokio::{runtime::Handle, sync::watch, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     attachments::worker::{Attachments, Handles},
+    checkpoint_keys::LeaderKeys,
     delivery::{Delivery, Replicated},
     durables::ShardOwners,
     edge::{Replicas, Shares},
@@ -635,7 +636,10 @@ impl Services {
             )),
             Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
         );
+        let session = watch::Sender::new(None);
+        let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
         let worker = Worker::open(WorkerConfig {
+            checkpoint_keys: Arc::new(keys),
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
             private_socket: reach.ingress().then(|| root.private_socket()),
@@ -698,7 +702,6 @@ impl Services {
                 PeerIngress::start(root.clone(), network, data.then(direct), serving)
             })
             .transpose()?;
-        let session = watch::Sender::new(None);
         let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
         let edge = match edge {
             Some(listen) => {

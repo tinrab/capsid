@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     fs, io,
     num::NonZeroU64,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::PathBuf,
 };
 
@@ -355,5 +355,144 @@ fn test_private_read_accepts_an_owned_file_and_rejects_links_modes_and_oversize(
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
         assert!(read_private(&path, 32).is_err(), "mode {mode:o}");
     }
+    Ok(())
+}
+
+fn file_binding() -> Binding {
+    Binding::File {
+        artifact: Uuid::from_u128(9),
+        file: 1,
+    }
+}
+
+fn sealed_copy(source: &File) -> Result<Vec<u8>> {
+    let mut sealed = Vec::new();
+    seal_file(&key()?, file_binding(), source, &mut sealed)?;
+    Ok(sealed)
+}
+
+fn open_copy(sealed: &[u8], binding: Binding) -> Result<(tempfile::TempDir, File)> {
+    let directory = tempfile::tempdir()?;
+    let target = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(directory.path().join("opened"))?;
+    open_file(&key()?, binding, &mut &sealed[..], &target)?;
+    Ok((directory, target))
+}
+
+// A file with data at both ends of a gigabyte hole, as a memory file is.
+fn sparse_file() -> Result<(tempfile::TempDir, File)> {
+    let directory = tempfile::tempdir()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(directory.path().join("memory"))?;
+    file.write_all_at(b"first page", 0)?;
+    file.write_all_at(&[0; 4096], 4096)?;
+    file.write_all_at(b"last page", (1 << 30) - 9)?;
+    Ok((directory, file))
+}
+
+#[test]
+fn test_sealed_file_round_trip_keeps_data_and_holes() -> testing::Result {
+    let (_source_directory, source) = sparse_file()?;
+    let sealed = sealed_copy(&source)?;
+    assert!(sealed.len() < 256 * 1024);
+    assert!(!sealed.windows(9).any(|window| window == b"last page"));
+
+    let (_directory, opened) = open_copy(&sealed, file_binding())?;
+    assert_eq!(opened.metadata()?.len(), 1 << 30);
+    assert!(opened.metadata()?.blocks() * 512 < 1 << 20);
+    let mut start = [0; 10];
+    opened.read_exact_at(&mut start, 0)?;
+    assert_eq!(&start, b"first page");
+    let mut end = [0; 9];
+    opened.read_exact_at(&mut end, (1 << 30) - 9)?;
+    assert_eq!(&end, b"last page");
+    Ok(())
+}
+
+#[test]
+fn test_sealed_file_of_nothing_opens_empty() -> testing::Result {
+    let directory = tempfile::tempdir()?;
+    let empty = File::create(directory.path().join("empty"))?;
+    let (_opened_directory, opened) = open_copy(&sealed_copy(&empty)?, file_binding())?;
+    assert_eq!(opened.metadata()?.len(), 0);
+    Ok(())
+}
+
+// The records of a sealed file, after its magic: each a flag byte and a
+// length-prefixed envelope.
+fn records(sealed: &[u8]) -> Vec<Vec<u8>> {
+    let mut rest = &sealed[8..];
+    let mut records = Vec::new();
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(rest[1..5].try_into().unwrap_or_default()) as usize;
+        records.push(rest[..5 + length].to_vec());
+        rest = &rest[5 + length..];
+    }
+    records
+}
+
+#[test]
+fn test_sealed_file_refuses_changed_reordered_cut_off_or_moved_records() -> testing::Result {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("data");
+    let data: Vec<u8> = (0..200_000_u32).map(|i| (i % 251 + 1) as u8).collect();
+    fs::write(&path, &data)?;
+    let sealed = sealed_copy(&File::open(&path)?)?;
+    let (_opened_directory, opened) = open_copy(&sealed, file_binding())?;
+    let mut read = vec![0; data.len()];
+    opened.read_exact_at(&mut read, 0)?;
+    assert_eq!(read, data);
+
+    let parts = records(&sealed);
+    assert_eq!(parts.len(), 4);
+    let join = |order: &[usize]| {
+        let mut joined = sealed[..8].to_vec();
+        for index in order {
+            joined.extend_from_slice(&parts[*index]);
+        }
+        joined
+    };
+    assert!(open_copy(&join(&[1, 0, 2, 3]), file_binding()).is_err());
+    assert!(open_copy(&join(&[0, 1, 2]), file_binding()).is_err());
+    assert!(open_copy(&join(&[0, 1, 2, 3, 3]), file_binding()).is_err());
+
+    let mut changed = sealed.clone();
+    let middle = changed.len() / 2;
+    changed[middle] ^= 1;
+    assert!(open_copy(&changed, file_binding()).is_err());
+
+    let mut last_flag_dropped = join(&[0, 1, 2, 3]);
+    let last = 8 + parts[0].len() + parts[1].len() + parts[2].len();
+    last_flag_dropped[last] = 0;
+    assert!(open_copy(&last_flag_dropped, file_binding()).is_err());
+
+    for binding in [
+        Binding::File {
+            artifact: Uuid::from_u128(9),
+            file: 2,
+        },
+        Binding::File {
+            artifact: Uuid::from_u128(10),
+            file: 1,
+        },
+    ] {
+        assert!(open_copy(&sealed, binding).is_err());
+    }
+
+    let mut other = Vec::new();
+    seal_file(
+        &SealingKey::from_bytes(&[8; 32])?,
+        file_binding(),
+        &File::open(&path)?,
+        &mut other,
+    )?;
+    assert!(open_copy(&other, file_binding()).is_err());
+    assert!(sealed_bound(len_u64(data.len())) >= len_u64(sealed.len()));
     Ok(())
 }

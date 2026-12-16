@@ -53,7 +53,7 @@ pub struct CaptureIntent {
 }
 
 pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path) -> Result<()> {
-    if manifest.version != versions::STATE_RECORD
+    if manifest.version != versions::CHECKPOINT
         || manifest.compatibility != compatibility(firecracker)?
     {
         return Err(Error::invalid(

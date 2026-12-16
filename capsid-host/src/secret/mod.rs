@@ -1,7 +1,9 @@
+mod directory;
 mod keyring;
 mod launch;
 mod private;
 mod random;
+mod sealed;
 mod shamir;
 mod value;
 
@@ -27,10 +29,15 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
+pub use directory::KeyDirectory;
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
 pub use random::random_hex;
+pub use sealed::{
+    Binding, MAX_RECORD_BYTES, RECORD_OVERHEAD, Record, SealedReader, SealedWriter, open_file,
+    seal_file, sealed_bound,
+};
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
 
@@ -39,7 +46,7 @@ use crate::error::{Error, Result};
 const HEADER: &[u8; 8] = b"CAPSIDK1";
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
-const KEY_BYTES: usize = 32;
+pub(crate) const KEY_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
@@ -51,6 +58,8 @@ enum Purpose {
     Credential = 6,
     SnapshotKey = 7,
     SnapshotChunk = 8,
+    FileRecord = 9,
+    CheckpointKey = 10,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -166,6 +175,48 @@ impl Context {
             snapshot,
             [index, u64::from(last)],
         )
+    }
+
+    // The data key of one checkpoint, sealed by its project's data key of
+    // `generation`.
+    pub fn checkpoint_key(
+        authority: Uuid,
+        project: Uuid,
+        checkpoint: Uuid,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(generation)?;
+        identity(project)?;
+        identity(checkpoint)?;
+        Self::create(
+            Purpose::CheckpointKey,
+            authority,
+            project,
+            checkpoint,
+            [generation, 0],
+        )
+    }
+
+    // One record of a sealed file, the file numbered `file` of the artifact
+    // `artifact`. The artifact's key is its own, so no cluster is bound.
+    pub fn file_record(
+        artifact: Uuid,
+        file: u8,
+        index: u64,
+        zeros: bool,
+        last: bool,
+    ) -> Result<Self> {
+        identity(artifact)?;
+        Ok(Self {
+            purpose: Purpose::FileRecord,
+            authority: Uuid::nil(),
+            project: Uuid::nil(),
+            secret: artifact,
+            numbers: [
+                index,
+                u64::from(file) << 2 | u64::from(zeros) << 1 | u64::from(last),
+            ],
+        })
     }
 
     fn create(

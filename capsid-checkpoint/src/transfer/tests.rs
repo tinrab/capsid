@@ -74,7 +74,7 @@ fn captured(root: &StateRoot) -> Result<Manifest> {
     fs::write(folder.join("private.ext4"), b"filesystem")?;
     let manifest = Manifest {
         mode: RuntimeMode::DiagnosticUnjailed,
-        version: versions::STATE_RECORD,
+        version: versions::CHECKPOINT,
         id,
         project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
