@@ -12,10 +12,14 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint::{self as checkpoint, compatibility, restore};
+use capsid_checkpoint::{
+    self as checkpoint, compatibility,
+    keys::{self, host_key},
+    restore,
+};
 use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, STAGING_GRACE, StateRoot};
+use capsid_host::{FileLock, STAGING_GRACE, StateRoot, secret::SealingKey};
 use capsid_model::{
     AttemptId, InstanceSpec, Name, ProjectId, RuntimeMode, checkpoint::Compatibility, time::BootId,
     versions,
@@ -32,7 +36,7 @@ use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 // Snapshots take at most one part in this many of the disk that nothing else
 // uses.
@@ -96,6 +100,11 @@ pub(crate) struct Manifest {
     // In the channel directory of a gVisor sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sockets: Vec<String>,
+    // The digest of the host key that sealed a VM's snapshot after its setup,
+    // which holds what the setup read. A booted guest's holds nothing of its
+    // launch and stays plain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_key: Option<ContentDigest>,
     memory_bytes: u64,
     machine_bytes: u64,
     disk_bytes: u64,
@@ -304,6 +313,15 @@ pub(crate) fn claim(
         return Ok(None);
     }
 
+    let key = match opening(state, &manifest)? {
+        Opening::Plain => None,
+        Opening::Sealed(key) => Some(key),
+        Opening::Stale => {
+            discard(state, &plan.key)?;
+            plan.capture = true;
+            return Ok(None);
+        }
+    };
     let source = directory(state, &plan.key);
     let mut hold = None;
     let result = (|| {
@@ -325,16 +343,39 @@ pub(crate) fn claim(
             }
 
             fs::remove_file(vm.join(target)).ignore_not_found()?;
-            fs::hard_link(source.join(name), vm.join(target))?;
+            let Some(key) = &key else {
+                fs::hard_link(source.join(name), vm.join(target))?;
+                continue;
+            };
+            // Each restore opens its own copy, which only its VMM reads.
+            let file = keys::open(
+                key,
+                keys::binding(manifest.checkpoint, name)?,
+                &source.join(name),
+                &vm.join(target),
+            )?;
+            if config.mode == RuntimeMode::Jailed {
+                capsid_host::fchown_nobody(&file)?;
+            }
+
+            file.set_permissions(fs::Permissions::from_mode(0o400))?;
         }
 
         let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
         fs::remove_file(staging.path()).ignore_not_found()?;
-        let output = capsid_host::clone_private(
-            &source.join(PRIVATE_DISK),
-            staging.path(),
-            Some(manifest.disk_bytes),
-        )?;
+        let output = match &key {
+            Some(key) => keys::open(
+                key,
+                keys::binding(manifest.checkpoint, PRIVATE_DISK)?,
+                &source.join(PRIVATE_DISK),
+                staging.path(),
+            )?,
+            None => capsid_host::clone_private(
+                &source.join(PRIVATE_DISK),
+                staging.path(),
+                Some(manifest.disk_bytes),
+            )?,
+        };
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&output)?;
         }
@@ -373,6 +414,23 @@ pub(crate) fn claim(
         sockets: manifest.sockets,
         hold,
     }))
+}
+
+enum Opening {
+    Plain,
+    Sealed(SealingKey),
+    // Sealed under a key that this host no longer has.
+    Stale,
+}
+
+fn opening(state: &StateRoot, manifest: &Manifest) -> Result<Opening> {
+    let Some(digest) = &manifest.host_key else {
+        return Ok(Opening::Plain);
+    };
+    Ok(match host_key(state)? {
+        Some(key) if &ContentDigest::of(key.expose()) == digest => Opening::Sealed(key),
+        _ => Opening::Stale,
+    })
 }
 
 pub(crate) fn resume(
@@ -447,6 +505,13 @@ pub(crate) fn capture(
             .map_err(Error::from)?
             .firecracker;
         let compatibility = compatibility(firecracker)?;
+        let key = if plan.after_setup {
+            Some(host_key(state)?.ok_or_else(|| {
+                Error::unsupported("this host has no key in memory to seal setup snapshots")
+            })?)
+        } else {
+            None
+        };
         let stage = vm.join(STAGE);
         fs::remove_dir_all(&stage).ignore_not_found()?;
         files::private_directory(&stage).map_err(Error::from)?;
@@ -455,17 +520,43 @@ pub(crate) fn capture(
         }
 
         let directory = staging.path();
-        let mut manifest = freeze(config, vm, &stage, disk, directory, compatibility)?;
+        let mut manifest = freeze(
+            config,
+            vm,
+            &stage,
+            disk,
+            directory,
+            compatibility,
+            key.as_ref(),
+        )?;
         manifest.key = plan.key.clone();
         manifest.after_setup = plan.after_setup;
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-            fs::rename(stage.join(name), directory.join(name))?;
+            match &key {
+                Some(key) => {
+                    keys::seal(
+                        key,
+                        keys::binding(manifest.checkpoint, name)?,
+                        &stage.join(name),
+                        &directory.join(name),
+                    )?;
+                    fs::remove_file(stage.join(name))?;
+                }
+                None => fs::rename(stage.join(name), directory.join(name))?,
+            }
         }
 
         fs::remove_dir(&stage)?;
+        if let Some(key) = &key {
+            manifest.host_key = Some(ContentDigest::of(key.expose()));
+            manifest.memory_bytes = fs::metadata(directory.join(SNAPSHOT_MEMORY))?.len();
+            manifest.machine_bytes = fs::metadata(directory.join(SNAPSHOT_MACHINE))?.len();
+        }
+
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
             fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o400))?;
-            if config.mode == RuntimeMode::Jailed {
+            // A VMM reads a plain snapshot's files where they are.
+            if key.is_none() && config.mode == RuntimeMode::Jailed {
                 capsid_host::chown_nobody(&directory.join(name))?;
             }
         }
@@ -514,6 +605,7 @@ fn freeze(
     disk: &Path,
     staging: &Path,
     compatibility: Compatibility,
+    key: Option<&SealingKey>,
 ) -> result::Result<Manifest, Failure> {
     let checkpoint = CheckpointId::new();
     let mut prepared = false;
@@ -522,9 +614,15 @@ fn freeze(
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
         checkpoint::pause_and_snapshot(config, vm, STAGE)?;
-        // The disk must be cloned while the VCPUs are paused so that it matches
+        // The disk must be copied while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
-        let output = capsid_host::clone_private(disk, &staging.join(PRIVATE_DISK), None)?;
+        let target = staging.join(PRIVATE_DISK);
+        match key {
+            Some(key) => keys::seal(key, keys::binding(checkpoint, PRIVATE_DISK)?, disk, &target)?,
+            None => {
+                capsid_host::clone_private(disk, &target, None)?;
+            }
+        }
         Ok(Manifest {
             schema_version: versions::STATE_RECORD,
             key: ContentDigest::of(b""),
@@ -536,7 +634,8 @@ fn freeze(
             sockets: Vec::new(),
             memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
             machine_bytes: open_file(&stage.join(SNAPSHOT_MACHINE))?.metadata()?.len(),
-            disk_bytes: output.metadata()?.len(),
+            disk_bytes: fs::metadata(&target)?.len(),
+            host_key: None,
         })
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
@@ -721,8 +820,9 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
+    use capsid_checkpoint::keys;
     use capsid_core::{testing::Result, units::MIB};
-    use capsid_host::{STAGING_GRACE, StateRoot};
+    use capsid_host::{STAGING_GRACE, StateRoot, secret::KeyDirectory};
     use capsid_model::{
         AttemptId,
         checkpoint::{Artifact, Compatibility},
@@ -731,7 +831,7 @@ mod tests {
     use capsid_protocol::{CheckpointId, ContentDigest};
     use capsid_transfer::MANIFEST;
 
-    use crate::snapshot::{IDLE, LOCK, Manifest, make_room, remove, sweep};
+    use crate::snapshot::{IDLE, LOCK, Manifest, Opening, make_room, opening, remove, sweep};
 
     fn manifest(bytes: u64) -> Result<Manifest> {
         Ok(Manifest {
@@ -755,6 +855,7 @@ mod tests {
             memory_bytes: bytes,
             machine_bytes: 0,
             disk_bytes: 0,
+            host_key: None,
         })
     }
 
@@ -764,6 +865,37 @@ mod tests {
         capsid_host::atomic_json(&path.join(MANIFEST), &manifest(bytes)?)?;
         File::open(path.join(MANIFEST))?.set_modified(used)?;
         Ok(path)
+    }
+
+    #[test]
+    fn test_a_sealed_snapshot_opens_only_under_the_host_key_that_sealed_it() -> Result {
+        let state = tempfile::tempdir()?;
+        let state_root = StateRoot::new(state.path());
+        let directory = KeyDirectory::of(&state_root);
+        let result = (|| {
+            let mut sealed = manifest(1)?;
+            assert!(matches!(opening(&state_root, &sealed)?, Opening::Plain));
+
+            sealed.host_key = Some(ContentDigest::of(b"a key this host never had"));
+            assert!(matches!(opening(&state_root, &sealed)?, Opening::Stale));
+            if !directory.in_memory()? {
+                return Ok(());
+            }
+
+            keys::ensure_host_key(&state_root)?;
+            let key = keys::host_key(&state_root)?.ok_or("no host key")?;
+            assert!(matches!(opening(&state_root, &sealed)?, Opening::Stale));
+            sealed.host_key = Some(ContentDigest::of(key.expose()));
+            assert!(matches!(opening(&state_root, &sealed)?, Opening::Sealed(_)));
+
+            // A host boot empties the directory, and a new key opens nothing older.
+            directory.remove("host.key")?;
+            keys::ensure_host_key(&state_root)?;
+            assert!(matches!(opening(&state_root, &sealed)?, Opening::Stale));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(directory.path());
+        result
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::{
 
 use aws_lc_rs::digest::{SHA256, digest};
 use capsid_core::{IgnoreNotFound, len_u64};
-use rustix::process;
+use rustix::{fs::statfs, io::Errno, process};
 
 use crate::{
     error::{Error, Result},
@@ -15,6 +15,8 @@ use crate::{
 };
 
 const MEMORY: &str = "/dev/shm";
+
+const TMPFS_MAGIC: u64 = 0x0102_1994;
 
 // The host's directory of keys that must never reach a disk: a tmpfs that
 // a host boot empties, private to the daemon's user, one for each state
@@ -39,6 +41,16 @@ impl KeyDirectory {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    // Whether the directory's filesystem keeps its files in memory.
+    pub fn in_memory(&self) -> Result<bool> {
+        let parent = self.0.parent().unwrap_or(&self.0);
+        match statfs(parent) {
+            Ok(found) => Ok(u64::try_from(found.f_type).ok() == Some(TMPFS_MAGIC)),
+            Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     // Writes `key` under `name`, replacing an earlier one.

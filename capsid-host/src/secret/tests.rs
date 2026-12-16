@@ -496,3 +496,38 @@ fn test_sealed_file_refuses_changed_reordered_cut_off_or_moved_records() -> test
     assert!(sealed_bound(len_u64(data.len())) >= len_u64(sealed.len()));
     Ok(())
 }
+
+#[test]
+fn test_a_key_directory_hands_a_key_over_once_and_refuses_a_shared_directory() -> testing::Result {
+    let parent = tempfile::tempdir()?;
+    let directory = KeyDirectory::at(parent.path().join("keys"));
+    assert!(directory.read("missing.key")?.is_none());
+
+    let key = SealingKey::random()?;
+    directory.write("handed.key", &key)?;
+    assert_eq!(
+        fs::metadata(directory.path())?.permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        directory
+            .take("handed.key")?
+            .map(|taken| taken.expose().to_vec()),
+        Some(key.expose().to_vec())
+    );
+    assert!(directory.take("handed.key")?.is_none());
+
+    directory.ensure("host.key")?;
+    let host = directory.read("host.key")?.ok_or("no host key")?;
+    directory.ensure("host.key")?;
+    assert_eq!(
+        directory
+            .read("host.key")?
+            .map(|again| again.expose().to_vec()),
+        Some(host.expose().to_vec())
+    );
+
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))?;
+    assert!(directory.read("host.key").is_err());
+    Ok(())
+}

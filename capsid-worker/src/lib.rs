@@ -301,6 +301,7 @@ impl Worker {
         }
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
+        checkpoint::keys::ensure_host_key(&root)?;
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,

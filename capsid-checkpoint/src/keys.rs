@@ -48,6 +48,24 @@ impl Keys for NoKeys {
     }
 }
 
+// The host's key for snapshots taken after an application's setup, which
+// the worker makes on start and a host boot ends with the snapshots.
+const HOST_KEY: &str = "host.key";
+
+// Makes the host key when the key directory is in memory; elsewhere the host
+// keeps no setup snapshots.
+pub fn ensure_host_key(root: &StateRoot) -> Result<()> {
+    let directory = KeyDirectory::of(root);
+    if directory.in_memory()? {
+        directory.ensure(HOST_KEY)?;
+    }
+    Ok(())
+}
+
+pub fn host_key(root: &StateRoot) -> Result<Option<SealingKey>> {
+    Ok(KeyDirectory::of(root).read(HOST_KEY)?)
+}
+
 fn name(attempt: AttemptId, checkpoint: CheckpointId) -> String {
     format!("checkpoint-{attempt}-{checkpoint}.key")
 }
@@ -95,7 +113,7 @@ pub fn discard(root: &StateRoot, attempt: AttemptId) -> Result<()> {
 
 // Each file of a checkpoint is sealed for its place, so files can't be
 // swapped within a checkpoint or between checkpoints.
-pub(crate) fn binding(checkpoint: CheckpointId, file: &str) -> Result<Binding> {
+pub fn binding(checkpoint: CheckpointId, file: &str) -> Result<Binding> {
     let file = match file {
         SNAPSHOT_MEMORY => 1,
         SNAPSHOT_MACHINE => 2,
@@ -109,7 +127,7 @@ pub(crate) fn binding(checkpoint: CheckpointId, file: &str) -> Result<Binding> {
 }
 
 // Seals `source` into a new private file at `target`.
-pub(crate) fn seal(key: &SealingKey, binding: Binding, source: &Path, target: &Path) -> Result<()> {
+pub fn seal(key: &SealingKey, binding: Binding, source: &Path, target: &Path) -> Result<()> {
     let input = File::open(source)?;
     let mut out = BufWriter::new(capsid_host::create_private(target)?);
     seal_file(key, binding, &input, &mut out)?;
@@ -121,12 +139,7 @@ pub(crate) fn seal(key: &SealingKey, binding: Binding, source: &Path, target: &P
 }
 
 // Opens the sealed file `source` into a new private file at `target`.
-pub(crate) fn open(
-    key: &SealingKey,
-    binding: Binding,
-    source: &Path,
-    target: &Path,
-) -> Result<File> {
+pub fn open(key: &SealingKey, binding: Binding, source: &Path, target: &Path) -> Result<File> {
     let file = capsid_host::create_private(target)?;
     let mut input = BufReader::new(File::open(source)?);
     open_file(key, binding, &mut input, &file)?;
