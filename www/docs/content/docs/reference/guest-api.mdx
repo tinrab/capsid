@@ -158,6 +158,29 @@ An ETag is the quoted SHA-256 of the object, also after a multipart upload.
 The parts of an upload wait on the leading controller, so a change of leader during an upload answers `NoSuchUpload` and the tool starts over.
 `aws-chunked` bodies aren't accepted; the tools don't send them over plain HTTP.
 
+## KMS keys
+
+A sandbox uses the [KMS keys](/docs/reference/kms) in its `kms` setting with `POST /v1/kms/NAME`.
+The body names the operation in `op`; bytes travel in base64.
+
+| `op`         | Fields                  | Answer                                            |
+| ------------ | ----------------------- | ------------------------------------------------- |
+| `encrypt`    | `plaintext`, `context`  | `{"kind": "ciphertext", "ciphertext"}`            |
+| `decrypt`    | `ciphertext`, `context` | `{"kind": "plaintext", "plaintext"}`              |
+| `rewrap`     | `ciphertext`, `context` | `{"kind": "ciphertext", "ciphertext"}`            |
+| `data_key`   | `context`               | `{"kind": "data_key", "plaintext", "ciphertext"}` |
+| `sign`       | `message`               | `{"kind": "signature", "signature"}`              |
+| `verify`     | `message`, `signature`  | `{"kind": "verified", "valid"}`                   |
+| `public_key` |                         | `{"kind": "public_key", "public_key", "version"}` |
+
+`context` is optional.
+An `encrypt` binding gets 403 for `decrypt` and `sign`, and a key the launch doesn't bind gets 403 too.
+
+```sh
+curl --unix-socket /run/capsid/capsid.sock http://capsid/v1/kms/orders \
+  -d '{"op": "encrypt", "plaintext": "'"$(printf secret | base64)"'"}'
+```
+
 ## Function calls
 
 A sandbox can call the [functions](/docs/reference/function) in its `functions` setting.
@@ -289,7 +312,7 @@ The worker sends it to the host that owns the key's shard, on this worker or ano
 A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
 
 A host acts for one of its scripts by naming it in `x-capsid-script`.
-`/v1/children`, `/v1/functions`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
+`/v1/children`, `/v1/functions`, `/v1/kms`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
 
 | Request                        | Does                                                                                                                              |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |

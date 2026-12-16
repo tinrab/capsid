@@ -33,6 +33,7 @@ pub fn parent_on(
         private_network: None,
         secrets: Default::default(),
         buckets: Vec::new(),
+        kms: Vec::new(),
         ledgers: vec![Binding {
             name: valid_name("results"),
             access: Access::Read,

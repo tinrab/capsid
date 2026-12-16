@@ -252,6 +252,10 @@ struct Definition {
     #[serde(default)]
     buckets: BTreeMap<String, Name>,
 
+    // KMS keys by `env` name, written NAME or NAME:encrypt.
+    #[serde(default)]
+    kms: BTreeMap<String, String>,
+
     #[serde(default)]
     functions: BTreeMap<String, Name>,
 
@@ -459,6 +463,11 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         secrets: definition.secrets,
         durables: definition.durables,
         buckets: definition.buckets,
+        kms: definition
+            .kms
+            .into_iter()
+            .map(|(binding, key)| Ok((binding, key.parse()?)))
+            .collect::<Result<_>>()?,
         functions: definition.functions,
         sandboxes: definition.sandboxes,
         events: definition.events,

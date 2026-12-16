@@ -17,6 +17,7 @@ capsid-core = { workspace = true, features = ["sql"] }
 capsid-egress.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
+capsid-kms.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-protocol.workspace = true
 capsid-raft.workspace = true

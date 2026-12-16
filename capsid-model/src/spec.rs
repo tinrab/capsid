@@ -22,6 +22,7 @@ use crate::{
     error::{Error, Result},
     event,
     image::PreparedRecord,
+    kms,
     ledger::Binding,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
@@ -180,6 +181,9 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<bucket::Binding>,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kms: Vec<kms::Binding>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,
 
@@ -258,6 +262,7 @@ impl Launch {
             egress: EgressPolicy::default(),
             ledgers: Vec::new(),
             buckets: Vec::new(),
+            kms: Vec::new(),
             children: None,
             identity: Delivery::default(),
             resources: Resources::default(),
@@ -320,6 +325,7 @@ impl Validate for Launch {
 
         Binding::validate_all(&self.ledgers)?;
         bucket::Binding::validate_all(&self.buckets)?;
+        kms::Binding::validate_all(self.kms.iter())?;
         if let Some(budget) = &self.children {
             budget.validate()?;
         }
@@ -451,6 +457,7 @@ impl RunSpec {
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
             buckets: launch.buckets.clone(),
+            kms: launch.kms.clone(),
             children: launch.children.clone(),
             identity: launch.identity.clone(),
             resources: launch.resources.clone(),
@@ -550,6 +557,9 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<bucket::Binding>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kms: Vec<kms::Binding>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<ChildBudget>,

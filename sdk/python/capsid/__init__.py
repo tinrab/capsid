@@ -26,6 +26,7 @@ from capsid.guest import (
 )
 from capsid.host import Cli, CliError
 from capsid.image import Image
+from capsid.kms import DataKey, KmsKey
 from capsid.ledger import (
     Appended,
     Conflict,
@@ -57,6 +58,7 @@ __all__ = [
     "Conflict",
     "Class",
     "Client",
+    "DataKey",
     "Dataset",
     "Durable",
     "Entry",
@@ -64,6 +66,7 @@ __all__ = [
     "ExecError",
     "Function",
     "Image",
+    "KmsKey",
     "Ledger",
     "LedgerReplica",
     "Page",

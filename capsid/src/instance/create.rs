@@ -16,7 +16,7 @@ use capsid_model::{
     api::{Creation, RunRequest, route},
     bucket, bundle,
     cluster::Labels,
-    dataset, event, gpu,
+    dataset, event, gpu, kms,
     ledger::Binding,
     placement::{Priority, Rules},
     private_network::{Attachment, Caller, HttpRule, ServicePort},
@@ -116,6 +116,12 @@ pub(crate) struct RunArgs {
         help = "A bucket the sandbox reads and writes, as NAME, or NAME:read to only read it"
     )]
     buckets: Vec<bucket::Binding>,
+
+    #[arg(
+        long = "kms",
+        help = "A KMS key the sandbox uses, as NAME, or NAME:encrypt to only encrypt and verify"
+    )]
+    kms: Vec<kms::Binding>,
 
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
@@ -353,6 +359,7 @@ struct Settings {
     egress: EgressPolicy,
     ledgers: Vec<Binding>,
     buckets: Vec<bucket::Binding>,
+    kms: Vec<kms::Binding>,
     identity: Delivery,
     resources: Resources,
     runtime: Runtime,
@@ -447,6 +454,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     validate_secrets(&secrets, &environment)?;
     Binding::validate_all(&args.ledgers)?;
     bucket::Binding::validate_all(&args.buckets)?;
+    kms::Binding::validate_all(args.kms.iter())?;
     PublishedPort::validate_all(&args.published_ports)?;
     args.restart.validate(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {
@@ -501,6 +509,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         egress,
         ledgers: args.ledgers,
         buckets: args.buckets,
+        kms: args.kms,
         identity: Delivery {
             tokens: args.identity_tokens,
             certificate: args.identity_certificate,
@@ -568,6 +577,7 @@ fn run_spec(
             egress: settings.egress,
             ledgers: settings.ledgers,
             buckets: settings.buckets,
+            kms: settings.kms,
             children: None,
             identity: settings.identity,
             resources: settings.resources,

@@ -20,6 +20,49 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
+    cases.empty(
+        &[route::KMS_KEYS],
+        dispatch(kms_keys::List, &mut world.core),
+    )?;
+    let orders = || "orders".to_owned();
+    cases.hidden(
+        &[route::KMS_KEY],
+        dispatch(kms_keys::Inspect { target: orders() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KMS_KEY_ROTATE],
+        dispatch(kms_keys::Rotate { target: orders() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KMS_KEY],
+        dispatch(
+            kms_keys::Update {
+                target: orders(),
+                update: kms::KeyUpdate {
+                    rotate_every_ms: None,
+                    manual_rotation: true,
+                    min_decrypt_version: None,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::KMS_KEY_USE],
+        dispatch(
+            kms_keys::Use {
+                target: orders(),
+                operation: kms::Operation::DataKey {
+                    context: Vec::new(),
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::KMS_KEY_REMOVE],
+        dispatch(kms_keys::Remove { target: orders() }, &mut world.core),
+    );
     cases.empty(&[route::ISSUERS], dispatch(issuers::List, &mut world.core))?;
     cases.empty(&[route::HOOKS], dispatch(hooks::List, &mut world.core))?;
     cases.hidden(

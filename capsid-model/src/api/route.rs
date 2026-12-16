@@ -75,6 +75,7 @@ routes! {
         WORKSPACES = "/v1/workspaces";
         SECRETS = "/v1/secrets";
         ISSUERS = "/v1/issuers";
+        KMS_KEYS = "/v1/kms";
         ROUTES = "/v1/routes";
         CERTIFICATES = "/v1/certificates";
         ACME_ACCOUNT = "/v1/certificates/acme";
@@ -266,6 +267,11 @@ routes! {
 
         ISSUER, issuer = "/v1/issuers/{name}" (name);
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
+
+        KMS_KEY, kms_key = "/v1/kms/{target}" (target);
+        KMS_KEY_ROTATE, kms_key_rotate = "/v1/kms/{target}/rotate" (target);
+        KMS_KEY_REMOVE, kms_key_remove = "/v1/kms/{target}/remove" (target);
+        KMS_KEY_USE, kms_key_use = "/v1/kms/{target}/use" (target);
 
         EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
         EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);

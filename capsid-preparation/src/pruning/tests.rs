@@ -66,6 +66,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             secrets: Default::default(),
             ledgers: Default::default(),
             buckets: Default::default(),
+            kms: Vec::new(),
             children: None,
             restart: Default::default(),
             auto_remove: false,

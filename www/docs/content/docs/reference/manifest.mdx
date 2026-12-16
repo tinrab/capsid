@@ -387,11 +387,12 @@ There can be at most 16.
 
 ## Access to Capsid from inside
 
-| Field         | Meaning                                                                                                    |
-| ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `[children]`  | Lets the program start sandboxes: `max` (up to 256), `vcpus`, `memory_mib`, and `images`. All are required |
-| `[[ledgers]]` | Up to 16 ledgers, each with `name` and `access`, which is `read` or `append`                               |
-| `[[buckets]]` | Up to 16 [buckets](/docs/concepts/buckets), each with `name` and `access`, which is `read` or `write`      |
-| `functions`   | The [functions](/docs/reference/function) it may call, by name                                             |
-| `durables`    | The [durable classes](/docs/reference/durable-class#requests) whose keys it may call, by name, up to 64    |
-| `events`      | The kinds of project events it may read, such as `["workload", "job_run"]`                                 |
+| Field         | Meaning                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------- |
+| `[children]`  | Lets the program start sandboxes: `max` (up to 256), `vcpus`, `memory_mib`, and `images`. All are required    |
+| `[[ledgers]]` | Up to 16 ledgers, each with `name` and `access`, which is `read` or `append`                                  |
+| `[[buckets]]` | Up to 16 [buckets](/docs/concepts/buckets), each with `name` and `access`, which is `read` or `write`         |
+| `[[kms]]`     | Up to 16 [KMS keys](/docs/reference/kms#bindings), each with `name` and `access`, which is `all` or `encrypt` |
+| `functions`   | The [functions](/docs/reference/function) it may call, by name                                                |
+| `durables`    | The [durable classes](/docs/reference/durable-class#requests) whose keys it may call, by name, up to 64       |
+| `events`      | The kinds of project events it may read, such as `["workload", "job_run"]`                                    |

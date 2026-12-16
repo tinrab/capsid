@@ -4,6 +4,7 @@ mod checkpoints;
 mod children;
 mod events;
 mod identity;
+mod kms;
 mod ledgers;
 mod secrets;
 

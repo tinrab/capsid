@@ -43,6 +43,8 @@ capsid_core::uuid_id!(
     HookId,
     RouteId,
     ApiKeyId,
+    KmsKeyId,
+    AuthorityId,
 );
 
 #[cfg(feature = "sql")]
@@ -86,6 +88,8 @@ capsid_core::sql_text!(
     HookId,
     RouteId,
     ApiKeyId,
+    KmsKeyId,
+    AuthorityId,
 );
 
 impl ProjectId {

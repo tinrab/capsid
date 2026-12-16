@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bucket, build, bundle, certificate, checkpoint, cluster, context,
     daemon, dataset, doctor, durable, egress, events, function, hook, identity, image, instance,
-    issuer, job_group, keyring, ledger, limits, log_sink, node, output::Output, peer, pending,
+    issuer, job_group, keyring, kms, ledger, limits, log_sink, node, output::Output, peer, pending,
     pool, price, private_network, profile, project, proxy, recovery, registry, route, script,
     secret, service, session, ssh, token, top, usage, volume, workload, workspace,
 };
@@ -22,8 +22,8 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit build pool bundle
-  Resources            volume dataset bucket network route key certificate secret issuer keyring
-                       identity egress workspace ledger hook log-sink
+  Resources            volume dataset bucket network route key certificate secret kms issuer
+                       keyring identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version";
 
@@ -176,6 +176,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
+        about = "Keys that encrypt and sign on the leader without leaving it"
+    )]
+    Kms(kms::Command),
+
+    #[command(
+        subcommand,
         about = "Database credentials made for each attempt and dropped when it ends"
     )]
     Issuer(issuer::Command),
@@ -301,6 +307,7 @@ impl DaemonCommands {
             Self::Bucket(command) => bucket::run(command, client, output).await,
             Self::Ledger(command) => ledger::run(command, client, output).await,
             Self::Secret(command) => secret::run(command, client, output).await,
+            Self::Kms(command) => kms::run(command, client, output).await,
             Self::Issuer(command) => issuer::run(command, client, output).await,
             Self::Route(command) => route::run(command, client, output).await,
             Self::Key(command) => route::run_key(command, client, output).await,

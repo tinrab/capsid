@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""KMS keys of a project from the CLI, from gVisor sandboxes, and from a script.
+
+The suite starts one daemon with a sealed keyring. It creates an AES-256-GCM
+key and an Ed25519 key, encrypts from standard input, and checks that a
+ciphertext opens only with its context. A sandbox bound with `:encrypt`
+encrypts and is refused a decrypt; a fully bound sandbox decrypts what the CLI
+encrypted, and the CLI decrypts what the sandbox encrypted. A script signs
+through its `env` binding, which holds only the keys it binds, and both the CLI and `openssl` verify the
+signature with the key's PEM public key. A rotation keeps the old ciphertext
+opening, a rewrap moves it to the new version, and raising the minimum asks
+for `--yes` and then refuses the old ciphertext. Last, a rotation of the
+project key rewraps the key's versions and every ciphertext still opens.
+
+Requires `runsc` for the sandboxes.
+"""
+
+import base64
+import json
+import shutil
+import subprocess
+
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
+from acceptance_suite import REPO, suite
+from cli_session import CliSession
+from host_prerequisites import runsc
+
+ENCRYPTER = """
+import json, capsid
+orders = capsid.KmsKey("orders")
+sealed = orders.encrypt(b"from a sandbox", context=b"order 7")
+try:
+    orders.decrypt(sealed, context=b"order 7")
+    refused = None
+except capsid.CapsidError as error:
+    refused = error.category
+print(json.dumps({"ciphertext": sealed, "refused": refused}))
+"""
+
+DECRYPTER = """
+import json, sys, capsid
+orders = capsid.KmsKey("orders")
+plain = orders.decrypt(sys.argv[1], context=b"order 7").decode()
+key = orders.data_key()
+print(json.dumps({"plaintext": plain, "data_key": len(key.plaintext),
+                  "wrapped": orders.decrypt(key.ciphertext) == key.plaintext}))
+"""
+
+SIGNER = """export default {
+  async fetch(request, env) {
+    const message = "signed by a script";
+    const signature = await env.SIGNER.sign(message);
+    const valid = await env.SIGNER.verify(message, signature);
+    return Response.json({ message, signature, valid, orders: env.ORDERS === undefined });
+  },
+};
+"""
+
+CONTEXT = ("--encryption-context", "order 7")
+
+
+def encrypt(session, text, *options):
+    return session.command("kms", "encrypt", "orders", *options, input=text).strip()
+
+
+def decrypt(session, ciphertext, *options, expected=0):
+    return session.execute(
+        "kms", "decrypt", "orders", *options, input=ciphertext, expected=expected
+    )
+
+
+def version(ciphertext):
+    return int(ciphertext.split(":")[1].removeprefix("v"))
+
+
+def cli(report, session):
+    """Keys, encryption, and contexts from the CLI."""
+    created = session.json("kms", "create", "orders", "--type", "aes256-gcm")
+    session.command("kms", "create", "signer", "--type", "ed25519")
+    report.check(
+        "keys are created at version 1 and listed",
+        created["version"] == 1
+        and sorted(key["name"] for key in session.json("kms", "ls"))
+        == ["orders", "signer"],
+    )
+
+    ciphertext = encrypt(session, "card on file", *CONTEXT)
+    plain = decrypt(session, ciphertext, *CONTEXT).stdout
+    other = decrypt(session, ciphertext, "--encryption-context", "order 8", expected=None)
+    bare = decrypt(session, ciphertext, expected=None)
+    report.check(
+        "a ciphertext carries its version and opens only with its context",
+        ciphertext.startswith("capsid:v1:")
+        and plain == "card on file"
+        and other.returncode != 0
+        and bare.returncode != 0,
+    )
+
+    refused = session.execute("kms", "sign", "orders", input="x", expected=None)
+    report.check(
+        "an operation the key type lacks is refused",
+        refused.returncode != 0 and "sign" in refused.stderr,
+    )
+    return ciphertext
+
+
+def sandboxes(report, session, root, args, ciphertext):
+    """Sandboxes bound with each access."""
+    session.command(
+        "image", "import", "--runtime", "gvisor", args.python_layout.resolve(),
+        "--name", "python", timeout=600,
+    )  # fmt: skip
+    packages = root / "packages"
+    packages.mkdir()
+    shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
+    session.command("dataset", "create", "packages")
+    session.command("dataset", "put", "packages", packages, timeout=300)
+
+    def python(script, binding, *argv):
+        result = session.execute(
+            "run", "--rm", "--runtime", "gvisor", "--memory-mib", "512",
+            "--dataset", "packages=/packages", "--env", "PYTHONPATH=/packages",
+            "--kms", binding, "python", "--", "python3", "-c", script, *argv,
+            timeout=300,
+        )  # fmt: skip
+        return json.loads(result.stdout)
+
+    encrypted = python(ENCRYPTER, "orders:encrypt")
+    report.check(
+        "a sandbox bound to encrypt encrypts and is refused a decrypt",
+        encrypted["ciphertext"].startswith("capsid:v1:")
+        and encrypted["refused"] == "permission_denied",
+    )
+
+    decrypted = python(DECRYPTER, "orders", ciphertext)
+    from_sandbox = decrypt(session, encrypted["ciphertext"], *CONTEXT).stdout
+    report.check(
+        "a fully bound sandbox decrypts what the CLI encrypted, and the reverse",
+        decrypted == {"plaintext": "card on file", "data_key": 32, "wrapped": True}
+        and from_sandbox == "from a sandbox",
+    )
+
+
+def script(report, session, root):
+    """A script signs through `env`, and the CLI and openssl verify."""
+    directory = root / "signer"
+    directory.mkdir()
+    (directory / "script.toml").write_text(
+        'name = "signer"\n\n[kms]\nSIGNER = "signer"\n'
+    )
+    (directory / "index.js").write_text(SIGNER)
+    session.command("script", "deploy", directory, "--timeout", "300s", timeout=360)
+
+    last = []
+
+    def signed():
+        reply = session.execute("script", "fetch", "signer", "/", expected=None)
+        if reply.returncode == 0:
+            return json.loads(reply.stdout)
+        last[:] = [reply.stdout + reply.stderr]
+        return None
+
+    try:
+        answer = session.wait(signed, timeout=300)
+    except TimeoutError:
+        logs = session.execute("script", "logs", "signer", expected=None)
+        (report.directory / "signer.log").write_text(
+            "\n".join([*last, logs.stdout, logs.stderr])
+        )
+        raise
+    message = root / "message"
+    message.write_text(answer["message"])
+    verified = session.execute(
+        "kms", "verify", "signer", "--input", message,
+        "--signature", answer["signature"], expected=None,
+    )  # fmt: skip
+    forged = session.execute(
+        "kms", "verify", "signer", "--signature", answer["signature"],
+        input="another message", expected=None,
+    )  # fmt: skip
+
+    public = root / "signer.pem"
+    public.write_text(session.command("kms", "public-key", "signer"))
+    signature = root / "signature"
+    signature.write_bytes(base64.b64decode(answer["signature"].split(":", 2)[2]))
+    openssl = subprocess.run(
+        [
+            "openssl", "pkeyutl", "-verify", "-pubin", "-inkey", public,
+            "-rawin", "-in", message, "-sigfile", signature,
+        ],
+        capture_output=True, text=True, timeout=30, check=False,
+    )  # fmt: skip
+    report.check(
+        "a script signs, and the CLI and openssl verify with the public key",
+        answer["valid"] is True
+        and answer["orders"] is True
+        and verified.returncode == 0
+        and forged.returncode == 1
+        and openssl.returncode == 0,
+    )
+    session.command("script", "rm", "signer")
+
+
+def versions(report, session, ciphertext):
+    """Rotation, rewrap, the minimum, and the project key's rotation."""
+    rotated = session.json("kms", "rotate", "orders")
+    newer = encrypt(session, "after rotation", *CONTEXT)
+    report.check(
+        "a rotation adds a version that new ciphertexts use, and the old one opens",
+        rotated["version"] == 2
+        and version(newer) == 2
+        and decrypt(session, ciphertext, *CONTEXT).stdout == "card on file",
+    )
+
+    rewrapped = session.command(
+        "kms", "rewrap", "orders", *CONTEXT, input=ciphertext
+    ).strip()
+    unconfirmed = session.execute(
+        "kms", "set", "orders", "--min-decrypt-version", "2", expected=None
+    )
+    raised = session.json("kms", "set", "orders", "--min-decrypt-version", "2", "--yes")
+    old = decrypt(session, ciphertext, *CONTEXT, expected=None)
+    report.check(
+        "a rewrap moves a ciphertext forward, and the raised minimum refuses the old one",
+        version(rewrapped) == 2
+        and unconfirmed.returncode != 0
+        and raised["min_decrypt_version"] == 2
+        and old.returncode != 0
+        and decrypt(session, rewrapped, *CONTEXT).stdout == "card on file",
+    )
+
+    session.command("project", "rotate-key", "default")
+    session.wait(
+        lambda: session.json("keyring", "inspect")["kms_versions_to_rewrap"] == 0,
+        30,
+    )
+    report.check(
+        "a project key rotation rewraps the versions and every ciphertext opens",
+        decrypt(session, rewrapped, *CONTEXT).stdout == "card on file"
+        and decrypt(session, newer, *CONTEXT).stdout == "after rotation",
+    )
+
+    session.command("kms", "rm", "orders")
+    report.check(
+        "a removed key is gone",
+        [key["name"] for key in session.json("kms", "ls")] == ["signer"],
+    )
+
+
+def main():
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "diagnostic-unjailed", python_layout=PYTHON_LAYOUT
+    )
+    args = parser.parse_args()
+    with suite(args, "capsid-kms-", requires=runsc) as report:
+        root = report.root
+        (root / "state").mkdir(mode=0o700)
+        seal = root / "seal.key"
+        subprocess.run(
+            [args.capsid, "keyring", "keygen", "--output", seal],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        session = CliSession(
+            args.capsid.resolve(),
+            root / "state",
+            report.directory,
+            args.diagnostic_unjailed,
+            args.assets.resolve(),
+            daemon_args=("--seal-file", seal),
+        )
+        report.defer(session.stop_daemon)
+        session.start()
+        ciphertext = cli(report, session)
+        script(report, session, root)
+        sandboxes(report, session, root, args, ciphertext)
+        versions(report, session, ciphertext)
+        report.succeed(diagnostic=args.diagnostic_unjailed)
+
+
+if __name__ == "__main__":
+    main()

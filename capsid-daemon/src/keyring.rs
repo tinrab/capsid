@@ -18,10 +18,14 @@ const REWRAP_INTERVAL: Duration = Duration::from_secs(1);
 // identity keys.
 const IDENTITY_INTERVAL: Duration = Duration::from_secs(1);
 
+// How often the leader rotates the KMS keys whose period has passed.
+const KMS_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
+
 pub(crate) struct Sealing {
     attempted: Every,
     rewrapped: Every,
     identity: Every,
+    kms: Every,
     reported: Repeated,
 }
 
@@ -31,6 +35,7 @@ impl Default for Sealing {
             attempted: Every::new(UNSEAL_INTERVAL),
             rewrapped: Every::new(REWRAP_INTERVAL),
             identity: Every::new(IDENTITY_INTERVAL),
+            kms: Every::new(KMS_ROTATION_INTERVAL),
             reported: Repeated::default(),
         }
     }
@@ -54,6 +59,13 @@ impl Sealing {
 
         if leading && self.identity.due() {
             report("workload identity keys", maintain_identity(store, keyring));
+        }
+
+        if leading && self.kms.due() {
+            report(
+                "KMS key rotation",
+                store.rotate_due_kms_keys(keyring, UnixMillis::now()),
+            );
         }
     }
 }

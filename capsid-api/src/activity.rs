@@ -12,6 +12,7 @@ use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_error::Result;
 use capsid_model::{
     RequestId,
+    access::{Action, ObjectKind, Verb},
     activity::{self, Entry},
     api::route,
     time::UnixMillis,
@@ -43,11 +44,16 @@ pub(crate) fn routes() -> Routes {
     Routes::new().route(route::ACTIVITY, Access::Authenticated, get(list))
 }
 
-// Reads and the daemon's internal routes are not recorded.
+// Reads, uses of KMS keys, which would flood the log, and the daemon's
+// internal routes are not recorded.
 fn recorded(method: &Method, rule: Option<Rule>) -> bool {
     method != Method::GET
         && method != Method::HEAD
-        && matches!(rule, Some(Rule::Authenticated | Rule::Act(_)))
+        && match rule {
+            Some(Rule::Authenticated) => true,
+            Some(Rule::Act(check)) => check.action != Action::new(ObjectKind::Kms, Verb::Act),
+            _ => false,
+        }
 }
 
 struct Answered {

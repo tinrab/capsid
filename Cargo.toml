@@ -39,6 +39,7 @@ members = [
     "capsid-image-catalog",
     "capsid-isolate",
     "capsid-issuer",
+    "capsid-kms",
     "capsid-job",
     "capsid-membership",
     "capsid-model",
@@ -108,6 +109,7 @@ default-members = [
     "capsid-image",
     "capsid-image-catalog",
     "capsid-issuer",
+    "capsid-kms",
     "capsid-job",
     "capsid-membership",
     "capsid-model",
@@ -160,6 +162,7 @@ capsid-workload = { version = "0.1.0-alpha.3", path = "capsid-workload" }
 capsid-relocation = { version = "0.1.0-alpha.3", path = "capsid-relocation" }
 capsid-acme = { version = "0.1.0-alpha.3", path = "capsid-acme" }
 capsid-issuer = { version = "0.1.0-alpha.3", path = "capsid-issuer" }
+capsid-kms = { version = "0.1.0-alpha.3", path = "capsid-kms" }
 capsid-job = { version = "0.1.0-alpha.3", path = "capsid-job" }
 capsid-workspace-host = { version = "0.1.0-alpha.3", path = "capsid-workspace-host" }
 capsid-recovery = { version = "0.1.0-alpha.3", path = "capsid-recovery" }

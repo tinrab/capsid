@@ -23,6 +23,7 @@ use capsid_model::{
         ReceiveRequest, Report, SendRequest, SleepRequest, Slept, StepName, StreamPage, StreamPart,
         StreamRequest, SubmitRequest, Submitted, Verdict, Written,
     },
+    kms,
     ledger::{Access, Binding, Writer},
     logs::LogStream,
     private_network::ServiceView,
@@ -190,6 +191,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/buckets/{bucket}/head", get(buckets::head_object))
         .route("/buckets/{bucket}/copy", post(buckets::copy_object))
         .route("/buckets/{bucket}/list", get(buckets::list_objects))
+        .route("/kms/{name}", post(kms_operation))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/tail", get(tail))
@@ -309,6 +311,19 @@ async fn token(
     Json(request): Json<TokenRequest>,
 ) -> Reply<Token> {
     Ok(Json(ask(&context, GuestOperation::Token(request)).await?))
+}
+
+async fn kms_operation(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    Json(operation): Json<kms::Operation>,
+) -> Reply<kms::Answer> {
+    let name = name.parse().map_err(|error| {
+        Error::not_found(format!("no KMS key is named {name}")).with_source(error)
+    })?;
+    Ok(Json(
+        ask(&context, GuestOperation::Kms { name, operation }).await?,
+    ))
 }
 
 async fn certificate(

@@ -540,6 +540,21 @@ CREATE TABLE IF NOT EXISTS acme_account (
     record TEXT NOT NULL,
     envelope BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kms_keys (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
+CREATE TABLE IF NOT EXISTS kms_key_versions (
+    key TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    envelope BLOB NOT NULL,
+    PRIMARY KEY(key, version)
+);
 CREATE TABLE IF NOT EXISTS edge_certificates (
     host TEXT PRIMARY KEY,
     record TEXT NOT NULL,

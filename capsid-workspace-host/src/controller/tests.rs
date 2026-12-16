@@ -49,6 +49,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 secrets: Default::default(),
                 ledgers: Default::default(),
                 buckets: Default::default(),
+                kms: Vec::new(),
                 children: None,
                 restart: Default::default(),
                 auto_remove: false,

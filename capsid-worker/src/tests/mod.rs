@@ -124,6 +124,7 @@ fn uncreated_attempt(
             secrets: Default::default(),
             ledgers: Default::default(),
             buckets: Default::default(),
+            kms: Vec::new(),
             children: None,
             restart: Default::default(),
             auto_remove: false,

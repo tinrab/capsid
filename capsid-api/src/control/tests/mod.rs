@@ -54,6 +54,7 @@ use capsid_model::{
     image::{ImportRequest, Preparation, pull::PullRequest},
     issuer::{IssuerSpec, PostgresIssuer},
     job::{RetryRequest, group},
+    kms::{self, KeySpec, KeyType},
     ledger,
     logs::{LogStream, Sink, SinkStatus},
     pool::{self, ChangeRequest, ClaimRequest},
@@ -86,9 +87,9 @@ use crate::{
     access::Rule,
     control::{
         access, buckets, bundles, checkpoints, commits, datasets, durables, egress, events,
-        functions, groups, hooks, images, instances, issuers, ledgers, log_sinks, networks, pools,
-        profiles, projects, registry_logins, relocations, scripts, secrets, tokens, top, usage,
-        volumes, workloads, workspaces,
+        functions, groups, hooks, images, instances, issuers, kms as kms_keys, ledgers, log_sinks,
+        networks, pools, profiles, projects, registry_logins, relocations, scripts, secrets,
+        tokens, top, usage, volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},
@@ -587,6 +588,15 @@ impl World {
                 guest_address: None,
             }),
         )?;
+        core.store.create_kms_key(
+            &core.keyring,
+            Valid::create(KeySpec {
+                name: "orders".parse()?,
+                key_type: KeyType::Aes256Gcm,
+                rotate_every_ms: None,
+            })?,
+            UnixMillis::from_ms(1),
+        )?;
         let bundle = Bundle {
             id: ContentDigest::of(b"code"),
             size_bytes: 4,
@@ -718,6 +728,7 @@ impl World {
         assert_eq!(self.core.store.find_route("web")?.spec, web_route("/")?);
         assert_eq!(self.core.store.list_api_keys()?.len(), 1);
         assert!(self.core.store.inspect_issuer("orders").is_ok());
+        assert_eq!(self.core.store.kms_key("orders")?.version, 1);
         assert_eq!(self.core.store.list_registry_logins()?.len(), 1);
         assert_eq!(self.core.store.list_bundles()?, vec![self.bundle.clone()]);
         assert!(

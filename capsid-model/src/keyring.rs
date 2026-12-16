@@ -58,6 +58,9 @@ pub struct Status {
     // Checkpoint keys stored plain, from before the keyring, or sealed under
     // an older project key.
     pub checkpoint_keys_to_rewrap: u64,
+
+    // Versions of KMS keys sealed under an older project key.
+    pub kms_versions_to_rewrap: u64,
 }
 
 // A seal to add: this controller's seal file, or a new split of the root key.

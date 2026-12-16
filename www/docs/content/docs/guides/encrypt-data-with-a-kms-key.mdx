@@ -1,0 +1,99 @@
+---
+title: Encrypt data without holding the key
+description: Store card numbers or tokens encrypted by a Capsid KMS key, so a sandbox that stores them can't read them back, and rotate the key without downtime.
+---
+
+In this guide, a web service stores customers' payment tokens in its database, encrypted.
+The service only writes them, so its sandboxes can encrypt but not decrypt.
+A billing job decrypts them once a month.
+The key itself stays on the leading controller: no sandbox, script, or person ever holds it.
+
+## Create the key
+
+```sh
+capsid kms create payments --type aes256-gcm --rotate-every 90d
+```
+
+The leader adds a new version every 90 days.
+New ciphertexts use the newest version, and older ones keep decrypting.
+
+## Encrypt from the web service
+
+Bind the key with `encrypt` access in the service's manifest:
+
+```toml title="capsid.toml"
+[[kms]]
+name = "payments"
+access = "encrypt"
+```
+
+The service encrypts each token with the customer's ID as context, through the [Python SDK](/docs/reference/python-sdk#kms-keys):
+
+```python
+import capsid
+
+payments = capsid.KmsKey("payments")
+sealed = payments.encrypt(token, context=customer_id)
+db.execute("UPDATE customers SET token = ? WHERE id = ?", (sealed, customer_id))
+```
+
+`sealed` is text such as `capsid:v1:9mJ0...`.
+The context ties it to one customer: copied onto another customer's row, it doesn't decrypt.
+If someone takes over the service, they get 403 for every `decrypt`.
+
+## Decrypt in the billing job
+
+The billing job binds the key with full access:
+
+```sh
+capsid run --rm --kms payments billing -- python3 bill.py
+```
+
+```python title="bill.py"
+import capsid
+
+payments = capsid.KmsKey("payments")
+for customer_id, sealed in db.execute("SELECT id, token FROM customers"):
+    token = payments.decrypt(sealed, context=customer_id).decode()
+    charge(customer_id, token)
+```
+
+## Larger data
+
+One operation takes at most 64 KiB.
+For files, ask for a data key and encrypt locally:
+
+```python
+import os
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+key = payments.data_key(context=path)
+nonce = os.urandom(12)
+store(path, key.ciphertext, nonce + AESGCM(key.plaintext).encrypt(nonce, data, None))
+```
+
+To read the file back, `payments.decrypt(stored_key, context=path)` returns the data key.
+
+## Retire an old version
+
+After a few rotations, move the stored tokens to the newest version.
+`rewrap` does it on the leader, so the job that runs it never sees a token, and an `encrypt` binding is enough:
+
+```python
+for customer_id, sealed in db.execute("SELECT id, token FROM customers"):
+    db.execute(
+        "UPDATE customers SET token = ? WHERE id = ?",
+        (payments.rewrap(sealed, context=customer_id), customer_id),
+    )
+```
+
+Then delete the older versions:
+
+```sh
+capsid kms inspect payments
+capsid kms set payments --min-decrypt-version 4 --yes
+```
+
+Anything still encrypted under a deleted version can never be decrypted again, which is also how to make a leaked database dump useless.
+See [KMS keys](/docs/reference/kms) for every option and limit.

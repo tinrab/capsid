@@ -12,6 +12,7 @@ use capsid_model::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
+    kms,
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
@@ -82,6 +83,13 @@ pub enum GuestOperation {
         bucket: Name,
 
         operation: BucketOperation,
+    },
+
+    // A use of the KMS key that the caller binds as `name`.
+    Kms {
+        name: Name,
+
+        operation: kms::Operation,
     },
 
     // A private service the instance's attachment allows, and how many of

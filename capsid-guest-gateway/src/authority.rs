@@ -13,6 +13,7 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
+    kms,
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
@@ -103,6 +104,26 @@ impl Caller<'_> {
         }
     }
 
+    // What the caller may do with the KMS key `name`; a script may bind one
+    // key under several names.
+    fn kms(&self, name: &Name) -> Option<kms::Access> {
+        match &self.script {
+            Some((_, spec)) => spec
+                .kms
+                .values()
+                .filter(|binding| binding.name == *name)
+                .map(|binding| binding.access)
+                .max(),
+            None => self
+                .instance
+                .spec
+                .kms
+                .iter()
+                .find(|binding| binding.name == *name)
+                .map(|binding| binding.access),
+        }
+    }
+
     fn events(&self) -> &BTreeSet<event::Kind> {
         match &self.script {
             Some((_, spec)) => &spec.events,
@@ -164,6 +185,9 @@ fn dispatch(
         GuestOperation::Bucket { bucket, operation } => {
             bucket_operation(store, instance, bucket, operation, now)
         }
+        GuestOperation::Kms { name, operation } => {
+            kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
+        }
         GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::CheckpointKey(
             store
                 .checkpoint_key(keyring, instance.attempt, *checkpoint)?
@@ -171,6 +195,29 @@ fn dispatch(
                 .to_vec(),
         )),
     }
+}
+
+fn kms(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    caller: &Caller<'_>,
+    name: &Name,
+    operation: &kms::Operation,
+) -> Result<kms::Answer> {
+    let Some(access) = caller.kms(name) else {
+        return Err(Error::denied(format!(
+            "the caller doesn't bind KMS key {name}"
+        )));
+    };
+    if operation.access() > access {
+        return Err(Error::denied(format!(
+            "the caller binds KMS key {name} only to encrypt, so it can't {}",
+            operation.name()
+        )));
+    }
+
+    operation.validate()?;
+    Ok(store.use_kms_key(keyring, caller.instance.project, name.as_str(), operation)?)
 }
 
 // Where the instance's request to a durable of a class its spec lists goes.

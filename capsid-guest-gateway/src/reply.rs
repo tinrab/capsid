@@ -5,6 +5,7 @@ use capsid_model::{
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
+    kms,
     private_network::ServiceView,
     script::{Claimed, EventLease, HostView, LoadedVersion},
 };
@@ -95,6 +96,8 @@ pub enum GuestReply {
 
     Listing(Listing),
 
+    Kms(kms::Answer),
+
     Done,
 }
 
@@ -167,6 +170,7 @@ replies! {
     Object(object) => Object = *object;
     Deleted(object) => Option<Object> = object.map(|object| *object);
     Listing(listing) => Listing = listing;
+    Kms(answer) => kms::Answer = answer;
 }
 
 impl TryFrom<GuestReply> for Next {
