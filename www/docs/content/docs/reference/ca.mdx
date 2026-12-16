@@ -1,9 +1,9 @@
 ---
 title: Certificate authorities
-description: A project's own TLS authorities, their name constraints, lifetimes, rotation, and how sandboxes and scripts get certificates from them.
+description: A project's own TLS and SSH authorities, their name constraints, principals, lifetimes, rotation, and how sandboxes and scripts get certificates from them.
 ---
 
-A certificate authority belongs to a project and signs certificates for TLS between the project's own services.
+A certificate authority belongs to a project and signs certificates for TLS between the project's own services, or, with `--kind ssh`, SSH certificates for its people and hosts.
 Its root key never leaves the leading controller, and no certificate it issues is stored.
 
 ```sh
@@ -73,13 +73,36 @@ A launch can ask for up to 16 such files, each with `lifetime_seconds` if it wan
 The names in `[[identity.certificates]]` need no binding.
 A script binds authorities in [`env`](/docs/reference/script#certificate-authorities).
 
+## SSH
+
+```sh
+capsid ca create ops --kind ssh --principal alice --principal deploy --domain internal.acme.example
+capsid ca sign ops --public-key ~/.ssh/id_ed25519.pub --principal alice > ~/.ssh/id_ed25519-cert.pub
+capsid ca bundle ops
+```
+
+An SSH authority's key is Ed25519.
+`capsid ca bundle` prints its public key as an `authorized_keys` line; put it in `sshd`'s `TrustedUserCAKeys` file to let in users it certifies, or behind `@cert-authority` in `known_hosts` to trust hosts it certifies.
+After a rotation the bundle lists both keys until the old one's last certificate expires.
+
+`capsid ca sign` makes a user certificate for any OpenSSH public key: Ed25519, ECDSA, RSA, or a security key.
+It logs in as the principals given, each one in the authority's `--principal` list; an authority with no principals signs no user certificates.
+A user certificate lives 8 hours unless asked otherwise, and at most a day, since people sign again each working day; it allows a PTY and agent, port, and X11 forwarding, as `ssh-keygen` does by default.
+`capsid ca set ops --principal ...` replaces the list.
+
+A sandbox that runs its own `sshd` asks for a host certificate for its own host key through the [guest API](/docs/reference/guest-api#certificate-authorities), for names under the authority's domains.
+It needs the authority bound with `issue` access.
+Capsid's agent writes no SSH files; the sandbox's start script makes its key and asks for the certificate.
+
+`capsid exec` doesn't use SSH, and needs none of this.
+
 ## Access
 
 | Action     | Allows                              |
 | ---------- | ----------------------------------- |
 | `ca.read`  | `ls`, `inspect`, and `bundle`       |
 | `ca.write` | `create`, `rotate`, `set`, and `rm` |
-| `ca.act`   | `issue`                             |
+| `ca.act`   | `issue` and `sign`                  |
 
 Grant them on the project or on one authority, as `ca/internal`.
 

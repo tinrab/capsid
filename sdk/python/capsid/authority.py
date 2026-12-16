@@ -65,6 +65,19 @@ class CertificateAuthority:
             expires_at_ms=reply["expires_at_ms"],
         )
 
+    def sign_host(
+        self, public_key: str, names: list[str], lifetime: float | None = None
+    ) -> str:
+        """An SSH host certificate for `public_key`, an `authorized_keys` line,
+        valid for `names`, as a line for `<key>-cert.pub`."""
+        body: dict = {"public_key": public_key, "principals": list(names)}
+        if lifetime is not None:
+            body["lifetime_seconds"] = round(lifetime)
+        return self.client.call("POST", self._path("sign-host"), body=body)[
+            "certificate"
+        ]
+
     def bundle(self) -> str:
-        """The roots that verify the authority's certificates, in PEM."""
+        """What verifies the authority's certificates: PEM roots for TLS, and
+        `authorized_keys` lines for SSH."""
         return self.client.call("GET", self._path("bundle"))["bundle"]

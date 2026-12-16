@@ -2,7 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     Valid,
-    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle},
+    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, CertificateKind, SignRequest, Signed},
 };
 use capsid_protocol::identity::{IssueRequest, Issued};
 
@@ -98,6 +98,29 @@ impl Request for Issue {
             context.keyring,
             project,
             &self.target,
+            &self.request,
+            context.wall,
+        )?)
+    }
+}
+
+// A user certificate of an SSH authority.
+pub(crate) struct Sign {
+    pub target: String,
+
+    pub request: SignRequest,
+}
+
+impl Request for Sign {
+    type Reply = Signed;
+
+    fn run(self, context: Context<'_>) -> Result<Signed> {
+        let project = context.store.project();
+        Ok(context.store.sign_ssh_certificate(
+            context.keyring,
+            project,
+            &self.target,
+            CertificateKind::User,
             &self.request,
             context.wall,
         )?)

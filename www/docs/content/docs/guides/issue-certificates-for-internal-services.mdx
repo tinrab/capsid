@@ -74,4 +74,17 @@ capsid ca rotate internal
 
 New certificates come from the new root at once.
 The bundle lists both roots for the next 30 days, the longest a certificate of the old root can live, so clients that reread the bundle keep accepting both.
+
+## Log in with SSH certificates
+
+An SSH authority replaces copying public keys to every host:
+
+```sh
+capsid ca create ops --kind ssh --principal alice --domain internal.acme.example
+capsid ca bundle ops > /etc/ssh/capsid-ops.pub
+capsid ca sign ops --public-key ~/.ssh/id_ed25519.pub --principal alice > ~/.ssh/id_ed25519-cert.pub
+```
+
+With `TrustedUserCAKeys /etc/ssh/capsid-ops.pub` in `sshd_config`, `ssh alice@host` works for the next 8 hours, and then `alice` signs again.
+
 See [Certificate authorities](/docs/reference/ca) for every option and limit.

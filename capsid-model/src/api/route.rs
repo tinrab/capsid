@@ -278,6 +278,7 @@ routes! {
         AUTHORITY_REMOVE, authority_remove = "/v1/ca/{target}/remove" (target);
         AUTHORITY_ISSUE, authority_issue = "/v1/ca/{target}/issue" (target);
         AUTHORITY_BUNDLE, authority_bundle = "/v1/ca/{target}/bundle" (target);
+        AUTHORITY_SIGN, authority_sign = "/v1/ca/{target}/sign" (target);
 
         EDGE_ROUTE, edge_route = "/v1/routes/{name}" (name);
         EDGE_ROUTE_REMOVE, edge_route_remove = "/v1/routes/{name}/remove" (name);

@@ -26,9 +26,9 @@ const MAX_BINDINGS: usize = 16;
 
 const MAX_CSR_BYTES: u64 = 16 * KIB;
 
-const DEFAULT_LIFETIME_MS: u64 = DAY_MS;
+const MAX_PRINCIPALS: usize = 64;
 
-const DEFAULT_MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
+const MAX_PRINCIPAL_BYTES: usize = 64;
 
 // A leaf renews at half its lifetime, so a shorter one would renew more
 // often than a few minutes.
@@ -36,13 +36,22 @@ const MIN_LIFETIME_MS: u64 = 10 * MINUTE_MS;
 
 const MIN_MAX_LIFETIME_MS: u64 = HOUR_MS;
 
-const MAX_MAX_LIFETIME_MS: u64 = 365 * DAY_MS;
-
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     pub enum Kind {
         Tls = "tls",
         Ssh = "ssh",
+    }
+}
+
+impl Kind {
+    // The default lifetime, the default maximum, and the highest maximum. SSH
+    // user certificates are for people, who sign again each working day.
+    fn lifetimes(self) -> (u64, u64, u64) {
+        match self {
+            Self::Tls => (DAY_MS, 30 * DAY_MS, 365 * DAY_MS),
+            Self::Ssh => (8 * HOUR_MS, DAY_MS, DAY_MS),
+        }
     }
 }
 
@@ -125,11 +134,13 @@ pub fn permits(domains: &[String], name: &str) -> bool {
     })
 }
 
-fn validate_lifetimes(default_ms: u64, max_ms: u64) -> Result<()> {
-    if !(MIN_MAX_LIFETIME_MS..=MAX_MAX_LIFETIME_MS).contains(&max_ms) {
-        return Err(Error::invalid(
-            "an authority's maximum lifetime is from an hour to a year",
-        ));
+fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
+    let (_, _, highest) = kind.lifetimes();
+    if !(MIN_MAX_LIFETIME_MS..=highest).contains(&max_ms) {
+        return Err(Error::invalid(format!(
+            "a {kind} authority's maximum lifetime is from an hour to {} hours",
+            highest / HOUR_MS
+        )));
     }
 
     if !(MIN_LIFETIME_MS..=max_ms).contains(&default_ms) {
@@ -148,8 +159,14 @@ pub struct AuthoritySpec {
     #[serde(default = "tls")]
     pub kind: Kind,
 
-    // The names the root may certify, fixed in its name constraints.
+    // The names the root may certify, fixed in its name constraints; for
+    // SSH, the host names it may certify.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub domains: Vec<String>,
+
+    // The users an SSH authority may certify; an empty list allows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principals: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_lifetime_ms: Option<u64>,
@@ -164,17 +181,21 @@ fn tls() -> Kind {
 
 impl Validate for AuthoritySpec {
     fn validate(&self) -> Result<()> {
-        if self.kind == Kind::Ssh {
-            return Err(Error::unsupported(
-                "SSH certificate authorities are not available yet",
-            ));
-        }
-
-        if self.domains.is_empty() || self.domains.len() > MAX_DOMAINS {
+        let fewest = match self.kind {
+            Kind::Tls if !self.principals.is_empty() => {
+                return Err(Error::invalid("only an SSH authority has principals"));
+            }
+            Kind::Tls => 1,
+            Kind::Ssh => 0,
+        };
+        if self.domains.len() < fewest || self.domains.len() > MAX_DOMAINS {
             return Err(Error::invalid(format!(
-                "an authority has 1 to {MAX_DOMAINS} domains"
+                "a {} authority has {fewest} to {MAX_DOMAINS} domains",
+                self.kind
             )));
         }
+
+        validate_principals(&self.principals)?;
 
         let mut seen = BTreeSet::new();
         for domain in &self.domains {
@@ -183,19 +204,41 @@ impl Validate for AuthoritySpec {
                 return Err(Error::invalid("an authority's domains must be unique"));
             }
         }
-        validate_lifetimes(
-            self.default_lifetime_ms.unwrap_or(DEFAULT_LIFETIME_MS),
-            self.max_lifetime_ms.unwrap_or(DEFAULT_MAX_LIFETIME_MS),
-        )
+
+        let (default, max) = self.lifetimes();
+        validate_lifetimes(self.kind, default, max)
     }
 }
 
 impl AuthoritySpec {
     pub fn lifetimes(&self) -> (u64, u64) {
-        let max = self.max_lifetime_ms.unwrap_or(DEFAULT_MAX_LIFETIME_MS);
-        let default = self.default_lifetime_ms.unwrap_or(DEFAULT_LIFETIME_MS);
-        (default.min(max), max)
+        let (default, max, _) = self.kind.lifetimes();
+        let max = self.max_lifetime_ms.unwrap_or(max);
+        let default = self.default_lifetime_ms.unwrap_or_else(|| default.min(max));
+        (default, max)
     }
+}
+
+fn validate_principals(principals: &[String]) -> Result<()> {
+    if principals.len() > MAX_PRINCIPALS {
+        return Err(Error::invalid(format!(
+            "an SSH authority has at most {MAX_PRINCIPALS} principals"
+        )));
+    }
+
+    for principal in principals {
+        if principal.is_empty()
+            || principal.len() > MAX_PRINCIPAL_BYTES
+            || principal
+                .chars()
+                .any(|char| char.is_whitespace() || char.is_control() || char == ',')
+        {
+            return Err(Error::invalid(
+                "a principal is 1 to 64 bytes without spaces or commas",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +249,9 @@ pub struct AuthorityUpdate {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lifetime_ms: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principals: Option<Vec<String>>,
 }
 
 // One root of an authority. A root that a rotation replaced stays trusted
@@ -242,7 +288,11 @@ pub struct Authority {
 
     pub kind: Kind,
 
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub domains: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principals: Vec<String>,
 
     pub default_lifetime_ms: u64,
 
@@ -313,12 +363,38 @@ impl Authority {
         Ok(())
     }
 
+    // The users of an SSH certificate, each one the authority allows.
+    pub fn check_principals(&self, principals: &[String]) -> Result<()> {
+        if principals.is_empty() {
+            return Err(Error::invalid("an SSH certificate names its principals"));
+        }
+
+        for principal in principals {
+            if !self.principals.contains(principal) {
+                return Err(Error::denied(format!(
+                    "authority {} doesn't certify principal {principal}",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(&mut self, update: &AuthorityUpdate) -> Result<()> {
         let max = update.max_lifetime_ms.unwrap_or(self.max_lifetime_ms);
         let default = update
             .default_lifetime_ms
             .unwrap_or_else(|| self.default_lifetime_ms.min(max));
-        validate_lifetimes(default, max)?;
+        validate_lifetimes(self.kind, default, max)?;
+        if let Some(principals) = &update.principals {
+            if self.kind != Kind::Ssh {
+                return Err(Error::invalid("only an SSH authority has principals"));
+            }
+
+            validate_principals(principals)?;
+            self.principals.clone_from(principals);
+        }
+
         self.default_lifetime_ms = default;
         self.max_lifetime_ms = max;
         Ok(())
@@ -336,7 +412,37 @@ pub fn validate_delivery(delivery: &Delivery) -> Result<()> {
     Ok(())
 }
 
-// The roots that verify an authority's certificates, in PEM.
+// What an SSH certificate's key is: a user's, or a host's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateKind {
+    User,
+    Host,
+}
+
+// A public key to certify, as an `authorized_keys` line: a user's with the
+// principals it logs in as, or a host's with its DNS names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignRequest {
+    pub public_key: String,
+
+    pub principals: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_seconds: Option<u32>,
+}
+
+// An SSH certificate as a line for `<key>-cert.pub`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signed {
+    pub certificate: String,
+
+    pub expires_at_ms: u64,
+}
+
+// The roots that verify an authority's certificates: PEM for TLS, and
+// `authorized_keys` lines for SSH.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
@@ -395,6 +501,7 @@ mod tests {
             name: name.clone(),
             kind: Kind::Tls,
             domains: domains(),
+            principals: Vec::new(),
             default_lifetime_ms: default,
             max_lifetime_ms: max,
         };

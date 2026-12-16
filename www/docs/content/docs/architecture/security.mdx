@@ -129,6 +129,11 @@ A rotation deletes the old root's key at once; its certificate stays in the bund
 Certificates are not stored and can't be revoked: their 24-hour default lifetime stands in for revocation.
 A key made for a sandbox is generated on the leader and sent to the guest agent over the guest channel, as workload identity keys are; a CSR keeps the key where it was made.
 
+An SSH authority's key has no name constraints, since OpenSSH has none.
+Its limits are checked when it signs: a user certificate only for principals in the authority's list, and a host certificate only for names under its domains.
+A host certificate signs only a key the sandbox sent, so the sandbox's host key never leaves it.
+A user certificate lives at most a day, and a host certificate as long, since OpenSSH can't revoke either without a list each server keeps.
+
 ## What Capsid doesn't do
 
 - **Encrypt disks.**

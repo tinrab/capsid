@@ -103,6 +103,8 @@ pub enum GuestReply {
 
     Bundle(ca::Bundle),
 
+    Signed(ca::Signed),
+
     Done,
 }
 
@@ -178,6 +180,7 @@ replies! {
     Kms(answer) => kms::Answer = answer;
     Issued(issued) => Issued = issued;
     Bundle(bundle) => ca::Bundle = bundle;
+    Signed(signed) => ca::Signed = signed;
 }
 
 impl TryFrom<GuestReply> for Next {

@@ -68,6 +68,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
+        &[route::AUTHORITY_SIGN],
+        dispatch(
+            authorities::Sign {
+                target: internal(),
+                request: ca::SignRequest::default(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
         &[route::AUTHORITY_REMOVE],
         dispatch(authorities::Remove { target: internal() }, &mut world.core),
     );

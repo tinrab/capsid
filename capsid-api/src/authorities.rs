@@ -7,7 +7,7 @@ use capsid_error::Result;
 use capsid_model::{
     access::ObjectKind,
     api::route,
-    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle},
+    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, SignRequest, Signed},
 };
 use capsid_protocol::identity::{IssueRequest, Issued};
 
@@ -53,6 +53,14 @@ async fn issue(
     state.reply(control::Issue { target, request }).await
 }
 
+async fn sign(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<SignRequest>,
+) -> Result<Json<Signed>> {
+    state.reply(control::Sign { target, request }).await
+}
+
 async fn bundle(state: ApiState, Path(target): Path<String>) -> Result<Json<Bundle>> {
     state.reply(control::ReadBundle { target }).await
 }
@@ -84,5 +92,10 @@ pub(crate) fn routes() -> Routes {
             route::AUTHORITY_ISSUE,
             record(ObjectKind::Ca).act(),
             post(issue),
+        )
+        .route(
+            route::AUTHORITY_SIGN,
+            record(ObjectKind::Ca).act(),
+            post(sign),
         )
 }

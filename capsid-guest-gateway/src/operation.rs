@@ -7,6 +7,7 @@ use capsid_egress::{
 use capsid_model::{
     AttemptId, CallId, CheckpointId, FunctionId, InstanceId, Name, RequestId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
+    ca::SignRequest,
     event,
     function::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
@@ -121,6 +122,9 @@ pub enum GuestOperation {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CaOperation {
     Issue(IssueRequest),
+
+    // A host certificate of an SSH authority for the guest's own key.
+    SignHost(SignRequest),
 
     Bundle,
 }

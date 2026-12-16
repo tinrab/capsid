@@ -2,7 +2,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     Instance, InstanceSpec, RequestId, Valid,
-    ca::{Access, AuthoritySpec, Binding, Kind},
+    ca::{Access, AuthoritySpec, Binding, Kind, SignRequest},
     time::UnixMillis,
 };
 use capsid_protocol::identity::{CertificateFile, Delivery, IssueRequest};
@@ -31,6 +31,7 @@ impl World {
                 name: name.parse()?,
                 kind: Kind::Tls,
                 domains: vec![format!("{name}.acme.example")],
+                principals: Vec::new(),
                 default_lifetime_ms: None,
                 max_lifetime_ms: None,
             };
@@ -127,6 +128,8 @@ fn test_a_guest_issues_from_the_authorities_its_launch_binds_or_delivers() -> Re
         world.refusal("partners", issue(&["api.partners.acme.example"]))?,
         Category::PermissionDenied
     );
+    let host = CaOperation::SignHost(SignRequest::default());
+    assert_eq!(world.refusal("partners", host)?, Category::PermissionDenied);
 
     assert!(matches!(
         world.call("files", issue(&["web.files.acme.example"]))?,

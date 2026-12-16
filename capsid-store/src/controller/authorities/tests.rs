@@ -1,6 +1,14 @@
-use capsid_core::{Category, testing::Result, units::DAY_MS};
+use capsid_core::{
+    Category,
+    testing::Result,
+    units::{DAY_MS, HOUR_MS},
+};
 use capsid_identity::project_ca::test_request;
-use capsid_model::{RequestId, ca::Kind, project::CreateRequest};
+use capsid_model::{
+    RequestId,
+    ca::{CertificateKind, Kind},
+    project::CreateRequest,
+};
 
 use super::*;
 use crate::{scope::Scope, testing};
@@ -33,6 +41,7 @@ fn create(store: &mut ControllerStore, keyring: &Keyring) -> Result<Authority> {
             name: "internal".parse()?,
             kind: Kind::Tls,
             domains: vec!["internal.acme.example".to_owned()],
+            principals: Vec::new(),
             default_lifetime_ms: None,
             max_lifetime_ms: None,
         })?,
@@ -156,6 +165,74 @@ fn test_a_project_key_rotation_moves_root_keys_and_they_still_sign() -> Result {
     assert_eq!(
         records::count(&store.connection, "SELECT COUNT(*) FROM authority_keys", [])?,
         0
+    );
+    Ok(())
+}
+
+#[test]
+fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
+    let (mut store, keyring, project) = store()?;
+    let authority = store.create_ca(
+        &keyring,
+        Valid::create(AuthoritySpec {
+            name: "ops".parse()?,
+            kind: Kind::Ssh,
+            domains: vec!["internal.acme.example".to_owned()],
+            principals: vec!["alice".to_owned()],
+            default_lifetime_ms: None,
+            max_lifetime_ms: None,
+        })?,
+        NOW,
+    )?;
+    assert!(authority.root()?.certificate.starts_with("ssh-ed25519 "));
+    let public_key = ssh::generate_authority("alice@laptop")?.public;
+    let request = |principals: &[&str]| SignRequest {
+        public_key: public_key.clone(),
+        principals: principals.iter().map(|name| (*name).to_owned()).collect(),
+        lifetime_seconds: None,
+    };
+    let signed = store.sign_ssh_certificate(
+        &keyring,
+        project,
+        "ops",
+        CertificateKind::User,
+        &request(&["alice"]),
+        NOW,
+    )?;
+    assert!(
+        signed
+            .certificate
+            .starts_with("ssh-ed25519-cert-v01@openssh.com ")
+    );
+    assert_eq!(signed.expires_at_ms, NOW.after(8 * HOUR_MS).as_ms());
+    let sign = |kind, principals: &[&str]| {
+        store
+            .sign_ssh_certificate(&keyring, project, "ops", kind, &request(principals), NOW)
+            .map_err(|error| error.category())
+            .err()
+    };
+    assert_eq!(
+        sign(CertificateKind::User, &["root"]),
+        Some(Category::PermissionDenied)
+    );
+    assert_eq!(
+        sign(CertificateKind::Host, &["db.internal.acme.example"]),
+        None
+    );
+    assert_eq!(
+        sign(CertificateKind::Host, &["db.other.example"]),
+        Some(Category::PermissionDenied)
+    );
+    assert!(
+        store
+            .issue_certificate(
+                &keyring,
+                project,
+                "ops",
+                &names(&["db.internal.acme.example"]),
+                NOW
+            )
+            .is_err()
     );
     Ok(())
 }

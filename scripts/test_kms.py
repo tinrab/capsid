@@ -20,7 +20,12 @@ names. A name outside the domain is refused, a CSR made with `openssl` comes
 back signed for its own key, and after `ca rotate` the bundle holds both roots
 and the old leaf still verifies.
 
-Requires `runsc` for the sandboxes.
+An SSH authority signs a user certificate that `ssh-keygen -L` reads with its
+principal, extensions, and the authority's key, and refuses a principal it
+doesn't allow; a sandbox gets a host certificate for its key and a name under
+the domain, and is refused one outside it.
+
+Requires `runsc` for the sandboxes, and `openssl` and `ssh-keygen`.
 """
 
 import base64
@@ -76,6 +81,18 @@ try:
 except capsid.CapsidError as error:
     refused = error.category
 print(json.dumps({**files, "trusted": internal.bundle(), "refused": refused}))
+"""
+
+SIGN_HOST = """
+import json, sys, capsid
+ops = capsid.CertificateAuthority("ops")
+certificate = ops.sign_host(sys.argv[1], ["db.internal.acme.example"])
+try:
+    ops.sign_host(sys.argv[1], ["db.other.example"])
+    refused = None
+except capsid.CapsidError as error:
+    refused = error.category
+print(json.dumps({"certificate": certificate, "refused": refused}))
 """
 
 CONTEXT = ("--encryption-context", "order 7")
@@ -307,6 +324,63 @@ def authorities(report, session, root, python):
     )
 
 
+def keygen(*argv):
+    return subprocess.run(
+        ["ssh-keygen", *map(str, argv)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def ssh(report, session, root, python):
+    """An SSH authority: a user certificate, its principals, and a host's."""
+    session.command(
+        "ca", "create", "ops", "--kind", "ssh", "--principal", "alice",
+        "--principal", "deploy", "--domain", "internal.acme.example",
+    )  # fmt: skip
+    authority = root / "ops.pub"
+    authority.write_text(session.command("ca", "bundle", "ops"))
+    fingerprint = keygen("-lf", authority).stdout.split()[1]
+
+    user = root / "user"
+    keygen("-q", "-t", "ed25519", "-N", "", "-C", "alice@laptop", "-f", user)
+    certificate = root / "user-cert.pub"
+    certificate.write_text(
+        session.command(
+            "ca", "sign", "ops", "--public-key", f"{user}.pub", "--principal", "alice"
+        )
+    )
+    listed = keygen("-L", "-f", certificate).stdout
+    refused = session.execute(
+        "ca", "sign", "ops", "--public-key", f"{user}.pub", "--principal", "root",
+        expected=None,
+    )  # fmt: skip
+    report.check(
+        "ssh-keygen reads a user certificate with its principal and the authority's key",
+        "user certificate" in listed
+        and "alice" in listed
+        and f"Signing CA: ED25519 {fingerprint}" in listed
+        and "permit-pty" in listed
+        and refused.returncode != 0
+        and "root" in refused.stderr,
+    )
+
+    host = root / "host"
+    keygen("-q", "-t", "ed25519", "-N", "", "-f", host)
+    signed = python(SIGN_HOST, "--ca", "ops", argv=((root / "host.pub").read_text(),))
+    host_certificate = root / "host-cert.pub"
+    host_certificate.write_text(signed["certificate"])
+    listed = keygen("-L", "-f", host_certificate).stdout
+    report.check(
+        "a sandbox gets a host certificate for its key and names under the domain",
+        "host certificate" in listed
+        and "db.internal.acme.example" in listed
+        and signed["refused"] == "permission_denied",
+    )
+
+
 def versions(report, session, ciphertext):
     """Rotation, rewrap, the minimum, and the project key's rotation."""
     rotated = session.json("kms", "rotate", "orders")
@@ -382,6 +456,7 @@ def main():
         script(report, session, root)
         python = sandboxes(report, session, root, args, ciphertext)
         authorities(report, session, root, python)
+        ssh(report, session, root, python)
         versions(report, session, ciphertext)
         report.succeed(diagnostic=args.diagnostic_unjailed)
 

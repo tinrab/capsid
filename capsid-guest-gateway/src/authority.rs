@@ -10,7 +10,7 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Validate as _,
     bucket::{Access, Bucket},
-    ca,
+    ca::{self, CertificateKind},
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
@@ -256,9 +256,19 @@ fn ca(
                 now,
             )?))
         }
-        CaOperation::Issue(_) if access.is_some() => Err(Error::denied(format!(
-            "the caller binds certificate authority {name} only to trust it"
-        ))),
+        CaOperation::SignHost(request) if access == Some(ca::Access::Issue) => {
+            Ok(GuestReply::Signed(store.sign_ssh_certificate(
+                keyring,
+                project,
+                name.as_str(),
+                CertificateKind::Host,
+                request,
+                now,
+            )?))
+        }
+        CaOperation::Issue(_) | CaOperation::SignHost(_) if access.is_some() => Err(Error::denied(
+            format!("the caller binds certificate authority {name} only to trust it"),
+        )),
         _ => Err(Error::denied(format!(
             "the caller doesn't bind certificate authority {name}"
         ))),

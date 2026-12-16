@@ -195,6 +195,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/kms/{name}", post(kms_operation))
         .route("/ca/{name}/issue", post(ca_issue))
         .route("/ca/{name}/bundle", get(ca_bundle))
+        .route("/ca/{name}/sign-host", post(ca_sign_host))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
         .route("/ledgers/{name}/tail", get(tail))
@@ -330,6 +331,18 @@ async fn ca_issue(
     let operation = GuestOperation::Ca {
         name: authority_name(&name)?,
         operation: CaOperation::Issue(request),
+    };
+    Ok(Json(ask(&context, operation).await?))
+}
+
+async fn ca_sign_host(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    Json(request): Json<ca::SignRequest>,
+) -> Reply<ca::Signed> {
+    let operation = GuestOperation::Ca {
+        name: authority_name(&name)?,
+        operation: CaOperation::SignHost(request),
     };
     Ok(Json(ask(&context, operation).await?))
 }

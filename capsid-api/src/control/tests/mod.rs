@@ -595,6 +595,7 @@ impl World {
                 name: "internal".parse()?,
                 kind: ca::Kind::Tls,
                 domains: vec!["internal.acme.example".to_owned()],
+                principals: Vec::new(),
                 default_lifetime_ms: None,
                 max_lifetime_ms: None,
             })?,

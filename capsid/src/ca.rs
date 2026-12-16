@@ -13,7 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Name,
     api::route,
-    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, Kind},
+    ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, Kind, SignRequest, Signed},
 };
 use capsid_protocol::identity::{BUNDLE_FILE, CERTIFICATE_FILE, IssueRequest, Issued, KEY_FILE};
 use clap::Subcommand;
@@ -27,16 +27,24 @@ const KEY_MODE: u32 = 0o600;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Creates a TLS authority whose root may certify only its domains")]
+    #[command(about = "Creates an authority that may certify only its domains and principals")]
     Create {
         name: Name,
 
+        #[arg(long, default_value = "tls", help = "tls, or ssh for SSH certificates")]
+        kind: Kind,
+
         #[arg(
             long = "domain",
-            required = true,
             help = "A domain the authority certifies, with the names under it. Repeat for several"
         )]
         domains: Vec<String>,
+
+        #[arg(
+            long = "principal",
+            help = "A user an SSH authority may certify. Repeat for several"
+        )]
+        principals: Vec<String>,
 
         #[arg(
             long,
@@ -64,7 +72,7 @@ pub(crate) enum Command {
         name: String,
     },
 
-    #[command(about = "Changes the default and longest lifetime of certificates")]
+    #[command(about = "Changes the lifetimes of certificates, or an SSH authority's principals")]
     Set {
         name: String,
 
@@ -73,6 +81,12 @@ pub(crate) enum Command {
 
         #[arg(long, value_parser = parse::duration)]
         max_lifetime: Option<Duration>,
+
+        #[arg(
+            long = "principal",
+            help = "Replaces the users an SSH authority may certify. Repeat for several"
+        )]
+        principals: Vec<String>,
     },
 
     #[command(about = "Removes an authority and its root key")]
@@ -108,7 +122,27 @@ pub(crate) enum Command {
         output_dir: Option<PathBuf>,
     },
 
-    #[command(about = "Prints the roots that verify the authority's certificates, in PEM")]
+    #[command(about = "Signs an SSH user certificate for a public key and prints it")]
+    Sign {
+        name: String,
+
+        #[arg(long, help = "The public key, such as ~/.ssh/id_ed25519.pub")]
+        public_key: PathBuf,
+
+        #[arg(
+            long = "principal",
+            required = true,
+            help = "A user the certificate logs in as. Repeat for several"
+        )]
+        principals: Vec<String>,
+
+        #[arg(long, value_parser = parse::duration)]
+        lifetime: Option<Duration>,
+    },
+
+    #[command(
+        about = "Prints what verifies the authority's certificates: PEM roots, or SSH public keys"
+    )]
     Bundle {
         name: String,
     },
@@ -144,14 +178,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Create {
             name,
+            kind,
             domains,
+            principals,
             default_lifetime,
             max_lifetime,
         } => {
             let spec = AuthoritySpec {
                 name,
-                kind: Kind::Tls,
+                kind,
                 domains,
+                principals,
                 default_lifetime_ms: default_lifetime.map(millis),
                 max_lifetime_ms: max_lifetime.map(millis),
             };
@@ -189,10 +226,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             name,
             default_lifetime,
             max_lifetime,
+            principals,
         } => {
             let update = AuthorityUpdate {
                 default_lifetime_ms: default_lifetime.map(millis),
                 max_lifetime_ms: max_lifetime.map(millis),
+                principals: (!principals.is_empty()).then_some(principals),
             };
             let authority: Authority = client.post(&route::authority(&name), &update).await?;
             output.describe(&authority)?;
@@ -226,6 +265,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     }
                 })?,
             }
+        }
+        Command::Sign {
+            name,
+            public_key,
+            principals,
+            lifetime,
+        } => {
+            let request = SignRequest {
+                public_key: fs::read_to_string(public_key)?,
+                principals,
+                lifetime_seconds: lifetime.map(seconds).transpose()?,
+            };
+            let signed: Signed = client.post(&route::authority_sign(&name), &request).await?;
+            output.show(&signed, |out| out.write_all(signed.certificate.as_bytes()))?;
         }
         Command::Bundle { name } => {
             let bundle: Bundle = client.get(&route::authority_bundle(&name)).await?;
