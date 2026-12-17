@@ -8,7 +8,8 @@ in it reads `sleeping` and `woke` from the guest API. `capsid sleep` puts it to
 sleep at once; `start`, `capsid fs`, and a port forward wake it; a detached
 exec session and a hold keep it awake; a lifetime ends while a sandbox sleeps;
 and `stop` discards the checkpoint it sleeps in, so the next start boots it
-afresh.
+afresh. A guest that frees 512 MiB gives it back to the host through the
+balloon, booted and after a wake.
 """
 
 import json
@@ -18,7 +19,7 @@ import time
 import urllib.request
 
 from acceptance_arguments import suite_parser
-from acceptance_process import terminal
+from acceptance_process import resources, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 
@@ -53,6 +54,17 @@ while True:
             out.write(json.dumps(event) + "\\n")
     after = page["next"]
 """
+
+# Holds 512 MiB until it is killed.
+ALLOCATE = """
+import time
+held = bytes([1]) * (512 << 20)
+open("/root/held", "w").close()
+time.sleep(600)
+"""
+
+# What the VMM must give back of the 512 MiB.
+GIVEN_BACK_MIB = 384
 
 HOLD = (
     "import json, sys, urllib.request; urllib.request.urlopen(urllib.request.Request("
@@ -383,6 +395,81 @@ def main():
             and session.command("exec", NAME, "--", "cat", "/root/note")
             == "left in memory\n",
         )
+
+        def vmm_mib(name):
+            attempt = session.inspect(name)["attempt"]
+            status = json.loads(
+                (root / "attempts" / attempt / "status.json").read_text()
+            )
+            return resources(status["runtime"]["process"]["pid"])["rss_kib"] // 1024
+
+        def gives_back(name):
+            session.command(
+                "exec",
+                name,
+                "--",
+                "sh",
+                "-c",
+                "rm -f /root/held; setsid python3 /root/allocate.py "
+                "</dev/null >/dev/null 2>&1 & echo $! > /root/allocator",
+            )
+            session.wait(
+                lambda: (
+                    session.execute(
+                        "exec", name, "--", "test", "-e", "/root/held", expected=None
+                    ).returncode
+                    == 0
+                ),
+                60,
+                0.5,
+                description="the guest holding 512 MiB",
+            )
+            held = vmm_mib(name)
+            session.command(
+                "exec", name, "--", "sh", "-c", "kill $(cat /root/allocator)"
+            )
+            freed = session.wait(
+                lambda: (mib := vmm_mib(name)) <= held - GIVEN_BACK_MIB and mib,
+                60,
+                1,
+                description="the VMM giving memory back",
+            )
+            return {"held_mib": held, "freed_mib": freed}
+
+        session.command(
+            "run",
+            "-d",
+            "--name",
+            "roomy",
+            "--memory-mib",
+            "1024",
+            args.image,
+            "--",
+            "sleep",
+            "infinity",
+            timeout=300,
+        )
+        session.wait(
+            lambda: session.inspect("roomy")["observed"]["kind"] == "running",
+            WAKE_WAIT,
+            0.5,
+            description="a sandbox with a gibibyte",
+        )
+        session.command("fs", "write", "roomy", "/root/allocate.py", input=ALLOCATE)
+        report["booted_balloon"] = gives_back("roomy")
+        report.check("a booted guest gives freed memory back to the host")
+        session.command("sleep", "roomy", timeout=WAKE_WAIT)
+        session.wait(
+            lambda: session.inspect("roomy")["observed"]["kind"] == "stopped",
+            SLEEP_WAIT,
+            0.5,
+            description="the sandbox with a gibibyte sleeping",
+        )
+        session.command("exec", "roomy", "--", "true", timeout=WAKE_WAIT)
+        report["woken_balloon"] = gives_back("roomy")
+        report.check("a woken guest gives freed memory back to the host")
+        session.command("stop", "roomy", timeout=WAKE_WAIT)
+        session.command("rm", "roomy", timeout=WAKE_WAIT)
 
         put_to_sleep()
         session.command("rm", NAME, timeout=WAKE_WAIT)

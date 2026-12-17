@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     io::{self, IoSliceMut, Read, Write as _},
     mem::MaybeUninit,
     os::{
@@ -15,7 +16,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{
     NOBODY, net,
     secret::{PIECE_BYTES, SealedFile, Value},
-    userfault::{Event, Userfault},
+    userfault::{Event, Filled, Userfault},
 };
 use capsid_model::RuntimeMode;
 use capsid_runtime::firecracker::MEMORY_SOCKET;
@@ -79,7 +80,11 @@ fn run(listener: &UnixListener, vmm: u32, mut pieces: Pieces) -> Result<()> {
     let (stream, process) = accept(listener, vmm)?;
     let result = handshake(&stream).and_then(|(regions, userfault)| {
         let placement = Placement::create(regions, pieces.sealed.length())?;
-        serve(&mut pieces, &placement, &mut Userfault::new(userfault))
+        serve(
+            &mut pieces,
+            &placement,
+            &mut Served::new(Userfault::new(userfault)),
+        )
     });
     let Err(error) = result else {
         return Ok(());
@@ -298,33 +303,65 @@ trait Guest {
     fn unregister(&mut self, address: u64, length: u64) -> Result<()>;
 }
 
-impl Guest for Userfault {
-    fn next_fault(&mut self) -> Result<Option<u64>> {
-        match self.next_event()? {
-            Some(Event::Fault(address)) => Ok(Some(address)),
-            // The VMs have no balloon; one that gave memory back would need
-            // the page server to forget the pieces it placed.
-            Some(Event::Remove) => Err(Error::invalid(
-                "the guest gave memory back, which the page server does not handle",
-            )),
-            None => Ok(None),
+// The VMM's userfaultfd, with the faults read while waiting for a change of
+// its memory to be read, which come next.
+struct Served {
+    userfault: Userfault,
+
+    faults: VecDeque<u64>,
+}
+
+impl Served {
+    fn new(userfault: Userfault) -> Self {
+        Self {
+            userfault,
+            faults: VecDeque::new(),
         }
     }
 
+    // Reads what waits, so the kernel lets the next fill through. A range
+    // the balloon gave back needs nothing now: a later fault in it finds its
+    // piece placed and gets a zero page.
+    fn read_events(&mut self) -> Result<()> {
+        while let Some(event) = self.userfault.next_event()? {
+            if let Event::Fault(address) = event {
+                self.faults.push_back(address);
+            }
+        }
+        Ok(())
+    }
+
+    fn fill(&mut self, fill: impl Fn(&Userfault) -> capsid_host::Result<Filled>) -> Result<()> {
+        while fill(&self.userfault)? == Filled::Changing {
+            self.read_events()?;
+            thread::yield_now();
+        }
+        Ok(())
+    }
+}
+
+impl Guest for Served {
+    fn next_fault(&mut self) -> Result<Option<u64>> {
+        if self.faults.is_empty() {
+            self.read_events()?;
+        }
+        Ok(self.faults.pop_front())
+    }
+
     fn copy(&mut self, address: u64, bytes: &[u8], page: u64) -> Result<()> {
-        Ok(Self::copy(self, address, bytes, page)?)
+        self.fill(|userfault| userfault.copy(address, bytes, page))
     }
 
     fn zero(&mut self, address: u64, length: u64, page: u64) -> Result<()> {
-        Ok(Self::zero(self, address, length, page)?)
+        self.fill(|userfault| userfault.zero(address, length, page))
     }
 
     fn wake(&mut self, address: u64, length: u64) -> Result<()> {
-        Ok(Self::wake(self, address, length)?)
+        Ok(self.userfault.wake(address, length)?)
     }
 
     fn unregister(&mut self, address: u64, length: u64) -> Result<()> {
-        Ok(Self::unregister(self, address, length)?)
+        Ok(self.userfault.unregister(address, length)?)
     }
 }
 
@@ -341,9 +378,12 @@ fn serve(pieces: &mut Pieces, placement: &Placement, guest: &mut impl Guest) -> 
                 .piece_at(address)
                 .ok_or_else(|| Error::invalid("the guest faulted outside its memory"))?;
             let slot = to_usize(index, "piece index")?;
+            // The fault came before the copy that answered it, or the balloon
+            // gave the page back since. A freed page's bytes don't matter, and
+            // zeros leave a page that is there as it is.
             if placed[slot] {
-                // The fault came before the copy that answered it.
                 if let Some((page, length)) = placement.page_at(address) {
+                    guest.zero(page, length, length)?;
                     guest.wake(page, length)?;
                 }
 

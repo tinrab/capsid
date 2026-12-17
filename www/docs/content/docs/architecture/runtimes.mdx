@@ -34,6 +34,11 @@ A VM sees these disks:
 
 The agent puts the private disk on top of the application disk, so your program sees one normal filesystem.
 
+Every VM also has a **balloon** device with free page reporting.
+The guest kernel tells Firecracker which pages it freed, and Firecracker drops them, so the host gets that memory back while the guest still sees all of its memory.
+The balloon never inflates: the guest keeps its whole `memory_mib`, a worker still reserves all of it, and a guest that runs short takes pages back from the balloon.
+A restore that the page server fills keeps working when the balloon drops pages it already placed: a later fault there gets a page of zeros.
+
 ## gVisor
 
 gVisor is a kernel written in Go that runs as an ordinary process.

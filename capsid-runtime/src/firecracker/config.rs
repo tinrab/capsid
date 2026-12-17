@@ -17,6 +17,17 @@ pub struct VmConfig {
     vsock: Vsock,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network_interfaces: Vec<NetworkInterface>,
+    balloon: Balloon,
+}
+
+// The guest reports the pages it frees and Firecracker drops them, so the
+// host gets the memory back while the guest still sees all of it. It never
+// inflates, and gives pages back to a guest short of memory.
+#[derive(Serialize)]
+struct Balloon {
+    amount_mib: u64,
+    deflate_on_oom: bool,
+    free_page_reporting: bool,
 }
 
 #[derive(Serialize)]
@@ -119,6 +130,11 @@ impl VmConfig {
                 uds_path: vsock,
             },
             network_interfaces: Vec::new(),
+            balloon: Balloon {
+                amount_mib: 0,
+                deflate_on_oom: true,
+                free_page_reporting: true,
+            },
         }
     }
 
@@ -139,6 +155,28 @@ impl VmConfig {
     pub fn write(&self, path: &Path) -> Result<()> {
         capsid_host::atomic_json(path, self)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o444))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_every_vm_has_a_balloon_that_reports_free_pages_and_never_inflates() -> Result {
+        let config = VmConfig::new("vmlinux".to_owned(), "", 1, 512, "vsock".to_owned());
+        let value = serde_json::to_value(&config)?;
+        assert_eq!(
+            value["balloon"],
+            serde_json::json!({
+                "amount_mib": 0,
+                "deflate_on_oom": true,
+                "free_page_reporting": true
+            })
+        );
         Ok(())
     }
 }

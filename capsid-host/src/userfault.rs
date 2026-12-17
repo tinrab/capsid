@@ -79,6 +79,15 @@ pub enum Event {
     Remove,
 }
 
+// How a copy or a zero fill ended. While the VMM changes its memory, as a
+// balloon that gives pages back does, the kernel refuses to fill it until
+// the event that says so is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filled {
+    Done,
+    Changing,
+}
+
 // A userfaultfd that another process, the VMM, created and registered its
 // guest memory with, as a page server holds it. Its calls only fill and
 // release memory the VMM registered.
@@ -113,35 +122,39 @@ impl Userfault {
 
     // Copies `bytes` to `address` and wakes the threads that wait there.
     // Pages already there are kept, a page of `page` bytes at a time.
-    pub fn copy(&self, address: u64, bytes: &[u8], page: u64) -> Result<()> {
+    pub fn copy(&self, address: u64, bytes: &[u8], page: u64) -> Result<Filled> {
         match self.copy_range(address, bytes) {
             Err(Errno::EXIST) => {
                 for (index, chunk) in bytes.chunks(to_usize(page, "page size")?).enumerate() {
                     let at = address + len_u64(index) * page;
                     match self.copy_range(at, chunk) {
                         Ok(()) | Err(Errno::EXIST) => {}
+                        Err(Errno::AGAIN) => return Ok(Filled::Changing),
                         Err(error) => return Err(error.into()),
                     }
                 }
-                Ok(())
+                Ok(Filled::Done)
             }
-            result => Ok(result?),
+            Err(Errno::AGAIN) => Ok(Filled::Changing),
+            result => Ok(result.map(|()| Filled::Done)?),
         }
     }
 
     // Maps zeros at `address` and wakes the threads that wait there.
-    pub fn zero(&self, address: u64, length: u64, page: u64) -> Result<()> {
+    pub fn zero(&self, address: u64, length: u64, page: u64) -> Result<Filled> {
         match self.zero_range(address, length) {
             Err(Errno::EXIST) => {
                 for at in (address..address + length).step_by(to_usize(page, "page size")?) {
                     match self.zero_range(at, page) {
                         Ok(()) | Err(Errno::EXIST) => {}
+                        Err(Errno::AGAIN) => return Ok(Filled::Changing),
                         Err(error) => return Err(error.into()),
                     }
                 }
-                Ok(())
+                Ok(Filled::Done)
             }
-            result => Ok(result?),
+            Err(Errno::AGAIN) => Ok(Filled::Changing),
+            result => Ok(result.map(|()| Filled::Done)?),
         }
     }
 
@@ -180,10 +193,12 @@ impl Userfault {
             match result {
                 Ok(()) => return Ok(()),
                 // The VMM's memory changed under the copy; what was copied
-                // stays, and the rest is copied again.
-                Err(Errno::AGAIN) => {
-                    done += usize::try_from(copy.copy).unwrap_or_default();
-                }
+                // stays, and the rest is copied again. Nothing copied means
+                // the change waits for its event to be read.
+                Err(Errno::AGAIN) => match usize::try_from(copy.copy) {
+                    Ok(copied) if copied > 0 => done += copied,
+                    _ => return Err(Errno::AGAIN),
+                },
                 Err(error) => return Err(error),
             }
         }
@@ -206,11 +221,13 @@ impl Userfault {
             // writes its result into `zero`.
             match unsafe { ioctl(&self.0, Updater::<ZEROPAGE, _>::new(&mut zero)) } {
                 // As for a copy, what was mapped stays.
-                Err(Errno::AGAIN) => {
-                    let done = u64::try_from(zero.zeropage).unwrap_or_default();
-                    address += done;
-                    length -= done;
-                }
+                Err(Errno::AGAIN) => match u64::try_from(zero.zeropage) {
+                    Ok(done) if done > 0 => {
+                        address += done;
+                        length -= done;
+                    }
+                    _ => return Err(Errno::AGAIN),
+                },
                 result => return result,
             }
         }

@@ -25,9 +25,20 @@ enum Call {
     Unregister(u64),
 }
 
+// What the VMM's userfaultfd reports next.
+enum Step {
+    Fault(u64),
+
+    // The balloon gives the page at this address back.
+    Remove(u64),
+}
+
+// Guest memory whose pages, as the kernel's, are filled once and kept until
+// they are given back.
 struct FakeGuest {
     memory: Vec<u8>,
-    faults: VecDeque<u64>,
+    present: Vec<bool>,
+    steps: VecDeque<Step>,
     calls: Vec<Call>,
 }
 
@@ -40,24 +51,45 @@ impl FakeGuest {
         };
         to_usize(offset, "guest offset")
     }
+
+    // Writes `bytes` into the pages at `address` that aren't there yet.
+    fn fill(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        let offset = Self::offset(address)?;
+        let page = to_usize(PAGE, "page")?;
+        for (index, chunk) in bytes.chunks(page).enumerate() {
+            let at = offset + index * page;
+            if !self.present[at / page] {
+                self.memory[at..at + chunk.len()].copy_from_slice(chunk);
+                self.present[at / page] = true;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Guest for FakeGuest {
     fn next_fault(&mut self) -> Result<Option<u64>> {
-        Ok(self.faults.pop_front())
+        while let Some(step) = self.steps.pop_front() {
+            match step {
+                Step::Fault(address) => return Ok(Some(address)),
+                Step::Remove(address) => {
+                    let page = Self::offset(address)? / to_usize(PAGE, "page")?;
+                    self.present[page] = false;
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn copy(&mut self, address: u64, bytes: &[u8], page: u64) -> Result<()> {
         assert_eq!(page, PAGE);
-        let offset = Self::offset(address)?;
-        self.memory[offset..offset + bytes.len()].copy_from_slice(bytes);
+        self.fill(address, bytes)?;
         self.calls.push(Call::Copy(address, bytes.len()));
         Ok(())
     }
 
     fn zero(&mut self, address: u64, length: u64, _page: u64) -> Result<()> {
-        let offset = Self::offset(address)?;
-        self.memory[offset..offset + to_usize(length, "length")?].fill(0);
+        self.fill(address, &vec![0; to_usize(length, "length")?])?;
         self.calls.push(Call::Zero(address, length));
         Ok(())
     }
@@ -123,9 +155,14 @@ fn sealed(data: &[u8]) -> testing::Result<(tempfile::TempDir, SealedFile)> {
 }
 
 fn guest(faults: impl IntoIterator<Item = u64>) -> Result<FakeGuest> {
+    guest_with(faults.into_iter().map(Step::Fault))
+}
+
+fn guest_with(steps: impl IntoIterator<Item = Step>) -> Result<FakeGuest> {
     Ok(FakeGuest {
         memory: vec![0xEE; to_usize(LENGTH, "length")?],
-        faults: faults.into_iter().collect(),
+        present: vec![false; to_usize(LENGTH / PAGE, "pages")?],
+        steps: steps.into_iter().collect(),
         calls: Vec::new(),
     })
 }
@@ -170,14 +207,35 @@ fn test_the_page_server_places_the_faulted_piece_first_then_the_rest() -> testin
 }
 
 #[test]
-fn test_a_fault_on_a_placed_piece_only_wakes_its_page() -> testing::Result {
+fn test_a_fault_on_a_placed_piece_keeps_a_page_that_is_there_and_zeros_one_given_back()
+-> testing::Result {
     let data = memory()?;
-    let (_directory, sealed) = sealed(&data)?;
     let placement = Placement::create(regions(), LENGTH)?;
+    // The second fault came before the copy that answered the first.
+    let (_directory, file) = sealed(&data)?;
     let mut guest = guest([BASES[0] + 10, BASES[0] + PAGE + 10])?;
-    serve(&mut Pieces::new(sealed, None), &placement, &mut guest)?;
-    assert_eq!(guest.calls[1], Call::Wake(BASES[0] + PAGE));
+    serve(&mut Pieces::new(file, None), &placement, &mut guest)?;
+    assert_eq!(
+        guest.calls[1..3],
+        [
+            Call::Zero(BASES[0] + PAGE, PAGE),
+            Call::Wake(BASES[0] + PAGE)
+        ]
+    );
     assert_eq!(guest.memory, data);
+
+    // The balloon gave the page back after its piece was placed.
+    let (_again, file) = sealed(&data)?;
+    let mut guest = guest_with([
+        Step::Fault(BASES[0] + 10),
+        Step::Remove(BASES[0] + PAGE),
+        Step::Fault(BASES[0] + PAGE + 10),
+    ])?;
+    serve(&mut Pieces::new(file, None), &placement, &mut guest)?;
+    let mut expected = data;
+    let page = to_usize(PAGE, "page")?;
+    expected[page..2 * page].fill(0);
+    assert_eq!(guest.memory, expected);
     Ok(())
 }
 

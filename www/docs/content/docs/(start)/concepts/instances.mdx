@@ -67,6 +67,8 @@ The next `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH session,
 `capsid stop` throws the saved memory away instead, and the next start boots it afresh.
 See [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep).
 
+A Firecracker sandbox that is awake also gives back the memory its programs free, through a [balloon](/docs/architecture/runtimes#firecracker), though its worker still reserves all of it.
+
 ## Restarting
 
 By default, an instance that ends stays down.
