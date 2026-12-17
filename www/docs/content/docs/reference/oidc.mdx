@@ -82,3 +82,12 @@ A person keeps at most 16 live sessions, and the next sign-in revokes the oldest
 | `capsid session ls`        | `GET /v1/sessions`                          | Your own; everyone's with `session.read` |
 | `capsid session revoke ID` | `POST /v1/sessions/ID/revoke`               | Your own; anyone's with `session.write`  |
 | `capsid logout`            | `POST /v1/sessions/current/revoke`          | A session                                |
+| `capsid ssh setup`         | `POST /v1/sessions/current/ssh-certificate` | A session                                |
+
+## SSH certificates
+
+The leader makes an Ed25519 key for sessions beside the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh)'s host key.
+A session's certificate has the session's ID as its key ID and the person's name as its principal, and ends when the session does.
+The gateway looks the session up on every channel, so a revoked session stops at the next one.
+
+The login is `SANDBOX`, in the session's project, or `PROJECT/SANDBOX`.

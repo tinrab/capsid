@@ -7,7 +7,8 @@ use capsid_model::{
     access::{Action, Bearer, Object, ObjectKind, Principal, Subject, Verb},
     activity::Entry,
     api::route,
-    oidc::{CURRENT_SESSION, Provider, Revoked, Session, SignInRequest},
+    ca::Signed,
+    oidc::{CURRENT_SESSION, Provider, Revoked, Session, SignInRequest, SshCertificateRequest},
     time::UnixMillis,
 };
 use capsid_oidc::Person;
@@ -228,5 +229,36 @@ impl Request for Revoke {
 
         let session = store.revoke_session(id, now)?;
         Ok(Revoked { session })
+    }
+}
+
+// An SSH certificate for the caller's own session, which the gateway takes
+// as the person until the session ends.
+pub(crate) struct Certify {
+    pub caller: Caller,
+
+    pub request: SshCertificateRequest,
+}
+
+impl Request for Certify {
+    type Reply = Signed;
+
+    fn run(self, context: Context<'_>) -> Result<Signed> {
+        let Principal::Person { session, .. } = &self.caller.principal else {
+            return Err(Error::invalid(format!(
+                "{} has no session to certify; only a person who signed in has one",
+                self.caller.principal
+            )));
+        };
+        let store = context.store;
+        let session = store
+            .live_session(*session, context.wall)?
+            .ok_or_else(Error::invalid_token)?;
+        Ok(store.sign_session_ssh_certificate(
+            context.keyring,
+            &session,
+            &self.request.public_key,
+            context.wall,
+        )?)
     }
 }

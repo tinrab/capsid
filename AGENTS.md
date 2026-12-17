@@ -135,7 +135,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `authorities` module keeps projects' certificate authorities, with the newest root's key sealed by the project's key, and issues their certificates.
   Its `kms` module keeps the versions of KMS keys, each sealed by its project's key, rotates them on their period, and runs each operation for the API and the guest gateway.
   Its `certificates` module keeps the ACME account and the certificates of route hosts, with their keys sealed under the keyring's root, and plans what to order, renew, or check.
-  Its `ssh_gateway` module keeps the SSH gateway's host key, sealed under the keyring's root, and finds the SSH authority whose key signed a certificate.
+  Its `ssh_gateway` module keeps the SSH gateway's host key and the key that certifies people's sessions, each sealed under the keyring's root, and finds the SSH authority whose key signed a certificate.
   Its `oidc` module keeps the OIDC providers people sign in through, with their client secrets sealed under the keyring's root, and `sessions` the sessions of people who signed in, by the SHA-256 of their bearers.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
@@ -192,7 +192,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization, and the same router for scripts' forwarded requests, which act as the script with the roles granted to it.
   Its `ssh` module is the SSH gateway a controller serves at `--ssh-listen`: certificates from projects' SSH authorities sign in as the `ssh/AUTHORITY/PRINCIPAL` subject, with the cluster's host key from the controller store, and the login names the sandbox; shells and commands run as exec sessions, the `sftp` subsystem as `capsid fs` operations, and `direct-tcpip` as TCP attachments to a declared port.
   Its `sign_in` module runs a person's sign-in on the leader as one streamed request: the device code, then the session once the provider vouches for a person who holds a role.
-  A session's bearer acts as the person with the groups they signed in with.
+  A session's bearer acts as the person with the groups they signed in with, through the API and, with a certificate of the session, the SSH gateway.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 
 ### Binaries

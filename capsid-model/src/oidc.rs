@@ -397,6 +397,13 @@ pub enum SignInLine {
     },
 }
 
+// A key for the session's SSH certificate, as an OpenSSH public key line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshCertificateRequest {
+    pub public_key: String,
+}
+
 // Who `capsid session revoke` and `capsid logout` end.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

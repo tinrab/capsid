@@ -569,8 +569,10 @@ CREATE TABLE IF NOT EXISTS authority_keys (
     generation INTEGER NOT NULL,
     envelope BLOB NOT NULL
 );
-CREATE TABLE IF NOT EXISTS ssh_host_key (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+-- The SSH gateway's host key, and the key of the authority that certifies
+-- people's sessions; each sealed under the keyring's root.
+CREATE TABLE IF NOT EXISTS ssh_gateway_keys (
+    role TEXT PRIMARY KEY CHECK (role IN ('host', 'sign_in')),
     key TEXT NOT NULL,
     public_key TEXT NOT NULL,
     envelope BLOB NOT NULL

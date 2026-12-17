@@ -1,12 +1,21 @@
-use std::{io::Write, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::{Command as Process, ExitCode},
+};
 
 use capsid_client::{Client, Credentials};
-use capsid_core::Category;
+use capsid_core::{Category, IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
-    api::route,
-    oidc::{CURRENT_SESSION, Revoked, Session, SignInLine, SignInRequest},
+    api::{SshHostKey, route},
+    ca::Signed,
+    oidc::{CURRENT_SESSION, Revoked, Session, SignInLine, SignInRequest, SshCertificateRequest},
+    time::UnixMillis,
 };
 use clap::{Args, Subcommand};
 
@@ -77,6 +86,15 @@ pub(crate) async fn login(
     credentials.token = bearer;
     credentials.expires_at = Some(session.expires_at);
     context::keep_sign_in(&name, &credentials)?;
+    let key = context::ssh_key(&name)?;
+    if key.exists() {
+        certify(&Client::https(&credentials)?, &key).await?;
+        output.progress(format_args!(
+            "renewed the SSH certificate of {}",
+            key.display()
+        ));
+    }
+
     if output.json {
         output.describe(&session)?;
     } else {
@@ -163,4 +181,112 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Args)]
+pub(crate) struct SetupArgs {
+    #[arg(
+        long,
+        help = "The name of the cluster's SSH gateway, such as ssh.acme.example"
+    )]
+    host: String,
+
+    #[arg(long, help = "The gateway's port, when it isn't 22")]
+    port: Option<u16>,
+}
+
+const SSH_PORT: u16 = 22;
+
+// Makes the context's SSH key when it has none, certifies it for the session,
+// and trusts the gateway's host key.
+pub(crate) async fn setup(
+    args: SetupArgs,
+    context: Option<&str>,
+    output: Output,
+) -> Result<ExitCode> {
+    let (name, _, credentials) = context::sign_in_credentials(context)?;
+    let client = Client::https(&credentials)?;
+    let key = context::ssh_key(&name)?;
+    if !key.exists() {
+        let status = Process::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C"])
+            .arg(format!("capsid-{name}"))
+            .arg("-f")
+            .arg(&key)
+            .status()?;
+        if !status.success() {
+            return Err(Error::internal(format!("ssh-keygen exited with {status}")));
+        }
+    }
+
+    let signed = certify(&client, &key).await?;
+    let host_key: SshHostKey = client.get(route::CLUSTER_SSH_HOST_KEY).await?;
+    // OpenSSH looks a host on another port up as `[host]:port`.
+    let pattern = match args.port {
+        Some(port) if port != SSH_PORT => format!("[{}]:{port}", args.host),
+        _ => args.host.clone(),
+    };
+    trust(&format!("{pattern} {}", host_key.public_key))?;
+    output.progress(format_args!(
+        "certified {} until {}",
+        key.display(),
+        UnixMillis::from_ms(signed.expires_at_ms).timestamp()
+    ));
+    let mut stdout = output::stdout();
+    writeln!(stdout, "Host {}", args.host)?;
+    if let Some(port) = args.port {
+        writeln!(stdout, "    Port {port}")?;
+    }
+
+    writeln!(stdout, "    IdentityFile {}", key.display())?;
+    writeln!(
+        stdout,
+        "    CertificateFile {}",
+        certificate_path(&key).display()
+    )?;
+    writeln!(stdout, "    IdentitiesOnly yes")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn certificate_path(key: &Path) -> PathBuf {
+    let mut path = key.as_os_str().to_owned();
+    path.push("-cert.pub");
+    PathBuf::from(path)
+}
+
+// Writes the certificate of the key at `key` for the client's session.
+async fn certify(client: &Client, key: &Path) -> Result<Signed> {
+    let mut public = key.as_os_str().to_owned();
+    public.push(".pub");
+    let request = SshCertificateRequest {
+        public_key: fs::read_to_string(PathBuf::from(public))?.trim().to_owned(),
+    };
+    let signed: Signed = client
+        .post(route::CURRENT_SESSION_SSH_CERTIFICATE, &request)
+        .await?;
+    files::atomic_write(&certificate_path(key), |file| {
+        file.write_all(signed.certificate.as_bytes())
+    })?;
+    Ok(signed)
+}
+
+// Adds `line` to `~/.ssh/known_hosts` unless it is there.
+fn trust(line: &str) -> Result<()> {
+    let home = env::var_os("HOME").ok_or_else(|| Error::invalid("set HOME to find ~/.ssh"))?;
+    let directory = PathBuf::from(home).join(".ssh");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let path = directory.join("known_hosts");
+    let known = fs::read_to_string(&path)
+        .ignore_not_found()?
+        .unwrap_or_default();
+    if known.lines().any(|known| known.trim() == line) {
+        return Ok(());
+    }
+
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    writeln!(file, "{line}")?;
+    Ok(())
 }

@@ -4,7 +4,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
 use capsid_model::{
-    ProjectId, ScriptId,
+    ProjectId, ScriptId, SessionId,
     access::{
         Action, Bearer, Object, ObjectKind, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES,
         Verb,
@@ -196,14 +196,18 @@ pub(crate) fn authenticate_script(
     select(store, identity, selected, now)
 }
 
-// A session of the SSH gateway: the caller that a principal of the
-// certificate acts as, in the project of the authority that signed it, and
-// the sandbox the login names.
+// A session of the SSH gateway: the caller that the certificate signs in,
+// and the sandbox the login names. A certificate of a project's SSH
+// authority acts as one of its principals, in the authority's project; one
+// of the sign-in authority acts as the person whose session its key ID
+// names, in the project the login names before a `/`, or at home.
 pub(crate) struct AuthorizeSsh {
     // The certificate's signing key, as an OpenSSH public key line.
     pub signing_key: String,
 
     pub principals: Vec<String>,
+
+    pub key_id: String,
 
     pub login: String,
 }
@@ -224,6 +228,9 @@ impl Request for AuthorizeSsh {
         let store = context.store;
         let now = context.wall;
         store.set_scope(Scope::All);
+        if store.is_sign_in_ssh_key(&self.signing_key)? {
+            return self.person(store, now);
+        }
 
         let authority = store
             .find_ssh_authority(&self.signing_key, now)?
@@ -257,6 +264,33 @@ impl Request for AuthorizeSsh {
             authority.name,
             self.login
         )))
+    }
+}
+
+impl AuthorizeSsh {
+    fn person(self, store: &mut ControllerStore, now: UnixMillis) -> Result<SshSession> {
+        let session = self
+            .key_id
+            .parse::<SessionId>()
+            .ok()
+            .map(|id| store.live_session(id, now))
+            .transpose()?
+            .flatten()
+            .filter(|session| self.principals.contains(&session.person))
+            .ok_or_else(|| {
+                Error::unauthenticated(
+                    "the certificate's session has ended; run capsid login and capsid ssh setup",
+                )
+            })?;
+        let (project, sandbox) = match self.login.rsplit_once('/') {
+            Some((project, sandbox)) => (Some(project), sandbox),
+            None => (None, self.login.as_str()),
+        };
+        let caller = select(store, session_identity(session), project, now)?;
+        let principal = caller.principal.clone();
+        admit(store, caller, sandbox, now)?.ok_or_else(|| {
+            Error::denied(format!("{principal} may not {EXEC} on instance {sandbox}"))
+        })
     }
 }
 

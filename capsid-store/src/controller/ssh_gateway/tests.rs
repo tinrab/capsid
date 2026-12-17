@@ -1,6 +1,6 @@
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_model::{
-    Valid,
+    OidcId, SessionId, Valid,
     ca::{AuthoritySpec, Kind},
 };
 
@@ -14,8 +14,8 @@ fn test_the_host_key_is_made_once_and_opens_with_the_keyring() -> Result {
     let (mut store, keyring, _) = testing::keyed_project()?;
     assert!(store.ssh_host_key(&keyring)?.is_none());
     let root = keyring.root()?;
-    assert!(store.ensure_ssh_host_key(&root)?);
-    assert!(!store.ensure_ssh_host_key(&root)?);
+    assert!(store.ensure_ssh_gateway_keys(&root)?);
+    assert!(!store.ensure_ssh_gateway_keys(&root)?);
     let Some(host) = store.ssh_host_key(&keyring)? else {
         unreachable!("the host key was made");
     };
@@ -61,5 +61,47 @@ fn test_an_ssh_authority_is_found_by_a_trusted_root_key() -> Result {
             .find_ssh_authority(&rotated.root()?.certificate, later)?
             .is_some()
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_session_certificate_names_the_session_and_ends_with_it() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    store.ensure_ssh_gateway_keys(&keyring.root()?)?;
+    let Some(authority) = store.sign_in_ssh_public_key()? else {
+        unreachable!("the sign-in authority was made");
+    };
+    assert_ne!(Some(&authority), store.ssh_host_public_key()?.as_ref());
+    assert!(store.is_sign_in_ssh_key(&authority)?);
+    let host = store.ssh_host_public_key()?.unwrap_or_default();
+    assert!(!store.is_sign_in_ssh_key(&host)?);
+
+    let session = Session {
+        id: SessionId::new(),
+        provider: OidcId::new(),
+        provider_name: "corp".to_owned(),
+        project: Some(project),
+        person: "alice@acme.example".to_owned(),
+        groups: Vec::new(),
+        created_at: NOW,
+        expires_at: NOW.after(HOUR_MS),
+        revoked_at: None,
+        peer: None,
+    };
+    let user = ssh::generate_root("alice@laptop")?;
+    let signed =
+        store.sign_session_ssh_certificate(&keyring, &session, user.public_key.trim(), NOW)?;
+    assert!(
+        signed
+            .certificate
+            .starts_with("ssh-ed25519-cert-v01@openssh.com ")
+    );
+    assert!(
+        signed
+            .certificate
+            .trim_end()
+            .ends_with(&session.id.to_string())
+    );
+    assert_eq!(signed.expires_at_ms, session.expires_at.as_ms());
     Ok(())
 }

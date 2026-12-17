@@ -18,8 +18,8 @@ const REWRAP_INTERVAL: Duration = Duration::from_secs(1);
 // identity keys.
 const IDENTITY_INTERVAL: Duration = Duration::from_secs(1);
 
-// How often the leader checks that the SSH gateway's host key exists.
-const SSH_HOST_KEY_INTERVAL: Duration = Duration::from_secs(1);
+// How often the leader checks that the SSH gateway's keys exist.
+const SSH_GATEWAY_KEYS_INTERVAL: Duration = Duration::from_secs(1);
 
 // How often the leader rotates the KMS keys whose period has passed.
 const KMS_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ pub(crate) struct Sealing {
     rewrapped: Every,
     identity: Every,
     kms: Every,
-    ssh_host_key: Every,
+    ssh_gateway_keys: Every,
     reported: Repeated,
 }
 
@@ -40,7 +40,7 @@ impl Default for Sealing {
             rewrapped: Every::new(REWRAP_INTERVAL),
             identity: Every::new(IDENTITY_INTERVAL),
             kms: Every::new(KMS_ROTATION_INTERVAL),
-            ssh_host_key: Every::new(SSH_HOST_KEY_INTERVAL),
+            ssh_gateway_keys: Every::new(SSH_GATEWAY_KEYS_INTERVAL),
             reported: Repeated::default(),
         }
     }
@@ -66,8 +66,8 @@ impl Sealing {
             report("workload identity keys", maintain_identity(store, keyring));
         }
 
-        if leading && self.ssh_host_key.due() {
-            report("SSH host key", ensure_ssh_host_key(store, keyring));
+        if leading && self.ssh_gateway_keys.due() {
+            report("SSH gateway keys", ensure_ssh_gateway_keys(store, keyring));
         }
 
         if leading && self.kms.due() {
@@ -83,8 +83,8 @@ fn rewrap(store: &mut ControllerStore, keyring: &Keyring) -> Result<u64> {
     Ok(store.rewrap_keyring(&keyring.root()?)?)
 }
 
-fn ensure_ssh_host_key(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {
-    Ok(store.ensure_ssh_host_key(&keyring.root()?)?)
+fn ensure_ssh_gateway_keys(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {
+    Ok(store.ensure_ssh_gateway_keys(&keyring.root()?)?)
 }
 
 fn maintain_identity(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {

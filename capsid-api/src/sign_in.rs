@@ -13,7 +13,8 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     OidcId,
     api::route,
-    oidc::{Provider, Revoked, Session, SignInLine, SignInRequest},
+    ca::Signed,
+    oidc::{Provider, Revoked, Session, SignInLine, SignInRequest, SshCertificateRequest},
     time::UnixMillis,
 };
 use capsid_oidc::{DeviceCode, Mapping, Poll, Settings};
@@ -188,9 +189,22 @@ async fn revoke(state: ApiState, Path(id): Path<String>) -> Result<Json<Revoked>
     state.reply(control::Revoke { caller, id }).await
 }
 
+async fn certify(
+    state: ApiState,
+    Json(request): Json<SshCertificateRequest>,
+) -> Result<Json<Signed>> {
+    let caller = state.caller()?.clone();
+    state.reply(control::Certify { caller, request }).await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::SIGN_IN, Access::Open, post(sign_in))
         .route(route::SESSIONS, Access::Authenticated, get(list))
         .route(route::SESSION_REVOKE, Access::Authenticated, post(revoke))
+        .route(
+            route::CURRENT_SESSION_SSH_CERTIFICATE,
+            Access::Authenticated,
+            post(certify),
+        )
 }

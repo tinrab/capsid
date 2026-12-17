@@ -149,7 +149,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Context(command) => context::run(command, output),
-        Commands::Ssh(args) => ssh::run(args, context),
+        Commands::Ssh(mut args) => match args.command.take() {
+            Some(ssh::SshCommand::Setup(setup)) => block_on(sign_in::setup(setup, context, output)),
+            None => ssh::run(args, context),
+        },
         Commands::Login(args) => block_on(sign_in::login(args, context, output)),
         Commands::Logout => block_on(sign_in::logout(context, output)),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),

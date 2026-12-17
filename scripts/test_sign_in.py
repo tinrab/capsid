@@ -7,11 +7,13 @@ the suite approves it at the provider, the controller verifies the ID token
 and opens a session that acts as the person. A person who holds no role, and
 an email outside the provider's domains, are refused. A grant to a person
 lets them in, and a grant to the person's group lets them run commands in a
-sandbox. The sign-in is in the activity log with the client's address,
+sandbox, through the API and, after `capsid ssh setup`, through the SSH
+gateway. The sign-in is in the activity log with the client's address,
 `whoami` names the person and their groups, and `session ls` lists the
-session. Revoking it stops the next request, with a hint to sign in again;
-`capsid logout` ends a session the same way, an expired session gets the
-same hint, and removing the provider removes its grants and sessions.
+session. Revoking it stops the next request, with a hint to sign in again,
+and the next SSH channel; `capsid logout` ends a session the same way, an
+expired session gets the same hint, and removing the provider removes its
+grants and sessions.
 """
 
 import json
@@ -22,6 +24,7 @@ import subprocess
 import time
 
 from acceptance_arguments import suite_parser
+from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
 from cli_session import EXIT_CODES, CliSession
 from cluster_fixture import free_endpoint
@@ -101,10 +104,27 @@ def listening(endpoint):
         return probe.connect_ex((host, int(port))) == 0
 
 
+def ssh(person, gateway, login, command, config):
+    return subprocess.run(
+        [
+            *("ssh", "-F", config, "-o", "BatchMode=yes"),
+            *("-o", "StrictHostKeyChecking=yes", "-o", "LogLevel=ERROR"),
+            *("-o", f"UserKnownHostsFile={person.home / '.ssh/known_hosts'}"),
+            f"{login}@{gateway}",
+            command,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
     args = parser.parse_args()
     with suite(args, "capsid-sign-in-") as report:
+        if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
+            raise Blocked("OpenSSH's ssh and ssh-keygen are not on PATH")
         if shutil.which("openssl") is None:
             raise Blocked("openssl is not on PATH")
 
@@ -123,13 +143,17 @@ def main():
             timeout=10,
         )
         api = free_endpoint()
+        ssh_port = unused_port()
         session = CliSession(
             args.capsid.resolve(),
             state,
             report.directory,
             args.diagnostic_unjailed,
             args.assets.resolve(),
-            daemon_args=("--seal-file", seal, "--api-listen", api),
+            daemon_args=(
+                *("--seal-file", seal, "--api-listen", api),
+                *("--ssh-listen", f"127.0.0.1:{ssh_port}"),
+            ),
         )
         report.defer(session.stop_daemon)
         session.start()
@@ -252,14 +276,33 @@ def main():
         assert everyone == {opened["id"], bob_session["id"]}, everyone
         report.check("the_sign_in_is_in_the_activity_log_and_session_ls_lists_it")
 
+        config = root / "ssh_config"
+        config.write_text(
+            alice.execute(
+                "ssh", "setup", "--host", "127.0.0.1", "--port", ssh_port
+            ).stdout
+        )
+        known = (alice.home / ".ssh/known_hosts").read_text()
+        assert known.startswith(f"[127.0.0.1]:{ssh_port} ssh-ed25519 "), known
+        shell = ssh(alice, "127.0.0.1", "box", "echo over ssh", config)
+        assert (shell.returncode, shell.stdout) == (0, "over ssh\n"), shell
+        assert any(
+            entry["principal"].get("session") == opened["id"]
+            and entry["route"] == "/v1/sessions/current/ssh-certificate"
+            for entry in session.json(*shop, "activity")
+        )
+        report.check("ssh_setup_certifies_a_key_that_signs_in_to_the_gateway")
+
         session.command(*shop, "session", "revoke", opened["id"])
         stopped = alice.execute("ps", expected=EXIT_CODES["unauthenticated"])
         assert "; run capsid login" in stopped.stderr, stopped.stderr
-        report.check("a_revoked_session_stops_requests_with_a_hint_to_sign_in")
+        after = ssh(alice, "127.0.0.1", "box", "true", config)
+        assert after.returncode != 0, after
+        report.check("a_revoked_session_stops_requests_and_ssh_with_a_hint_to_sign_in")
 
         again = alice.login(provider, approve=claims)
         assert again.returncode == 0, again
-        alice.execute("ps")
+        assert ssh(alice, "127.0.0.1", "box", "true", config).returncode == 0
         alice.execute("logout")
         context = json.loads((alice.home / "capsid/credentials/alice.json").read_text())
         assert "token" not in context and context["sign_in"]["provider"] == "corp"
@@ -268,7 +311,7 @@ def main():
             s for s in session.json(*shop, "session", "ls") if s.get("revoked_at")
         ]
         assert len(revoked) == 2, revoked
-        report.check("login_again_signs_in_and_logout_ends_the_session")
+        report.check("login_again_renews_the_certificate_and_logout_ends_the_session")
 
         left = (bob_session["expires_at"] - time.time() * 1000) / 1000
         time.sleep(max(left, 0) + 2)

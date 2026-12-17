@@ -7,19 +7,31 @@ use capsid_client::{DEFAULT_SOCKET, ssh::Endpoint};
 use capsid_error::{Error, Result};
 use capsid_host::net::Framed;
 use capsid_model::api;
-use clap::Args;
+use clap::{Args, Subcommand};
 use tokio::{io, net::UnixStream};
 
-use crate::{context, exit};
+use crate::{context, exit, sign_in};
 
 const SCHEME: &str = "ssh://";
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub(crate) struct SshArgs {
+    #[command(subcommand)]
+    pub(crate) command: Option<SshCommand>,
+
     destination: Option<String>,
 
     #[arg(last = true)]
     argv: Vec<String>,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SshCommand {
+    #[command(
+        about = "Makes an SSH key for the selected sign-in context and certifies it for the cluster's SSH gateway, then prints the ~/.ssh/config block to use it"
+    )]
+    Setup(sign_in::SetupArgs),
 }
 
 #[derive(Args)]

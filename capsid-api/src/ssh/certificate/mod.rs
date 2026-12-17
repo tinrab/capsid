@@ -10,6 +10,9 @@ pub(crate) struct Presented {
     pub signing_key: String,
 
     pub principals: Vec<String>,
+
+    // A sign-in certificate's key ID names the session it was made for.
+    pub key_id: String,
 }
 
 // Checks a certificate whose key the client proved it holds: a user
@@ -39,6 +42,7 @@ pub(crate) fn check(certificate: &Certificate, now: u64) -> Result<Presented> {
     Ok(Presented {
         signing_key,
         principals: certificate.valid_principals().to_vec(),
+        key_id: certificate.key_id().to_owned(),
     })
 }
 

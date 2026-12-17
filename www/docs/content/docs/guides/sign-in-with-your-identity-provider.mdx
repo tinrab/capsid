@@ -91,4 +91,17 @@ A revoked session stops at its next request.
 
 `capsid activity` records each sign-in as `POST /v1/sign-in` with the person and the address they came from, and every request after it under their name.
 
+## SSH as yourself
+
+With the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh) on, a signed-in person gets a certificate that ends with their session:
+
+```sh
+capsid ssh setup --host ssh.acme.example --port 2222 >> ~/.ssh/config
+ssh box@ssh.acme.example
+```
+
+`capsid ssh setup` makes a key for the context, certifies it, and adds the gateway's host key to `~/.ssh/known_hosts`.
+`capsid login` renews the certificate when it signs in again.
+The login names a sandbox in the session's project, or `PROJECT/SANDBOX` for another project you reach.
+
 The [OIDC reference](/docs/reference/oidc) lists every setting and limit.

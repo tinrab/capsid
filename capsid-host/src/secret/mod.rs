@@ -72,6 +72,7 @@ enum Purpose {
     FilePiece = 15,
     SshHostKey = 16,
     OidcClientSecret = 17,
+    SignInSshKey = 18,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -201,6 +202,13 @@ impl Context {
             provider,
             [0, 0],
         )
+    }
+
+    // The key that signs SSH certificates for sessions, sealed by the root
+    // key.
+    pub fn sign_in_ssh_key(authority: Uuid, key: Uuid) -> Result<Self> {
+        identity(key)?;
+        Self::create(Purpose::SignInSshKey, authority, Uuid::nil(), key, [0, 0])
     }
 
     // One version of a project's KMS key, sealed by the project's data key of

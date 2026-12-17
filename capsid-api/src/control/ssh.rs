@@ -1,16 +1,16 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::api::SshHostKey;
-use capsid_store::HostKey as StoredKey;
+use capsid_store::GatewayKey;
 
 // The SSH gateway's host key; `None` while the keyring is sealed or before
 // the leader has made it.
 pub(crate) struct HostKey;
 
 impl Request for HostKey {
-    type Reply = Option<StoredKey>;
+    type Reply = Option<GatewayKey>;
 
-    fn run(self, context: Context<'_>) -> Result<Option<StoredKey>> {
+    fn run(self, context: Context<'_>) -> Result<Option<GatewayKey>> {
         if context.keyring.is_sealed() {
             return Ok(None);
         }

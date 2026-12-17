@@ -64,6 +64,7 @@ impl Gateway {
             .call(AuthorizeSsh {
                 signing_key: presented.signing_key.clone(),
                 principals: presented.principals.clone(),
+                key_id: presented.key_id.clone(),
                 login: login.to_owned(),
             })
             .await?;

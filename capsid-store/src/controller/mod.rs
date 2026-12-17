@@ -89,7 +89,7 @@ pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
 pub use runs::{NewInstance, Placement};
 pub use scripts::HostChange;
-pub use ssh_gateway::HostKey;
+pub use ssh_gateway::GatewayKey;
 pub use volumes::VolumeReferences;
 pub use workloads::{ActionRun, claims::ClaimVolumes};
 pub use workspaces::GrantReport;

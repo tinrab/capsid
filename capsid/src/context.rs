@@ -487,6 +487,17 @@ fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Re
     })
 }
 
+// Where `capsid ssh setup` keeps the SSH key of context `key`; its
+// certificate sits beside it as `KEY-cert.pub`.
+pub(crate) fn ssh_key(key: &str) -> Result<PathBuf> {
+    let keys = directory()?.join("ssh");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&keys)?;
+    Ok(keys.join(key))
+}
+
 // The credentials of a context made by `capsid login`, with where they are.
 pub(crate) fn sign_in_credentials(
     explicit: Option<&str>,

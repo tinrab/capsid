@@ -10,6 +10,7 @@ The sandbox runs no `sshd`: the gateway runs the shell through the same exec ses
 
 People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and the project's grants decide which sandboxes a certificate reaches.
 Nobody needs a Capsid token or the `capsid` command on their machine.
+People who [sign in through an identity provider](/docs/guides/sign-in-with-your-identity-provider#ssh-as-yourself) get a certificate for their session from `capsid ssh setup` instead.
 
 ## Start the gateway
 

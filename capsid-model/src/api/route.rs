@@ -122,6 +122,7 @@ routes! {
         OIDC_PROVIDERS = "/v1/oidc-providers";
         SIGN_IN = "/v1/sign-in";
         SESSIONS = "/v1/sessions";
+        CURRENT_SESSION_SSH_CERTIFICATE = "/v1/sessions/current/ssh-certificate";
         ACCESS = "/v1/access";
         ACCESS_REVOKE = "/v1/access/revoke";
         ROLES = "/v1/roles";
