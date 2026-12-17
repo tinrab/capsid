@@ -93,7 +93,7 @@ pub(crate) fn ensure(
 // Keeps the plaintext a capture left in `stage` as its checkpoint's opened
 // copy, so restores and forks right after the capture decrypt nothing.
 pub(crate) fn keep(root: &StateRoot, manifest: &Manifest, stage: &Path) -> Result<()> {
-    let lock = lock(root, manifest.id)?;
+    let _lock = lock(root, manifest.id)?;
     let target = directory(root, manifest.id);
     if target.try_exists()? {
         return Err(Error::conflict("the checkpoint already has an opened copy"));
@@ -106,9 +106,7 @@ pub(crate) fn keep(root: &StateRoot, manifest: &Manifest, stage: &Path) -> Resul
         fs::rename(stage.join(name), opening.join(name))?;
     }
 
-    publish(&opening, &target, manifest)?;
-    drop(lock);
-    Ok(())
+    publish(&opening, &target, manifest)
 }
 
 fn publish(stage: &Path, target: &Path, manifest: &Manifest) -> Result<()> {

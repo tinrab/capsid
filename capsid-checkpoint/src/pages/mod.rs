@@ -312,12 +312,7 @@ impl Guest for Userfault {
     }
 
     fn copy(&mut self, address: u64, bytes: &[u8], page: u64) -> Result<()> {
-        Ok(Self::copy(
-            self,
-            address,
-            bytes,
-            to_usize(page, "page size")?,
-        )?)
+        Ok(Self::copy(self, address, bytes, page)?)
     }
 
     fn zero(&mut self, address: u64, length: u64, page: u64) -> Result<()> {

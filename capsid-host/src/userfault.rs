@@ -113,11 +113,11 @@ impl Userfault {
 
     // Copies `bytes` to `address` and wakes the threads that wait there.
     // Pages already there are kept, a page of `page` bytes at a time.
-    pub fn copy(&self, address: u64, bytes: &[u8], page: usize) -> Result<()> {
+    pub fn copy(&self, address: u64, bytes: &[u8], page: u64) -> Result<()> {
         match self.copy_range(address, bytes) {
             Err(Errno::EXIST) => {
-                for (index, chunk) in bytes.chunks(page).enumerate() {
-                    let at = address + len_u64(index * page);
+                for (index, chunk) in bytes.chunks(to_usize(page, "page size")?).enumerate() {
+                    let at = address + len_u64(index) * page;
                     match self.copy_range(at, chunk) {
                         Ok(()) | Err(Errno::EXIST) => {}
                         Err(error) => return Err(error.into()),

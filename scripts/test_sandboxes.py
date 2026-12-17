@@ -54,8 +54,8 @@ def vm_directory(root: Path, sandbox: capsid.Sandbox) -> Path:
     return jail if jail.exists() else root / "attempts" / attempt / "vm"
 
 
-# The inode of the memory file a sandbox's VM maps.
 def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
+    """The inode of the memory file a sandbox's VM maps."""
     return (vm_directory(root, sandbox) / "restore-memory").stat().st_ino
 
 

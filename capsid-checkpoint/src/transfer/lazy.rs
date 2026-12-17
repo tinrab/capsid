@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use capsid_core::{Scratch, files, sync::lock};
+use capsid_core::{Scratch, files, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{
     FETCHED, MANIFEST, StateRoot,
@@ -138,25 +138,22 @@ where
     let size = size_of(&staging, SNAPSHOT_MEMORY)?;
     let shared = Arc::new(Mutex::new(Arrivals::default()));
     let (arrived, _) = watch::channel(());
-    let mut header = PREFIX_LEN as u64;
-    let mut prefix_read = false;
-    loop {
-        let next = lock(&shared).coverage.gap(0, header.min(size));
-        let Some(at) = next else {
-            if prefix_read {
-                break;
-            }
-
-            let mut prefix = [0; PREFIX_LEN];
-            task::block_in_place(|| {
-                File::open(staging.directory().join(SNAPSHOT_MEMORY))?.read_exact_at(&mut prefix, 0)
-            })?;
-            header = header_bytes(&prefix)?;
-            prefix_read = true;
-            continue;
-        };
-        fetch_memory(&staging, &shared, &arrived, &mut request, at).await?;
-    }
+    // The memory's header comes first, since a restore opens it before any
+    // piece; its prefix says how long it is.
+    fetch_front(
+        &staging,
+        &shared,
+        &arrived,
+        &mut request,
+        len_u64(PREFIX_LEN).min(size),
+    )
+    .await?;
+    let mut prefix = [0; PREFIX_LEN];
+    task::block_in_place(|| {
+        File::open(staging.directory().join(SNAPSHOT_MEMORY))?.read_exact_at(&mut prefix, 0)
+    })?;
+    let header = header_bytes(&prefix)?.min(size);
+    fetch_front(&staging, &shared, &arrived, &mut request, header).await?;
 
     files::atomic_write(&staging.directory().join(MANIFEST), |file| {
         file.write_all(&bytes)
@@ -213,6 +210,27 @@ fn size_of(staging: &Staging, name: &str) -> Result<u64> {
         .find(|(file, _)| file == name)
         .map(|(_, artifact)| artifact.size_bytes)
         .ok_or_else(|| Error::internal("a checkpoint manifest lacks one of its files"))
+}
+
+// Fetches the memory up to `end`.
+async fn fetch_front<F, Fut>(
+    staging: &Staging,
+    shared: &Mutex<Arrivals>,
+    arrived: &watch::Sender<()>,
+    request: &mut F,
+    end: u64,
+) -> Result<()>
+where
+    F: FnMut(Part, u64) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>>>,
+{
+    loop {
+        let next = lock(shared).coverage.gap(0, end);
+        let Some(at) = next else {
+            return Ok(());
+        };
+        fetch_memory(staging, shared, arrived, request, at).await?;
+    }
 }
 
 // Fetches the memory's extent at `at` and records it.

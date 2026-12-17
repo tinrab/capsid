@@ -108,25 +108,20 @@ where
     let reader = private_services::peer_worker(&root, &stream, "a checkpoint read")?;
     let mut held: Option<Held> = None;
     loop {
-        let Ok(message) =
+        let Ok(Ok(message)) =
             time::timeout(IDLE_TIMEOUT, read_message(&mut stream, MAX_REQUEST_BYTES)).await
         else {
             return Ok(());
         };
-        let Ok(message) = message else {
-            return Ok(());
-        };
         let request: ReadRequest = serde_json::from_slice(&message)?;
         let answer = task::block_in_place(|| {
-            if held
-                .as_ref()
-                .is_none_or(|held| held.checkpoint != request.checkpoint)
-            {
-                held = Some(Held::open(&root, request.checkpoint, reader)?);
-            }
-            held.as_ref()
-                .ok_or_else(|| Error::internal("no checkpoint is open"))?
-                .read(&request.part, request.offset)
+            let open = match held.take() {
+                Some(open) if open.checkpoint == request.checkpoint => open,
+                _ => Held::open(&root, request.checkpoint, reader)?,
+            };
+            let bytes = open.read(&request.part, request.offset);
+            held = Some(open);
+            bytes
         });
         let mut reply = Vec::new();
         match answer {
