@@ -150,40 +150,43 @@ pub fn write(
 // Makes the directory as `owner`, and with `parents` every missing one above
 // it; a directory that is there already is fine with `parents`.
 pub fn mkdir(root: &Root, path: &str, parents: bool, owner: Option<Owner>) -> Result<()> {
-    let relative = selection(path.as_bytes())?;
     if !parents {
         let (parent, name) = parent(root, path)?;
-        return make_directory(&parent, &name, owner, path);
+        return make_directory(&parent, &name, owner, path, false);
     }
 
+    let relative = selection(path.as_bytes())?;
     let mut current = root.selected_directory(b"")?;
     for component in relative
         .split(|byte| *byte == b'/')
         .filter(|part| !part.is_empty())
     {
-        let name = cstring(component)?;
-        match fs::mkdirat(&current, &name, Mode::from_raw_mode(DIRECTORY_MODE)) {
-            Ok(()) => {
-                if let Some(owner) = owner {
-                    owner.link(&current, &name)?;
-                }
-            }
-            Err(Errno::EXIST) => {}
-            Err(error) => return Err(failed(error, path)),
-        }
-
-        current = current.selected_directory(component)?;
+        make_directory(&current, &cstring(component)?, owner, path, true)?;
+        current = current
+            .selected_directory(component)
+            .map_err(|error| located(error, path))?;
     }
     Ok(())
 }
 
-fn make_directory(parent: &Root, name: &CString, owner: Option<Owner>, path: &str) -> Result<()> {
-    fs::mkdirat(parent, name, Mode::from_raw_mode(DIRECTORY_MODE))
-        .map_err(|error| failed(error, path))?;
-    if let Some(owner) = owner {
-        owner.link(parent, name)?;
+// Makes one directory as `owner`; `existing_ok` accepts one that is there.
+fn make_directory(
+    parent: &Root,
+    name: &CString,
+    owner: Option<Owner>,
+    path: &str,
+    existing_ok: bool,
+) -> Result<()> {
+    match fs::mkdirat(parent, name, Mode::from_raw_mode(DIRECTORY_MODE)) {
+        Ok(()) => {
+            if let Some(owner) = owner {
+                owner.link(parent, name)?;
+            }
+            Ok(())
+        }
+        Err(Errno::EXIST) if existing_ok => Ok(()),
+        Err(error) => Err(failed(error, path)),
     }
-    Ok(())
 }
 
 // Removes the file, symlink, or empty directory, or with `recursive` a
@@ -200,7 +203,10 @@ pub fn remove(root: &Root, path: &str, recursive: bool, missing_ok: bool) -> Res
     }
 
     if recursive {
-        empty_directory(&parent.pin_directory(&name)?)?;
+        parent
+            .pin_directory(&name)
+            .and_then(|directory| empty_directory(&directory))
+            .map_err(|error| located(error, path))?;
     }
 
     fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR).map_err(|error| match error {
@@ -244,13 +250,8 @@ pub fn rename(root: &Root, from: &str, to: &str) -> Result<()> {
 
 // The directory that holds `path`, resolved inside the root, and its final name.
 fn parent(root: &Root, path: &str) -> Result<(Root, CString)> {
-    root.parent(path.as_bytes()).map_err(|error| match error {
-        Error::Io(io) => io.raw_os_error().map_or_else(
-            || Error::Io(io),
-            |code| failed(Errno::from_raw_os_error(code), path),
-        ),
-        error => error,
-    })
+    root.parent(path.as_bytes())
+        .map_err(|error| located(error, path))
 }
 
 fn open(root: &Root, path: &str, flags: OFlags, mode: u32) -> Result<OwnedFd> {
@@ -266,13 +267,7 @@ fn open(root: &Root, path: &str, flags: OFlags, mode: u32) -> Result<OwnedFd> {
         flags | OFlags::CLOEXEC | OFlags::NOCTTY,
         Mode::from_raw_mode(mode),
     )
-    .map_err(|error| match error {
-        Error::Io(io) => io.raw_os_error().map_or_else(
-            || Error::Io(io),
-            |code| failed(Errno::from_raw_os_error(code), path),
-        ),
-        error => error,
-    })
+    .map_err(|error| located(error, path))
 }
 
 fn entry(parent: impl AsFd, name: &CStr, stat: &fs::Stat) -> Result<Entry> {
@@ -306,6 +301,17 @@ fn modified_ms(stat: &fs::Stat) -> i64 {
     stat.st_mtime
         .saturating_mul(SECOND_MS.cast_signed())
         .saturating_add(stat.st_mtime_nsec.cast_signed() / (SECOND_NANOS / SECOND_MS).cast_signed())
+}
+
+// A failed system call while working on `path`, as `failed` names it.
+fn located(error: Error, path: &str) -> Error {
+    match error {
+        Error::Io(io) => io.raw_os_error().map_or_else(
+            || Error::Io(io),
+            |code| failed(Errno::from_raw_os_error(code), path),
+        ),
+        error => error,
+    }
 }
 
 // A failed call on `path`, with the category and words an agent can act on.

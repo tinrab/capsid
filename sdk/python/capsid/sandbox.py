@@ -18,7 +18,7 @@ from typing import Any, Self
 
 from capsid.dataset import Dataset
 from capsid.errors import CapsidError, NotFound
-from capsid.host import Cli, _failed
+from capsid.host import Cli, cli_failure
 
 # The main process waits until it is stopped, with any image's /bin/sh.
 IDLE = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
@@ -640,7 +640,7 @@ class Sandbox:
         if timed_out:
             raise TimeoutError(f"{' '.join(process.argv)} ran longer than {timeout} s")
         if not exited:
-            raise _failed(stderr, status)
+            raise cli_failure(stderr, status)
         return process
 
 

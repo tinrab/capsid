@@ -124,6 +124,53 @@ impl Files<'_> {
         }
     }
 
+    // Up to `length` bytes from `offset`, at most a megabyte, and whether the
+    // file ends with them.
+    pub(crate) async fn read(
+        &self,
+        path: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<(Vec<u8>, bool)> {
+        let operation = FsOperation::Read {
+            path: path.into(),
+            offset,
+            length,
+        };
+        match self.call(operation).await? {
+            FsReply::Read { data, end } => Ok((data, end)),
+            reply => Err(unexpected(&reply)),
+        }
+    }
+
+    // Writes up to a megabyte at `offset`, making the file if it's missing.
+    pub(crate) async fn write_at(
+        &self,
+        path: &str,
+        offset: u64,
+        data: Vec<u8>,
+        truncate: bool,
+    ) -> Result<()> {
+        let operation = FsOperation::Write {
+            path: path.into(),
+            offset,
+            data,
+            create: true,
+            truncate,
+        };
+        self.call(operation).await?;
+        Ok(())
+    }
+
+    // Where an append starts: the file's size, or 0 when it's missing.
+    pub(crate) async fn append_offset(&self, path: &str) -> Result<u64> {
+        match self.stat(path).await {
+            Ok(entry) => Ok(entry.size),
+            Err(error) if error.category() == Category::NotFound => Ok(0),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) async fn list(&self, path: &str) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
         let mut after = None;
@@ -228,15 +275,7 @@ async fn cat(
     let mut all = Vec::new();
     let mut stdout = io::stdout().lock();
     loop {
-        let operation = FsOperation::Read {
-            path: path.into(),
-            offset,
-            length: left.min(MAX_DATA_BYTES),
-        };
-        let (data, end) = match files.call(operation).await? {
-            FsReply::Read { data, end } => (data, end),
-            reply => return Err(unexpected(&reply)),
-        };
+        let (data, end) = files.read(path, offset, left.min(MAX_DATA_BYTES)).await?;
         offset += len_u64(data.len());
         left -= len_u64(data.len());
         if output.json {
@@ -260,11 +299,7 @@ async fn cat(
 // goes after its end with `append`.
 async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<()> {
     let mut offset = if append {
-        match files.stat(path).await {
-            Ok(entry) => entry.size,
-            Err(error) if error.category() == Category::NotFound => 0,
-            Err(error) => return Err(error),
-        }
+        files.append_offset(path).await?
     } else {
         0
     };
@@ -278,14 +313,7 @@ async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<()> {
         }
 
         let length = len_u64(data.len());
-        let operation = FsOperation::Write {
-            path: path.into(),
-            offset,
-            data,
-            create: true,
-            truncate: first && !append,
-        };
-        files.call(operation).await?;
+        files.write_at(path, offset, data, first && !append).await?;
         offset += length;
         first = false;
         if length < MAX_DATA_BYTES {

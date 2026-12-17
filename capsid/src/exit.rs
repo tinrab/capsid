@@ -35,7 +35,7 @@ pub(crate) fn failure(category: Category) -> u8 {
 
 const SIGNAL_BASE: i32 = 128;
 
-const SIGTERM: i32 = 15;
+pub(crate) const SIGTERM: i32 = 15;
 
 pub(crate) fn outcome(outcome: ExitOutcome) -> ExitCode {
     let code = match outcome {

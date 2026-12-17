@@ -348,6 +348,7 @@ fn transfer(
     let root = Root::open(platform::application_root())?;
     let scratch = fd_path(&disk.scratch);
     match &request.action {
+        // Served above, before it would take a slot.
         Action::Fs { .. } => Ok(()),
         Action::Layer => send_layer(&mut wire, request.request_id),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
