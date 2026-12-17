@@ -2,7 +2,10 @@ use std::{
     fs, io,
     os::{
         fd::AsFd,
-        unix::fs::{FileTypeExt as _, MetadataExt as _, lchown},
+        unix::{
+            fs::{FileTypeExt as _, MetadataExt as _, lchown},
+            net,
+        },
     },
     path::Path,
     time::Duration,
@@ -77,6 +80,12 @@ pub fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
 // A guest may write to the directory and swap the name at any time, so nothing
 // here follows it: the socket has its mode before it has a name.
 pub fn bind_socket_for(path: &Path, uid: u32) -> Result<UnixListener> {
+    Ok(UnixListener::from_std(bind_std_socket_for(path, uid)?)?)
+}
+
+// `bind_socket_for` for a caller outside an async runtime. The listener does
+// not block.
+pub fn bind_std_socket_for(path: &Path, uid: u32) -> Result<net::UnixListener> {
     if let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? {
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
             return Err(Error::denied(format!(
@@ -95,7 +104,7 @@ pub fn bind_socket_for(path: &Path, uid: u32) -> Result<UnixListener> {
     if uid != process::geteuid().as_raw() {
         lchown(path, Some(uid), Some(uid))?;
     }
-    Ok(UnixListener::from_std(socket.into())?)
+    Ok(socket.into())
 }
 
 // Binds a private socket like `bind_owned_socket`, but refuses to replace one

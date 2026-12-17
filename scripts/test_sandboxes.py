@@ -12,6 +12,7 @@ back, and move off a draining worker.
 
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -46,10 +47,29 @@ SERVER_PROBE = (
 )
 
 
+def vm_directory(root: Path, sandbox: capsid.Sandbox) -> Path:
+    """The directory of a sandbox's VM: its jail's root, or the attempt's `vm`."""
+    attempt = sandbox.inspect()["attempt"]
+    jail = root / "jails" / "firecracker" / attempt / "root"
+    return jail if jail.exists() else root / "attempts" / attempt / "vm"
+
+
 # The inode of the memory file a sandbox's VM maps.
 def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
-    attempt = sandbox.inspect()["attempt"]
-    return (root / "attempts" / attempt / "vm" / "restore-memory").stat().st_ino
+    return (vm_directory(root, sandbox) / "restore-memory").stat().st_ino
+
+
+def userfaultfd(jailed: bool) -> bool:
+    """Whether the host's VMMs can create a userfaultfd, as `capsid doctor` checks."""
+    device = Path("/dev/userfaultfd")
+    if jailed:
+        return device.is_char_device()
+    sysctl = Path("/proc/sys/vm/unprivileged_userfaultfd")
+    return (
+        (device.is_char_device() and os.access(device, os.R_OK | os.W_OK))
+        or (sysctl.exists() and sysctl.read_text().strip() == "1")
+        or os.geteuid() == 0
+    )
 
 
 def ticking(sandbox):
@@ -512,6 +532,24 @@ def main():
             again.read("/root/marker").decode() == marker
             and restore_inode(root, again) == (copy / "memory").stat().st_ino,
         )
+        # Without an opened copy, a restore serves its memory from the sealed
+        # file when the host has a userfaultfd, and opens a copy otherwise.
+        holder.kill()
+        box.stop()
+        shutil.rmtree(copy)
+        saved.restore()
+        memory = vm_directory(root, box) / "restore-memory"
+        restored = box.read("/root/marker").decode() == marker and ticking(box)
+        if userfaultfd(not args.diagnostic_unjailed):
+            report.check(
+                "a restore with no opened copy serves its memory from the sealed file",
+                restored and not memory.exists() and not copy.exists(),
+            )
+        else:
+            report.check(
+                "a host without a userfaultfd restores from an opened copy",
+                restored and memory.exists() and copy.exists(),
+            )
         saved.remove()
         report.check(
             "removing a checkpoint removes its opened copy, and its forks keep running",
@@ -521,7 +559,6 @@ def main():
         )
         opened.remove()
         again.remove()
-        holder.kill()
 
         started = time.monotonic()
         forks = box.fork(4)

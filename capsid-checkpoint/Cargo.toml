@@ -22,7 +22,7 @@ capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
 capsid-transfer.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

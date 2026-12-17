@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
@@ -7,8 +8,12 @@ use std::{
 use capsid_attempt::SupervisorConfig;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_model::checkpoint::Manifest;
+use capsid_host::{
+    StateRoot,
+    secret::{SealedFile, SealingKey},
+    userfault,
+};
+use capsid_model::{RuntimeMode, checkpoint::Manifest};
 use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
@@ -16,8 +21,9 @@ use capsid_protocol::{
 use capsid_runtime::{
     Channel,
     firecracker::{
-        self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY,
-        RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState,
+        self, API_SOCKET, CHECKPOINT_STAGE, MEMORY_SOCKET, MemorySource, PRIVATE_DISK,
+        RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
+        VSOCK_SOCKET, VmState,
     },
 };
 use capsid_transfer::MANIFEST;
@@ -28,6 +34,7 @@ use crate::{
     keys,
     manifest::{validate, verify_manifest},
     opened,
+    pages::PageServer,
 };
 
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,6 +51,7 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
         stage.join(SNAPSHOT_MACHINE),
         vm.join(RESTORE_MEMORY),
         vm.join(RESTORE_MACHINE),
+        vm.join(MEMORY_SOCKET),
     ];
     if config.restore.is_some() {
         files.extend([vm.join(RESTORE_PRIVATE), vm.join(PRIVATE_DISK)]);
@@ -65,7 +73,15 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
     Ok(())
 }
 
-pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<()> {
+// Where a restore's memory comes from.
+pub enum Memory {
+    // restore-memory, linked to the checkpoint's opened copy.
+    Linked,
+    // The sealed memory file, which a page server opens piece by piece.
+    Served(SealedFile),
+}
+
+pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<Memory> {
     let restore = config
         .restore
         .as_ref()
@@ -94,43 +110,96 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     }
 
     verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
-    // Every restore of the checkpoint on this host maps one opened copy, so
-    // their VMs share the pages none of them wrote.
     let key = keys::handed_over(root, config.attempt, restore.checkpoint)?;
     let lock = opened::lock(root, restore.checkpoint)?;
-    let copy = opened::ensure(root, &manifest, &key, &lock)?;
-    opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
+    // Forks, and every restore once a copy exists, map one opened copy, so
+    // their VMs share the pages none of them wrote. Any other restore starts
+    // on a page server and writes no plaintext memory, unless the host has no
+    // userfaultfd.
+    let memory = if restore.fork
+        || opened::directory(root, restore.checkpoint).try_exists()?
+        || !userfault::available(config.mode == RuntimeMode::Jailed)
+    {
+        let copy = opened::ensure(root, &manifest, &key, &lock)?;
+        opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
+        Memory::Linked
+    } else {
+        served(root, &manifest, &key, vm, config.mode)?
+    };
     drop(lock);
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
         &root.instance(config.instance).private_disk(),
     )?;
     keys::forget(root, config.attempt, restore.checkpoint)?;
-    Ok(())
+    Ok(memory)
 }
 
-pub fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
+// Opens the machine state and the disk into `vm`, and the memory for a page
+// server.
+fn served(
+    root: &StateRoot,
+    manifest: &Manifest,
+    key: &SealingKey,
+    vm: &Path,
+    mode: RuntimeMode,
+) -> Result<Memory> {
+    let sealed = root.checkpoint(manifest.id);
+    for (name, target) in [
+        (SNAPSHOT_MACHINE, RESTORE_MACHINE),
+        (PRIVATE_DISK, RESTORE_PRIVATE),
+    ] {
+        fs::remove_file(vm.join(target)).ignore_not_found()?;
+        let file = keys::open(
+            key,
+            keys::binding(manifest.id, name)?,
+            &sealed.join(name),
+            &vm.join(target),
+        )?;
+        if mode == RuntimeMode::Jailed {
+            capsid_host::fchown_nobody(&file)?;
+        }
+    }
+
+    Ok(Memory::Served(SealedFile::open(
+        key,
+        keys::binding(manifest.id, SNAPSHOT_MEMORY)?,
+        File::open(sealed.join(SNAPSHOT_MEMORY))?,
+    )?))
+}
+
+// Loads the restore, on a page server if `memory` is served, which runs on
+// until the memory is whole.
+pub fn load(config: &SupervisorConfig, vm: &Path, memory: Memory) -> Result<Option<PageServer>> {
     let restore = config
         .restore
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
+    let server = match memory {
+        Memory::Linked => None,
+        Memory::Served(sealed) => Some(PageServer::start(sealed, vm, config.mode)?),
+    };
     resume(
         config,
         vm,
         restore.checkpoint,
         restore.source_attempt,
         restore.fork,
-    )
+        server.is_some(),
+    )?;
+    Ok(server)
 }
 
-// Loads restore-machine and restore-memory from the VM root, rebinds the guest
-// to this attempt, and releases the tasks its barrier stopped.
+// Loads restore-machine, and restore-memory or the page server's memory, from
+// the VM root, rebinds the guest to this attempt, and releases the tasks its
+// barrier stopped.
 pub fn resume(
     config: &SupervisorConfig,
     vm: &Path,
     checkpoint: CheckpointId,
     source_attempt: AttemptId,
     fork: bool,
+    served: bool,
 ) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join(API_SOCKET);
@@ -140,12 +209,13 @@ pub fn resume(
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 
     let file = |name: &str| firecracker::guest_path(config.mode, name);
-    firecracker::load_snapshot(
-        &api,
-        &file(RESTORE_MACHINE),
-        &file(RESTORE_MEMORY),
-        &file(VSOCK_SOCKET),
-    )?;
+    let (socket, memory) = (file(MEMORY_SOCKET), file(RESTORE_MEMORY));
+    let memory = if served {
+        MemorySource::PageServer(&socket)
+    } else {
+        MemorySource::File(&memory)
+    };
+    firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), memory, &file(VSOCK_SOCKET))?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     firecracker::set_state(&api, VmState::Resumed)?;

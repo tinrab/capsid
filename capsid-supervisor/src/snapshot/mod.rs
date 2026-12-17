@@ -36,7 +36,7 @@ use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 // Snapshots take at most one part in this many of the disk that nothing else
 // uses.
@@ -515,6 +515,7 @@ pub(crate) fn resume(
         restore.checkpoint,
         restore.source_attempt,
         restore.after_setup,
+        false,
     )
 }
 

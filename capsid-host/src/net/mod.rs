@@ -19,5 +19,6 @@ pub use relay::{
     relay_until_eof, relay_with_drain,
 };
 pub use socket::{
-    bind_owned_socket, bind_socket_for, bind_unserved_socket, configure_socket, peer_closed,
+    bind_owned_socket, bind_socket_for, bind_std_socket_for, bind_unserved_socket,
+    configure_socket, peer_closed,
 };

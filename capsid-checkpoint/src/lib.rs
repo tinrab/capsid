@@ -4,6 +4,7 @@ pub mod keys;
 pub mod ledger;
 mod manifest;
 pub mod opened;
+pub mod pages;
 pub mod restore;
 pub mod transfer;
 

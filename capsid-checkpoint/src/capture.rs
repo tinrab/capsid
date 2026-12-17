@@ -8,7 +8,7 @@ use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::{files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, secret::sealed_bound};
+use capsid_host::{StateRoot, secret::sealed_length};
 use capsid_model::{
     CheckpointId, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
@@ -74,8 +74,8 @@ pub fn reserve(
     let kept_disk = if intent.in_place { 0 } else { private_bytes };
     let needed = memory
         .saturating_add(kept_disk)
-        .saturating_add(sealed_bound(memory))
-        .saturating_add(sealed_bound(private_bytes))
+        .saturating_add(sealed_length(memory))
+        .saturating_add(sealed_length(private_bytes))
         .saturating_add(RESERVE_SLACK_BYTES);
     ledger::reserve(
         root,

@@ -13,6 +13,7 @@ That's most of the work here.
 ## Requirements
 
 - x86-64 Linux with KVM (`/dev/kvm`), systemd, and cgroup v2.
+  With `/dev/userfaultfd`, from Linux 6.1, a restore reads a checkpoint's memory from its encrypted file as the guest needs it; without it, the restore decrypts the memory to disk first.
 - Root. Firecracker's jailer, which locks each VM in, needs it.
 - At least 3 GiB of free disk space in `/var/lib/capsid`. To use checkpoints, you need more than 20 GiB.
 - [Nix](https://nixos.org/download/) with flakes enabled. The build gets the kernel for the VMs and other tools from it.

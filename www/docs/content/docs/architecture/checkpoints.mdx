@@ -31,12 +31,19 @@ You can fork one checkpoint many times, and the forks all begin at the same mome
 One request can start several forks, and it places all of them or none.
 Forks go to the worker that keeps the checkpoint unless you place them elsewhere.
 
-Every restore and fork of a checkpoint on a host uses one **opened copy** of it: its memory, CPU state, and disk, decrypted once.
+Every fork of a checkpoint on a host, and every restore once one exists, uses one **opened copy** of it: its memory, CPU state, and disk, decrypted once.
 The VMs map the memory file, and Firecracker reads each page when the guest first touches it, so the forks share every page that none of them wrote, and a fork starts without copying memory.
 A fork's disk is a clone of the opened disk, which shares its blocks on a filesystem with reflinks, such as XFS or Btrfs, and is a copy of its data elsewhere.
 The capture leaves its unencrypted files as the opened copy, so forks right after a capture decrypt nothing.
-A restore that finds no opened copy makes one from the encrypted checkpoint; a restore checks the encryption of each piece as it reads it, so it hashes nothing.
+A fork that finds no opened copy makes one from the encrypted checkpoint; it checks the encryption of each piece as it reads it, so it hashes nothing.
 A host keeps an opened copy while a sandbox uses it and for ten minutes after the last one stops, and removes it with its checkpoint.
+
+A restore that finds no opened copy, such as a durable sandbox waking after a while, starts on a **page server** instead and writes no unencrypted memory to disk.
+The encrypted memory file is split into pieces of 64 KiB, each encrypted on its own in a fixed place in the file, with an encrypted map of which pieces hold only zeros, so one piece can be read and checked without the others.
+Firecracker gives the guest's memory to the page server through a userfaultfd, and the VM starts with no memory filled in.
+When the guest touches a page, the page server decrypts the piece that holds it and copies it in; between those, it fills the other pieces in order, and it exits once all of the memory is there.
+If the page server fails before then, it stops the VM, whose missing memory would otherwise read as zeros.
+A host without a userfaultfd, which `capsid doctor` reports, makes an opened copy for these restores too.
 
 **Move** takes a checkpoint, restores it on another worker under the same name, and removes the original.
 If the restore fails, the original is brought back.
@@ -136,8 +143,9 @@ When there's no room, the one that wasn't used for the longest goes.
 
 ## Where the code is
 
-| Crate               | What it holds                                  |
-| ------------------- | ---------------------------------------------- |
-| `capsid-checkpoint` | Taking, checking, and restoring checkpoints    |
-| `capsid-relocation` | Moves, and restarts after a host is lost       |
-| `capsid-supervisor` | Boot and function snapshots, in `src/snapshot` |
+| Crate               | What it holds                                                                                              |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `capsid-checkpoint` | Taking, checking, and restoring checkpoints; opened copies in `src/opened`, the page server in `src/pages` |
+| `capsid-host`       | The encrypted file format in `src/secret/sealed_file.rs`, the userfaultfd calls in `src/userfault.rs`      |
+| `capsid-relocation` | Moves, and restarts after a host is lost                                                                   |
+| `capsid-supervisor` | Boot and function snapshots, in `src/snapshot`                                                             |
