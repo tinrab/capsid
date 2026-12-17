@@ -11,7 +11,7 @@ import json
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
 # Serves `VALUE` at /data and answers /alive until the file is removed.
@@ -147,7 +147,7 @@ def main():
         )
         # The canary never becomes ready, so it fails at once; no promotion
         # is involved.
-        failed = session.execute("deploy", broken, expected=1, timeout=300)
+        failed = session.execute("deploy", broken, expected=FAILURE, timeout=300)
         assert "reverted to revision" in failed.stderr, failed.stderr
         reverted = inspect("web")["workload"]
         assert reverted["revision"] == three

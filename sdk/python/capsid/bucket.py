@@ -20,14 +20,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any
 
-from capsid.guest import CapsidError, Client, _client, _error
+from capsid.errors import from_body
+from capsid.guest import Client, _client
 
 REQUEST_HEADER = "x-capsid-request-id"
 METADATA_PREFIX = "x-capsid-meta-"
-
-
-class PreconditionFailed(CapsidError):
-    """A write, delete, or read whose `if_match` or `if_absent` did not hold."""
 
 
 @dataclass(frozen=True)
@@ -80,7 +77,7 @@ class Bucket:
             method, self._path(operation), query, body, headers, raw
         )
         if not 200 <= status < 300:
-            raise _failure(status, data)
+            raise from_body(data, status)
         return json.loads(data or b"null")
 
     def put(
@@ -137,7 +134,7 @@ class Bucket:
         if if_match:
             headers["if-match"] = if_match
         return self.client.stream(
-            "GET", self._path("objects"), {"key": key}, headers, _failure
+            "GET", self._path("objects"), {"key": key}, headers, from_body
         )
 
     def download(self, key: str, destination: str) -> None:
@@ -212,10 +209,3 @@ class Bucket:
 def buckets(client: Client | None = None) -> list[str]:
     """The names of the buckets the sandbox's launch binds."""
     return [bucket["name"] for bucket in _client(client).call("GET", "/buckets")]
-
-
-def _failure(status: int, data: bytes) -> CapsidError:
-    error = _error(status, data)
-    if error.category == "precondition_failed":
-        return PreconditionFailed(status, error.category, error.message)
-    return error

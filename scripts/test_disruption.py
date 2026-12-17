@@ -13,7 +13,7 @@ import traceback
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
 
 BUDGET_REASON = "disruption budget"
@@ -171,7 +171,7 @@ def main():
         assert plan["action"] == "scale", plan
         assert any("keeps all 2 replicas" in w for w in plan["warnings"]), plan
         session.command("deploy", strict, timeout=300)
-        refused = session.execute("workload", "move", "db", "-d", expected=1)
+        refused = session.execute("workload", "move", "db", "-d", expected=FAILURE)
         assert BUDGET_REASON in refused.stderr, refused.stderr
         session.json("workload", "move", "db", "--force", "-d")
         session.wait(lambda: not active_moves() and running(), timeout=600)

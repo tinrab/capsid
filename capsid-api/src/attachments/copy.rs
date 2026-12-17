@@ -295,7 +295,7 @@ async fn report_failure(upgraded: Upgraded, action: &copy::Action, error: &Error
     let mut bytes = Vec::new();
     let message = reason::of(error);
     let encoded = match action {
-        copy::Action::Upload { .. } | copy::Action::Layer => {
+        copy::Action::Upload { .. } | copy::Action::Layer | copy::Action::Fs { .. } => {
             capsid_protocol::write_frame(&mut bytes, &copy::Response::Rejected { message })
         }
         copy::Action::Download { .. } => capsid_file::send_failure(&mut bytes, &message),

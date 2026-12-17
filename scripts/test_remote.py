@@ -17,7 +17,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember, stat
 from acceptance_suite import suite
-from cli_session import CliSession, UnixHTTP
+from cli_session import FAILURE, CliSession, UnixHTTP
 from ssh_fixture import SshFixture
 
 
@@ -150,7 +150,8 @@ def main():
                 timeout=90,
                 check=False,
             )
-            if result.returncode != expected:
+            accepted = expected if isinstance(expected, frozenset) else {expected}
+            if result.returncode not in accepted:
                 raise AssertionError(
                     (argv, result.returncode, result.stdout, result.stderr)
                 )
@@ -192,7 +193,7 @@ def main():
         assert json.loads(command("--json", "ps").stdout) == []
         assert (root / "config/contexts.json").stat().st_mode & 0o777 == 0o600
         command("--context", "server", "--socket", decoy.socket_path, "ps", expected=2)
-        command("--context", "server", "doctor", expected=1)
+        command("--context", "server", "doctor", expected=FAILURE)
         report.check(
             "explicit_context_overrides_active_default_and_conflicting_or_host_local_targets_fail_explicitly"
         )
@@ -462,7 +463,7 @@ def main():
         )
         node.wait(lambda: fetch(node_port) == b"forwarded\n")
         remember(node.root, identities, ("attempts",))
-        remote("forward", "http", "0:2222", expected=1)
+        remote("forward", "http", "0:2222", expected=FAILURE)
         forwarding_log = directory / "forward.err"
         with forwarding_log.open("wb") as error:
             forwarding = subprocess.Popen(
@@ -557,7 +558,7 @@ def main():
 
         # A new CLI must authenticate again and reject a changed host key.
         fixture.rotate_host_key()
-        rejected = remote("--json", "ps", expected=1)
+        rejected = remote("--json", "ps", expected=FAILURE)
         assert "HOST IDENTIFICATION HAS CHANGED" in rejected.stderr
         assert node.inspect("remote")["attempt"] == live["attempt"]
         fixture.trust_host()
@@ -570,7 +571,7 @@ def main():
         )
 
         fixture.authorized.write_text("")
-        denied = remote("--json", "ps", expected=1)
+        denied = remote("--json", "ps", expected=FAILURE)
         assert "Permission denied" in denied.stderr
         fixture.authorized.write_bytes(fixture.key.with_suffix(".pub").read_bytes())
         assert (
@@ -582,7 +583,7 @@ def main():
 
         # The same process identity lacks permission; rootless sshd uses this account.
         node.socket_path.chmod(0)
-        denied = remote("--json", "ps", expected=1)
+        denied = remote("--json", "ps", expected=FAILURE)
         assert (
             "remote daemon socket" in denied.stderr and "socket access" in denied.stderr
         )
@@ -593,7 +594,7 @@ def main():
 
         # An unavailable target must not redirect a mutation to the decoy daemon.
         fixture.stop()
-        remote("stop", "remote", expected=1)
+        remote("stop", "remote", expected=FAILURE)
         assert node.inspect("remote")["observed"]["kind"] == "running"
         assert decoy.json("ps") == []
         fixture.start()

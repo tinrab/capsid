@@ -12,7 +12,7 @@ import json
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
 # Prints `got-term` on SIGTERM, then takes three seconds to finish.
@@ -109,7 +109,11 @@ def main():
         report.check("init_steps_run_in_order_before_the_application")
 
         refused = run(
-            "init-bad", "exec sleep 600", "--init", "echo failing; exit 3", expected=1
+            "init-bad",
+            "exec sleep 600",
+            "--init",
+            "echo failing; exit 3",
+            expected=FAILURE,
         )
         assert "failed at init steps" in refused.stderr, refused.stderr
         failed = observed("init-bad")

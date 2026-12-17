@@ -13,7 +13,7 @@ from acceptance_arguments import APP, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import terminal, terminate_owned
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from committed_image import (
     PYTHON_BASE,
     WHEEL_SHA256,
@@ -314,7 +314,7 @@ def main():
         queue.acknowledge(retirement, "acknowledge_idle")
         wait(lambda value: queue.retirement(value, "completed"), reports=True)
         wait(lambda value: settled(value, 1, revision), reports=True)
-        queue.acknowledge(retirement, "acknowledge_idle", expected=1)
+        queue.acknowledge(retirement, "acknowledge_idle", expected=FAILURE)
         busy = next(iter(queue.active))
         report.check(
             "only the acknowledged worker retires and stale acknowledgement is rejected",
@@ -342,7 +342,9 @@ def main():
         wait(lambda value: settled(value, 1, revision))
         after_restart = session.wait(response)
         report["retained_restart"] = {"before": before_restart, "after": after_restart}
-        queue.submit({**queue.last_report, "sequence": queue.sequence + 1}, expected=1)
+        queue.submit(
+            {**queue.last_report, "sequence": queue.sequence + 1}, expected=FAILURE
+        )
         report.check(
             "ordinary service restart retains its disk and machine identity with a fresh boot",
             session.inspect(busy)["attempt"] != previous_attempt

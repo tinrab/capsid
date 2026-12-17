@@ -25,7 +25,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from capsid.guest import CapsidError, Client, _bytes, _error, _milliseconds
+from capsid.errors import CapsidError, TimedOut, from_body
+from capsid.guest import Client, _bytes, _milliseconds
 
 ENTRIES = "application/x-capsid-entries"
 REQUEST_HEADER = "x-capsid-request-id"
@@ -41,17 +42,8 @@ RETRY_INTERVAL = 0.5
 MAX_WAIT = 30.0
 
 
-class UnknownOutcome(CapsidError):
+class UnknownOutcome(TimedOut):
     """A write whose retries ran out: the ledger may or may not hold it."""
-
-
-class Conflict(CapsidError):
-    """A write the ledger refused for its state, with where the ledger stands."""
-
-    def __init__(self, status: int, message: str, next: int, epoch: int) -> None:
-        super().__init__(status, "conflict", message)
-        self.next = next
-        self.epoch = epoch
 
 
 @dataclass(frozen=True)
@@ -148,16 +140,6 @@ def _query(**values: Any) -> dict[str, Any]:
     return {name: value for name, value in values.items() if value is not None}
 
 
-def _refused(status: int, data: bytes) -> CapsidError:
-    try:
-        reply = json.loads(data)
-    except ValueError:
-        reply = None
-    if status == 409 and isinstance(reply, dict) and "next" in reply:
-        return Conflict(status, reply.get("error", ""), reply["next"], reply["epoch"])
-    return _error(status, data)
-
-
 class Ledger:
     """One ledger bound to this sandbox, selected by its binding name.
 
@@ -201,17 +183,15 @@ class Ledger:
                 )
             except OSError as error:
                 if time.monotonic() >= deadline:
-                    raise UnknownOutcome(
-                        0, "unknown_outcome", f"the connection failed: {error}"
-                    ) from error
+                    raise UnknownOutcome(f"the connection failed: {error}") from error
             else:
                 if 200 <= status < 300:
                     return json.loads(data or b"null")
                 if status not in (503, 504):
-                    raise _refused(status, data)
+                    raise from_body(data, status)
                 if time.monotonic() >= deadline:
-                    refused = _error(status, data)
-                    raise UnknownOutcome(status, "unknown_outcome", refused.message)
+                    refused = from_body(data, status)
+                    raise UnknownOutcome(refused.reason, status=status)
             time.sleep(RETRY_INTERVAL)
 
     def append(
@@ -244,7 +224,7 @@ class Ledger:
         )
         status, _, data = self.client.request("GET", self._path("/entries"), query)
         if not 200 <= status < 300:
-            raise _refused(status, data)
+            raise from_body(data, status)
         frames = decode_frames(data)
         header = json.loads(frames[0])
         entries = [
@@ -334,7 +314,7 @@ class Ledger:
             "GET", self._path(f"/snapshots/{index}")
         )
         if not 200 <= status < 300:
-            raise _refused(status, data)
+            raise from_body(data, status)
         return Snapshot(
             index=int(headers[SNAPSHOT_INDEX_HEADER]),
             digest=headers[SNAPSHOT_DIGEST_HEADER],

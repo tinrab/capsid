@@ -8,7 +8,7 @@ import uuid
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from guest_images import digest
 from node_observer import NodeObserver
 
@@ -130,8 +130,8 @@ def main():
         )
         session.command("stop", "storage")
         session.wait(lambda: not process(original), timeout=15)
-        session.execute("rm", "storage", expected=1)
-        session.execute("volume", "rm", "data", expected=1)
+        session.execute("rm", "storage", expected=FAILURE)
+        session.execute("volume", "rm", "data", expected=FAILURE)
         deletion = str(uuid.uuid4())
         removing = session.json(
             "workspace", "rm", ready["id"], "--request-id", deletion

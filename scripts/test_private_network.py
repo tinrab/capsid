@@ -22,7 +22,7 @@ from acceptance_network import (
 )
 from acceptance_process import kill, process
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from guest_images import digest
 
 
@@ -444,7 +444,7 @@ def lab(args):
             "--allow-caller",
             "instance/allowed",
             "api",
-            expected=1,
+            expected=FAILURE,
         )
         report.check("a_backend_admits_only_the_callers_it_lists")
         # The test VM has 8 CPUs; free these before the HTTP rule instances.
@@ -663,7 +663,7 @@ def lab(args):
             ), result
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check("source_ip_and_mac_drops_have_packet_counter_evidence")
-        session.command("network", "rm", "app", expected=1)
+        session.command("network", "rm", "app", expected=FAILURE)
         session.command("stop", "db")
         probe("api", "query", f"{vip}:5432", expected=1)
         report.check(

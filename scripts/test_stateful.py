@@ -12,7 +12,7 @@ import json
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
 # Records the replica's ordinal on its volume the first time it starts, and
@@ -145,7 +145,7 @@ def main():
         session.command("--json", "scale", "db", "--replicas", "1")
         session.wait(lambda: sorted(replicas("db")) == [0], 120)
         assert volumes()["db-data-1"]["state"]["kind"] == "ready"
-        refused = session.execute("volume", "rm", "db-data-0", expected=1)
+        refused = session.execute("volume", "rm", "db-data-0", expected=FAILURE)
         assert "belongs to a replica" in refused.stderr, refused.stderr
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
@@ -179,7 +179,7 @@ def main():
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
         refused = session.execute(
-            "deploy", manifest("web", replicas=1), expected=1, timeout=300
+            "deploy", manifest("web", replicas=1), expected=FAILURE, timeout=300
         )
         assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0")

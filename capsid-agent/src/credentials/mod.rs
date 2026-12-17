@@ -98,11 +98,13 @@ fn call<T: DeserializeOwned>(
 
     let (status, body) = parse_reply(&reply)?;
     if status != 200 {
-        let message = serde_json::from_slice::<serde_json::Value>(body)
-            .ok()
-            .and_then(|value| value["error"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| format!("guest API status {status}"));
-        return Err(Error::failure(Category::from_status(status), message));
+        let failure = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+        let category = serde_json::from_value(failure["failure"].clone())
+            .unwrap_or_else(|_| Category::from_status(status));
+        let reason = failure["reason"]
+            .as_str()
+            .map_or_else(|| format!("guest API status {status}"), str::to_owned);
+        return Err(Error::failure(category, reason));
     }
     Ok(serde_json::from_slice(body)?)
 }

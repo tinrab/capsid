@@ -13,7 +13,7 @@ import json
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch, fetch_ready, unused_port
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
 # Serves `VALUE` at /data.
@@ -173,7 +173,7 @@ def main():
             if detail["revision"] == two
         ]
         assert percents[-1] is None, percents
-        refused = session.execute("workload", "traffic", "web", "30", expected=1)
+        refused = session.execute("workload", "traffic", "web", "30", expected=FAILURE)
         assert "no canary update waiting" in refused.stderr, refused.stderr
         report.check("promotion ends the split")
         session.command("workload", "rm", "web", timeout=300)

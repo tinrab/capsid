@@ -168,7 +168,8 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
     let server = service.health(HEALTH, 1)?;
     let output = execute(service.up().env("CAPSID_TEST_MAIN_PID", "1"))?;
     server.join_named("health server")??;
-    assert_eq!(output.status.code(), Some(1));
+    // permission_denied
+    assert_eq!(output.status.code(), Some(9));
     assert!(String::from_utf8_lossy(&output.stderr).contains("not selected service process"));
     let calls = fs::read_to_string(service.root.path().join("systemctl.log"))?;
     assert!(!calls.contains("reset-failed") && !calls.contains("start --"));
@@ -181,7 +182,8 @@ fn test_up_rejects_an_unsupported_health_api_version() -> Result {
     let server = service.health(br#"{"api_version":99,"mode":"diagnostic_unjailed","keyring_sealed":false,"limits":{"workloads":4096,"replicas":256,"pool_members":256,"pool_wait_ms":20000,"function_sandboxes":256,"unfinished_calls":100000,"group_concurrency":256,"instances_per_worker":1024,"published_ports":16,"connections_per_replica":128,"attempt_history":16}}"#, 1)?;
     let output = execute(&mut service.up())?;
     server.join_named("health server")??;
-    assert_eq!(output.status.code(), Some(1));
+    // unsupported
+    assert_eq!(output.status.code(), Some(11));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported Capsid API version 99"));
     Ok(())
 }

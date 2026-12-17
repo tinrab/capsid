@@ -18,7 +18,9 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from capsid.host import Cli, CliError
+from capsid.host import Cli
+
+from capsid import CapsidError
 
 IMAGE = os.environ.get("PLATFORM_IMAGE", "docker.io/library/python:3.14-slim")
 CUSTOMER = Path(__file__).with_name("customer.py")
@@ -107,9 +109,8 @@ def main(first, second, directory):
             *("--memory-mib", 128, "--writable-mib", 64, IMAGE, "--", "true"),
         )
         print("south: started another job")
-    except CliError as error:
-        reason = error.stderr.strip().splitlines()[-1].rpartition("): ")[2]
-        print(f"south wants more: {reason}")
+    except CapsidError as error:
+        print(f"south wants more: {error.reason}")
 
     # Wait until nothing runs, so that the bills stand still.
     while provider.json("--all-projects", "ps"):

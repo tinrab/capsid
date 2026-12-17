@@ -15,7 +15,7 @@ import traceback
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
 
 LABELS = ["role=edge", "role=edge", "role=batch"]
@@ -121,9 +121,9 @@ def main():
         assert inspection["workload"]["desired_replicas"] == 2, inspection["workload"]
         report.check("a_replica_runs_on_each_worker_with_the_labels")
 
-        refused = session.execute("scale", "agent", "--replicas", "3", expected=1)
+        refused = session.execute("scale", "agent", "--replicas", "3", expected=FAILURE)
         assert "system workloads" in refused.stderr, refused.stderr
-        refused = session.execute("workload", "move", "agent", "-d", expected=1)
+        refused = session.execute("workload", "move", "agent", "-d", expected=FAILURE)
         assert "does not move" in refused.stderr, refused.stderr
         report.check("scale_and_move_refuse_a_system_workload")
 

@@ -16,7 +16,7 @@ from acceptance_arguments import suite_parser
 from acceptance_network import command, host_namespace, namespaced
 from acceptance_process import kill, process
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 
 SETUP = (
     "network_reserved",
@@ -189,7 +189,7 @@ def lab(args):
                 session.command(*argv[3:])
             else:
                 started = time.monotonic()
-                retry = session.execute(*argv[3:], expected=1)
+                retry = session.execute(*argv[3:], expected=FAILURE)
                 case["retry_seconds"] = time.monotonic() - started
                 assert (
                     case["retry_seconds"] < 2

@@ -88,13 +88,13 @@ class Endpoint:
             time.sleep(ANSWER_INTERVAL)
 
     def _remove(self):
-        from capsid.host import CliError
+        from capsid.errors import CapsidError
 
         for arguments in (
             ("route", "rm", self.workload),
             ("workload", "rm", self.workload),
         ):
-            with contextlib.suppress(CliError):
+            with contextlib.suppress(CapsidError):
                 self.app.cli.output(*arguments, timeout=STOP_TIMEOUT)
         self.url = None
 

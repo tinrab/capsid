@@ -29,6 +29,8 @@ import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
+from capsid.errors import Internal, NotFound, from_body
+
 SOCKET = "/run/capsid/capsid.sock"
 LOOPBACK = ("127.0.0.1", 7377)
 VERSION = "/v1"
@@ -41,16 +43,6 @@ def _bytes(value: bytes | str) -> bytes:
 def _milliseconds(seconds):
     """The API takes waits in milliseconds; the SDK takes seconds."""
     return round(seconds * 1000)
-
-
-class CapsidError(Exception):
-    """A categorized rejection, such as `conflict` or `permission_denied`."""
-
-    def __init__(self, status: int, category: str, message: str) -> None:
-        super().__init__(f"{category}: {message}")
-        self.status = status
-        self.category = category
-        self.message = message
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -87,13 +79,13 @@ class Client:
         headers: Mapping[str, str] | None = None,
         raw: bytes | None = None,
     ) -> Any:
-        """Send one request and return its JSON reply, or raise `CapsidError`.
+        """Send one request and return its JSON reply, or raise the `CapsidError` of its failure.
 
         `raw` sends bytes as the body instead of `body` encoded as JSON.
         """
         status, _, data = self.request(method, path, query, body, headers, raw)
         if not 200 <= status < 300:
-            raise _error(status, data)
+            raise from_body(data, status)
         return json.loads(data or b"null")
 
     def request(
@@ -143,25 +135,11 @@ class Client:
             connection.request(method, target, headers=dict(headers or {}))
             response = connection.getresponse()
             if not 200 <= response.status < 300:
-                raise (failure or _error)(response.status, response.read())
+                raise (failure or from_body)(response.read(), response.status)
         except BaseException:
             connection.close()
             raise
         return response
-
-
-def _error(status, data):
-    try:
-        reply = json.loads(data)
-    except ValueError:
-        reply = None
-    if not isinstance(reply, dict):
-        reply = {"error": data.decode(errors="replace")}
-    return CapsidError(
-        status,
-        reply.get("category", "internal"),
-        reply.get("error") or "Capsid request failed",
-    )
 
 
 _default = None
@@ -227,7 +205,7 @@ def broker(name: str, client: Client | None = None) -> str:
     for route in brokers(client):
         if route["name"] == name:
             return route["url"]
-    raise CapsidError(404, "not_found", f"no broker route named {name}")
+    raise NotFound(f"no broker route named {name}")
 
 
 def events(
@@ -463,13 +441,13 @@ class Child:
                 "GET", f"/children/{urllib.parse.quote(self.name)}/result", query
             )
             if chunk["kind"] != "result":
-                raise CapsidError(404, "not_found", "the child has posted no result")
+                raise NotFound("the child has posted no result")
             part = base64.b64decode(chunk["bytes"])
             data += part
             if len(data) >= chunk["size"]:
                 return data
             if not part:
-                raise CapsidError(500, "internal", "the child's result ended early")
+                raise Internal("the child's result ended early")
 
     def remove(self, request_id: str | None = None) -> Any:
         """Remove the child and its instances."""

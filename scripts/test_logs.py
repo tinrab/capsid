@@ -17,7 +17,7 @@ import time
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
@@ -143,7 +143,7 @@ def main():
         session.json("secret", "put", "otel", input="word")
         url = f"http://{address}/v1/logs"
         session.command("log-sink", "set", url, "--header", "x-api-key=otel")
-        session.execute("secret", "rm", "otel", expected=1)
+        session.execute("secret", "rm", "otel", expected=FAILURE)
         report.check("a_log_sink_keeps_the_secret_that_it_uses")
 
         project = root / "project"

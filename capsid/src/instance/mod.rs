@@ -1,6 +1,7 @@
 mod copy;
 pub(crate) mod create;
 pub(crate) mod exec;
+mod files;
 mod forward;
 mod group_logs;
 mod local;
@@ -70,6 +71,11 @@ pub(crate) enum Command {
     Exec(exec::ExecArgs),
 
     Cp(copy::CopyArgs),
+
+    #[command(
+        about = "Work with the files of a running sandbox one at a time: stat, ls, cat, write, mkdir, rm, mv"
+    )]
+    Fs(files::FsArgs),
 
     Forward(forward::ForwardArgs),
 
@@ -153,6 +159,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Result { target, attempt } => result(client, &target, attempt).await,
         Command::Exec(args) => exec::run(args, client, output).await,
         Command::Cp(args) => copy::run(args, client, output).await,
+        Command::Fs(args) => files::run(args, client, output).await,
         Command::Forward(args) => forward::run(args, client).await,
         Command::Ps => list(client, output).await,
         Command::Cancel { request } => cancel(client, request, output).await,

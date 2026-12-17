@@ -8,7 +8,7 @@ import uuid
 from acceptance_arguments import suite_parser
 from acceptance_process import process, wait_until
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 
 
 def main():
@@ -131,9 +131,11 @@ def main():
             "volume=data,target=/data",
             "--mount",
             "volume=data,target=/other",
-            expected=1,
+            expected=FAILURE,
         )
-        session.execute("volume", "create", "oversize", "--size", "1TiB", expected=1)
+        session.execute(
+            "volume", "create", "oversize", "--size", "1TiB", expected=FAILURE
+        )
         assert session.json("ps") == []
         assert len(session.json("volume", "ls")) == 1
         report.check(
@@ -176,7 +178,9 @@ def main():
 
         for mode in ("rw", "ro"):
             name = f"competing-{mode}"
-            failed = run(name, [f"volume=data,target=/data,mode={mode}"], expected=1)
+            failed = run(
+                name, [f"volume=data,target=/data,mode={mode}"], expected=FAILURE
+            )
             assert failed["observed"]["kind"] == "failed", failed["observed"]
             session.command("rm", name)
         assert (
@@ -187,7 +191,7 @@ def main():
             "competing_writable_and_read_only_attachments_are_rejected_before_vmm_creation"
         )
 
-        denied = session.execute("volume", "rm", "data", expected=1)
+        denied = session.execute("volume", "rm", "data", expected=FAILURE)
         assert "referenced" in denied.stderr
         assert info("data")["instances"] == [writer["id"]]
         session.crash_daemon()
@@ -202,7 +206,8 @@ def main():
 
         session.command("stop", "writer")
         assert (
-            "referenced" in session.execute("volume", "rm", "data", expected=1).stderr
+            "referenced"
+            in session.execute("volume", "rm", "data", expected=FAILURE).stderr
         )
         output = root / "download"
         session.command("cp", "writer:/data/marker", output)
@@ -266,7 +271,7 @@ def main():
             "32MiB",
             "--request-id",
             request,
-            expected=1,
+            expected=FAILURE,
         )
         assert "was removed" in old.stderr
         session.command("volume", "rm", "data")
@@ -370,7 +375,9 @@ def main():
         report.check("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
 
         old = info("kept")["volume"]["id"]
-        session.execute("volume", "restore", "kept", "--backup", "kept-1", expected=1)
+        session.execute(
+            "volume", "restore", "kept", "--backup", "kept-1", expected=FAILURE
+        )
         session.command("stop", "writer")
         restored = session.json(
             "volume", "restore", "kept", "--backup", "kept-1", timeout=200

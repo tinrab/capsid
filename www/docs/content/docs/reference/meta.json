@@ -5,6 +5,8 @@
   "root": true,
   "pages": [
     "index",
+    "failures",
+    "files",
     "---Files---",
     "manifest",
     "durable-class",

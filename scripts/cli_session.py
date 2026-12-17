@@ -12,6 +12,26 @@ import time
 from acceptance_arguments import ASSETS
 from acceptance_process import wait_until
 
+# The exit codes of a failure of Capsid itself, one for each category, and the
+# category each stands for.
+EXIT_CODES = {
+    "internal": 1,
+    "invalid_input": 2,
+    "not_found": 3,
+    "conflict": 4,
+    "precondition_failed": 5,
+    "busy": 6,
+    "quota_exceeded": 7,
+    "storage_full": 8,
+    "permission_denied": 9,
+    "unauthenticated": 10,
+    "unsupported": 11,
+    "timed_out": 124,
+}
+
+# Any failure of Capsid itself, for a command whose category the check leaves open.
+FAILURE = frozenset(EXIT_CODES.values())
+
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path, timeout=5):
@@ -96,7 +116,11 @@ class CliSession:
         )
 
     def execute(self, *argv, expected=0, timeout=60, input=None):
-        """Retain both output streams when the diagnostic itself is under test."""
+        """Retain both output streams when the diagnostic itself is under test.
+
+        `expected` is an exit code, a set of them such as `FAILURE`, or None to
+        accept any.
+        """
         socket_argv = [] if self.credentials else ["--socket", str(self.socket_path)]
         result = subprocess.run(
             [str(self.capsid), *socket_argv, *map(str, argv)],
@@ -107,7 +131,10 @@ class CliSession:
             check=False,
             env=self.environment,
         )
-        if expected is not None and result.returncode != expected:
+        accepted = (
+            expected if isinstance(expected, frozenset) else frozenset([expected])
+        )
+        if expected is not None and result.returncode not in accepted:
             raise AssertionError(
                 f"capsid {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
             )
@@ -115,8 +142,7 @@ class CliSession:
 
     def refused(self, *argv, contains):
         """Run a command that must fail with `contains` in its error output."""
-        result = self.execute(*argv, expected=None)
-        assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
+        result = self.execute(*argv, expected=FAILURE)
         assert contains in result.stderr, result.stderr
         return result.stderr
 

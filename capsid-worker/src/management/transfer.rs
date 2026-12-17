@@ -95,6 +95,11 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
                 "a stopped sandbox has no running changes to commit",
             ));
         }
+        CopyAction::Fs { .. } => {
+            return Err(Error::conflict(
+                "a stopped sandbox's files change through `capsid cp`; start it to work on them one by one",
+            ));
+        }
     };
     let channel = control.ready()?;
     let mut guest = channel.connect(ports::COPY, copy::DEADLINE)?;

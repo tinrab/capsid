@@ -75,12 +75,12 @@ class FakeLedgers:
         }
 
     def error(self, status, category, message):
-        return status, {"error": message, "category": category}
+        return status, {"failure": category, "reason": message}
 
     def conflict(self, ledger, message):
         return 409, {
-            "error": message,
-            "category": "conflict",
+            "failure": "conflict",
+            "reason": message,
             "next": self.next(ledger),
             "epoch": ledger["epoch"],
         }
@@ -467,7 +467,7 @@ class LedgerClientTest(unittest.TestCase):
         self.assertEqual(tasks.append(b"c", expect_next=3).start, 3)
         with self.assertRaises(capsid.Conflict) as error:
             tasks.append(b"d", expect_next=3)
-        self.assertEqual(error.exception.next, 4)
+        self.assertEqual(error.exception.details["next"], 4)
         with self.assertRaises(capsid.CapsidError) as error:
             self.ledger("unbound").read()
         self.assertEqual(error.exception.status, 404)
@@ -547,7 +547,7 @@ class LedgerClientTest(unittest.TestCase):
         holder.epoch = stale
         with self.assertRaises(capsid.Conflict) as error:
             holder.append(b"late")
-        self.assertEqual(error.exception.epoch, 2)
+        self.assertEqual(error.exception.details["epoch"], 2)
         other.append(b"by other")
         other.release()
         # A released ledger takes no unclaimed writes.

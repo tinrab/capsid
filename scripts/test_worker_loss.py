@@ -10,7 +10,7 @@ import traceback
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
 from committed_image import commit
 
@@ -295,7 +295,7 @@ def main():
         journal = (state / "worker.db").read_bytes()
         (state / "recovery.json").write_text("{}\n")
         fenced = cluster.start(0, ["pool=compute"], expect_online=False)
-        assert fenced.wait(timeout=60) == 1
+        assert fenced.wait(timeout=60) in FAILURE
         log = report.directory / f"agent-0-{len(cluster.agents) - 1}.log"
         assert "state recovery is incomplete" in log.read_text()
         assert (state / "worker.db").read_bytes() == journal

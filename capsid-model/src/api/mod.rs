@@ -2,8 +2,8 @@ pub mod route;
 
 use std::borrow::Cow;
 
-use capsid_core::Category;
-use capsid_protocol::{ExecOverrides, copy, forwarding, session};
+use capsid_core::{Category, encoding, len_u64};
+use capsid_protocol::{ExecOverrides, copy, forwarding, fs, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -61,13 +61,14 @@ pub const TCP_PROTOCOL: &str = "capsid-tcp-v1";
 
 pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 
-// Some errors carry more fields, such as a ledger's `next` and `epoch` on a
-// refused write.
+// How every failure reads, from the API, the CLI under `--json`, and the MCP
+// server alike. Some carry more fields, such as a ledger's `next` and `epoch`
+// on a refused write.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ErrorBody<'a> {
-    pub error: Cow<'a, str>,
+pub struct FailureBody<'a> {
+    pub failure: Category,
 
-    pub category: Category,
+    pub reason: Cow<'a, str>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -147,6 +148,152 @@ pub struct CopyRequest {
     pub request_id: RequestId,
 
     pub action: copy::Action,
+}
+
+// One operation on the files of a running sandbox. Each is safe to send again:
+// a write lands the same bytes at the same offset, and `parents` and
+// `missing_ok` accept a directory that is there or a path that is gone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub operation: FsOperation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FsOperation {
+    Stat {
+        path: String,
+    },
+
+    List {
+        path: String,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+
+    Read {
+        path: String,
+
+        offset: u64,
+
+        length: u64,
+    },
+
+    Write {
+        path: String,
+
+        offset: u64,
+
+        #[serde(with = "encoding")]
+        data: Vec<u8>,
+
+        create: bool,
+
+        truncate: bool,
+    },
+
+    Mkdir {
+        path: String,
+
+        parents: bool,
+    },
+
+    Remove {
+        path: String,
+
+        recursive: bool,
+
+        missing_ok: bool,
+    },
+
+    Rename {
+        from: String,
+
+        to: String,
+    },
+}
+
+impl FsOperation {
+    // The guest's form of the operation, and the bytes that follow it.
+    pub fn into_guest(self) -> (fs::Operation, Vec<u8>) {
+        match self {
+            Self::Stat { path } => (fs::Operation::Stat { path }, Vec::new()),
+            Self::List { path, after } => (fs::Operation::List { path, after }, Vec::new()),
+            Self::Read {
+                path,
+                offset,
+                length,
+            } => (
+                fs::Operation::Read {
+                    path,
+                    offset,
+                    length,
+                },
+                Vec::new(),
+            ),
+            Self::Write {
+                path,
+                offset,
+                data,
+                create,
+                truncate,
+            } => (
+                fs::Operation::Write {
+                    path,
+                    offset,
+                    length: len_u64(data.len()),
+                    create,
+                    truncate,
+                },
+                data,
+            ),
+            Self::Mkdir { path, parents } => (fs::Operation::Mkdir { path, parents }, Vec::new()),
+            Self::Remove {
+                path,
+                recursive,
+                missing_ok,
+            } => (
+                fs::Operation::Remove {
+                    path,
+                    recursive,
+                    missing_ok,
+                },
+                Vec::new(),
+            ),
+            Self::Rename { from, to } => (fs::Operation::Rename { from, to }, Vec::new()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FsReply {
+    Stat {
+        entry: fs::Entry,
+    },
+
+    // `next` is the name to pass as `after` for the next page, if any.
+    Listed {
+        entries: Vec<fs::Entry>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+
+    // `end` says the file ends with `data`.
+    Read {
+        #[serde(with = "encoding")]
+        data: Vec<u8>,
+
+        end: bool,
+    },
+
+    Done,
 }
 
 // Commits a running sandbox's changes as an image under `name`; the reply is

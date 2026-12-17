@@ -43,7 +43,8 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
         thread::sleep(Duration::from_millis(10));
     }
     let output = child.wait_with_output()?;
-    assert_eq!(output.status.code(), Some(1));
+    // A path that isn't the daemon's socket is refused as permission_denied.
+    assert_eq!(output.status.code(), Some(9));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("is not a socket owned by its user"),
         "{}",

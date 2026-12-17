@@ -15,7 +15,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import kill, process, remember, wait_until
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
 
@@ -302,7 +302,7 @@ def main():
                 "2",
                 "--request-id",
                 rejected_request,
-                expected=1,
+                expected=FAILURE,
             )
             assert "exclusive volumes" in rejected.stderr
             after = inspect(name)

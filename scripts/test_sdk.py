@@ -354,6 +354,10 @@ def fake(argv):
     if command == "exec":
         print(json.dumps({"kind": "exit", "outcome": {"kind": "code", "value": 0}}))
         return 0
+    if command == "rm" and rest[0] == "missing":
+        failure = {"failure": "not_found", "reason": "instance missing not found"}
+        print(json.dumps(failure), file=sys.stderr)
+        return 3
     if command in ("run", "rm", "stop"):
         return 0
     print(f"capsid: fake has no {command}", file=sys.stderr)
@@ -421,7 +425,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def missing(what):
-    return 404, {"category": "not_found", "error": f"no {what}"}
+    return 404, {"failure": "not_found", "reason": f"no {what}"}
 
 
 class Daemon:
@@ -442,6 +446,8 @@ class Daemon:
         self.classes = {}
         self.removed_classes = []
         self.durable_port = None
+        # The files of sandboxes, by path, for the `fs` route.
+        self.files = {}
         self.changed = threading.Condition()
         self.server = Server(state / "api.sock", self.answer, self.forward)
 
@@ -471,6 +477,59 @@ class Daemon:
         finally:
             connection.close()
 
+    def file_operation(self, operation):
+        """The `fs` route over a dictionary of paths, with listings a page of one."""
+        files, path, op = self.files, operation.get("path"), operation["op"]
+        done = 200, {"kind": "done"}
+
+        def entry(path):
+            name = path.rsplit("/", 1)[1]
+            return {"name": name, "kind": "file", "size": len(files[path])}
+
+        if op == "write":
+            if path not in files and not operation["create"]:
+                return missing("file")
+            current = b"" if operation["truncate"] else files.get(path, b"")
+            data, offset = base64.b64decode(operation["data"]), operation["offset"]
+            current = current.ljust(offset, b"\0")
+            files[path] = current[:offset] + data + current[offset + len(data) :]
+            return done
+        if op == "remove" and path not in files and operation["missing_ok"]:
+            return done
+        if op in ("read", "stat", "remove") and path not in files:
+            return missing("file")
+        if op == "read":
+            start, whole = operation["offset"], files[path]
+            data = whole[start : start + operation["length"]]
+            end = start + len(data) >= len(whole)
+            return 200, {
+                "kind": "read",
+                "data": base64.b64encode(data).decode(),
+                "end": end,
+            }
+        if op == "stat":
+            return 200, {"kind": "stat", "entry": entry(path)}
+        if op == "list":
+            names = sorted(
+                key.rsplit("/", 1)[1]
+                for key in files
+                if key.rsplit("/", 1)[0] == path.rstrip("/")
+            )
+            after = operation.get("after")
+            names = [name for name in names if after is None or name > after]
+            reply = {
+                "kind": "listed",
+                "entries": [entry(f"{path}/{n}") for n in names[:1]],
+            }
+            if len(names) > 1:
+                reply["next"] = names[0]
+            return 200, reply
+        if op == "remove":
+            del files[path]
+        if op == "rename":
+            files[operation["to"]] = files.pop(operation["from"])
+        return done
+
     def durable_class(self, parts, body):
         if len(parts) == 1:
             self.classes[body["spec"]["name"]] = body["spec"]
@@ -492,8 +551,10 @@ class Daemon:
         with self.changed:
             if self.refusals:
                 self.refusals -= 1
-                return 503, {"category": "busy", "error": "no controller leads"}
+                return 503, {"failure": "busy", "reason": "no controller leads"}
         parts = path.split("/")
+        if parts[0] == "instances" and parts[-1] == "fs":
+            return self.file_operation(body["operation"])
         if parts[0] == "durable-classes":
             return self.durable_class(parts, body)
         if path == "functions":
@@ -525,7 +586,7 @@ class Daemon:
                     key in self.messages
                     or (body["call"], "message", body["name"]) in self.steps
                 ):
-                    return 409, {"category": "conflict", "error": "a message is there"}
+                    return 409, {"failure": "conflict", "reason": "a message is there"}
                 self.messages[key] = body["value"]
                 self.changed.notify_all()
             return 200, None
@@ -834,6 +895,45 @@ class Sdk(unittest.TestCase):
     def commands(self):
         lines = (self.state / "calls.jsonl").read_text().splitlines()
         return [json.loads(line) for line in lines]
+
+    def test_failures_raise_the_class_of_their_category(self):
+        with self.assertRaises(capsid.NotFound) as missing:
+            self.cli.output("rm", "missing")
+        self.assertEqual(missing.exception.reason, "instance missing not found")
+        self.assertIsNone(missing.exception.status)
+        refused = capsid.errors.from_body(
+            b'{"failure": "conflict", "reason": "stale", "next": 4}', 409
+        )
+        self.assertIsInstance(refused, capsid.Conflict)
+        self.assertEqual((refused.status, refused.details), (409, {"next": 4}))
+        proxied = capsid.errors.from_body(b"bad gateway", 503)
+        self.assertIsInstance(proxied, capsid.Busy)
+        self.assertEqual(proxied.reason, "bad gateway")
+        self.assertIsInstance(
+            capsid.errors.from_body(b'{"failure": "new_one", "reason": "?"}'),
+            capsid.Internal,
+        )
+
+    def test_a_sandboxs_files_are_read_and_written_in_pieces(self):
+        box = capsid.Sandbox(self.cli, "box", workdir="/root")
+        data = bytes(range(256)) * (5 * 1024)
+        box.fs.write("blob", data)
+        self.assertEqual(box.fs.read("/root/blob"), data)
+        self.assertEqual(box.fs.read("blob", offset=256, length=3), bytes([0, 1, 2]))
+        box.fs.write("blob", "tail", append=True)
+        self.assertEqual(box.fs.stat("blob")["size"], len(data) + 4)
+        box.fs.write("notes", "one")
+        box.fs.write("notes", "x")
+        self.assertEqual(box.fs.read("notes"), b"x")
+        names = [entry["name"] for entry in box.fs.list()]
+        self.assertEqual(names, ["blob", "notes"])
+        box.fs.rename("notes", "/root/kept")
+        with self.assertRaises(capsid.NotFound):
+            box.fs.read("notes")
+        box.fs.remove("blob")
+        box.fs.remove("blob", missing_ok=True)
+        with self.assertRaises(capsid.NotFound):
+            box.fs.remove("blob")
 
     def test_a_remote_call_returns_the_value_and_the_function_goes(self):
         tasks = self.module("tasks", TASKS)

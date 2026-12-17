@@ -13,7 +13,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 from service_programs import SERVER
 
@@ -213,7 +213,7 @@ def main():
         assert fetch(port) == b"v2\n"
         assert (
             "rollout failed"
-            in session.execute("deploy", failed_path, expected=1).stderr
+            in session.execute("deploy", failed_path, expected=FAILURE).stderr
         )
         failed = session.wait(lambda: phase("web", "failed"), timeout=30)
         assert (
@@ -525,7 +525,9 @@ def main():
         assert (
             "exclusive volumes and workspace writers require"
             in session.execute(
-                "deploy", definition("writer", "two", port, volume="data"), expected=1
+                "deploy",
+                definition("writer", "two", port, volume="data"),
+                expected=FAILURE,
             ).stderr
         )
         assert fetch(port) == b"one\n"
@@ -581,14 +583,14 @@ def main():
         remember(root, identities)
         assert (
             "rollout failed"
-            in session.execute("deploy", failed_path, expected=1).stderr
+            in session.execute("deploy", failed_path, expected=FAILURE).stderr
         )
         failed_stateful = session.wait(lambda: phase("writer", "failed"), timeout=30)
         assert failed_stateful["instance"]["observed"]["kind"] == "stopped"
         assert failed_stateful["candidate"]["observed"]["kind"] == "removed"
         assert (
             "declarative workload"
-            in session.execute("volume", "rm", "data", expected=1).stderr
+            in session.execute("volume", "rm", "data", expected=FAILURE).stderr
         )
         rolled = session.json(
             "workload", "rollback", "writer", stateful["revision"]["id"]
@@ -620,7 +622,7 @@ def main():
             "--request-id",
             rejected_request,
             "-d",
-            expected=1,
+            expected=FAILURE,
         )
         assert (
             "exclusive volumes and workspace writers permit at most one replica"

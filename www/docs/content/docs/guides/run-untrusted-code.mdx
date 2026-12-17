@@ -53,7 +53,7 @@ print(sys.version)
 """
 
 with capsid.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as sandbox:
-    sandbox.write("/root/main.py", code)
+    sandbox.fs.write("/root/main.py", code)
     process = sandbox.exec("python3", "/root/main.py", timeout=30)
     print(process.returncode, process.text)
 ```

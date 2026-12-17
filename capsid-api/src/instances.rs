@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use axum::{
     Json, body,
-    extract::{ConnectInfo, Path, Query, Request},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request},
+    handler::Handler as _,
     http::HeaderMap,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,16 +22,19 @@ use capsid_model::{
     admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
+        FILES_PROTOCOL, FsReply, FsRequest, InstanceRequest, RunRequest, route,
     },
     logs::LogStream,
     placement::Pending,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
-use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy};
+use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy, fs};
 use capsid_runtime::label;
 use serde::Deserialize;
-use tokio::time;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    time,
+};
 
 use crate::{
     ApiState, PeerSocket,
@@ -51,6 +55,9 @@ const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 // A status request with `wait_ms` asks the guest again at this interval until
 // the command exits, so a waiting client sends one request instead of many.
+// A write's data, base64 in JSON, and the rest of the request.
+const MAX_FS_BODY_BYTES: usize = 2 * 1024 * 1024;
+
 const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
@@ -265,13 +272,77 @@ async fn copy_files(
         .action
         .validate()
         .map_err(|error| Error::invalid("invalid copy request").with_source(error))?;
-    if request.action == copy::Action::Layer {
-        return Err(Error::invalid(
-            "a sandbox's changes leave through `capsid commit`, not a file copy",
-        ));
+    match request.action {
+        copy::Action::Layer => {
+            return Err(Error::invalid(
+                "a sandbox's changes leave through `capsid commit`, not a file copy",
+            ));
+        }
+        copy::Action::Fs { .. } => {
+            return Err(Error::invalid(
+                "an operation on one file goes to the instance's `fs` route",
+            ));
+        }
+        copy::Action::Download { .. } | copy::Action::Upload { .. } => {}
     }
 
     attachments::open_copy(state, target, request, client, permit).await
+}
+
+// Runs one operation on a running sandbox's files through its guest's copy
+// service: a write's data follows the request on the channel, and a read's
+// follows the reply.
+async fn files(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<FsRequest>,
+) -> Result<Json<FsReply>> {
+    let (operation, sent) = request.operation.into_guest();
+    operation.validate()?;
+    let Selection::Worker { target } = state
+        .attachment_target(target, request.expected_attempt, Purpose::Files)
+        .await?
+    else {
+        return Err(Error::internal("a file operation selected no worker"));
+    };
+    let action = copy::Action::Fs { operation };
+    let mut channel = state
+        .cluster
+        .attachments
+        .open(
+            target,
+            AttachmentOperation::Copy {
+                request_id: RequestId::new(),
+                action,
+            },
+        )
+        .await?;
+    let reply = capsid_host::with_deadline(fs::DEADLINE, "file operation", async {
+        channel.write_all(&sent).await?;
+        channel.flush().await?;
+        let reply: fs::Reply = channel.read_frame().await?;
+        let fs::Reply::Read { length, end } = reply else {
+            return reply_of(reply);
+        };
+        let mut data = Vec::new();
+        (&mut channel).take(length).read_to_end(&mut data).await?;
+        if len_u64(data.len()) != length {
+            return Err(Error::internal("a file read ended before its data"));
+        }
+        Ok(FsReply::Read { data, end })
+    })
+    .await??;
+    Ok(Json(reply))
+}
+
+fn reply_of(reply: fs::Reply) -> Result<FsReply> {
+    match reply {
+        fs::Reply::Stat { entry } => Ok(FsReply::Stat { entry }),
+        fs::Reply::Listed { entries, next } => Ok(FsReply::Listed { entries, next }),
+        fs::Reply::Done => Ok(FsReply::Done),
+        fs::Reply::Failed { failure, reason } => Err(Error::failure(failure, reason)),
+        fs::Reply::Read { .. } => Err(Error::internal("a file read lost its data")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -503,6 +574,11 @@ pub(crate) fn routes() -> Routes {
             route::INSTANCE_FILES,
             record(ObjectKind::Instance).exec(),
             post(copy_files),
+        )
+        .route(
+            route::INSTANCE_FS,
+            record(ObjectKind::Instance).exec(),
+            post(files.layer(DefaultBodyLimit::max(MAX_FS_BODY_BYTES))),
         )
         .route(
             route::INSTANCE_TCP,

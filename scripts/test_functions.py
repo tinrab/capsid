@@ -30,7 +30,7 @@ from acceptance_http import unused_port
 from acceptance_network import stop
 from acceptance_process import terminal, wait_until
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import free_endpoint, join, start_worker, stop_attempts
 from committed_image import commit
 from terminal_session import interactive
@@ -735,7 +735,13 @@ def check_deployed(report, session, args):
     )
     report.check("the CLI calls it with JSON", called == "v2?")
     refused = session.execute(
-        "function", "call", "kept-version", "--arg", "wrong=1", expected=1, timeout=120
+        "function",
+        "call",
+        "kept-version",
+        "--arg",
+        "wrong=1",
+        expected=FAILURE,
+        timeout=120,
     )
     report.check("the CLI shows what it raised", "TypeError" in refused.stderr)
     [listed] = session.json("function", "ls")
@@ -750,7 +756,9 @@ def check_deployed(report, session, args):
         'egress = "none"\n[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 256\n'
     )
     session.command("function", "deploy", definition)
-    failed = session.execute("function", "call", "broken", expected=1, timeout=300)
+    failed = session.execute(
+        "function", "call", "broken", expected=FAILURE, timeout=300
+    )
     report["broken"] = failed.stderr
     report.check("calls fail when no sandbox starts", "failed" in failed.stderr)
     for name in ("kept-version", "broken"):
@@ -990,7 +998,7 @@ def check_models(report, session, args, edge):
     report["broken_stream"] = [first.decode(), stderr.decode()]
     report.check(
         "a stream that was read doesn't start over",
-        broken.returncode == 1 and b"broke off" in stderr,
+        broken.returncode in FAILURE and b"broke off" in stderr,
     )
 
     status, shown = interactive(
@@ -1020,7 +1028,7 @@ def check_models(report, session, args, edge):
         "served-broken",
         "--method",
         "run",
-        expected=1,
+        expected=FAILURE,
         timeout=300,
     )
     report["broken_setup"] = failed.stderr

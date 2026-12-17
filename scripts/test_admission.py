@@ -21,7 +21,7 @@ import uuid
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
@@ -186,7 +186,9 @@ def main():
         # A script hook needs its project's host to serve.
         for project in (PLATFORM, TEAM):
             host(project)
-        refused = deploy(manifest("blocked", "forbidden.example/app:1"), expected=1)
+        refused = deploy(
+            manifest("blocked", "forbidden.example/app:1"), expected=FAILURE
+        )
         assert "admission hook policy of project platform refused" in refused.stderr, (
             refused.stderr
         )
@@ -236,7 +238,7 @@ def main():
         report.check("a_retry_under_the_same_request_id_calls_no_hook")
 
         session.command("--project", PLATFORM, "stop", host(PLATFORM), timeout=120)
-        unreachable = deploy(manifest("late", args.image), expected=1)
+        unreachable = deploy(manifest("late", args.image), expected=FAILURE)
         assert (
             "admission hook order of project platform refused" in unreachable.stderr
         ), unreachable.stderr

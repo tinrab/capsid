@@ -139,7 +139,7 @@ def _names(base, steps):
 
 
 def _run_step(source, name, step, runtime, labels, cli):
-    from capsid.host import CliError
+    from capsid.errors import CapsidError
     from capsid.remote import RemoteError
     from capsid.sandbox import ExecError, Sandbox, SandboxError
 
@@ -166,7 +166,7 @@ def _run_step(source, name, step, runtime, labels, cli):
                 check=True,
             )
             builder.commit(name)
-    except (CliError, ExecError, SandboxError, TimeoutError) as error:
+    except (CapsidError, ExecError, SandboxError, TimeoutError) as error:
         # Another process may have built the same image meanwhile.
         if _find(cli, name, runtime) is None:
             raise RemoteError(

@@ -446,6 +446,11 @@ test-host-runtime *args:
 test-plan *args:
     {{ python }} scripts/test_plan.py "$@"
 
+# Failure lines and exit codes, and `capsid fs` on a running sandbox.
+[positional-arguments]
+test-agent-contract *args:
+    {{ python }} scripts/test_agent_contract.py "$@"
+
 # The project event stream: follow, list, resume, and project isolation.
 [positional-arguments]
 test-events *args:

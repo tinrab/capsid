@@ -18,7 +18,7 @@ use crate::{
 
 const CONCEPTS: &str = "\
 Commands are listed by concept:
-  Sandboxes            run ps inspect attempts logs result exec cp forward start stop
+  Sandboxes            run ps inspect attempts logs result exec cp fs forward start stop
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit build pool bundle
@@ -490,6 +490,15 @@ pub(crate) struct TargetArgs {
     pub(crate) target: Selector,
 }
 
+// Whether the command line asks for JSON, read before clap parses it; what
+// follows `--` belongs to the command a sandbox runs.
+pub(crate) fn json_requested(arguments: impl IntoIterator<Item = OsString>) -> bool {
+    arguments
+        .into_iter()
+        .take_while(|argument| argument != "--")
+        .any(|argument| argument == "--json")
+}
+
 #[cfg(test)]
 mod tests {
     use std::iter;
@@ -502,6 +511,15 @@ mod tests {
     #[test]
     fn test_command_tree_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn test_json_is_found_before_clap_and_not_after_the_separator() {
+        let arguments = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
+        assert!(json_requested(arguments("ps --json --bogus")));
+        assert!(json_requested(arguments("--json exec box -- ls")));
+        assert!(!json_requested(arguments("exec box -- tool --json")));
+        assert!(!json_requested(arguments("ps")));
     }
 
     // Clap doesn't refuse a subcommand argument with a global one's ID; the

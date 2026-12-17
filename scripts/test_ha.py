@@ -24,7 +24,7 @@ from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
 from acceptance_process import process, remember, wait_until
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import enroll, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
@@ -298,7 +298,7 @@ def main():
         read = follower.execute("--json", "workload", "ls")
         assert "may be stale" in read.stderr, read.stderr
         refused = follower.execute(
-            "deploy", "-d", definition("refused", "exit 0"), expected=1
+            "deploy", "-d", definition("refused", "exit 0"), expected=FAILURE
         )
         assert "not the leader" in refused.stderr, refused.stderr
         assert f"the leader is {current.address}" in refused.stderr, refused.stderr

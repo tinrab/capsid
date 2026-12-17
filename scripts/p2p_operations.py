@@ -6,6 +6,7 @@ import subprocess
 import uuid
 
 from acceptance_process import wait_until
+from cli_session import FAILURE
 from guest_images import digest
 
 
@@ -66,7 +67,7 @@ class PeerCopy:
             str(uuid.uuid4()),
             "--request-id",
             self.request,
-            expected=1,
+            expected=FAILURE,
         )
         self.verify()
         return {

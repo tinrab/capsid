@@ -8,7 +8,7 @@ import uuid
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal, terminate_owned
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from guest_images import digest
 from node_observer import NodeObserver
 from prepared_queue import Coordinator
@@ -206,7 +206,7 @@ def main():
             coordinator.inspect()["workload"]["desired_replicas"] == 2
             and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
         )
-        coordinator.acknowledge(timed, "acknowledge_idle", expected=1)
+        coordinator.acknowledge(timed, "acknowledge_idle", expected=FAILURE)
         coordinator.enqueue()
         coordinator.acknowledge(cancelled, "acknowledge_cancellation")
         wait(lambda value: len(coordinator.active) == 2)
@@ -228,14 +228,14 @@ def main():
         coordinator.tick()
         old = coordinator.last_report.copy()
         conflict = {**old, "queued": 1, "oldest_waiting_ms": 0}
-        coordinator.submit(conflict, expected=1)
-        coordinator.submit({**old, "sequence": old["sequence"] - 1}, expected=1)
+        coordinator.submit(conflict, expected=FAILURE)
+        coordinator.submit({**old, "sequence": old["sequence"] - 1}, expected=FAILURE)
         report.check("conflicting and reordered report retries are rejected")
         previous_authority = coordinator.authority
         coordinator.replace()
         coordinator.submit(
             {**old, "authority": previous_authority, "sequence": old["sequence"] + 10},
-            expected=1,
+            expected=FAILURE,
         )
         report.check("reporter replacement fences the previous epoch")
 

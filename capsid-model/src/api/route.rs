@@ -163,6 +163,7 @@ routes! {
         INSTANCE_EXEC_SESSIONS, instance_exec_sessions = "/v1/instances/{target}/exec-sessions" (target);
         INSTANCE_EXEC_SESSION_ATTACH, instance_exec_session_attach = "/v1/instances/{target}/exec-sessions/{id}/attach" (target, id);
         INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
+        INSTANCE_FS, instance_fs = "/v1/instances/{target}/fs" (target);
         INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);
         INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
         INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);
