@@ -54,6 +54,7 @@ impl Root {
                 &self.fd,
                 &cstring(path)?,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
             )?,
         })
     }
@@ -87,6 +88,7 @@ impl Root {
             &self.fd,
             &cstring(parent)?,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
         )?;
         Ok((Self { fd }, cstring(name)?))
     }
@@ -151,17 +153,20 @@ impl Owner {
     }
 }
 
-fn open_in_root(root: &OwnedFd, path: &CStr, flags: OFlags) -> Result<OwnedFd> {
+pub(crate) fn open_in_root(
+    root: &OwnedFd,
+    path: &CStr,
+    flags: OFlags,
+    mode: Mode,
+) -> Result<OwnedFd> {
     match fs::openat2(
         root,
         path,
         flags,
-        Mode::empty(),
+        mode,
         ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
     ) {
-        Err(Errno::NOSYS) if is_process_root(root)? => {
-            Ok(fs::openat(root, path, flags, Mode::empty())?)
-        }
+        Err(Errno::NOSYS) if is_process_root(root)? => Ok(fs::openat(root, path, flags, mode)?),
         result => Ok(result?),
     }
 }

@@ -27,7 +27,7 @@ from acceptance_network import (
     receive,
 )
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
 from guest_images import PROTOCOL_VERSION, digest
 from service_programs import SERVER
@@ -769,7 +769,7 @@ scale_down_window_ms = 3000
         report.check("the_service_returns_to_zero_and_wakes_again")
         session.command("workload", "rm", "web")
 
-        session.command("network", "rm", "app", expected=1)
+        session.command("network", "rm", "app", expected=FAILURE)
         for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])

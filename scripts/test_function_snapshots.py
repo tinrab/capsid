@@ -15,7 +15,7 @@ import sys
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
@@ -251,7 +251,7 @@ def main():
             lambda: not session.json("function", "inspect", "snap-fragile")["runners"],
             120,
         )
-        result(send("snap-fragile"), expected=1)
+        result(send("snap-fragile"), expected=FAILURE)
         assert result(send("snap-fragile"))
         report.check("a_snapshot_whose_copy_failed_is_not_used_again")
 

@@ -5,6 +5,7 @@ import time
 import uuid
 
 from acceptance_process import process, resources
+from cli_session import FAILURE
 
 
 def remove(lab, group):
@@ -161,7 +162,7 @@ def recovery_and_cancel(lab):
     lab.session.command("cp", f"{lost[0]['instance']}:/tmp/result", target)
     assert target.read_text() == "retained\n"
     lab.session.execute(
-        "workload", "retry", lost[0]["workload"], "--detach", expected=1
+        "workload", "retry", lost[0]["workload"], "--detach", expected=FAILURE
     )
     replay_without_response(
         lab,
@@ -224,7 +225,7 @@ def retries_and_timeouts(lab):
         > lab.monitor.seen[peer["attempt"]]["first_observed"]
     )
     assert member["run"]["last_failure"]["outcome"] == {"kind": "code", "value": 7}
-    lab.session.execute("start", member["instance"], expected=1)
+    lab.session.execute("start", member["instance"], expected=FAILURE)
     rerun = str(uuid.uuid4())
     result = lab.session.json(
         "workload",
@@ -292,7 +293,7 @@ def restore_unknown(lab):
     assert current["run"]["state"]["kind"] == "unknown"
     assert process(lab.monitor.seen[original["attempt"]])
     lab.session.execute(
-        "workload", "retry", original["workload"], "--detach", expected=1
+        "workload", "retry", original["workload"], "--detach", expected=FAILURE
     )
     lab.session.command(
         "exec",
@@ -460,7 +461,7 @@ def receipt_limits(lab):
     member = lab.running(group, 1)["members"][0]
     path = lab.output / "receipt-member.toml"
     lab.session.execute(
-        "deploy", path, "--request-id", str(uuid.uuid4()), "--detach", expected=1
+        "deploy", path, "--request-id", str(uuid.uuid4()), "--detach", expected=FAILURE
     )
     replay = lab.session.json("deploy", path, "--request-id", submission, "--detach")
     assert replay["workload"]["id"] == accepted["workload"]["id"]
@@ -497,7 +498,7 @@ def receipt_limits(lab):
         member["workload"],
         "--request-id",
         str(uuid.uuid4()),
-        expected=1,
+        expected=FAILURE,
     )
     assert "receipt history is full" in rejected.stderr
     lab.session.command(

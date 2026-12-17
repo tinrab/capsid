@@ -2,15 +2,29 @@
 
 from capsid.app import App
 from capsid.authority import CertificateAuthority, Issued
-from capsid.bucket import Bucket, PreconditionFailed, buckets
+from capsid.bucket import Bucket, buckets
 from capsid.bundle import BundleError
 from capsid.call import Call
 from capsid.cls import Class, enter, exit, method, parameter
 from capsid.dataset import Dataset
 from capsid.durable import Alarm, Durable, DurableClass, Storage, alarm, storage
+from capsid.errors import (
+    Busy,
+    CapsidError,
+    Conflict,
+    Internal,
+    InvalidInput,
+    NotFound,
+    PermissionDenied,
+    PreconditionFailed,
+    QuotaExceeded,
+    StorageFull,
+    TimedOut,
+    Unauthenticated,
+    Unsupported,
+)
 from capsid.function import Function
 from capsid.guest import (
-    CapsidError,
     Child,
     Client,
     Service,
@@ -25,12 +39,11 @@ from capsid.guest import (
     spawn,
     token,
 )
-from capsid.host import Cli, CliError
+from capsid.host import Cli
 from capsid.image import Image
 from capsid.kms import DataKey, KmsKey
 from capsid.ledger import (
     Appended,
-    Conflict,
     Entry,
     Ledger,
     LedgerReplica,
@@ -45,6 +58,16 @@ from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 from capsid.steps import receive, sleep, step
 
 __all__ = [
+    "Unsupported",
+    "Unauthenticated",
+    "TimedOut",
+    "StorageFull",
+    "QuotaExceeded",
+    "PermissionDenied",
+    "NotFound",
+    "InvalidInput",
+    "Internal",
+    "Busy",
     "Alarm",
     "App",
     "Appended",
@@ -56,7 +79,6 @@ __all__ = [
     "Checkpoint",
     "Child",
     "Cli",
-    "CliError",
     "Conflict",
     "Class",
     "Client",

@@ -147,6 +147,8 @@ impl Placement<'_> {
         }
     }
 
+    // Only the test variant, `Worker`, has no candidates.
+    #[cfg_attr(not(any(test, feature = "testing")), expect(clippy::unnecessary_wraps))]
     fn candidates(&self) -> Option<&[Candidate]> {
         match *self {
             Self::Targeted { candidates, .. } | Self::Scheduled(candidates) => Some(candidates),

@@ -1,11 +1,10 @@
 use std::{io::Write as _, process::ExitCode, sync::Arc, time::Duration};
 
 use capsid_client::{Client, forward::Forwarder};
-use capsid_core::ErrorReport as _;
 use capsid_error::{Error, Result};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
-    Request, Response, StatusCode,
+    Request, Response,
     body::{Bytes, Incoming},
     server::conn::http1,
     service::service_fn,
@@ -73,9 +72,9 @@ async fn answer(request: Request<Incoming>, forwarder: &Forwarder) -> Response<F
     match pass(request, forwarder).await {
         Ok(response) => response,
         Err(error) => {
-            let body = serde_json::json!({ "error": error.report().to_string() });
-            let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
-            *response.status_mut() = StatusCode::BAD_GATEWAY;
+            let body = serde_json::to_vec(&error).unwrap_or_default();
+            let mut response = Response::new(Full::new(Bytes::from(body)));
+            *response.status_mut() = error.status();
             response
         }
     }

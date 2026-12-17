@@ -12,7 +12,7 @@ from pathlib import Path
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import kill, terminal, terminate_owned
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from committed_image import (
     WHEEL_SHA256,
     Fixture,
@@ -336,7 +336,9 @@ path = "/tmp/pool-ready"
             }
         )
         idle_instance = first_ready["members"][0]["instance"]
-        session.execute("exec", idle_instance["id"], "--", "/bin/true", expected=1)
+        session.execute(
+            "exec", idle_instance["id"], "--", "/bin/true", expected=FAILURE
+        )
         first, first_result = claim_cli("private-caller-state")
         report.check(
             "a ready claim executes on the already-running member and unclaimed members reject exec",
@@ -441,7 +443,9 @@ path = "/tmp/pool-ready"
             old_replay["id"] == first["id"]
             and old_replay["state"]["kind"] in {"retiring", "ended"},
         )
-        session.execute("stop", second["state"]["selection"]["instance"], expected=1)
+        session.execute(
+            "stop", second["state"]["selection"]["instance"], expected=FAILURE
+        )
         session.command("pool", "pause", "agents")
         lab.request("POST", "/v1/pools/agents/claim", claim_input(), expected=409)
         assert task(second, "still-owned")["previous"] == "second-caller"
@@ -536,7 +540,9 @@ path = "/tmp/pool-ready"
             )
             assert reserved["state"]["kind"] == "reserved", reserved
             selected = reserved["state"]["selection"]
-            session.execute("exec", selected["instance"], "--", "/bin/true", expected=1)
+            session.execute(
+                "exec", selected["instance"], "--", "/bin/true", expected=FAILURE
+            )
             session.crash_daemon()
             lost.close()
             unreported.unlink()

@@ -35,7 +35,7 @@ from acceptance_network import (
 from acceptance_process import kill
 from acceptance_process import process as alive
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 
 UDP_ECHO = ("93.184.216.34", 18081)
 
@@ -358,7 +358,7 @@ def lab(args):
             session.command(*launch)
             assert session.inspect("net")["attempt"] == instance["attempt"]
             changed = ["none" if value == "public" else value for value in launch]
-            assert "different" in session.execute(*changed, expected=1).stderr
+            assert "different" in session.execute(*changed, expected=FAILURE).stderr
             report.check(
                 "daemon_restart_and_retry_preserve_original_network_and_policy"
             )

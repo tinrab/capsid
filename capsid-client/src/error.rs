@@ -1,7 +1,7 @@
 use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure, io_category, thread::Panicked};
-use capsid_model::api::{ErrorBody, NOT_LEADER};
+use capsid_model::api::{FailureBody, NOT_LEADER};
 use hyper::StatusCode;
 use tokio::task::JoinError;
 
@@ -71,8 +71,8 @@ impl Error {
             return Self::NotLeader;
         }
 
-        match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
-            Ok(body) => Self::failure(body.category, body.error.into_owned()),
+        match serde_json::from_slice::<FailureBody<'_>>(bytes) {
+            Ok(body) => Self::failure(body.failure, body.reason.into_owned()),
             Err(_) => Self::failure(
                 Category::from_status(status.as_u16()),
                 String::from_utf8_lossy(bytes).into_owned(),
@@ -118,9 +118,9 @@ mod tests {
 
     #[test]
     fn test_a_response_body_keeps_its_category() -> Result {
-        let body = ErrorBody {
-            error: "taken".into(),
-            category: Category::Conflict,
+        let body = FailureBody {
+            failure: Category::Conflict,
+            reason: "taken".into(),
         };
         let error = Error::response(StatusCode::SERVICE_UNAVAILABLE, &serde_json::to_vec(&body)?);
         assert_eq!(error.category(), Category::Conflict);

@@ -1,0 +1,247 @@
+use std::time::Duration;
+
+use capsid_core::{Category, units::MIB};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Error, Result,
+    path::{self, is_absolute},
+};
+
+// The most a read returns or a write takes in one operation.
+pub const MAX_DATA_BYTES: u64 = MIB;
+
+// How long one operation may take, its data included.
+pub const DEADLINE: Duration = Duration::from_secs(60);
+
+// What a page of a listing's entries may take in the reply's frame, which
+// holds 64 KiB.
+pub const MAX_PAGE_BYTES: usize = 48 * 1024;
+
+// An operation on the files of a running sandbox, through the guest's copy
+// service. A write's bytes follow the request, and a read's follow the reply.
+// Paths are absolute, and resolve inside the sandbox's root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    Stat {
+        path: String,
+    },
+
+    // The entries of a directory in name order, a page at a time, from the
+    // first name after `after`.
+    List {
+        path: String,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+
+    Read {
+        path: String,
+
+        offset: u64,
+
+        length: u64,
+    },
+
+    Write {
+        path: String,
+
+        offset: u64,
+
+        length: u64,
+
+        create: bool,
+
+        truncate: bool,
+    },
+
+    Mkdir {
+        path: String,
+
+        parents: bool,
+    },
+
+    Remove {
+        path: String,
+
+        recursive: bool,
+
+        missing_ok: bool,
+    },
+
+    Rename {
+        from: String,
+
+        to: String,
+    },
+}
+
+impl Operation {
+    pub fn validate(&self) -> Result<()> {
+        let paths: &[&String] = match self {
+            Self::Stat { path }
+            | Self::List { path, .. }
+            | Self::Read { path, .. }
+            | Self::Write { path, .. }
+            | Self::Mkdir { path, .. }
+            | Self::Remove { path, .. } => &[path],
+            Self::Rename { from, to } => &[from, to],
+        };
+        for path in paths {
+            if !is_absolute(path.as_bytes()) || path.split('/').any(|part| part == "..") {
+                return Err(Error::invalid(
+                    "a file path is absolute, at most 4096 bytes, and has no `..`",
+                ));
+            }
+        }
+
+        if let Self::List {
+            after: Some(after), ..
+        } = self
+            && !path::is_component(after.as_bytes())
+        {
+            return Err(Error::invalid("a listing continues after one name"));
+        }
+
+        match self {
+            Self::Read { length, .. } | Self::Write { length, .. } if *length > MAX_DATA_BYTES => {
+                Err(Error::invalid(format!(
+                    "a read or write moves at most {MAX_DATA_BYTES} bytes"
+                )))
+            }
+            Self::Remove { path, .. } | Self::Rename { from: path, .. }
+                if path.trim_matches('/').is_empty() =>
+            {
+                Err(Error::invalid(
+                    "the root directory can't be removed or renamed",
+                ))
+            }
+            Self::Rename { to, .. } if to.trim_matches('/').is_empty() => Err(Error::invalid(
+                "nothing can be renamed to the root directory",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    // The bytes that follow the request.
+    pub fn sent_bytes(&self) -> u64 {
+        match self {
+            Self::Write { length, .. } => *length,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub name: String,
+
+    // The name isn't UTF-8, and `name` replaces the bytes it can't show, so
+    // it can't name the entry in another operation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lossy: bool,
+
+    pub kind: Kind,
+
+    pub size: u64,
+
+    pub mode: u32,
+
+    pub uid: u32,
+
+    pub gid: u32,
+
+    pub modified_ms: i64,
+
+    // Where a symlink points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reply {
+    Stat {
+        entry: Entry,
+    },
+
+    // `next` is the name to pass as `after` for the next page, if any.
+    Listed {
+        entries: Vec<Entry>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+
+    // `length` bytes follow; `end` says the file ends with them.
+    Read {
+        length: u64,
+
+        end: bool,
+    },
+
+    Done,
+
+    Failed {
+        failure: Category,
+
+        reason: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stat(path: &str) -> Operation {
+        Operation::Stat { path: path.into() }
+    }
+
+    #[test]
+    fn test_operations_take_absolute_paths_without_parent_steps() {
+        assert!(stat("/etc/hosts").validate().is_ok());
+        for path in ["etc/hosts", "/etc/../root", "/a\0b", ""] {
+            assert!(stat(path).validate().is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn test_operations_refuse_the_root_and_oversized_data() {
+        let remove = |path: &str| Operation::Remove {
+            path: path.into(),
+            recursive: true,
+            missing_ok: false,
+        };
+        assert!(remove("/").validate().is_err());
+        assert!(remove("//").validate().is_err());
+        assert!(remove("/tmp/x").validate().is_ok());
+        let rename = Operation::Rename {
+            from: "/tmp/x".into(),
+            to: "/".into(),
+        };
+        assert!(rename.validate().is_err());
+        let read = Operation::Read {
+            path: "/big".into(),
+            offset: 0,
+            length: MAX_DATA_BYTES + 1,
+        };
+        assert!(read.validate().is_err());
+        let list = Operation::List {
+            path: "/".into(),
+            after: Some("a/b".into()),
+        };
+        assert!(list.validate().is_err());
+    }
+}

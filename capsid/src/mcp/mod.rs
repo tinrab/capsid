@@ -1,0 +1,672 @@
+mod exec;
+mod input;
+
+use std::{process::ExitCode, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use capsid_client::Client;
+use capsid_core::{ErrorReport as _, len_u64, uuid::Uuid};
+use capsid_error::{Error, Result};
+use capsid_model::{
+    AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
+    api::{FailureBody, FsOperation, FsReply, route},
+    checkpoint::{Checkpoint, CreateRequest, ForkRequest},
+};
+use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
+use clap::Parser;
+use rmcp::{
+    ServerHandler, ServiceExt as _,
+    handler::server::wrapper::Parameters,
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::{runtime::Handle, task};
+
+use crate::{
+    checkpoint,
+    instance::{self, Change, create::RunArgs, files::Files},
+    output::Output,
+};
+
+const INSTRUCTIONS: &str = "\
+Capsid runs each sandbox in its own microVM. Start one with sandbox_run, running a command \
+that stays up such as [\"sleep\", \"infinity\"], then work in it with sandbox_exec and the \
+fs_* tools, which read and change one file at a time. A failed call returns \
+{\"failure\": CATEGORY, \"reason\": ...}; not_found, conflict, and invalid_input are worth \
+reading before a retry. To try something risky, checkpoint_create first and checkpoint_restore \
+after, or sandbox_fork to get copies to try things in parallel. Remove what you started \
+with sandbox_remove and checkpoint_remove when you are done.";
+
+// Progress of the CLI's helpers goes to stderr unless it's quiet; stdout
+// carries the protocol.
+const QUIET: Output = Output { json: true };
+
+// A command line for `capsid run`, so a tool starts a sandbox exactly as
+// `capsid run -d` would.
+#[derive(Parser)]
+#[command(no_binary_name = true)]
+struct RunLine {
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Clone)]
+pub(crate) struct Tools {
+    client: Client,
+}
+
+pub(crate) async fn run(client: &Client) -> Result<ExitCode> {
+    let tools = Tools {
+        client: client.clone(),
+    };
+    let service = tools
+        .serve(stdio())
+        .await
+        .map_err(|error| Error::internal("the MCP session didn't start").with_source(error))?;
+    service
+        .waiting()
+        .await
+        .map_err(|error| Error::internal("the MCP session failed").with_source(error))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[tool_router]
+impl Tools {
+    #[tool(
+        description = "Start a sandbox from an image and wait until it runs. Returns its name, ID, and attempt. Use this before any other sandbox_ or fs_ tool."
+    )]
+    async fn sandbox_run(&self, Parameters(input): Parameters<input::Run>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.run_sandbox(input).await })
+            .await
+    }
+
+    #[tool(description = "List the sandboxes of the project, with their names, IDs, and states.")]
+    async fn sandbox_list(&self) -> CallToolResult {
+        self.answer(move |tools| async move { tools.list_sandboxes().await })
+            .await
+    }
+
+    #[tool(
+        description = "Describe one sandbox in full: its launch settings, state, attempt, and worker."
+    )]
+    async fn sandbox_inspect(
+        &self,
+        Parameters(input): Parameters<input::Sandbox>,
+    ) -> CallToolResult {
+        self.answer(move |tools| async move { tools.inspect(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Run a command in a running sandbox and wait for it. Returns its exit, and the last 64 KiB of stdout and of stderr with how many bytes were cut before them. A command that outlasts its timeout gets SIGTERM, and the result says timed_out."
+    )]
+    async fn sandbox_exec(&self, Parameters(input): Parameters<input::Exec>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.exec(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Stop a sandbox. Its files stay, and checkpoint_restore or the CLI's capsid start can bring it back."
+    )]
+    async fn sandbox_stop(&self, Parameters(input): Parameters<input::Sandbox>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.change(input, Change::Stop).await })
+            .await
+    }
+
+    #[tool(description = "Remove a sandbox, stopping it first if it runs. Its files are gone.")]
+    async fn sandbox_remove(
+        &self,
+        Parameters(input): Parameters<input::Sandbox>,
+    ) -> CallToolResult {
+        self.answer(move |tools| async move { tools.change(input, Change::Remove).await })
+            .await
+    }
+
+    #[tool(
+        description = "Start copies of a running sandbox, with its processes, memory, and files, and keep it running. Returns the forks' names. Use it to try several approaches from the same state."
+    )]
+    async fn sandbox_fork(&self, Parameters(input): Parameters<input::Fork>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.fork_sandbox(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Describe a file, directory, or symlink in a running sandbox without following it: kind, size, mode, owner, and modification time."
+    )]
+    async fn fs_stat(&self, Parameters(input): Parameters<input::Path>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.stat(input).await })
+            .await
+    }
+
+    #[tool(description = "List a directory in a running sandbox, in name order.")]
+    async fn fs_list(&self, Parameters(input): Parameters<input::Path>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.list(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Read a file in a running sandbox, up to 1 MiB at a time. Returns the content as text when it is UTF-8 and as base64 otherwise, with `end` saying whether the file ends there; read on from offset + bytes when it doesn't."
+    )]
+    async fn fs_read(&self, Parameters(input): Parameters<input::Read>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.read(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Write a file in a running sandbox, making it or replacing what it held; with append, add to its end. The parent directory must exist."
+    )]
+    async fn fs_write(&self, Parameters(input): Parameters<input::Write>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.write(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Make a directory in a running sandbox; with parents, also the missing ones above it."
+    )]
+    async fn fs_mkdir(&self, Parameters(input): Parameters<input::Mkdir>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.mkdir(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Remove a file, a symlink, or an empty directory in a running sandbox; with recursive, a directory and everything in it."
+    )]
+    async fn fs_remove(&self, Parameters(input): Parameters<input::Remove>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.remove(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Rename a file or directory in a running sandbox, replacing a file at the new path."
+    )]
+    async fn fs_rename(&self, Parameters(input): Parameters<input::Rename>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.rename(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Capture a running sandbox's processes, memory, and files as a checkpoint. Capturing stops the sandbox; it starts again from the checkpoint unless resume is false. Returns the checkpoint's ID."
+    )]
+    async fn checkpoint_create(
+        &self,
+        Parameters(input): Parameters<input::Capture>,
+    ) -> CallToolResult {
+        self.answer(move |tools| async move { tools.capture(input).await })
+            .await
+    }
+
+    #[tool(description = "List the project's checkpoints, with the sandbox each was taken of.")]
+    async fn checkpoint_list(&self) -> CallToolResult {
+        self.answer(move |tools| async move { tools.list_checkpoints().await })
+            .await
+    }
+
+    #[tool(
+        description = "Take the checkpoint's sandbox back to the checkpoint, stopping it first if it runs: whatever it did since is lost, and it runs again from that point."
+    )]
+    async fn checkpoint_restore(
+        &self,
+        Parameters(input): Parameters<input::Restore>,
+    ) -> CallToolResult {
+        self.answer(move |tools| async move { tools.restore(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Start new sandboxes from a checkpoint, each with its processes, memory, and files. Returns their names."
+    )]
+    async fn checkpoint_fork(
+        &self,
+        Parameters(input): Parameters<input::CheckpointFork>,
+    ) -> CallToolResult {
+        self.answer(move |tools| async move { tools.fork_checkpoint(input).await })
+            .await
+    }
+
+    #[tool(description = "Remove a checkpoint. The sandboxes started from it are not affected.")]
+    async fn checkpoint_remove(
+        &self,
+        Parameters(input): Parameters<input::Checkpoint>,
+    ) -> CallToolResult {
+        self.answer(move |tools| async move { tools.discard(input).await })
+            .await
+    }
+}
+
+// rmcp's handler macro writes async methods that answer at once.
+#[tool_handler]
+#[expect(clippy::unused_async_trait_impl)]
+impl ServerHandler for Tools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("capsid", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+#[derive(Serialize)]
+struct Started {
+    name: String,
+
+    id: InstanceId,
+
+    attempt: AttemptId,
+
+    request_id: RequestId,
+}
+
+#[derive(Serialize)]
+struct Forks {
+    names: Vec<Name>,
+
+    request_id: RequestId,
+}
+
+#[derive(Serialize)]
+struct Read {
+    encoding: &'static str,
+
+    content: String,
+
+    bytes: u64,
+
+    end: bool,
+}
+
+impl Tools {
+    // Runs a tool's work on a blocking thread of its own. The CLI's helpers
+    // that it shares wait through async closures, whose futures rustc can't
+    // prove Send for every lifetime, as the tool router requires; a future
+    // that `block_on` drives needn't be Send.
+    async fn answer<T: Serialize, F: Future<Output = Result<T>>>(
+        &self,
+        work: impl FnOnce(Self) -> F + Send + 'static,
+    ) -> CallToolResult {
+        let tools = self.clone();
+        let runtime = Handle::current();
+        task::spawn_blocking(move || reply(runtime.block_on(work(tools))))
+            .await
+            .unwrap_or_else(|error| {
+                reply::<()>(Err(Error::internal("the tool stopped").with_source(error)))
+            })
+    }
+
+    async fn run_sandbox(&self, input: input::Run) -> Result<Started> {
+        let request_id = request_id(input.request_id.as_deref())?;
+        let line = RunLine::try_parse_from(run_line(input, request_id)).map_err(|error| {
+            Error::invalid("the sandbox's settings are invalid").with_source(error)
+        })?;
+        let creation = instance::create::launch(&self.client, line.run, QUIET).await?;
+        Ok(Started {
+            name: creation.instance.spec.name.to_string(),
+            id: creation.instance.id,
+            attempt: creation
+                .operation
+                .attempt
+                .unwrap_or(creation.instance.attempt),
+            request_id,
+        })
+    }
+
+    async fn list_sandboxes(&self) -> Result<Vec<Value>> {
+        let instances: Vec<Instance> = self.client.list(route::INSTANCES).await?;
+        Ok(instances
+            .iter()
+            .map(|instance| {
+                json!({
+                    "name": instance.spec.name,
+                    "id": instance.id,
+                    "state": instance.observed,
+                })
+            })
+            .collect())
+    }
+
+    async fn exec(&self, input: input::Exec) -> Result<exec::Finished> {
+        let timeout = input
+            .timeout_seconds
+            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_secs);
+        if timeout.is_zero() || timeout > exec::MAX_TIMEOUT {
+            return Err(Error::invalid(format!(
+                "timeout_seconds is from 1 to {}",
+                exec::MAX_TIMEOUT.as_secs()
+            )));
+        }
+
+        let instance: Instance = self.client.get(&route::instance(&input.sandbox)).await?;
+        let command = exec::Command {
+            argv: input.command,
+            workdir: input.workdir,
+            user: input.user,
+            env: input.env,
+            timeout,
+        };
+        exec::run(&self.client, &instance, command).await
+    }
+
+    async fn inspect(&self, input: input::Sandbox) -> Result<Value> {
+        Ok(self.client.get(&route::instance(&input.sandbox)).await?)
+    }
+
+    async fn change(&self, input: input::Sandbox, change: Change) -> Result<Value> {
+        let sandbox: Instance = self.client.get(&route::instance(&input.sandbox)).await?;
+        // Capsid removes only a stopped sandbox.
+        if matches!(change, Change::Remove) && sandbox.desired != DesiredState::Stopped {
+            self.change_to(sandbox.id, Change::Stop).await?;
+        }
+
+        self.change_to(sandbox.id, change).await?;
+        Ok(json!({ "id": sandbox.id }))
+    }
+
+    async fn change_to(&self, sandbox: InstanceId, change: Change) -> Result<()> {
+        let request = RequestId::new();
+        instance::change(&self.client, sandbox, change, request, None, QUIET).await?;
+        Ok(())
+    }
+
+    // Captures the sandbox without resuming it, forks the capture, then takes
+    // the sandbox back to it, as `Sandbox.fork` in the Python SDK does. Each
+    // step's request ID comes from the call's, so a retry repeats none.
+    async fn fork_sandbox(&self, input: input::Fork) -> Result<Forks> {
+        let request_id = request_id(input.request_id.as_deref())?;
+        let names = fork_names(&input.sandbox, input.count, request_id)?;
+        let capture = CreateRequest {
+            request_id: step(request_id, 1),
+            instance: input.sandbox,
+            name: None,
+        };
+        let record = checkpoint::capture(&self.client, &capture).await?;
+        let fork = ForkRequest {
+            request_id: step(request_id, 2),
+            names: names.clone(),
+            placement: None,
+        };
+        let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
+        let resumed = checkpoint::resume(&self.client, record.id, step(request_id, 3)).await;
+        let removed = checkpoint::discard(&self.client, record.id, step(request_id, 4)).await;
+        forked?;
+        resumed?;
+        removed?;
+        Ok(Forks { names, request_id })
+    }
+
+    fn sandbox_files(&self, sandbox: &str) -> Result<Files<'_>> {
+        Ok(Files {
+            client: &self.client,
+            target: Selector::create(sandbox)?,
+            attempt: None,
+        })
+    }
+
+    async fn files(&self, sandbox: &str, operation: FsOperation) -> Result<FsReply> {
+        self.sandbox_files(sandbox)?.call(operation).await
+    }
+
+    async fn stat(&self, input: input::Path) -> Result<Entry> {
+        self.sandbox_files(&input.sandbox)?.stat(&input.path).await
+    }
+
+    async fn list(&self, input: input::Path) -> Result<Vec<Entry>> {
+        self.sandbox_files(&input.sandbox)?.list(&input.path).await
+    }
+
+    async fn mkdir(&self, input: input::Mkdir) -> Result<FsReply> {
+        let operation = FsOperation::Mkdir {
+            path: input.path,
+            parents: input.parents,
+        };
+        self.files(&input.sandbox, operation).await
+    }
+
+    async fn remove(&self, input: input::Remove) -> Result<FsReply> {
+        let operation = FsOperation::Remove {
+            path: input.path,
+            recursive: input.recursive,
+            missing_ok: input.missing_ok,
+        };
+        self.files(&input.sandbox, operation).await
+    }
+
+    async fn rename(&self, input: input::Rename) -> Result<FsReply> {
+        let operation = FsOperation::Rename {
+            from: input.from,
+            to: input.to,
+        };
+        self.files(&input.sandbox, operation).await
+    }
+
+    async fn read(&self, input: input::Read) -> Result<Read> {
+        let length = input.length.unwrap_or(MAX_DATA_BYTES);
+        let operation = FsOperation::Read {
+            path: input.path,
+            offset: input.offset,
+            length,
+        };
+        match self.files(&input.sandbox, operation).await? {
+            FsReply::Read { data, end } => Ok(read_reply(data, end)),
+            reply => Err(unexpected(&reply)),
+        }
+    }
+
+    async fn write(&self, input: input::Write) -> Result<Value> {
+        let data = match input.encoding {
+            input::Encoding::Text => input.content.into_bytes(),
+            input::Encoding::Base64 => STANDARD
+                .decode(&input.content)
+                .map_err(|error| Error::invalid("content is not base64").with_source(error))?,
+        };
+        let files = self.sandbox_files(&input.sandbox)?;
+        let mut offset = if input.append {
+            files.stat(&input.path).await?.size
+        } else {
+            0
+        };
+        let mut chunks = data.chunks(usize::try_from(MAX_DATA_BYTES)?).peekable();
+        let mut first = true;
+        // An empty write still makes or empties the file.
+        while first || chunks.peek().is_some() {
+            let chunk = chunks.next().unwrap_or_default();
+            let operation = FsOperation::Write {
+                path: input.path.clone(),
+                offset,
+                data: chunk.to_vec(),
+                create: true,
+                truncate: first && !input.append,
+            };
+            files.call(operation).await?;
+            offset += len_u64(chunk.len());
+            first = false;
+        }
+        Ok(json!({ "bytes": data.len() }))
+    }
+
+    async fn capture(&self, input: input::Capture) -> Result<Value> {
+        let request_id = request_id(input.request_id.as_deref())?;
+        let request = CreateRequest {
+            request_id,
+            instance: input.sandbox,
+            name: input.name,
+        };
+        let record = checkpoint::capture(&self.client, &request).await?;
+        if input.resume.unwrap_or(true) {
+            checkpoint::resume(&self.client, record.id, step(request_id, 1)).await?;
+        }
+
+        let mut summary = summary(&record);
+        summary["request_id"] = json!(request_id);
+        Ok(summary)
+    }
+
+    async fn list_checkpoints(&self) -> Result<Vec<Value>> {
+        let records: Vec<Checkpoint> = self.client.get(route::CHECKPOINTS).await?;
+        Ok(records.iter().map(summary).collect())
+    }
+
+    async fn restore(&self, input: input::Restore) -> Result<Value> {
+        let request_id = request_id(input.request_id.as_deref())?;
+        let record: Checkpoint = self
+            .client
+            .get(&route::checkpoint(&input.checkpoint))
+            .await?;
+        let sandbox: Instance = self.client.get(&route::instance(record.instance)).await?;
+        if sandbox.desired != DesiredState::Stopped {
+            let stop = step(request_id, 1);
+            instance::change(&self.client, sandbox.id, Change::Stop, stop, None, QUIET).await?;
+        }
+
+        let restored = checkpoint::resume(&self.client, record.id, request_id).await?;
+        Ok(json!({
+            "id": restored.operation.instance,
+            "attempt": restored.operation.attempt,
+            "request_id": request_id,
+        }))
+    }
+
+    async fn discard(&self, input: input::Checkpoint) -> Result<Value> {
+        let record = checkpoint::discard(&self.client, &input.checkpoint, RequestId::new()).await?;
+        Ok(summary(&record))
+    }
+
+    async fn fork_checkpoint(&self, input: input::CheckpointFork) -> Result<Forks> {
+        let request_id = request_id(input.request_id.as_deref())?;
+        let record: Checkpoint = self
+            .client
+            .get(&route::checkpoint(&input.checkpoint))
+            .await?;
+        let source = record.name.as_deref().unwrap_or("fork");
+        let request = ForkRequest {
+            request_id,
+            names: fork_names(source, input.count, request_id)?,
+            placement: None,
+        };
+        let creations =
+            checkpoint::start_forks(&self.client, &input.checkpoint, &request, QUIET).await?;
+        Ok(Forks {
+            names: creations
+                .into_iter()
+                .map(|creation| creation.instance.spec.name)
+                .collect(),
+            request_id,
+        })
+    }
+}
+
+// A tool's answer: its value as JSON, or the failure body that `capsid --json`
+// prints, marked as an error.
+fn reply<T: Serialize>(result: Result<T>) -> CallToolResult {
+    let value = result.and_then(|value| Ok(serde_json::to_string(&value)?));
+    match value {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(error) => {
+            let body = FailureBody {
+                failure: error.category(),
+                reason: error.report().to_string().into(),
+            };
+            let text = serde_json::to_string(&body).unwrap_or_default();
+            CallToolResult::error(vec![ContentBlock::text(text)])
+        }
+    }
+}
+
+fn read_reply(data: Vec<u8>, end: bool) -> Read {
+    let bytes = len_u64(data.len());
+    match String::from_utf8(data) {
+        Ok(content) => Read {
+            encoding: "text",
+            content,
+            bytes,
+            end,
+        },
+        Err(error) => Read {
+            encoding: "base64",
+            content: STANDARD.encode(error.into_bytes()),
+            bytes,
+            end,
+        },
+    }
+}
+
+fn request_id(given: Option<&str>) -> Result<RequestId> {
+    given.map_or_else(
+        || Ok(RequestId::new()),
+        |id| {
+            id.parse()
+                .map_err(|error| Error::invalid("request_id is not a UUID").with_source(error))
+        },
+    )
+}
+
+// The request ID of one step of a call made of several, distinct for each
+// step and the same on every retry of the call.
+fn step(request: RequestId, step: u128) -> RequestId {
+    RequestId::from_uuid(Uuid::from_u128(request.as_uuid().as_u128() ^ step))
+}
+
+// Names that a retry repeats: the source's, the request's first eight hex
+// digits, and a number.
+fn fork_names(source: &str, count: Option<u16>, request: RequestId) -> Result<Vec<Name>> {
+    let count = count.unwrap_or(1);
+    if count == 0 {
+        return Err(Error::invalid("count is at least 1"));
+    }
+
+    let simple = request.as_uuid().simple().to_string();
+    let prefix = simple.get(..8).unwrap_or(&simple);
+    (1..=count)
+        .map(|number| Ok(format!("{source}-{prefix}-{number}").parse()?))
+        .collect()
+}
+
+fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
+    let mut line = vec![
+        "--detach".to_owned(),
+        "--request-id".to_owned(),
+        request_id.to_string(),
+    ];
+    let options = [
+        ("--name", input.name),
+        ("--entrypoint", input.entrypoint),
+        ("--workdir", input.workdir),
+        ("--user", input.user),
+        ("--cpus", input.cpus.map(|cpus| cpus.to_string())),
+        ("--memory-mib", input.memory_mib.map(|mib| mib.to_string())),
+        (
+            "--writable-mib",
+            input.writable_mib.map(|mib| mib.to_string()),
+        ),
+    ];
+    for (flag, value) in options {
+        if let Some(value) = value {
+            line.extend([flag.to_owned(), value]);
+        }
+    }
+
+    for pair in input.env {
+        line.extend(["--env".to_owned(), pair]);
+    }
+
+    line.push(input.image);
+    line.push("--".to_owned());
+    line.extend(input.command);
+    line
+}
+
+fn summary(record: &Checkpoint) -> Value {
+    json!({
+        "id": record.id,
+        "name": record.name,
+        "sandbox": record.instance,
+        "state": record.state.kind().as_str(),
+    })
+}
+
+fn unexpected(reply: &FsReply) -> Error {
+    Error::internal(format!("unexpected file reply: {reply:?}"))
+}
+
+#[cfg(test)]
+mod tests;

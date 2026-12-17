@@ -21,7 +21,7 @@ From Python, the [SDK](/docs/reference/python-sdk#inside-a-sandbox) has a functi
 - Bodies and answers are JSON, unless noted.
 - Requests that start or change something, marked with **ID** below, need an `x-capsid-request-id` header with a new UUID. If you repeat a request with the same ID, nothing happens twice.
 - With `wait_ms`, a request waits up to 30 seconds for something new instead of returning at once.
-- Errors use the same [categories](/docs/reference#errors) as everywhere else.
+- A failure is `{"failure": CATEGORY, "reason": ...}`, with the same [categories](/docs/reference/failures) as everywhere else.
 
 Every process in the sandbox can use the API.
 If you run untrusted code next to your own in one sandbox, it can read the same secrets.

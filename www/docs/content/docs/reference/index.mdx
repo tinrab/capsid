@@ -20,6 +20,7 @@ To learn how to do something, start with the [guides](/docs/guides).
 | [KMS keys](/docs/reference/kms)                | Keys that encrypt and sign without leaving the leader            |
 | [Certificate authorities](/docs/reference/ca)  | TLS and SSH authorities of a project, and certificates from them |
 | [Metrics](/docs/reference/metrics)             | What Prometheus can collect                                      |
+| [Files in a sandbox](/docs/reference/files)    | `capsid fs` and its API route                                    |
 | [Guest API](/docs/reference/guest-api)         | What a program in a sandbox can ask Capsid                       |
 | [Python SDK](/docs/reference/python-sdk)       | Functions, sandboxes, and helpers for guests                     |
 
@@ -42,20 +43,7 @@ You get the first result back, and nothing happens twice.
 Capsid remembers a request ID for 24 hours.
 A removed record also stays around for 24 hours, so you can still read the logs of a finished `capsid run --rm`.
 
-## Errors
+## Failures
 
-With `--json`, and in the API, an error has one of these categories:
-
-| Category            | HTTP status | Meaning                                    |
-| ------------------- | ----------- | ------------------------------------------ |
-| `invalid_input`     | 400         | Something in the request is wrong          |
-| `unauthenticated`   | 401         | The token is missing, expired, or revoked  |
-| `permission_denied` | 403         | You may not do this                        |
-| `not_found`         | 404         | It doesn't exist, or you may not see it    |
-| `conflict`          | 409         | It clashes with the current state          |
-| `quota_exceeded`    | 429         | A quota, budget, or rate is used up        |
-| `internal`          | 500         | A bug, or a failure in the host            |
-| `unsupported`       | 501         | This host, runtime, or version can't do it |
-| `busy`              | 503         | Not now. Try again later                   |
-| `timed_out`         | 504         | It took too long                           |
-| `storage_full`      | 507         | There's no disk space left                 |
+A failure reads `{"failure": CATEGORY, "reason": ...}` in the API, the guest API, and `capsid --json`, and `capsid` exits with a code for each category.
+[Failures and exit codes](/docs/reference/failures) lists them.

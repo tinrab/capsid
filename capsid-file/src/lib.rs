@@ -2,6 +2,7 @@ mod archive;
 mod error;
 mod exchange;
 mod filesystem;
+pub mod operations;
 mod snapshot;
 mod transfer;
 

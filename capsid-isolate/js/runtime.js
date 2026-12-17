@@ -83,6 +83,20 @@
 
   const report = (error) => console.error(error);
 
+  // A guest API failure, `{"failure": CATEGORY, "reason": ...}`, as an Error
+  // whose `failure` names the category.
+  const failureOf = async (response, what) => {
+    const text = await response.text();
+    let body = {};
+    try {
+      body = JSON.parse(text);
+    } catch {}
+    const reason = typeof body?.reason === "string" ? body.reason : text;
+    const error = new Error(reason.trim() || `${what} answered ${response.status}`);
+    error.failure = body?.failure ?? "internal";
+    return error;
+  };
+
   // Text and base64
 
   const viewBytes = (input) => {
@@ -1082,16 +1096,10 @@
                 body: JSON.stringify(args),
               }),
             );
-            const text = await response.text();
             if (response.status !== 200) {
-              let message = text;
-              try {
-                message = JSON.parse(text).error ?? text;
-              } catch {}
-              throw new Error(
-                message.trim() || `durable ${cls}/${key} answered ${response.status}`,
-              );
+              throw await failureOf(response, `durable ${cls}/${key}`);
             }
+            const text = await response.text();
             return text === "" ? undefined : JSON.parse(text);
           };
           methods.set(name, method);
@@ -1195,15 +1203,7 @@
     };
     const keyPath = (route, key) => `/${route}?key=${encodeURIComponent(String(key))}`;
 
-    // The guest API's `error` from a response that is not OK.
-    const failed = async (response) => {
-      const text = await response.text();
-      let message = text;
-      try {
-        message = JSON.parse(text).error ?? text;
-      } catch {}
-      return new Error(message.trim() || `bucket ${binding} answered ${response.status}`);
-    };
+    const failed = (response) => failureOf(response, `bucket ${binding}`);
 
     const head = async (key) => {
       const response = await send("GET", keyPath("head", key));
@@ -1310,22 +1310,13 @@
     return received(answer, bytes);
   };
 
-  // The guest API's `error` from a response that is not OK.
-  const guestError = async (response, what) => {
-    const text = await response.text();
-    let message = text;
-    try {
-      message = JSON.parse(text).error ?? text;
-    } catch {}
-    return new Error(message.trim() || `${what} answered ${response.status}`);
-  };
 
   const guestJson = async (method, path, value, what, headers = {}) => {
     const response = await guestCall(method, path, {
       headers: { "content-type": "application/json", ...headers },
       body: value === undefined ? undefined : JSON.stringify(value),
     });
-    if (!response.ok) throw await guestError(response, what);
+    if (!response.ok) throw await failureOf(response, what);
     return response.status === 204 ? null : response.json();
   };
 

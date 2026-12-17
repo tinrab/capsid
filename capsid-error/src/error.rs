@@ -12,7 +12,7 @@ use capsid_core::{
 use capsid_database::StoreError;
 use capsid_model::{
     PendingReason,
-    api::{self, ErrorBody},
+    api::{self, FailureBody},
     placement::Blocked,
 };
 use capsid_protocol::{
@@ -320,8 +320,8 @@ impl Error {
             return Self::NotLeader { leader: None };
         }
 
-        match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
-            Ok(body) => Self::failure(body.category, body.error.into_owned()),
+        match serde_json::from_slice::<FailureBody<'_>>(bytes) {
+            Ok(body) => Self::failure(body.failure, body.reason.into_owned()),
             Err(_) => Self::failure(
                 Category::from_status(status.as_u16()),
                 String::from_utf8_lossy(bytes).into_owned(),
@@ -405,9 +405,9 @@ impl From<Error> for capsid_client::Error {
 
 impl Serialize for Error {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        ErrorBody {
-            error: self.report().to_string().into(),
-            category: self.category(),
+        FailureBody {
+            failure: self.category(),
+            reason: self.report().to_string().into(),
         }
         .serialize(serializer)
     }

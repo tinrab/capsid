@@ -8,11 +8,12 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, IgnoreNotFound, diagnostic, files, len_u64, sync::lock};
-use capsid_file::{Durability, Owner, Root, Snapshot, send_failure};
+use capsid_file::{Durability, Owner, Root, Snapshot, operations, send_failure};
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
     copy::{self, Ack, Action, Layer, Receipt, Request, Response},
+    fs::{self as file_protocol, Operation, Reply},
     ports, read_bounded, read_frame, reason, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
@@ -313,6 +314,18 @@ fn transfer(
         );
     }
 
+    // An operation on files takes no copy slot: it is small, keeps no
+    // receipt, and is safe to send again.
+    if let Action::Fs { operation } = &request.action {
+        let mut wire = Wire {
+            socket: handshake.into_socket(),
+            deadline: Instant::now() + file_protocol::DEADLINE,
+            stop,
+        };
+        let root = Root::open(platform::application_root())?;
+        return serve_files(&mut wire, &root, operation, owner);
+    }
+
     {
         let mut live = lock(&live);
         if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id) {
@@ -335,6 +348,7 @@ fn transfer(
     let root = Root::open(platform::application_root())?;
     let scratch = fd_path(&disk.scratch);
     match &request.action {
+        Action::Fs { .. } => Ok(()),
         Action::Layer => send_layer(&mut wire, request.request_id),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
         Action::Upload {
@@ -359,6 +373,66 @@ fn transfer(
             upload.receive(&mut wire, record, &root, path, owner)
         }
     }
+}
+
+// Runs one operation on the application's files, as the copy owner, and
+// answers with its reply; a read's bytes follow the reply.
+fn serve_files(
+    wire: &mut Wire,
+    root: &Root,
+    operation: &Operation,
+    owner: Option<Owner>,
+) -> Result<()> {
+    let mut sent = Vec::new();
+    (&mut *wire)
+        .take(operation.sent_bytes())
+        .read_to_end(&mut sent)?;
+    if len_u64(sent.len()) != operation.sent_bytes() {
+        return Err(Error::invalid("a file write ended before its data"));
+    }
+
+    let mut data = Vec::new();
+    let result = match operation {
+        Operation::Stat { path } => operations::stat(root, path).map(|entry| Reply::Stat { entry }),
+        Operation::List { path, after } => operations::list(root, path, after.as_deref())
+            .map(|(entries, next)| Reply::Listed { entries, next }),
+        Operation::Read {
+            path,
+            offset,
+            length,
+        } => operations::read(root, path, *offset, *length).map(|(bytes, end)| {
+            data = bytes;
+            Reply::Read {
+                length: len_u64(data.len()),
+                end,
+            }
+        }),
+        Operation::Write {
+            path,
+            offset,
+            create,
+            truncate,
+            ..
+        } => operations::write(root, path, *offset, &sent, *create, *truncate, owner)
+            .map(|()| Reply::Done),
+        Operation::Mkdir { path, parents } => {
+            operations::mkdir(root, path, *parents, owner).map(|()| Reply::Done)
+        }
+        Operation::Remove {
+            path,
+            recursive,
+            missing_ok,
+        } => operations::remove(root, path, *recursive, *missing_ok).map(|()| Reply::Done),
+        Operation::Rename { from, to } => operations::rename(root, from, to).map(|()| Reply::Done),
+    };
+    let reply = result.unwrap_or_else(|error| Reply::Failed {
+        failure: error.category(),
+        reason: reason::of(&error),
+    });
+    write_frame(&mut *wire, &reply)?;
+    wire.write_all(&data)?;
+    wire.flush()?;
+    Ok(())
 }
 
 fn download(

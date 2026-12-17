@@ -14,7 +14,7 @@ from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, terminal, terminate_owned
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from committed_image import (
     WHEEL_SHA256,
     Fixture,
@@ -273,7 +273,7 @@ def main():
         )
         queue.submit(
             {**queue.last_report, "sequence": queue.sequence + 1, "active": 1},
-            expected=1,
+            expected=FAILURE,
         )
         report.check("inconsistent zero-worker activity is rejected")
         no_connection_wake()
@@ -371,7 +371,7 @@ def main():
                 queue.retirement(value, "completed") and len(queue.ready(value)) == 1
             )
         )
-        queue.acknowledge(operation, "acknowledge_idle", expected=1)
+        queue.acknowledge(operation, "acknowledge_idle", expected=FAILURE)
         busy = next(iter(queue.active))
         report.check(
             "only the acknowledged idle worker retires and its busy sibling continues",
@@ -436,7 +436,7 @@ def main():
         second_result = collect(second_instance)
         report["second_task_seconds"] = time.monotonic() - second_started
         report["second_ready"] = second
-        queue.acknowledge(final, "acknowledge_idle", expected=1)
+        queue.acknowledge(final, "acknowledge_idle", expected=FAILURE)
         report.check(
             "a second batch wakes a fresh worker from the updated revision despite cache pruning",
             second["workload"]["revision"] == updated_revision
@@ -459,7 +459,7 @@ def main():
                 "workers": [],
                 "active": 0,
             },
-            expected=1,
+            expected=FAILURE,
         )
         hold(
             2,

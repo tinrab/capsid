@@ -15,7 +15,7 @@ use capsid_cluster_protocol::{
     sessions::{Availability, Node},
 };
 use capsid_cluster_registry::relay;
-use capsid_core::{millis, units::GIB};
+use capsid_core::{Category, millis, units::GIB};
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
@@ -35,6 +35,7 @@ use tokio::time;
 use crate::{
     cli::{RequestArgs, Scope, parse},
     conversion::to_u32,
+    exit,
     output::{JsonFile, Output},
     peer, snapshot,
 };
@@ -329,8 +330,9 @@ async fn resume(
         .post(&path, &IdempotentRequest { request_id })
         .await?;
     output.describe(&drain)?;
+    // Another request replaced this one, which is a conflict.
     Ok(if superseded(&drain, request_id, output) {
-        ExitCode::FAILURE
+        ExitCode::from(exit::failure(Category::Conflict))
     } else {
         ExitCode::SUCCESS
     })
@@ -420,7 +422,7 @@ async fn drain(client: &Client, args: DrainArgs, output: Output) -> Result<ExitC
             output.show(&drain, |out| blockers(out, node, &drain))?;
             let failed = superseded || !args.detach && drain.phase != Phase::Drained;
             return Ok(if failed {
-                ExitCode::FAILURE
+                ExitCode::from(exit::failure(Category::Conflict))
             } else {
                 ExitCode::SUCCESS
             });

@@ -149,4 +149,25 @@ export default {
 
 The sandboxes belong to the script, so every replica of the script host sees them, and they stay when one restarts.
 
+## From an agent outside Capsid
+
+A coding agent on your machine can drive `capsid` itself.
+Start one sandbox for it, and let it write files, run commands, and read the results:
+
+```sh
+capsid run -d --name box --entrypoint /bin/sh docker.io/library/python:3.13-slim -- -c 'exec sleep infinity'
+capsid fs mkdir -p box /work
+printf 'print(sum(range(101)))\n' | capsid fs write box /work/main.py
+capsid exec box -- python3 /work/main.py
+capsid fs cat box /work/main.py
+```
+
+[`capsid fs`](/docs/reference/files) works on one file at a time in a running sandbox, so the agent doesn't copy a directory to change one line.
+
+Give the agent `--json`.
+A failure then ends with one line on stderr, such as `{"failure": "not_found", "reason": "..."}`, and `capsid` exits with the category's code, 3 for `not_found`.
+The agent can tell a missing file from a full disk or a stopped sandbox without reading the message; [Failures and exit codes](/docs/reference/failures) lists every category.
+
+An agent that speaks MCP can use the same operations as tools instead; see [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp).
+
 For a larger example, where a model plans the work and others do it, see [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers).

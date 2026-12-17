@@ -13,6 +13,7 @@ pub mod entries;
 mod error;
 pub mod forwarding;
 mod frame;
+pub mod fs;
 pub mod guest;
 pub mod identity;
 mod ids;

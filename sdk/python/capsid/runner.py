@@ -30,6 +30,7 @@ from pathlib import Path
 
 from capsid import cls as classes
 from capsid import guest, remote, steps
+from capsid.errors import CapsidError
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -88,7 +89,7 @@ def _request(path, body, seconds, until=lambda: None, method="POST"):
     while True:
         try:
             return guest._client(None).call(method, path, body=body)
-        except guest.CapsidError as error:
+        except CapsidError as error:
             if error.status < 500:
                 raise
             failure = error
@@ -456,7 +457,7 @@ class Runner:
             )
         except _Stopped:
             return "stop"
-        except guest.CapsidError as error:
+        except CapsidError as error:
             # The sandbox was told to stop, and the signal is on its way.
             if error.category != "conflict":
                 raise
@@ -566,7 +567,7 @@ class Runner:
         self.succeeded = verdict == "returned"
         try:
             self.report(call, verdict, payload, REPORT_SECONDS)
-        except (guest.CapsidError, OSError, http.client.HTTPException):
+        except (CapsidError, OSError, http.client.HTTPException):
             # A call without a report goes to another sandbox.
             if self.hand_back_at is None:
                 raise
@@ -581,7 +582,7 @@ class Runner:
             body["payload"] = payload
         try:
             _request(f"/calls/{call}", body, seconds, self._report_until)
-        except guest.CapsidError as error:
+        except CapsidError as error:
             # The call was cancelled, or went to another sandbox meanwhile.
             if error.category not in ("conflict", "not_found"):
                 raise
@@ -602,7 +603,7 @@ class Runner:
         for call in left:
             try:
                 self.report(call, "handed_back", None, HAND_BACK_SECONDS / 2)
-            except (guest.CapsidError, OSError, http.client.HTTPException):
+            except (CapsidError, OSError, http.client.HTTPException):
                 # It goes back to the queue when the sandbox is gone.
                 break
         self._hooks("exit")

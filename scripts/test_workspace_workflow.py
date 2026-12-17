@@ -15,7 +15,7 @@ from pathlib import Path
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process, resources, terminate_owned, wait_until
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from guest_images import digest
 from node_observer import NodeObserver
 from workspace_guest import VERSION, constant
@@ -432,9 +432,9 @@ def main():
             "--target",
             "/workspaces/illegal",
             "--write",
-            expected=1,
+            expected=FAILURE,
         )
-        session.execute("workspace", "rm", workspace["id"], expected=1)
+        session.execute("workspace", "rm", workspace["id"], expected=FAILURE)
         report.check(
             "guest-selected foreign grants, a second writer, and deletion of protected files are rejected"
         )
@@ -534,7 +534,7 @@ def main():
         )
         stop("parent")
         stop("storage")
-        session.command("start", "parent", expected=1, timeout=90)
+        session.command("start", "parent", expected=FAILURE, timeout=90)
         blocked = session.inspect("parent")
         assert blocked["observed"]["kind"] == "failed", blocked
         assert blocked["observed"]["stage"] == "workspaces", blocked
@@ -574,7 +574,7 @@ def main():
             execute("parent", "cat", "/workspaces/alpha/job-result")
             == "job-first-write"
         )
-        session.command("workspace", "rm", "shared", expected=1)
+        session.command("workspace", "rm", "shared", expected=FAILURE)
         session.command("job-group", "rm", group)
         session.wait(
             lambda: (

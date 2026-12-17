@@ -15,6 +15,7 @@
     "checkpoint-and-fork",
     "keep-sandboxes-warm",
     "start-sandboxes-from-an-agent",
+    "connect-an-agent-over-mcp",
     "keep-state-per-key",
     "build-a-replicated-store-on-a-ledger",
     "share-files-with-a-bucket",

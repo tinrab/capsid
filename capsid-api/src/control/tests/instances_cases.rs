@@ -147,6 +147,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             },
         ),
         (&[route::INSTANCE_RESULT][..], Purpose::Result),
+        (&[route::INSTANCE_FS][..], Purpose::Files),
     ] {
         cases.hidden(
             routes,

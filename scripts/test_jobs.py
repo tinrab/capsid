@@ -8,7 +8,7 @@ import uuid
 from acceptance_arguments import suite_parser
 from acceptance_process import kill, process, remember
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
 COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
@@ -148,7 +148,7 @@ def main():
             session.execute(
                 "deploy",
                 definition("invalid", "exit 0", settings=settings, extra=extra),
-                expected=1,
+                expected=FAILURE,
             )
         assert session.json("workload", "ls") == []
         assert not registry.records
@@ -204,7 +204,8 @@ def main():
         instance = first["instance"]
         assert "attempt-1" in session.command("logs", instance["id"])
         assert (
-            "finite job" in session.execute("start", instance["id"], expected=1).stderr
+            "finite job"
+            in session.execute("start", instance["id"], expected=FAILURE).stderr
         )
         requests_before = len(registry.records)
         session.crash_daemon()
@@ -218,9 +219,11 @@ def main():
         )
 
         changed = definition("once", "exit 1")
-        assert "immutable" in session.execute("deploy", changed, expected=1).stderr
+        assert (
+            "immutable" in session.execute("deploy", changed, expected=FAILURE).stderr
+        )
         session.execute(
-            "workload", "rollback", "once", first["revision"]["id"], expected=1
+            "workload", "rollback", "once", first["revision"]["id"], expected=FAILURE
         )
         path = definition("once", COUNTER + "sleep 1; exit 0")
         retry_request = str(uuid.uuid4())
@@ -366,7 +369,9 @@ def main():
         )
         assert (
             "allow-unknown"
-            in session.execute("workload", "retry", "uncertain", expected=1).stderr
+            in session.execute(
+                "workload", "retry", "uncertain", expected=FAILURE
+            ).stderr
         )
         retried = session.json(
             "workload", "retry", "uncertain", "--allow-unknown", "-d"

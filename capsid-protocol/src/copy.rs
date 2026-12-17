@@ -4,7 +4,7 @@ use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, ContentDigest, Error, RequestId, Result,
+    AttemptId, ContentDigest, Error, RequestId, Result, fs,
     path::{self, is_absolute},
 };
 
@@ -59,24 +59,35 @@ pub enum Action {
     // uncompressed OCI layer: the guest answers `Ready`, a `Layer`, the tar
     // bytes, and `Complete`, and keeps the application paused meanwhile.
     Layer,
+
+    // One operation on the running application's files: the guest answers
+    // one `fs::Reply`, takes no copy slot, and keeps no receipt.
+    Fs {
+        operation: fs::Operation,
+    },
 }
 
 impl Action {
     pub fn path(&self) -> Option<&[u8]> {
         match self {
             Self::Download { path } | Self::Upload { path, .. } => Some(path),
-            Self::Layer => None,
+            Self::Layer | Self::Fs { .. } => None,
         }
     }
 
     pub fn deadline(&self) -> Duration {
         match self {
             Self::Layer => LAYER_DEADLINE,
+            Self::Fs { .. } => fs::DEADLINE,
             Self::Download { .. } | Self::Upload { .. } => DEADLINE,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Self::Fs { operation } = self {
+            return operation.validate();
+        }
+
         let Some(path) = self.path() else {
             return Ok(());
         };

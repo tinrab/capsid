@@ -12,7 +12,7 @@ import uuid
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from guest_images import digest
 from node_observer import NodeObserver
 
@@ -75,7 +75,7 @@ def main():
             "32MiB",
             "--filesystem",
             "ext4_quota",
-            expected=1,
+            expected=FAILURE,
         )
         assert session.json("volume", "ls") == []
         volume = session.json(
@@ -163,8 +163,8 @@ def main():
         assert info["workspaces"] == [workspace["id"]]
         session.command("stop", "storage")
         session.wait(lambda: not process(original), timeout=15)
-        session.execute("rm", "storage", expected=1)
-        session.execute("volume", "rm", "data", expected=1)
+        session.execute("rm", "storage", expected=FAILURE)
+        session.execute("volume", "rm", "data", expected=FAILURE)
         assert not process(original)
         report.check(
             "pending workspace deletion protects the storage job and backing volume after VM shutdown"

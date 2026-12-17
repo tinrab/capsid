@@ -10,7 +10,7 @@ import traceback
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster, free_endpoint
 
 
@@ -79,7 +79,8 @@ def main():
                 timeout=120,
                 env=session.environment,
             )
-            assert result.returncode == expected, (argv, result.stdout, result.stderr)
+            accepted = expected if isinstance(expected, frozenset) else {expected}
+            assert result.returncode in accepted, (argv, result.stdout, result.stderr)
             return json.loads(result.stdout) if expected == 0 else result.stderr
 
         def runtime(attempt):
@@ -146,7 +147,7 @@ def main():
             state,
             "--seal-file",
             seal,
-            expected=1,
+            expected=FAILURE,
         )
         assert "already holds a controller" in refused, refused
         report.check("a_restore_writes_only_into_an_empty_controller")

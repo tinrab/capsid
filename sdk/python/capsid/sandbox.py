@@ -11,12 +11,14 @@ import os
 import posixpath
 import sys
 import time
+import urllib.parse
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Self
 
 from capsid.dataset import Dataset
-from capsid.host import Cli, CliError
+from capsid.errors import CapsidError, NotFound
+from capsid.host import Cli, _failed
 
 # The main process waits until it is stopped, with any image's /bin/sh.
 IDLE = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
@@ -39,6 +41,124 @@ POLL_SECONDS = 0.2
 
 # How long a timed-out command has to exit after SIGTERM before the CLI is killed.
 TERMINATE_GRACE = 10
+
+
+# The most bytes one read or write moves; larger ones take several.
+MAX_DATA_BYTES = 1 << 20
+
+
+class Files:
+    """The files of a running sandbox, one operation at a time.
+
+    Relative paths start at the sandbox's `workdir`. Every operation is safe to
+    send again: a write lands the same bytes at the same place, and `parents`
+    and `missing_ok` accept a directory that is there or a path that is gone.
+    A failure raises the `CapsidError` of its category, such as `NotFound`.
+    """
+
+    def __init__(self, sandbox: "Sandbox") -> None:
+        self.sandbox = sandbox
+
+    def _call(self, operation: dict[str, Any]) -> Any:
+        name = urllib.parse.quote(self.sandbox.name, safe="")
+        client = self.sandbox.cli.client()
+        return client.call(
+            "POST", f"/instances/{name}/fs", body={"operation": operation}
+        )
+
+    def stat(self, path: str) -> dict[str, Any]:
+        """The entry at `path`, without following a symlink there: `name`,
+        `kind`, `size`, `mode`, `uid`, `gid`, `modified_ms`, and a symlink's `target`."""
+        return self._call({"op": "stat", "path": self.sandbox._path(path)})["entry"]
+
+    def list(self, path: str = ".") -> list[dict[str, Any]]:
+        """The entries of a directory in name order, as `stat` describes them."""
+        entries: list[dict[str, Any]] = []
+        operation = {"op": "list", "path": self.sandbox._path(path)}
+        while True:
+            reply = self._call(operation)
+            entries += reply["entries"]
+            if reply.get("next") is None:
+                return entries
+            operation["after"] = reply["next"]
+
+    def read(self, path: str, offset: int = 0, length: int | None = None) -> bytes:
+        """The file's bytes from `offset`, all of them or at most `length`."""
+        path = self.sandbox._path(path)
+        data = b""
+        while length is None or len(data) < length:
+            wanted = MAX_DATA_BYTES if length is None else length - len(data)
+            reply = self._call(
+                {
+                    "op": "read",
+                    "path": path,
+                    "offset": offset + len(data),
+                    "length": min(wanted, MAX_DATA_BYTES),
+                }
+            )
+            part = base64.b64decode(reply["data"])
+            data += part
+            if reply["end"] or not part:
+                break
+        return data
+
+    def write(self, path: str, data: bytes | str, append: bool = False) -> None:
+        """Write bytes or text to the file, making it if needed, and replacing
+        what it held unless `append`."""
+        path = self.sandbox._path(path)
+        data = data.encode() if isinstance(data, str) else bytes(data)
+        offset = 0
+        if append:
+            try:
+                offset = self.stat(path)["size"]
+            except NotFound:
+                pass
+        start = 0
+        while True:
+            part = data[start : start + MAX_DATA_BYTES]
+            self._call(
+                {
+                    "op": "write",
+                    "path": path,
+                    "offset": offset + start,
+                    "data": base64.b64encode(part).decode(),
+                    "create": True,
+                    "truncate": start == 0 and not append,
+                }
+            )
+            start += len(part)
+            if start >= len(data):
+                return
+
+    def mkdir(self, path: str, parents: bool = False) -> None:
+        """Make a directory; with `parents`, its missing parents too."""
+        self._call(
+            {"op": "mkdir", "path": self.sandbox._path(path), "parents": parents}
+        )
+
+    def remove(
+        self, path: str, recursive: bool = False, missing_ok: bool = False
+    ) -> None:
+        """Remove a file, a symlink, or an empty directory; with `recursive`,
+        a directory and everything in it."""
+        self._call(
+            {
+                "op": "remove",
+                "path": self.sandbox._path(path),
+                "recursive": recursive,
+                "missing_ok": missing_ok,
+            }
+        )
+
+    def rename(self, source: str, target: str) -> None:
+        """Rename a file or directory, replacing a file at `target`."""
+        self._call(
+            {
+                "op": "rename",
+                "from": self.sandbox._path(source),
+                "to": self.sandbox._path(target),
+            }
+        )
 
 
 class SandboxError(Exception):
@@ -191,6 +311,7 @@ class Sandbox:
         self.cli = cli
         self.name = name
         self.workdir = workdir
+        self.fs = Files(self)
 
     @classmethod
     def create(
@@ -335,28 +456,6 @@ class Sandbox:
         )
         return process
 
-    def write(self, path: str, data: bytes | str) -> None:
-        """Write bytes or text to a file in the sandbox, creating it or replacing it."""
-        import tempfile
-
-        if isinstance(data, str):
-            data = data.encode()
-        with tempfile.TemporaryDirectory(prefix="capsid-sandbox-") as folder:
-            local = os.path.join(folder, posixpath.basename(path) or "data")
-            with open(local, "wb") as file:
-                file.write(data)
-            self.upload(local, path)
-
-    def read(self, path: str) -> bytes:
-        """Read a file from the sandbox and return its bytes."""
-        import tempfile
-
-        with tempfile.TemporaryDirectory(prefix="capsid-sandbox-") as folder:
-            local = os.path.join(folder, "data")
-            self.download(path, local)
-            with open(local, "rb") as file:
-                return file.read()
-
     def upload(self, local: str | os.PathLike[str], remote: str) -> None:
         """Copy a local file or directory into the sandbox."""
         self.cli.output("cp", local, f"{self.name}:{self._path(remote)}")
@@ -428,7 +527,7 @@ class Sandbox:
         """Stop the sandbox; its files stay until `remove`."""
         try:
             self.cli.output("stop", self.name, timeout=STOP_TIMEOUT)
-        except CliError:
+        except CapsidError:
             if self._observed() not in ("stopped", "failed", "removed"):
                 raise
 
@@ -436,11 +535,11 @@ class Sandbox:
         """Stop the sandbox and remove it with its files."""
         try:
             self.stop()
-        except CliError:
+        except CapsidError:
             pass
         try:
             self.cli.output("rm", self.name, timeout=STOP_TIMEOUT)
-        except CliError:
+        except CapsidError:
             if self._observed() is not None:
                 raise
 
@@ -456,14 +555,12 @@ class Sandbox:
         return flags
 
     def _path(self, path):
-        if posixpath.isabs(path):
-            return path
-        return posixpath.join(self.workdir or "/", path)
+        return posixpath.normpath(posixpath.join(self.workdir or "/", path))
 
     def _observed(self):
         try:
             return self.inspect()["observed"]["kind"]
-        except CliError:
+        except CapsidError:
             return None
 
     def _wait_running(self, timeout=START_TIMEOUT):
@@ -543,7 +640,7 @@ class Sandbox:
         if timed_out:
             raise TimeoutError(f"{' '.join(process.argv)} ran longer than {timeout} s")
         if not exited:
-            raise CliError(["exec", *map(str, arguments)], status, stderr)
+            raise _failed(stderr, status)
         return process
 
 

@@ -12,7 +12,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember, wait_until
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from service_programs import PROGRAM
 
 
@@ -107,7 +107,7 @@ def main():
                 "--readiness-http",
                 value,
                 "fixture",
-                expected=1,
+                expected=FAILURE,
             )
             assert "readiness" in failed.stderr, failed.stderr
         assert session.json("ps") == []

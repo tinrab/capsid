@@ -1,4 +1,5 @@
 use std::{
+    fmt::Display,
     io::{self, Write},
     num::NonZeroU16,
     process::ExitCode,
@@ -136,24 +137,31 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<Exi
         instance: args.instance,
         name: args.name,
     };
+    if !args.detach {
+        let record = capture(client, &request).await?;
+        return show(&record, output);
+    }
+
     let record: Checkpoint = client.post(route::CHECKPOINTS, &request).await?;
-    let record = if args.detach {
-        record
-    } else {
-        settle(
-            client,
-            record,
-            request.request_id,
-            CREATE_TIMEOUT,
-            |state| !matches!(state, State::Creating | State::Captured),
-        )
-        .await?
-    };
-    let code = show(&record, output)?;
+    show(&record, output)
+}
+
+// Captures a checkpoint of a running instance, which stops it, and waits until
+// the capture is stored.
+pub(crate) async fn capture(client: &Client, request: &CreateRequest) -> Result<Checkpoint> {
+    let record: Checkpoint = client.post(route::CHECKPOINTS, request).await?;
+    let record = settle(
+        client,
+        record,
+        request.request_id,
+        CREATE_TIMEOUT,
+        |state| !matches!(state, State::Creating | State::Captured),
+    )
+    .await?;
     if let State::Failed { error, .. } = record.state {
         return Err(Error::internal(error));
     }
-    Ok(code)
+    Ok(record)
 }
 
 async fn list(client: &Client, output: Output) -> Result<ExitCode> {
@@ -198,14 +206,7 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCod
         names: fork_names(args.names, args.count)?,
         placement,
     };
-    let creations: Vec<Creation> = client
-        .post(&route::checkpoint_fork(&args.target), &request)
-        .await?;
-    if let Err(error) = wait_forks(client, &creations, output).await {
-        discard_forks(client, &creations, output).await;
-        return Err(error);
-    }
-
+    let creations = start_forks(client, &args.target, &request, output).await?;
     output.show(&creations, |out| {
         for creation in &creations {
             writeln!(out, "{}", creation.instance.spec.name)?;
@@ -213,6 +214,23 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCod
         Ok(())
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+// Starts every fork and waits until they run, or leaves none.
+pub(crate) async fn start_forks(
+    client: &Client,
+    target: impl Display,
+    request: &ForkRequest,
+    output: Output,
+) -> Result<Vec<Creation>> {
+    let creations: Vec<Creation> = client
+        .post(&route::checkpoint_fork(target), request)
+        .await?;
+    if let Err(error) = wait_forks(client, &creations, output).await {
+        discard_forks(client, &creations, output).await;
+        return Err(error);
+    }
+    Ok(creations)
 }
 
 // A fork on another worker waits while the checkpoint travels there through
@@ -264,21 +282,28 @@ async fn remove(
     request: RequestArgs,
     output: Output,
 ) -> Result<ExitCode> {
-    let request = IdempotentRequest {
-        request_id: request.announce("checkpoint removal", output),
-    };
+    let request_id = request.announce("checkpoint removal", output);
+    let record = discard(client, target, request_id).await?;
+    show(&record, output)
+}
+
+pub(crate) async fn discard(
+    client: &Client,
+    target: impl Display,
+    request_id: RequestId,
+) -> Result<Checkpoint> {
+    let request = IdempotentRequest { request_id };
     let record: Checkpoint = client
         .post(&route::checkpoint_remove(target), &request)
         .await?;
-    let record = settle(
+    settle(
         client,
         record,
         request.request_id,
         REMOVE_TIMEOUT,
         |state| !matches!(state, State::Deleting),
     )
-    .await?;
-    show(&record, output)
+    .await
 }
 
 async fn settle(
@@ -303,16 +328,36 @@ async fn settle(
 }
 
 async fn restore(client: &Client, args: RestoreArgs, output: Output) -> Result<ExitCode> {
-    let request = IdempotentRequest {
-        request_id: args.request.announce("restore", output),
-    };
+    let request_id = args.request.announce("restore", output);
+    let restored = resume(client, &args.target, request_id).await?;
+    let attempt = restored
+        .operation
+        .attempt
+        .ok_or_else(|| Error::internal("restore receipt has no attempt identity"))?;
+    output.show(&restored, |out| {
+        writeln!(
+            out,
+            "Restored instance {} attempt {attempt}",
+            restored.operation.instance
+        )
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// Starts the checkpoint's instance again from it, and waits until it runs.
+pub(crate) async fn resume(
+    client: &Client,
+    target: impl Display,
+    request_id: RequestId,
+) -> Result<RestoreReply> {
+    let request = IdempotentRequest { request_id };
     let first: RestoreReply = client
-        .post(&route::checkpoint_restore(&args.target), &request)
+        .post(&route::checkpoint_restore(target), &request)
         .await?;
     let checkpoint = route::checkpoint(first.checkpoint.id);
     let operation = route::operation(first.operation.id);
     let mut current = Some(first);
-    let restored = wait::until_changed(
+    wait::until_changed(
         client,
         RESTORE_TIMEOUT,
         async || {
@@ -334,19 +379,7 @@ async fn restore(client: &Client, args: RestoreArgs, output: Output) -> Result<E
         },
         || pending(request.request_id),
     )
-    .await?;
-    let attempt = restored
-        .operation
-        .attempt
-        .ok_or_else(|| Error::internal("restore receipt has no attempt identity"))?;
-    output.show(&restored, |out| {
-        writeln!(
-            out,
-            "Restored instance {} attempt {attempt}",
-            restored.operation.instance
-        )
-    })?;
-    Ok(ExitCode::SUCCESS)
+    .await
 }
 
 fn restoring(reply: &RestoreReply) -> bool {

@@ -488,7 +488,7 @@ class App:
             self._images = {}
 
     def _renew(self, ended):
-        from capsid.guest import CapsidError
+        from capsid.errors import CapsidError
 
         while not ended.wait(RENEW_SECONDS):
             for function in self.functions.values():
@@ -500,15 +500,14 @@ class App:
                     )
 
     def _remove(self):
-        from capsid.guest import CapsidError
-        from capsid.host import CliError
+        from capsid.errors import CapsidError
 
         for function in self.functions.values():
-            with contextlib.suppress(CapsidError, CliError, OSError):
+            with contextlib.suppress(CapsidError, OSError):
                 path = f"/functions/{self._name(function)}/remove"
                 request(self.cli.client(), "POST", path)
         for durable in self.durables.values():
-            with contextlib.suppress(CapsidError, CliError, OSError):
+            with contextlib.suppress(CapsidError, OSError):
                 self._remove_durable(durable)
 
     def _remove_durable(self, durable):
@@ -516,7 +515,7 @@ class App:
         import time
         import urllib.parse
 
-        from capsid.guest import CapsidError
+        from capsid.errors import Conflict
 
         client = self.cli.client()
         name = self._name(durable)
@@ -528,8 +527,8 @@ class App:
             try:
                 request(client, "POST", f"/durable-classes/{name}/remove")
                 return
-            except CapsidError as error:
-                if error.category != "conflict" or time.monotonic() > deadline:
+            except Conflict:
+                if time.monotonic() > deadline:
                     raise
             time.sleep(1)
 
@@ -677,16 +676,14 @@ class App:
 
     def _deploy_durable(self, durable):
         """Create the class, or update it to run this code."""
-        from capsid.guest import CapsidError
+        from capsid.errors import NotFound
 
         spec = durable._spec(self._launch(durable, {"CAPSID_DURABLE": "1"}))
         client = self.cli.client()
         body = {"request_id": str(uuid.uuid4()), "spec": spec}
         try:
             request(client, "GET", f"/durable-classes/{spec['name']}")
-        except CapsidError as error:
-            if error.status != 404:
-                raise
+        except NotFound:
             request(client, "POST", "/durable-classes", body)
             return
         request(client, "POST", f"/durable-classes/{spec['name']}/update", body)

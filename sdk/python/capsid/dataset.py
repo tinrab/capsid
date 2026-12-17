@@ -41,11 +41,11 @@ class Dataset:
 
     def create(self) -> "Dataset":
         """Make the dataset, unless it is there."""
-        from capsid.host import CliError
+        from capsid.errors import NotFound
 
         try:
             self.inspect()
-        except CliError:
+        except NotFound:
             self._host.json("dataset", "create", self.name)
         return self
 

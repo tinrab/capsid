@@ -29,6 +29,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from capsid import guest
+from capsid.errors import CapsidError, from_body
 from capsid.remote import RemoteError
 
 if TYPE_CHECKING:
@@ -102,7 +103,7 @@ class Storage:
         """The JSON value stored under `key`."""
         try:
             return guest._client(self._client).call("GET", _kv(key))
-        except guest.CapsidError as error:
+        except CapsidError as error:
             if error.status != 404:
                 raise
             return default
@@ -213,8 +214,8 @@ class Durable:
         if status == 200:
             return json.loads(data or b"null")
         reply = _reply(data)
-        if answered.get(FAILURE_HEADER) or "category" in reply or status != 500:
-            raise guest._error(status, data)
+        if answered.get(FAILURE_HEADER) or "failure" in reply or status != 500:
+            raise from_body(data, status)
         raise RemoteError(
             reply.get("type", ""),
             reply.get("error", "the durable failed"),
@@ -284,7 +285,7 @@ def _wait_for_storage():
         try:
             alarm.get()
             return
-        except guest.CapsidError as error:
+        except CapsidError as error:
             if error.status != 503 or time.monotonic() > deadline:
                 raise
         except (OSError, http.client.HTTPException):

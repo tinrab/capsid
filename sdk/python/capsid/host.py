@@ -13,6 +13,8 @@ import os
 import threading
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from capsid.errors import CapsidError, Internal, from_body
+
 if TYPE_CHECKING:
     from capsid.guest import Client
 
@@ -20,15 +22,14 @@ if TYPE_CHECKING:
 # this module through `capsid.app` and never run the CLI.
 
 
-class CliError(Exception):
-    """A `capsid` command that exited with a failure status."""
-
-    def __init__(self, argv: list[str], status: int, stderr: str) -> None:
-        message = stderr.strip().removeprefix("capsid: ") or f"exit status {status}"
-        super().__init__(f"capsid {' '.join(argv)}: {message}")
-        self.argv = argv
-        self.status = status
-        self.stderr = stderr
+def _failed(stderr: str, status: int) -> CapsidError:
+    """The failure of a `capsid --json` command: the JSON line it ends stderr with."""
+    lines = stderr.strip().splitlines()
+    if lines:
+        line = lines[-1].encode()
+        if line.startswith(b"{"):
+            return from_body(line)
+    return Internal(stderr.strip() or f"capsid exited with status {status}")
 
 
 class Cli:
@@ -88,7 +89,9 @@ class Cli:
                 )
                 path = api.stdout.readline().decode().strip()
                 if not path:
-                    raise CliError(["api"], api.wait(), "it ended before it served")
+                    raise Internal(
+                        f"capsid api exited with {api.wait()} before it served"
+                    )
                 self._api = api
                 self._client = Client(path)
             return self._client
@@ -110,7 +113,10 @@ class Cli:
         return {**os.environ, "CAPSID_CREDENTIALS": self.credentials}
 
     def output(self, *argv: object, timeout: float | None = None) -> bytes:
-        """Run a command and return its standard output as bytes."""
+        """Run a command and return its standard output as bytes.
+
+        A failure raises the `CapsidError` of its category.
+        """
         import subprocess
 
         result = subprocess.run(
@@ -121,11 +127,7 @@ class Cli:
             env=self._env(),
         )
         if result.returncode != 0:
-            raise CliError(
-                [str(value) for value in argv],
-                result.returncode,
-                result.stderr.decode(errors="replace"),
-            )
+            raise _failed(result.stderr.decode(errors="replace"), result.returncode)
         return result.stdout
 
     def json(self, *argv: object, timeout: float | None = None) -> Any:

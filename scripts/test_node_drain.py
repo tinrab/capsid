@@ -12,7 +12,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import EXIT_CODES, FAILURE, CliSession
 from cluster_fixture import Cluster
 from committed_image import commit
 from service_programs import SERVER
@@ -180,7 +180,7 @@ def main():
         )
         assert candidate["migration"]["request_id"] == request
         assert session.json(*drain)["policy"] == initial["policy"]
-        assert "draining" in direct("refused", expected=1).stderr
+        assert "draining" in direct("refused", expected=FAILURE).stderr
         refused = session.execute(
             "volume",
             "create",
@@ -189,7 +189,7 @@ def main():
             nodes[0],
             "--size",
             "32MiB",
-            expected=1,
+            expected=FAILURE,
         )
         assert "draining" in refused.stderr
         session.command("deploy", definition("waiting"), "-d")
@@ -282,7 +282,7 @@ def main():
 
         resume = str(uuid.uuid4())
         session.command("cluster", "resume", nodes[0], "--request-id", resume)
-        replay = session.execute("--json", *drain, expected=1)
+        replay = session.execute("--json", *drain, expected=EXIT_CODES["conflict"])
         assert json.loads(replay.stdout)["phase"] == "enabled"
         assert status()["phase"] == "enabled"
         session.command("deploy", definition("job", kind="job", host="source"), "-d")
@@ -302,7 +302,7 @@ def main():
         session.wait(lambda: status()["phase"] == "drained", timeout=120)
         listed = session.json("cluster", "nodes")
         assert next(node for node in listed if node["id"] == nodes[0])["draining"]
-        assert "draining" in direct("still-refused", expected=1).stderr
+        assert "draining" in direct("still-refused", expected=FAILURE).stderr
         session.command("cluster", "resume", nodes[0])
         direct("resumed")
         session.command("stop", "resumed")

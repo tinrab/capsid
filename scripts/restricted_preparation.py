@@ -5,6 +5,8 @@ import subprocess
 import time
 import uuid
 
+from cli_session import FAILURE
+
 
 def run(
     session,
@@ -109,7 +111,7 @@ def run(
             ).exists()
             if admission_busy:
                 unavailable = session.execute(
-                    "egress", "status", instance["id"], expected=1
+                    "egress", "status", instance["id"], expected=FAILURE
                 )
                 assert (
                     "no restricted-network grant issued for the current attempt"

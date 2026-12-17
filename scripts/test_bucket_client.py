@@ -33,7 +33,7 @@ class FakeBuckets:
 
     @staticmethod
     def error(status, category, message):
-        return status, {"error": message, "category": category}
+        return status, {"failure": category, "reason": message}
 
     @staticmethod
     def etag(record):

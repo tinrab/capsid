@@ -1,0 +1,72 @@
+---
+title: Failures and exit codes
+description: The shape of every failure, its categories, and the exit code of each.
+---
+
+Every failure has the same shape, wherever it comes from:
+
+```json
+{ "failure": "not_found", "reason": "instance web not found" }
+```
+
+`failure` is one of the categories below, and `reason` says what went wrong in words.
+Some failures carry more fields, such as a refused ledger write's `next` and `epoch`.
+
+You get this shape from:
+
+- the API, as the body of any response with a status of 400 or more;
+- the guest API inside a sandbox;
+- `capsid` with `--json`, as one line on stderr;
+- the MCP server, as the text of a failed tool call;
+- the Python SDK, as the exception of the category, with `reason`, `status`, and `details` for the other fields.
+
+## Categories
+
+| Category              | Exit code | HTTP status | Python class         | Meaning                                    |
+| --------------------- | --------- | ----------- | -------------------- | ------------------------------------------ |
+| `internal`            | 1         | 500         | `Internal`           | A bug, or a failure in the host            |
+| `invalid_input`       | 2         | 400         | `InvalidInput`       | Something in the request is wrong          |
+| `not_found`           | 3         | 404         | `NotFound`           | It doesn't exist, or you may not see it    |
+| `conflict`            | 4         | 409         | `Conflict`           | It clashes with the current state          |
+| `precondition_failed` | 5         | 412         | `PreconditionFailed` | A condition of the request doesn't hold    |
+| `busy`                | 6         | 503         | `Busy`               | Not now. Try again later                   |
+| `quota_exceeded`      | 7         | 429         | `QuotaExceeded`      | A quota, budget, or rate is used up        |
+| `storage_full`        | 8         | 507         | `StorageFull`        | There's no disk space left                 |
+| `permission_denied`   | 9         | 403         | `PermissionDenied`   | You may not do this                        |
+| `unauthenticated`     | 10        | 401         | `Unauthenticated`    | The token is missing, expired, or revoked  |
+| `unsupported`         | 11        | 501         | `Unsupported`        | This host, runtime, or version can't do it |
+| `timed_out`           | 124       | 504         | `TimedOut`           | It took too long                           |
+
+Every Python class derives from `CapsidError`.
+
+## Exit codes
+
+`capsid` exits with 0 when a command works, and with its category's code when it fails, with or without `--json`.
+A command line that `capsid` can't parse is `invalid_input` and exits with 2.
+
+Commands that run a program pass its status through: `capsid run`, `capsid exec`, and `capsid logs --follow` exit with the program's own code, or 128 plus the signal that ended it.
+When Capsid itself fails before the program has a status, the command exits with the category's code instead.
+The two ranges overlap, so a script that has to tell a program's 4 from a `conflict` runs the command with `--json` and reads stderr: a failure of Capsid is a JSON line there.
+
+A few commands answer a question with their exit code, as `test` does: `capsid doctor` exits with 1 when a check fails, `capsid kms verify` when a signature is invalid, and `capsid recovery inspect` when the state directory isn't quiescent.
+
+## Reading a failure
+
+From a shell:
+
+```bash
+capsid --json rm web 2> failure.json || jq -r .failure failure.json
+```
+
+From Python:
+
+```python
+import capsid
+
+try:
+    record = capsid.Cli.default().json("inspect", "web")
+except capsid.NotFound:
+    record = None
+```
+
+In a script, a failed call to the guest API throws an `Error` whose `failure` property names the category.

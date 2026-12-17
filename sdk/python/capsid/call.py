@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from capsid import guest
+from capsid.errors import CapsidError
 from capsid.remote import _input, _outcome, _unpickle
 
 if TYPE_CHECKING:
@@ -75,7 +76,7 @@ class Notices:
     def _reason(self):
         try:
             found = self.client.call("GET", f"/functions/{self.function}")
-        except (guest.CapsidError, OSError, http.client.HTTPException):
+        except (CapsidError, OSError, http.client.HTTPException):
             return None
         if not found["counts"]["queued"]:
             return None
@@ -107,7 +108,7 @@ def request(client: guest.Client, method: str, path: str, body: Any = None) -> A
     while True:
         try:
             return client.call(method, path, body=body)
-        except guest.CapsidError as error:
+        except CapsidError as error:
             if error.status not in PASSING or time.monotonic() > deadline:
                 raise
         except (OSError, http.client.HTTPException):

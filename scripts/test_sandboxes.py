@@ -73,9 +73,9 @@ def userfaultfd(jailed: bool) -> bool:
 
 
 def ticking(sandbox):
-    first = sandbox.read("/root/tick")
+    first = sandbox.fs.read("/root/tick")
     time.sleep(1)
-    return sandbox.read("/root/tick") != first
+    return sandbox.fs.read("/root/tick") != first
 
 
 def machine(sandbox):
@@ -86,7 +86,7 @@ def remember_marker(sandbox):
     """Write a random marker to the sandbox's disk and keep copies in its memory."""
     sandbox.exec("python3", "-c", MARKER_WRITE, check=True)
     holder = sandbox.spawn("python3", "-c", MARKER_HOLD)
-    return sandbox.read("/root/marker").decode(), holder
+    return sandbox.fs.read("/root/marker").decode(), holder
 
 
 def holds(directory, marker):
@@ -129,7 +129,7 @@ def cluster(
         "standard input reaches a command on a worker",
         box.exec("cat", input="piped\n").text == "piped\n",
     )
-    box.write("served.txt", "served\n")
+    box.fs.write("served.txt", "served\n")
     server = box.spawn("python3", "-m", "http.server", "8000")
     answer = None
     for _ in range(50):
@@ -144,10 +144,10 @@ def cluster(
     server.kill()
     report.check(
         "files copy in and out of a sandbox on a worker",
-        box.read("served.txt") == b"served\n",
+        box.fs.read("served.txt") == b"served\n",
     )
 
-    box.write("before.txt", "written before the fork\n")
+    box.fs.write("before.txt", "written before the fork\n")
     ticker = box.spawn(
         "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
     )
@@ -164,7 +164,9 @@ def cluster(
     )
     report.check(
         "a file written before the fork is in every fork on the worker",
-        all(fork.read("before.txt") == b"written before the fork\n" for fork in forks),
+        all(
+            fork.fs.read("before.txt") == b"written before the fork\n" for fork in forks
+        ),
     )
 
     started = time.monotonic()
@@ -174,7 +176,7 @@ def cluster(
         "a fork starts on the other worker, reading the checkpoint from the worker that holds it",
         away.inspect()["worker"] == nodes[1]
         and ticking(away)
-        and away.read("before.txt") == b"written before the fork\n",
+        and away.fs.read("before.txt") == b"written before the fork\n",
     )
     # The cluster's workers run without the jailer; where they can make a
     # userfaultfd, the fork starts on a page server while its copy arrives.
@@ -198,7 +200,7 @@ def cluster(
         "a moved sandbox runs on the other worker under its name, with its files and a running process",
         box.inspect()["worker"] == nodes[1]
         and ticking(box)
-        and box.read("before.txt") == b"written before the fork\n",
+        and box.fs.read("before.txt") == b"written before the fork\n",
     )
     box.move(node=nodes[0])
     report.check(
@@ -213,7 +215,7 @@ def cluster(
         and cli.json("checkpoint", "ls") == [],
     )
     # The command's session lives in the guest, which the moves carried along.
-    with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CliError):
+    with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CapsidError):
         ticker.kill()
 
     marker, holder = remember_marker(box)
@@ -258,14 +260,14 @@ def cluster(
         report.check(
             "an exported checkpoint forks while its source worker is stopped",
             orphan.inspect()["worker"] == nodes[1]
-            and orphan.read("before.txt") == b"written before the fork\n",
+            and orphan.fs.read("before.txt") == b"written before the fork\n",
         )
         fetched = root / "worker1" / "checkpoints" / checkpoint.id
         report.check(
             "a fetched copy of a checkpoint holds no copy of the guest's memory or disk, and the fork has it",
             fetched.is_dir()
             and not holds(fetched, marker)
-            and orphan.read("/root/marker").decode() == marker,
+            and orphan.fs.read("/root/marker").decode() == marker,
         )
         orphan.remove()
     finally:
@@ -290,7 +292,7 @@ def cluster(
         workdir="/root",
         cli=cli,
     )
-    drained.write("kept.txt", "kept\n")
+    drained.fs.write("kept.txt", "kept\n")
     left = drained.inspect()["worker"]
     started = time.monotonic()
     cli.output("cluster", "drain", left, "--timeout", "600s", timeout=660)
@@ -298,7 +300,7 @@ def cluster(
     report.check(
         "a drain moves a sandbox to the other worker",
         drained.inspect()["worker"] in set(nodes) - {left}
-        and drained.read("kept.txt") == b"kept\n",
+        and drained.fs.read("kept.txt") == b"kept\n",
     )
     cli.output("cluster", "resume", left)
     drained.remove()
@@ -456,7 +458,7 @@ def main():
         report["timeout_seconds"] = round(elapsed, 3)
         report.check("a timeout ends a command", elapsed < 20)
 
-        box.write("served.txt", "served\n")
+        box.fs.write("served.txt", "served\n")
         server = box.spawn("python3", "-m", "http.server", "8000")
         answer = None
         for _ in range(50):
@@ -478,10 +480,10 @@ def main():
         )
 
         box.exec("mkdir", "-p", "/root/data", check=True)
-        box.write("/root/data/blob.bin", bytes(range(256)) * 64)
+        box.fs.write("/root/data/blob.bin", bytes(range(256)) * 64)
         report.check(
             "files written into a sandbox read back the same",
-            box.read("/root/data/blob.bin") == bytes(range(256)) * 64,
+            box.fs.read("/root/data/blob.bin") == bytes(range(256)) * 64,
         )
         with scratch.TemporaryDirectory() as folder:
             local = Path(folder)
@@ -510,7 +512,7 @@ def main():
             again.exec("cat", "note.txt").text == "first\n",
         )
 
-        box.write("before.txt", "written before the fork\n")
+        box.fs.write("before.txt", "written before the fork\n")
         ticker = box.spawn(
             "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
         )
@@ -529,7 +531,7 @@ def main():
         [opened] = saved.fork(1)
         report.check(
             "a fork opens the sealed checkpoint with the guest's memory and disk",
-            opened.read("/root/marker").decode() == marker,
+            opened.fs.read("/root/marker").decode() == marker,
         )
         report.check(
             "the source and a fork map the one opened copy of the checkpoint",
@@ -542,7 +544,7 @@ def main():
         [again] = saved.fork(1)
         report.check(
             "a fork with no opened copy opens the sealed checkpoint once more",
-            again.read("/root/marker").decode() == marker
+            again.fs.read("/root/marker").decode() == marker
             and restore_inode(root, again) == (copy / "memory").stat().st_ino,
         )
         # Without an opened copy, a restore serves its memory from the sealed
@@ -552,7 +554,7 @@ def main():
         shutil.rmtree(copy)
         saved.restore()
         memory = vm_directory(root, box) / "restore-memory"
-        restored = box.read("/root/marker").decode() == marker and ticking(box)
+        restored = box.fs.read("/root/marker").decode() == marker and ticking(box)
         if userfaultfd(not args.diagnostic_unjailed):
             report.check(
                 "a restore with no opened copy serves its memory from the sealed file",
@@ -567,7 +569,7 @@ def main():
         report.check(
             "removing a checkpoint removes its opened copy, and its forks keep running",
             not copy.exists()
-            and opened.read("/root/marker").decode() == marker
+            and opened.fs.read("/root/marker").decode() == marker
             and again.exec("true").returncode == 0,
         )
         opened.remove()
@@ -583,18 +585,18 @@ def main():
         report.check(
             "a file written before the fork is in every fork",
             all(
-                fork.read("before.txt") == b"written before the fork\n"
+                fork.fs.read("before.txt") == b"written before the fork\n"
                 for fork in forks
             ),
         )
         for fork in forks:
-            fork.write("after.txt", fork.name)
-        box.write("after.txt", "source")
+            fork.fs.write("after.txt", fork.name)
+        box.fs.write("after.txt", "source")
         report.check(
             "files written after the fork stay in their own sandbox",
-            [fork.read("after.txt").decode() for fork in forks]
+            [fork.fs.read("after.txt").decode() for fork in forks]
             == [fork.name for fork in forks]
-            and box.read("after.txt") == b"source",
+            and box.fs.read("after.txt") == b"source",
         )
         # The image ships no machine ID; a fork writes its own.
         machines = {machine(sandbox) for sandbox in forks} | {machine(box) or "source"}
@@ -619,7 +621,7 @@ def main():
         try:
             box.fork(2, names=["unused", "main"])
             raise AssertionError("a fork took the name of another sandbox")
-        except capsid.CliError as error:
+        except capsid.Conflict as error:
             report["refused_fork"] = str(error)
         listed = {instance["spec"]["name"] for instance in session.json("ps")}
         report.check(
@@ -637,7 +639,7 @@ def main():
         try:
             box.checkpoint()
             raise AssertionError("a checkpoint exceeded its storage")
-        except capsid.CliError as error:
+        except capsid.CapsidError as error:
             report["refused_checkpoint"] = str(error)
         finally:
             limits.write_text(configured)

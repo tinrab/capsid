@@ -163,7 +163,7 @@ async fn test_a_refused_change_moves_to_the_leader_the_follower_names() -> Resul
     let refusal = response(
         "503 Service Unavailable",
         &format!("{FOLLOWER_HEADER}: 127.0.0.1:7000\r\n{LEADER_NODE_HEADER}: {leader_node}\r\n"),
-        r#"{"category":"busy","message":"this controller is not the leader"}"#,
+        r#"{"failure":"busy","reason":"this controller is not the leader"}"#,
     );
     let (first, first_requests) = answering(&identity, NodeId::new(), refusal.clone()).await?;
     let (second, second_requests) = answering(&identity, NodeId::new(), refusal).await?;

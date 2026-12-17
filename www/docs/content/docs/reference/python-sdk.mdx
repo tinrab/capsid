@@ -353,7 +353,7 @@ from capsid import Sandbox
 
 box = Sandbox.create("docker.io/library/python:3.13-slim")
 try:
-    box.write("/tmp/hello.py", "print('hello')")
+    box.fs.write("/tmp/hello.py", "print('hello')")
     print(box.exec("python3", "/tmp/hello.py", check=True).text)
 finally:
     box.remove()
@@ -387,7 +387,6 @@ finally:
 | ------------------------------------ | ------------------------------------------------------------- |
 | `exec(*argv, ...)`                   | Runs a command, waits, and returns a `Process`                |
 | `spawn(*argv, ...)`                  | Starts a command and returns a `Process` at once              |
-| `write(path, data)`, `read(path)`    | Writes or reads one file                                      |
 | `upload(local, remote)`              | Copies a file or directory in                                 |
 | `download(remote, local)`            | Copies one out, to a path that doesn't exist yet              |
 | `commit(name)`                       | Saves the files as an image                                   |
@@ -397,6 +396,24 @@ finally:
 | `inspect()`                          | Its record, as a dictionary                                   |
 | `stop()`                             | Stops it, and keeps its files                                 |
 | `remove()`                           | Stops it, and deletes it                                      |
+
+### Files
+
+`sandbox.fs` works with the files of a running sandbox one at a time, through the API, without copying trees.
+Relative paths start at the sandbox's `workdir`.
+
+| Method                                            | Does                                                                                     |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `stat(path)`                                      | Returns the entry, without following a symlink: `name`, `kind`, `size`, `mode`, and more |
+| `list(path=".")`                                  | Returns a directory's entries in name order                                              |
+| `read(path, offset=0, length=None)`               | Returns the file's bytes, or a range of them                                             |
+| `write(path, data, append=False)`                 | Writes bytes or text, making the file or replacing what it held                          |
+| `mkdir(path, parents=False)`                      | Makes a directory, and with `parents` the missing ones above it                          |
+| `remove(path, recursive=False, missing_ok=False)` | Removes a file, a symlink, or a directory                                                |
+| `rename(source, target)`                          | Renames a file or directory                                                              |
+
+Each call is safe to send again, except a `rename` whose first try worked.
+A failure raises its category's exception, such as `capsid.NotFound`.
 
 `exec` and `spawn` take `env`, `workdir`, and `user`.
 `exec` also takes `input` for standard input, `timeout` in seconds, `stream=True` to print the output as it comes, and `check=True` to raise `ExecError` if the command fails.
@@ -450,7 +467,7 @@ An `Entry` has the header fields of the guest API, `data` as bytes, `text()`, an
 Every write sends a request ID and retries a 503, a 504, or a dropped connection with it for 30 seconds.
 Then it raises `UnknownOutcome`: the write may or may not be in the ledger.
 Pass your own `request_id` to retry from another process, such as a restarted sandbox, within 60 seconds.
-A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `next` and `epoch`.
+A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `next` and `epoch` in its `details`.
 
 `LedgerReplica(ledger, path, apply)` keeps an application's state in SQLite, built from the ledger.
 `apply(db, entry)` changes the database for one data entry; each page is applied in one transaction with the index it reached, so a crash never applies an entry twice.
@@ -497,7 +514,7 @@ Data and contexts are `bytes` or `str`, which is sent as UTF-8.
 | `sign(message)`, `verify(message, signature)` | Returns the signature, or whether it holds                              |
 | `public_key()`                                | Returns the newest version's public key in PEM                          |
 
-A refused operation, such as `decrypt` through an `encrypt` binding, raises `CapsidError` with the category `permission_denied`.
+A refused operation, such as `decrypt` through an `encrypt` binding, raises `capsid.PermissionDenied`.
 
 ### Certificate authorities
 
@@ -516,14 +533,17 @@ A `CertificateAuthority` issues from a [certificate authority](/docs/reference/c
 `Cli(binary, socket, context, credentials, project)` says which `capsid` program and which daemon to use.
 All arguments are optional, and you can pass it as `cli=` to `App` and `Sandbox`.
 
-| Exception      | Raised when                                                                   |
-| -------------- | ----------------------------------------------------------------------------- |
-| `SandboxError` | A sandbox couldn't start, or the daemon refused something                     |
-| `ExecError`    | A command failed and you used `check=True`                                    |
-| `CliError`     | The `capsid` command failed                                                   |
-| `RemoteError`  | A remote call failed, and its exception can't be raised here. `kind` says why |
-| `BundleError`  | Your code can't be uploaded                                                   |
-| `CapsidError`  | The guest API refused a request. It has `status` and `category`               |
+| Exception      | Raised when                                                                     |
+| -------------- | ------------------------------------------------------------------------------- |
+| `CapsidError`  | Capsid refused or failed a request, through the API, the guest API, or `capsid` |
+| `SandboxError` | A sandbox couldn't start                                                        |
+| `ExecError`    | A command failed and you used `check=True`                                      |
+| `RemoteError`  | A remote call failed, and its exception can't be raised here. `kind` says why   |
+| `BundleError`  | Your code can't be uploaded                                                     |
+
+A `CapsidError` is an instance of its category's class, such as `capsid.NotFound` or `capsid.Conflict`, which [Failures and exit codes](/docs/reference/failures) lists.
+It has `category`, `reason`, `status`, the HTTP status or `None` for a failure of the `capsid` command, and `details`, the failure's other fields, such as a refused ledger write's `next` and `epoch`.
+`UnknownOutcome`, a ledger write whose retries ran out, is a `TimedOut`.
 
 The `kind` of a `RemoteError` is the name of the exception's type, or one of these:
 

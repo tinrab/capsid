@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 from acceptance_process import process, resources
+from cli_session import FAILURE
 
 PROC_COMMAND = (
     "for p in /proc/[0-9]*/cmdline; do "
@@ -137,7 +138,7 @@ class WorkspaceFaults:
             "storage",
             "--request-id",
             request,
-            expected=1,
+            expected=FAILURE,
         )
         self.release(create_flag)
         self.session.wait(
@@ -212,7 +213,7 @@ class WorkspaceFaults:
         assert self.reached(unmount_flag)["binding"] == grant
         assert self.attachment(attached)["execution"]["grant"]["kind"] == "active"
         self.session.command(*command)
-        self.session.command(*command, "--revoke", expected=1)
+        self.session.command(*command, "--revoke", expected=FAILURE)
         self.release(unmount_flag)
         assert self.reached(revoke_flag)["binding"] == grant
         assert self.attachment(attached)["execution"]["grant"]["kind"] == "revoking"
@@ -467,7 +468,7 @@ class WorkspaceFaults:
                     "--target",
                     "/workspaces/blocked-data-writer",
                     "--write",
-                    expected=1,
+                    expected=FAILURE,
                 )
                 self.execute(
                     "child",
@@ -561,7 +562,7 @@ class WorkspaceFaults:
             "--request-id",
             request,
         )
-        rejected = self.session.execute(*overflow, expected=1)
+        rejected = self.session.execute(*overflow, expected=FAILURE)
         assert "quota capacity is exhausted" in rejected.stderr, rejected.stderr
         self.shell(
             "child",

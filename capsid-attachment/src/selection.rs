@@ -34,6 +34,10 @@ pub enum Purpose {
 
     Command,
 
+    // An operation on the files of a running instance, through the guest's
+    // copy service.
+    Files,
+
     // Where a command stands; one whose attempt no longer runs is unknown.
     Status,
 
@@ -55,6 +59,7 @@ pub fn select(
             select_logs(root, store, &instance, attempt, offset, stream)
         }
         Purpose::Command => select_command(root, store, &instance, attempt),
+        Purpose::Files => select_files(root, store, &instance, attempt),
         Purpose::Status => select_status(root, store, &instance, attempt),
         Purpose::Result => {
             let attempt = attempt.unwrap_or(instance.attempt);
@@ -133,6 +138,31 @@ fn select_command(
     let target = Target::of(instance);
     check_execution(store, &target, Access::Application)?;
     require_online_worker(root, store, target.node, &[Capability::Attachments])?;
+    Ok(Selection::Worker { target })
+}
+
+fn select_files(
+    root: &StateRoot,
+    store: &ControllerStore,
+    instance: &Instance,
+    expected: Option<AttemptId>,
+) -> Result<Selection> {
+    check_expected(instance, expected)?;
+    if !running(instance) {
+        return Err(Error::conflict(format!(
+            "sandbox {} is not running; start it with `capsid start`, or copy its files with `capsid cp`",
+            instance.spec.name
+        )));
+    }
+
+    let target = Target::of(instance);
+    check_execution(store, &target, Access::Application)?;
+    require_online_worker(
+        root,
+        store,
+        target.node,
+        &[Capability::Attachments, Capability::RemoteCopy],
+    )?;
     Ok(Selection::Worker { target })
 }
 

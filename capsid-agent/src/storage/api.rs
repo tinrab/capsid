@@ -145,7 +145,10 @@ pub(crate) fn serve(storage: &Arc<Storage>, head: Head, local: &mut (impl Read +
             (status, body)
         }
         Err(error) => {
-            let body = serde_json::json!({"error": error.report().to_string()});
+            let body = serde_json::json!({
+                "failure": error.category(),
+                "reason": error.report().to_string(),
+            });
             (error.category().status(), Some(body))
         }
     };

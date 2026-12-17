@@ -20,7 +20,7 @@ from acceptance_http import fetch_ready, unused_port
 from acceptance_network import command, host_namespace, namespaced
 from acceptance_process import process, resources, terminal, terminate_owned
 from acceptance_suite import REPO, suite
-from cli_session import CliSession, UnixHTTP
+from cli_session import FAILURE, CliSession, UnixHTTP
 from committed_image import ResourceLimits
 from guest_images import digest
 from host_prerequisites import prerequisites
@@ -1074,14 +1074,15 @@ def main():
                 assert child.wait(timeout=25) == 0
             else:
                 fencing_mode = "worker_exit_observed"
-                assert child.wait(timeout=10) == 1
+                exited = child.wait(timeout=10)
+                assert exited in FAILURE, exited
                 rejection = (
                     "capsid: peer has no current enrollment binding"
                     if args.tcp_control
                     else "capsid: management peer binding is not authorized"
                 )
                 assert rejection in child.capsid_log.read_text()
-                expected_child_exits[child] = 1
+                expected_child_exits[child] = exited
             assert not list((role.root / "peer").glob("*.sock"))
             rejected = subprocess.run(
                 [str(binary), "node", "probe", "--state-dir", str(role.root)],
@@ -1096,7 +1097,8 @@ def main():
                 else "management peer binding is not authorized"
             )
             assert (
-                rejected.returncode == 1 and probe_rejection in rejected.stderr.lower()
+                rejected.returncode in FAILURE
+                and probe_rejection in rejected.stderr.lower()
             ), rejected.stderr
             assert not list((role.root / "peer").glob("*.sock"))
             checked(

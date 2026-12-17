@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
-use capsid_core::{Category, len_u64, units::KIB};
+use capsid_core::{Category, ErrorReport as _, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     LedgerId, RequestId,
@@ -94,9 +94,9 @@ pub struct TrimQuery {
 // stands.
 #[derive(Serialize)]
 struct Refused {
-    error: String,
+    failure: Category,
 
-    category: Category,
+    reason: String,
 
     next: u64,
 
@@ -137,8 +137,8 @@ impl Ledger {
             Ok((Answer::Tail(tail), _)) => (
                 StatusCode::CONFLICT,
                 Json(Refused {
-                    error: error.to_string(),
-                    category: Category::Conflict,
+                    failure: Category::Conflict,
+                    reason: error.report().to_string(),
                     next: tail.next,
                     epoch: tail.epoch,
                 }),
