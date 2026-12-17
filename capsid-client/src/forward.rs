@@ -83,9 +83,11 @@ impl Forwarder {
                     if !fresh && error.take_message().is_some() {
                         continue;
                     }
-                    return Err(
-                        Error::internal("daemon request failed").with_source(error.into_error())
-                    );
+                    // The daemon went away with the request, as a controller
+                    // that crashes does; the caller may send it again, and the
+                    // next connection finds a controller that answers.
+                    return Err(Error::busy("daemon closed the connection before answering")
+                        .with_source(error.into_error()));
                 }
             };
             let (parts, body) = response.into_parts();
