@@ -3,7 +3,7 @@ use std::{
     io::{Seek, SeekFrom, Write},
 };
 
-use capsid_core::testing::Result;
+use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, ProjectId, Runtime, RuntimeMode,
@@ -54,7 +54,7 @@ pub(crate) fn spec() -> InstanceSpec {
 
 pub(crate) fn artifact(bytes: &[u8]) -> Artifact {
     Artifact {
-        size_bytes: capsid_core::len_u64(bytes.len()),
+        size_bytes: len_u64(bytes.len()),
         digest: ContentDigest::of(bytes),
     }
 }
@@ -65,9 +65,9 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
     let folder = root.checkpoint(id);
     fs::create_dir_all(&folder)?;
     let mut memory = File::create(folder.join("memory"))?;
-    memory.seek(SeekFrom::Start(3 * capsid_core::len_u64(EXTENT_BYTES)))?;
+    memory.seek(SeekFrom::Start(3 * len_u64(EXTENT_BYTES)))?;
     memory.write_all(b"heap")?;
-    memory.set_len(6 * capsid_core::len_u64(EXTENT_BYTES))?;
+    memory.set_len(6 * len_u64(EXTENT_BYTES))?;
     fs::write(folder.join("machine"), b"vcpu state")?;
     fs::write(folder.join("private.ext4"), b"filesystem")?;
     let manifest = Manifest {

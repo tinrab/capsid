@@ -94,9 +94,8 @@ impl Layout {
     }
 }
 
-// How many bytes of a sealed file come before its first piece, from the
-// first `PREFIX_LEN` bytes of the file: what must be there to open it.
-pub fn header_bytes(prefix: &[u8]) -> Result<u64> {
+// The layout of a sealed file from its first `PREFIX_LEN` bytes.
+fn read_prefix(prefix: &[u8]) -> Result<Layout> {
     let (magic, rest) = prefix
         .split_first_chunk::<8>()
         .ok_or_else(|| Error::invalid("a sealed file is truncated or damaged"))?;
@@ -109,8 +108,13 @@ pub fn header_bytes(prefix: &[u8]) -> Result<u64> {
 
     Ok(Layout {
         length: u64::from_be_bytes(*length),
-    }
-    .header_end())
+    })
+}
+
+// How many bytes of a sealed file come before its first piece, from the
+// first `PREFIX_LEN` bytes of the file: what must be there to open it.
+pub fn header_bytes(prefix: &[u8]) -> Result<u64> {
+    Ok(read_prefix(prefix)?.header_end())
 }
 
 // The length of the sealed file of `length` bytes. Its pieces of zeros are
@@ -197,16 +201,7 @@ impl SealedFile {
     pub fn open(key: &SealingKey, binding: FileBinding, file: File) -> Result<Self> {
         let mut prefix = [0; PREFIX_LEN];
         file.read_exact_at(&mut prefix, 0).map_err(truncated)?;
-        let (magic, length) = prefix.split_at(MAGIC.len());
-        if magic != MAGIC {
-            return Err(Error::invalid("not a sealed file"));
-        }
-
-        let mut length_bytes = [0; 8];
-        length_bytes.copy_from_slice(length);
-        let layout = Layout {
-            length: u64::from_be_bytes(length_bytes),
-        };
+        let layout = read_prefix(&prefix)?;
         if file.metadata()?.len() != layout.sealed_length() {
             return Err(Error::invalid("a sealed file is truncated or damaged"));
         }

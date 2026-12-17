@@ -463,6 +463,9 @@ fn drop_unused_opened(snapshot: &Path) -> Result<()> {
     Ok(())
 }
 
+// The unit of `st_blocks`.
+const BLOCK_BYTES: u64 = 512;
+
 // Blocks taken by a snapshot's opened copy.
 fn opened_bytes(snapshot: &Path) -> Result<u64> {
     let mut bytes = 0_u64;
@@ -470,7 +473,7 @@ fn opened_bytes(snapshot: &Path) -> Result<u64> {
         return Ok(0);
     };
     for entry in entries {
-        bytes = bytes.saturating_add(entry?.metadata()?.blocks().saturating_mul(512));
+        bytes = bytes.saturating_add(entry?.metadata()?.blocks().saturating_mul(BLOCK_BYTES));
     }
     Ok(bytes)
 }

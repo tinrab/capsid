@@ -69,7 +69,7 @@ impl Staging {
     }
 
     // Continues a transfer whose steps arrive as separate requests.
-    pub fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub(crate) fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
         if !directory.is_dir() {
             return Err(Error::conflict(
                 "transfer staging is missing; begin the transfer again",
@@ -129,7 +129,7 @@ impl Staging {
 }
 
 // Fetches every file of the staging in order, one extent per request.
-pub async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
+pub(crate) async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,

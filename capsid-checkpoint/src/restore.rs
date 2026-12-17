@@ -229,13 +229,14 @@ pub fn resume(
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 
     let file = |name: &str| firecracker::guest_path(config.mode, name);
-    let (socket, memory) = (file(MEMORY_SOCKET), file(RESTORE_MEMORY));
-    let memory = if served {
+    let socket = file(MEMORY_SOCKET);
+    let memory = file(RESTORE_MEMORY);
+    let source = if served {
         MemorySource::PageServer(&socket)
     } else {
         MemorySource::File(&memory)
     };
-    firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), memory, &file(VSOCK_SOCKET))?;
+    firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), source, &file(VSOCK_SOCKET))?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     firecracker::set_state(&api, VmState::Resumed)?;

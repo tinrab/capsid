@@ -12,7 +12,7 @@ use capsid_checkpoint::{
     transfer::{self as checkpoints, lazy},
 };
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
-use capsid_core::{Category, ErrorReport, throttle::Every, units};
+use capsid_core::{Category, ErrorReport, diagnostic, throttle::Every, units};
 use capsid_dataset::{self as dataset, Key, Output};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -633,10 +633,14 @@ impl Leader {
     // export on the controllers, which the first ask requests and which is
     // asked for again until they hold it.
     async fn fetch_checkpoint(&self, instance: InstanceId, id: CheckpointId) -> Result<()> {
-        if let Some(holder) = holder(&self.root, id)?
-            && self.fetch_held_checkpoint(holder, id).await.is_ok()
-        {
-            return Ok(());
+        if let Some(holder) = holder(&self.root, id)? {
+            match self.fetch_held_checkpoint(holder, id).await {
+                Ok(()) => return Ok(()),
+                Err(error) => diagnostic::warning!(
+                    "reading checkpoint {id} from worker {holder}: {}",
+                    error.report()
+                ),
+            }
         }
 
         let fetched = self.fetch_exported_checkpoint(instance, id).await;
