@@ -89,6 +89,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
+  It tells the supervisor whether the guest is busy, a command running or a TCP connection into a listening port, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
@@ -125,12 +126,13 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
   Its `testing` feature exposes the database fixtures.
 - `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, the instances a preemption would stop, and the worker to keep free for what waited long.
-- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, commit notifications, and, in the leader's memory, the load that publishers, proxies, and workers report.
+- `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, commit notifications, and, in the leader's memory, the load that publishers, proxies, and workers report, with when each sandbox that may sleep was last busy.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
+  Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles.
   Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint.
   Its `authorities` module keeps projects' certificate authorities, with the newest root's key sealed by the project's key, and issues their certificates.
   Its `kms` module keeps the versions of KMS keys, each sealed by its project's key, rotates them on their period, and runs each operation for the API and the guest gateway.

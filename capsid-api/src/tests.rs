@@ -137,6 +137,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let run = RunSpec {
         name: valid_name("named-retry"),
         auto_remove: false,
+        sleep_after_ms: None,
         launch: Launch::new("alias-no-longer-present".to_owned()),
     };
     let original = core.store.create_instance(

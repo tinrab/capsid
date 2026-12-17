@@ -1,6 +1,14 @@
 pub const SOCKET: &str = "/run/capsid/capsid.sock";
 
-pub const LOOPBACK: &str = "127.0.0.1:7377";
+macro_rules! loopback_port {
+    () => {
+        7377
+    };
+}
+
+pub const LOOPBACK: &str = concat!("127.0.0.1:", loopback_port!());
+
+pub const LOOPBACK_PORT: u16 = loopback_port!();
 
 pub const PATH_PREFIX: &str = "/v1";
 

@@ -96,6 +96,16 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(
+        about = "Put a running sandbox to sleep: it is captured in place and its VM stops; the next exec, attach, file operation, or forward wakes it"
+    )]
+    Sleep {
+        target: Selector,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
     Cancel {
         request: RequestId,
     },
@@ -138,6 +148,8 @@ pub(crate) enum Change {
 
     Stop,
 
+    Sleep,
+
     Remove,
 }
 
@@ -146,6 +158,7 @@ impl Change {
         match self {
             Self::Start => route::instance_start(target),
             Self::Stop => route::instance_stop(target),
+            Self::Sleep => route::instance_sleep(target),
             Self::Remove => route::instance_remove(target),
         }
     }
@@ -183,6 +196,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Stop { target, request } => {
             let request_id = request.announce("stop", output);
             change(client, &target, Change::Stop, request_id, None, output).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Sleep { target, request } => {
+            let request_id = request.announce("sleep", output);
+            let operation =
+                change(client, &target, Change::Sleep, request_id, None, output).await?;
+            let instance: Instance = client.get(&route::instance(operation.instance)).await?;
+            output.show(&instance, |out| writeln!(out, "{}", instance.spec.name))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Rm { target, request } => {
@@ -410,7 +431,11 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
             format_args!(
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 instance.spec.name,
-                state_name(&instance.observed),
+                if instance.asleep() {
+                    "sleeping"
+                } else {
+                    state_name(&instance.observed)
+                },
                 instance.spec.runtime,
                 ports(instance),
                 instance.id,

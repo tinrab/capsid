@@ -286,6 +286,10 @@ impl Actor {
             );
             report("durable shards", assign_shards(&mut context, contacts));
             report("ledger segments", assign_ledgers(&mut context, contacts));
+            report(
+                "sleeping sandboxes",
+                context.store.advance_sleep(context.wall, context.now),
+            );
         }
 
         if purged.due() {

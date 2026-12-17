@@ -131,6 +131,9 @@ pub enum GuestAction {
 
     Status,
 
+    // Whether anyone uses the sandbox, for one that sleeps when idle.
+    Activity,
+
     Stop {
         grace_ms: u64,
     },
@@ -273,6 +276,12 @@ pub enum GuestResult {
 
     State {
         state: GuestState,
+    },
+
+    // A command or exec session runs, or a connection into a listening port
+    // is open.
+    Activity {
+        busy: bool,
     },
 
     Exec {

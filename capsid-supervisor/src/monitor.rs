@@ -61,6 +61,10 @@ const CHANNEL_INTERVAL: Duration = Duration::from_secs(1);
 
 const LOG_CATCH_UP: Duration = Duration::from_millis(200);
 
+// How often a sandbox that may sleep is asked whether anyone uses it; its
+// worker reports this to the leader as often.
+const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
 const MAX_LOG_PAGES_PER_POLL: usize = 32;
 
 // The instants that end the waits in `Monitor::poll`.
@@ -108,6 +112,7 @@ pub(crate) struct Monitor<'a, 'b> {
     // What the guest's launch waits for, and why.
     launch_blocked: Option<(StartupStage, String)>,
     channel_checked: Instant,
+    activity_checked: Instant,
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
@@ -153,6 +158,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
             channel_checked: Instant::now(),
+            activity_checked: Instant::now(),
         }
     }
 
@@ -275,6 +281,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
 
+        self.check_activity(limit)?;
+
         if !started && Instant::now() >= self.deadlines.startup && self.deadlines.terminal.is_none()
         {
             return self.startup_expired();
@@ -288,6 +296,24 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    // Records when the guest was last busy, for a sandbox that may sleep;
+    // a guest that doesn't answer is taken as idle.
+    fn check_activity(&mut self, limit: Option<Instant>) -> Result<()> {
+        if self.attempt.config.spec.sleep_after_ms.is_none()
+            || !matches!(self.observed(), ObservedState::Running { .. })
+            || self.activity_checked.elapsed() < ACTIVITY_INTERVAL
+        {
+            return Ok(());
+        }
+
+        self.activity_checked = Instant::now();
+        let reply = self.request(limit, label::ACTIVITY, GuestAction::Activity);
+        if matches!(reply, Ok(GuestResult::Activity { busy: true })) {
+            capsid_host::atomic_json(&self.attempt.directory.busy(), &UnixMillis::now())?;
+        }
+        Ok(())
     }
 
     fn request(

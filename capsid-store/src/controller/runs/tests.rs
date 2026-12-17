@@ -17,6 +17,7 @@ fn input(name: &str) -> RunSpec {
     RunSpec {
         name: valid_name(name),
         auto_remove: false,
+        sleep_after_ms: None,
         launch: Launch::new("registry.example/team/app:latest".to_owned()),
     }
 }
@@ -33,6 +34,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         tags: Default::default(),
         image_mib: 0,
         lifetime_ms: None,
+        sleep_after_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

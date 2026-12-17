@@ -44,6 +44,8 @@ pub mod label {
 
     pub const STATUS: &str = "status";
 
+    pub const ACTIVITY: &str = "activity";
+
     pub const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";
 
     pub const MAIN_LAUNCH: &str = "main-launch";

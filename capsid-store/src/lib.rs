@@ -14,7 +14,7 @@ pub use controller::{
     LogSource, ManagementLease, Measures, Membership, NewInstance, NewSeal, Observation, OpenSink,
     Ordered, Parent, PathHook, Placement, PoolAccess, ProjectMeasures, Reach, Readable,
     RecoveryOwnership, Renewal, Resolved, RouteMeasures, Scaled, ShardMeasures, Spent,
-    VolumeReferences, WorkerContact, WorkerPresence,
+    VolumeReferences, Wake, WorkerContact, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};

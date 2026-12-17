@@ -90,7 +90,19 @@ To keep files for longer, use a volume or `capsid commit`.
 
 Instances with volumes, shared workspaces, a private network, or issued database users can't be, because part of their state is outside the VM.
 Service replicas and instances started with `--rm` can't be either.
-Durable sandboxes are the exception for volumes: their idle checkpoint is only ever restored in the same place, with the same volume.
+Durable sandboxes and sleeping sandboxes are the exception for volumes: their checkpoint is taken **in place**, and only ever restored in the same place, with the same volume.
+
+## Sleep
+
+A sandbox with `--sleep-after` sleeps in an in-place checkpoint.
+The guest agent answers the supervisor every 2 seconds whether the guest is busy: a command runs, or a TCP connection into a listening port other than the guest API's is open.
+The worker sends the last busy time of each such sandbox with its load report, and the leader keeps it in memory, in `capsid-authority`, beside the load.
+Once a running sandbox has been idle for its `sleep_after`, the leader records the checkpoint and the stop that captures it, and the sandbox is `sleeping` until a call wakes it.
+
+A wake is a restore of that checkpoint into the same instance, whose request ID comes from the checkpoint, so calls that wake it at once share one restore.
+The API asks for the wake before it picks the attempt an exec, file operation, or forward goes to, then waits up to 2 minutes for the sandbox to run.
+When the restore has started the new attempt, the leader removes the checkpoint.
+A restore that can't start throws the checkpoint away and boots the sandbox instead, keeping the reason in `sleep_error`.
 
 ## Storage
 

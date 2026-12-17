@@ -28,6 +28,7 @@ pub fn parent_on(
     let spec = InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
+        sleep_after_ms: None,
         runtime,
         workspaces: Vec::new(),
         private_network: None,

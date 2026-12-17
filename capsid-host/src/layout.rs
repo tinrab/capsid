@@ -189,6 +189,8 @@ directory! {
         startup = "startup.json";
         // How far the attempt's output was sent to a log sink.
         log_export = "log-export.json";
+        // When a sandbox that may sleep was last busy, as the guest told.
+        busy = "busy.json";
         // The VM root of an unjailed attempt; a jailed one lives in its jail.
         vm = "vm";
         // The mount points and configuration of a gVisor attempt.

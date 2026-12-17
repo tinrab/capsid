@@ -55,9 +55,10 @@ async fn connect(
         .authorize(&signed_in.presented, &signed_in.login)
         .await?;
     let permit = state.session(&state.sessions, "SSH forward")?;
+    let instance = state.awake(&instance).await?;
     let target = state
         .call(TcpAttach {
-            target: instance,
+            target: instance.id.to_string(),
             port,
         })
         .await?;

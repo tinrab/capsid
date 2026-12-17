@@ -144,6 +144,11 @@ test-ledgers *args:
 test-durables *args:
     {{ python }} scripts/test_durables.py "$@"
 
+# Put idle sandboxes to sleep and wake them with exec, start, capsid fs, and a port forward.
+[positional-arguments]
+test-sleep *args:
+    {{ python }} scripts/test_sleep.py "$@"
+
 # Run Python function calls whose steps, sleeps, and messages survive a daemon restart.
 [positional-arguments]
 test-durable-execution *args:

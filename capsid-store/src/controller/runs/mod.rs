@@ -539,6 +539,8 @@ impl Creator {
                 reason: None,
             },
             operation: OperationId::new(),
+            sleep: None,
+            sleep_error: None,
         };
         let operation = record_creation(tx, request, &mut instance, fork, intent)?;
         Ok(Outcome::Created(Creation {

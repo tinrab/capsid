@@ -505,6 +505,7 @@ impl Agent {
             GuestAction::Arm { settings } => self.arm(id, *settings),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
             GuestAction::ExecStatus { exec_id } => Ok(self.exec_status(&exec_id)),
+            GuestAction::Activity => self.activity(),
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),

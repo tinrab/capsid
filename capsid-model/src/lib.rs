@@ -85,8 +85,8 @@ pub use ids::{
     VolumeId, WorkloadId,
 };
 pub use instance::{
-    Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,
-    StartupStage,
+    Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,
+    SleepReason, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};

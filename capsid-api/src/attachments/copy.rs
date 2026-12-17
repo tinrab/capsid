@@ -44,7 +44,7 @@ pub(crate) async fn open_copy(
     client: Client,
     permit: Permit,
 ) -> Result<Response> {
-    let mut selected = target;
+    let mut selected = state.awake(&target).await?.id.to_string();
     let deadline = time::Instant::now() + STOPPED_WAIT;
     loop {
         let target = state

@@ -241,6 +241,14 @@ pub(crate) struct RunArgs {
     lifetime: Option<Duration>,
 
     #[arg(
+        long,
+        value_parser = parse::duration,
+        conflicts_with = "auto_remove",
+        help = "Sleep after this long with nothing attached and no command running, such as 10m; the next exec, attach, file operation, SSH session, or port forward wakes the sandbox"
+    )]
+    sleep_after: Option<Duration>,
+
+    #[arg(
         long = "init",
         value_name = "COMMAND",
         help = "A shell command that runs to completion before the application; repeat for several, which run in order"
@@ -347,6 +355,7 @@ pub(crate) struct RunArgs {
 struct Settings {
     name: Name,
     auto_remove: bool,
+    sleep_after_ms: Option<u64>,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
     secrets: secrets::Delivery,
@@ -492,6 +501,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             None => Name::create(format!("capsid-{request_id}"))?,
         },
         auto_remove: args.auto_remove,
+        sleep_after_ms: args.sleep_after.map(millis),
         argv: args.argv,
         environment,
         secrets,
@@ -567,6 +577,7 @@ fn run_spec(
     RunSpec {
         name: settings.name,
         auto_remove: settings.auto_remove,
+        sleep_after_ms: settings.sleep_after_ms,
         launch: Launch {
             placement: settings.placement,
             image,

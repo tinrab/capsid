@@ -337,6 +337,7 @@ impl Spec {
         RunSpec {
             name: self.name.clone(),
             auto_remove: false,
+            sleep_after_ms: None,
             launch: self.launch.clone(),
         }
     }

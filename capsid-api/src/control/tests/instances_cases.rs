@@ -75,6 +75,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     run: RunSpec {
                         name: valid_name("app"),
                         auto_remove: false,
+                        sleep_after_ms: None,
                         launch: Launch::new("local".to_owned()),
                     },
                 },
@@ -107,6 +108,20 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             },
             &mut world.core,
         ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_SLEEP],
+        dispatch(
+            instances::Sleep {
+                target: target(),
+                request: instance_request(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_WAKE],
+        dispatch(instances::Wake { target: target() }, &mut world.core),
     );
     cases.hidden(
         &[route::INSTANCE_ATTEMPTS],

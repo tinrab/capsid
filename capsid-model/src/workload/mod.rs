@@ -371,6 +371,7 @@ impl Template {
         RunSpec {
             name,
             auto_remove: false,
+            sleep_after_ms: None,
             launch: self.launch.clone(),
         }
     }

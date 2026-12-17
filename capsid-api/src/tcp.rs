@@ -26,6 +26,7 @@ pub(crate) async fn attach(
     }
 
     let permit = state.session(&state.sessions, "streaming attachment")?;
+    let target = state.awake(&target).await?.id.to_string();
     let target = state.call(TcpAttach { target, port }).await?;
     let operation = Operation::Tcp { port };
     let proxy = attachments::accepts_proxy(request.headers());

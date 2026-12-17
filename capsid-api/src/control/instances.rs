@@ -14,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId,
+    OperationKind, RequestId, SleepReason,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     placement::Pending,
@@ -22,7 +22,7 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
-use capsid_store::NewInstance;
+use capsid_store::{NewInstance, Wake as Woken};
 use capsid_worker::{self as worker, UploadAllocation};
 
 use crate::control::secrets::require_no_restart;
@@ -260,6 +260,50 @@ impl Request for Mutate {
     }
 }
 
+pub(crate) struct Sleep {
+    pub target: String,
+
+    pub request: InstanceRequest,
+}
+
+impl Request for Sleep {
+    type Reply = Operation;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn instance(&self) -> Option<InstanceUse<'_>> {
+        Some(InstanceUse::Lifecycle(&self.target))
+    }
+
+    fn run(self, mut context: Context<'_>) -> Result<Operation> {
+        sleep(&mut context, &self.target, &self.request)
+    }
+}
+
+// Asks a sleeping sandbox to wake and answers with where it stands; any
+// other sandbox is left as it is.
+pub(crate) struct Wake {
+    pub target: String,
+}
+
+impl Request for Wake {
+    type Reply = Instance;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn run(self, context: Context<'_>) -> Result<Instance> {
+        let instance = context.store.find_instance(&self.target)?;
+        if instance.sleep.is_none() || instance.serves_traffic() {
+            return Ok(instance);
+        }
+
+        context.store.wake_instance(instance.id)?;
+        Ok(context.store.find_instance(instance.id)?)
+    }
+}
+
 pub(crate) struct CopyEndpoint {
     pub target: String,
 
@@ -407,6 +451,18 @@ pub(crate) fn start(
         return Ok(StartReply::Accepted { operation });
     }
 
+    if instance.sleep.is_some() {
+        match context.store.wake_instance(instance.id)? {
+            Woken::Waking(Some(operation)) => return Ok(StartReply::Accepted { operation }),
+            Woken::Waking(None) => {
+                return Ok(StartReply::Waiting {
+                    instance: instance.id,
+                });
+            }
+            Woken::Awake => {}
+        }
+    }
+
     if instance.desired != DesiredState::Stopped
         || !matches!(
             instance.observed,
@@ -473,7 +529,36 @@ fn mutate(
     {
         return Err(Error::conflict("instance attempt changed"));
     }
+
+    if matches!(action, OperationKind::Stop | OperationKind::Remove) {
+        store.discard_sleep(instance.id)?;
+    }
     Ok(store.request_operation(instance.id, request.request_id, action)?)
+}
+
+// A sandbox already asleep answers with the stop that put it to sleep.
+fn sleep(context: &mut Context<'_>, target: &str, request: &InstanceRequest) -> Result<Operation> {
+    let wall = context.wall;
+    let store = &mut *context.store;
+    let instance = store.find_instance(target)?;
+    if instance.sleep.is_none()
+        && request
+            .expected_attempt
+            .is_some_and(|id| id != instance.attempt)
+    {
+        return Err(Error::conflict("instance attempt changed"));
+    }
+
+    let instance = store.sleep_instance(
+        instance.id,
+        request.request_id,
+        SleepReason::Requested,
+        wall,
+    )?;
+    let sleep = instance
+        .sleep
+        .ok_or_else(|| Error::internal("a sandbox put to sleep has no sleep"))?;
+    Ok(store.sleep_operation(&sleep)?)
 }
 
 fn copy_target(
@@ -519,6 +604,14 @@ fn stopped_copy_target(
     request: &CopyRequest,
 ) -> Result<CopyTarget> {
     let node = instance.worker;
+    // Its disk belongs to the memory in its checkpoint.
+    if instance.sleep.is_some() {
+        return Err(Error::busy(format!(
+            "sandbox {} is asleep; copy once it wakes",
+            instance.spec.name
+        )));
+    }
+
     if instance.desired != DesiredState::Stopped
         || !matches!(
             instance.observed,

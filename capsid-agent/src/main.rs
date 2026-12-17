@@ -8,6 +8,7 @@ mod credentials;
 mod forwarding;
 mod guest;
 mod identity;
+mod inbound;
 mod layer;
 mod lifecycle;
 mod pause;

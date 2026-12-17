@@ -54,7 +54,7 @@ pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<ExitCode> 
 }
 
 async fn resolve(client: &Client, target: &Selector, guest: NonZeroU16) -> Result<Instance> {
-    let instance: Instance = client.get(&route::instance(target)).await?;
+    let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
     if !instance.serves_traffic() {
         return Err(Error::conflict(
             "forward requires a running, ready instance",

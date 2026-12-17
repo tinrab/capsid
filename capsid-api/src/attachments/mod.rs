@@ -19,13 +19,17 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::relay::Plan;
 use capsid_error::{Error, Result};
 use capsid_host::{net, net::hop};
-use capsid_model::{AttemptId, NodeId, api::DELEGATION_HEADER};
+use capsid_model::{AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER};
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::{GuestAction, GuestResult};
 use hyper::upgrade::{self, OnUpgrade};
 use tokio::time;
 
-use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session};
+use crate::{
+    ApiState, PeerSocket,
+    control::instances::{Select, Wake},
+    proxy_session,
+};
 
 pub(crate) use crate::attachments::{
     bundles::deliver_bundles,
@@ -35,6 +39,11 @@ pub(crate) use crate::attachments::{
 
 pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
+// How long a call waits for the sandbox it woke, and how often it looks.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(120);
+
+const WAKE_POLL: Duration = Duration::from_millis(100);
+
 impl ApiState {
     pub(crate) async fn attachment_target(
         &self,
@@ -42,12 +51,41 @@ impl ApiState {
         attempt: Option<AttemptId>,
         purpose: Purpose,
     ) -> Result<Selection> {
+        let target = match purpose {
+            Purpose::Command | Purpose::Files => self.awake(&target).await?.id.to_string(),
+            Purpose::Logs { .. } | Purpose::Status | Purpose::Result => target,
+        };
         self.call_worker(|| Select {
             target: target.clone(),
             attempt,
             purpose,
         })
         .await
+    }
+
+    // Wakes a sleeping sandbox and waits until it runs again; any other
+    // sandbox is returned as it is.
+    pub(crate) async fn awake(&self, target: &str) -> Result<Instance> {
+        let deadline = time::Instant::now() + WAKE_TIMEOUT;
+        let mut target = target.to_owned();
+        loop {
+            let instance = self
+                .call_worker(|| Wake {
+                    target: target.clone(),
+                })
+                .await?;
+            if instance.sleep.is_none() || instance.serves_traffic() {
+                return Ok(instance);
+            }
+
+            if time::Instant::now() >= deadline {
+                return Err(not_awake(&instance));
+            }
+
+            // Name reuse can't send a later look to another sandbox.
+            target = instance.id.to_string();
+            time::sleep(WAKE_POLL).await;
+        }
     }
 
     // Sends a guest command and answers with its result: through a relay
@@ -196,4 +234,19 @@ impl Client {
         });
         net::switching_protocols(protocol)
     }
+}
+
+fn not_awake(instance: &Instance) -> Error {
+    let reason = match &instance.observed {
+        ObservedState::Pending {
+            reason: Some(reason),
+            ..
+        } => reason.to_string(),
+        _ => "it is still waking".to_owned(),
+    };
+    Error::busy(format!(
+        "sandbox {} did not wake within {} seconds: {reason}",
+        instance.spec.name,
+        WAKE_TIMEOUT.as_secs()
+    ))
 }

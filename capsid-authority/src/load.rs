@@ -9,6 +9,7 @@ use capsid_model::{
     AttemptId, NodeId, WorkloadId,
     autoscale::Status,
     load::{Calls, Load, Reporter, Usage},
+    time::UnixMillis,
 };
 
 // A few times the slowest reporter's interval.
@@ -46,6 +47,15 @@ impl Received {
 
 type Usages = (BTreeMap<AttemptId, Usage>, Instant);
 
+// When a sandbox that may sleep was last busy: what its worker reported, or
+// when this leader first heard of the attempt, and when it last heard.
+#[derive(Debug, Clone, Copy)]
+struct Busy {
+    at: UnixMillis,
+
+    heard: Instant,
+}
+
 // The load of every service, as its reporters last told this leader. It is
 // never stored, and its times are those of this host.
 #[derive(Debug, Default)]
@@ -60,6 +70,8 @@ pub struct Loads {
 
     // What the autoscaler made of them.
     statuses: Mutex<HashMap<WorkloadId, Status>>,
+
+    busy: Mutex<HashMap<AttemptId, Busy>>,
 }
 
 impl Loads {
@@ -134,6 +146,41 @@ impl Loads {
             .flatten()
     }
 
+    // `attempts` are a worker's sandboxes that may sleep, with when each was
+    // last busy, if it ever was; one it has not been is idle from `wall`.
+    pub fn record_busy(
+        &self,
+        attempts: &BTreeMap<AttemptId, Option<UnixMillis>>,
+        wall: UnixMillis,
+        at: Instant,
+    ) {
+        let mut busy = sync::lock(&self.busy);
+        busy.retain(|_, known| at.saturating_duration_since(known.heard) < USAGE_FRESH);
+        for (attempt, reported) in attempts {
+            let known = busy.entry(*attempt).or_insert(Busy {
+                at: wall,
+                heard: at,
+            });
+            known.at = known.at.max(reported.unwrap_or(known.at));
+            known.heard = at;
+        }
+    }
+
+    // Restarts the idle time of `attempt`, as a failed sleep does.
+    pub fn touch(&self, attempt: AttemptId, wall: UnixMillis) {
+        if let Some(known) = sync::lock(&self.busy).get_mut(&attempt) {
+            known.at = known.at.max(wall);
+        }
+    }
+
+    // When `attempt` was last busy; None when its worker hasn't reported it
+    // lately, so a sandbox whose worker went quiet never sleeps.
+    pub fn busy_at(&self, attempt: AttemptId, now: Instant) -> Option<UnixMillis> {
+        let busy = sync::lock(&self.busy);
+        let known = busy.get(&attempt)?;
+        (now.saturating_duration_since(known.heard) < USAGE_FRESH).then_some(known.at)
+    }
+
     pub fn status(&self, workload: WorkloadId) -> Option<Status> {
         sync::lock(&self.statuses).get(&workload).cloned()
     }
@@ -151,6 +198,7 @@ impl Loads {
         sync::lock(&self.calls).clear();
         sync::lock(&self.usages).clear();
         sync::lock(&self.services).clear();
+        sync::lock(&self.busy).clear();
     }
 }
 
@@ -179,6 +227,29 @@ mod tests {
         assert_eq!(seen(), 3);
         assert!(record(order(2, 1), waiting(0)));
         assert_eq!(seen(), 0);
+    }
+
+    #[test]
+    fn test_a_sandbox_is_idle_from_its_last_busy_report_or_from_when_it_was_first_heard() {
+        let (loads, now) = (Loads::default(), Instant::now());
+        let (first, second) = (AttemptId::new(), AttemptId::new());
+        let wall = UnixMillis::from_ms(10_000);
+        let reported = BTreeMap::from([(first, None), (second, Some(UnixMillis::from_ms(12_000)))]);
+        loads.record_busy(&reported, wall, now);
+        assert_eq!(loads.busy_at(first, now), Some(wall));
+        assert_eq!(
+            loads.busy_at(second, now),
+            Some(UnixMillis::from_ms(12_000))
+        );
+
+        // A later report without a busy time keeps the last one.
+        let later = UnixMillis::from_ms(20_000);
+        loads.record_busy(&BTreeMap::from([(first, None)]), later, now);
+        assert_eq!(loads.busy_at(first, now), Some(wall));
+        loads.touch(first, later);
+        assert_eq!(loads.busy_at(first, now), Some(later));
+        assert_eq!(loads.busy_at(first, now + USAGE_FRESH), None);
+        assert_eq!(loads.busy_at(AttemptId::new(), now), None);
     }
 
     #[test]

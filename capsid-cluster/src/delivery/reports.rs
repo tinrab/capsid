@@ -1,16 +1,20 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
 use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
+use capsid_core::IgnoreNotFound as _;
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
-use capsid_model::{cluster::WorkerSession, execution::Observation, load::Calls};
+use capsid_model::{
+    AttemptId, Instance, ObservedState, cluster::WorkerSession, execution::Observation,
+    load::Calls, time::UnixMillis,
+};
 use capsid_protocol::{ContentDigest, reason};
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
@@ -40,8 +44,8 @@ const CALLS_HEARTBEAT: Duration = Duration::from_secs(2);
 // Requests through routes are counted this late.
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(10);
 
-// Requests to durable sandboxes are counted this late; a sandbox's idle time
-// is far longer.
+// Requests to durable sandboxes, and when sandboxes that may sleep were busy,
+// are counted this late; a sandbox's idle time is far longer.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 
 // The sizes of durable shards, the requests their sandboxes took, and their
@@ -158,11 +162,13 @@ impl Reports {
         } else {
             None
         };
-        let (durables, alarms) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
+        let (durables, alarms, busy) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
             self.counted = Instant::now();
-            self.shards.keys().report()
+            let (durables, alarms) = self.shards.keys().report();
+            let instances = journal.list_execution_instances()?;
+            (durables, alarms, busy(&self.root, &instances)?)
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), None)
         };
         if observations.is_empty()
             && !volumes
@@ -175,6 +181,7 @@ impl Reports {
             && shards.is_none()
             && ledgers_settled.is_empty()
             && ledgers.is_none()
+            && busy.is_none()
         {
             return Ok(false);
         }
@@ -193,6 +200,7 @@ impl Reports {
             shards,
             ledgers_settled,
             ledgers,
+            busy,
         };
         let reported = match self.link.call(&request).await {
             Ok(reported) => reported,
@@ -318,4 +326,25 @@ impl SessionWork<WorkerSession> for Reports {
         self.volumes = None;
         self.sent = None;
     }
+}
+
+// The running sandboxes here that may sleep, with when each was last busy;
+// None when there are none.
+fn busy(
+    root: &StateRoot,
+    instances: &[Instance],
+) -> Result<Option<BTreeMap<AttemptId, Option<UnixMillis>>>> {
+    let mut busy = BTreeMap::new();
+    for instance in instances {
+        if instance.spec.sleep_after_ms.is_none()
+            || !matches!(instance.observed, ObservedState::Running { .. })
+        {
+            continue;
+        }
+
+        let at: Option<UnixMillis> =
+            capsid_host::read_json(&root.attempt(instance.attempt).busy()).ignore_not_found()?;
+        busy.insert(instance.attempt, at);
+    }
+    Ok((!busy.is_empty()).then_some(busy))
 }

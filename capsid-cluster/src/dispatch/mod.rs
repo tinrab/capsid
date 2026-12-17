@@ -30,6 +30,7 @@ use capsid_model::{
     ledger::{LedgerReport, LedgerSettled},
     load::{Calls, Usage},
     private_network::Network,
+    time::UnixMillis,
     volume::remote::{self, Snapshot},
 };
 use capsid_placement::node::Capability;
@@ -157,6 +158,9 @@ pub(crate) struct WorkerReport {
     // Where the ledgers sequenced here stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<LedgerReport>,
+    // The running sandboxes here that may sleep, with when each was last busy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<BTreeMap<AttemptId, Option<UnixMillis>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -771,7 +775,11 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             store.report_ledgers(node, ledgers, now.wall)?;
         }
 
-        let (commits, now) = (store.commits(), Instant::now());
+        let (commits, wall, now) = (store.commits(), now.wall, Instant::now());
+        if let Some(busy) = &request.busy {
+            commits.loads().record_busy(busy, wall, now);
+        }
+
         if let Some(calls) = &request.calls {
             commits.loads().record_calls(node, calls.clone(), now);
         }

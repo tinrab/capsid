@@ -151,6 +151,18 @@ async fn start(
     }
 }
 
+async fn sleep(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<InstanceRequest>,
+) -> Result<Json<Operation>> {
+    state.reply(control::Sleep { target, request }).await
+}
+
+async fn wake(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
+    state.awake(&target).await.map(Json)
+}
+
 async fn attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {
     state.reply(control::Attempts { target }).await
 }
@@ -562,6 +574,16 @@ pub(crate) fn routes() -> Routes {
             route::INSTANCE_START,
             record(ObjectKind::Instance),
             post(start),
+        )
+        .route(
+            route::INSTANCE_SLEEP,
+            record(ObjectKind::Instance),
+            post(sleep),
+        )
+        .route(
+            route::INSTANCE_WAKE,
+            record(ObjectKind::Instance).exec(),
+            post(wake),
         )
         .route(
             route::INSTANCE_ATTEMPTS,

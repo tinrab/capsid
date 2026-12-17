@@ -5,8 +5,8 @@ use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::R
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId, ProjectId,
-    WorkloadId, access::Principal, gpu, restart::Control,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId,
+    OperationId, ProjectId, WorkloadId, access::Principal, gpu, restart::Control, time::UnixMillis,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +231,25 @@ impl fmt::Display for ObservedState {
     }
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum SleepReason {
+        Idle = "idle",
+        Requested = "requested",
+    }
+}
+
+// A sandbox asleep in an in-place checkpoint, which its next use restores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sleep {
+    pub checkpoint: CheckpointId,
+
+    pub since: UnixMillis,
+
+    pub reason: SleepReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
     // Who asked for it; `None` for what the controller creates on its own.
@@ -294,6 +313,13 @@ pub struct Instance {
     pub observed: ObservedState,
 
     pub operation: OperationId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<Sleep>,
+
+    // Why the last sleep or wake failed; the sandbox ran on as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +352,12 @@ impl ObservedState {
 }
 
 impl Instance {
+    // Stopped in the checkpoint it sleeps in; a waking sandbox keeps its
+    // sleep until the restore settles, but runs again.
+    pub fn asleep(&self) -> bool {
+        self.sleep.is_some() && self.desired == DesiredState::Stopped
+    }
+
     pub fn serves_traffic(&self) -> bool {
         self.desired == DesiredState::Running && self.observed_ready()
     }

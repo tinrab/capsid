@@ -22,6 +22,7 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
     Ok(InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
+        sleep_after_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -119,6 +120,8 @@ impl Fixture {
             desired: DesiredState::Running,
             observed: pending.clone(),
             operation: OperationId::new(),
+            sleep: None,
+            sleep_error: None,
         };
         let attempts = vec![Attempt {
             id: instance.attempt,

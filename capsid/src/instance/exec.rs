@@ -91,7 +91,11 @@ struct Detached {
 }
 
 pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    let instance: Instance = client.get(&route::instance(&args.target)).await?;
+    // A sleeping sandbox wakes first, so the command runs in the attempt it
+    // wakes in.
+    let instance: Instance = client
+        .post_empty(&route::instance_wake(&args.target))
+        .await?;
     if args.tty && output.json {
         return Err(Error::invalid(
             "--json reports output as events and cannot use -t",

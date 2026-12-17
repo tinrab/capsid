@@ -3,7 +3,10 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{is_default, len_u64, named_enum, units::DAY_MS};
+use capsid_core::{
+    is_default, len_u64, named_enum,
+    units::{DAY_MS, MINUTE_MS},
+};
 use capsid_protocol::{
     ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
@@ -409,6 +412,10 @@ impl Validate for Launch {
 // An attempt runs at most this long; the supervisor stops it then.
 const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
+const MIN_SLEEP_AFTER_MS: u64 = MINUTE_MS;
+
+const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
+
 fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
     if lifetime_ms.is_some_and(|lifetime| lifetime == 0 || lifetime > MAX_LIFETIME_MS) {
         return Err(Error::invalid("lifetime must be between 1 ms and 30 days"));
@@ -424,6 +431,10 @@ pub struct RunSpec {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_remove: bool,
+
+    // How long the sandbox may sit idle before it sleeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_after_ms: Option<u64>,
 
     #[serde(flatten)]
     pub launch: Launch,
@@ -450,6 +461,7 @@ impl RunSpec {
             process,
             restart: launch.restart,
             lifetime_ms: launch.lifetime_ms,
+            sleep_after_ms: self.sleep_after_ms,
             auto_remove: self.auto_remove,
             workspaces: Vec::new(),
             mounts: Vec::new(),
@@ -480,8 +492,57 @@ impl RunSpec {
 
 impl Validate for RunSpec {
     fn validate(&self) -> Result<()> {
-        self.launch.restart.validate(self.auto_remove)?;
-        self.launch.validate()
+        let launch = &self.launch;
+        launch.restart.validate(self.auto_remove)?;
+        Sleeper {
+            runtime: launch.runtime,
+            auto_remove: self.auto_remove,
+            workspaces: !launch.workspaces.is_empty(),
+            private_network: launch.private_network.is_some(),
+            credentials: !launch.secrets.credentials.is_empty(),
+        }
+        .validate(self.sleep_after_ms)?;
+        launch.validate()
+    }
+}
+
+// What decides whether a sandbox may sleep: it sleeps in an in-place
+// checkpoint, so it takes what one takes.
+struct Sleeper {
+    runtime: Runtime,
+    auto_remove: bool,
+    workspaces: bool,
+    private_network: bool,
+    credentials: bool,
+}
+
+impl Sleeper {
+    fn validate(&self, sleep_after_ms: Option<u64>) -> Result<()> {
+        let Some(after) = sleep_after_ms else {
+            return Ok(());
+        };
+        if !(MIN_SLEEP_AFTER_MS..=MAX_SLEEP_AFTER_MS).contains(&after) {
+            return Err(Error::invalid(format!(
+                "a sandbox sleeps after being idle for {} minute to {} days",
+                MIN_SLEEP_AFTER_MS / MINUTE_MS,
+                MAX_SLEEP_AFTER_MS / DAY_MS
+            )));
+        }
+
+        let refused = if self.runtime != Runtime::Firecracker {
+            Some("only a Firecracker sandbox can sleep")
+        } else if self.auto_remove {
+            Some("a sandbox removed when it stops can't sleep")
+        } else if self.workspaces {
+            Some("a sandbox with shared workspaces can't sleep")
+        } else if self.private_network {
+            Some("a sandbox on a private network can't sleep")
+        } else if self.credentials {
+            Some("a sandbox with issued credentials can't sleep")
+        } else {
+            None
+        };
+        refused.map_or(Ok(()), |reason| Err(Error::invalid(reason)))
     }
 }
 
@@ -525,6 +586,9 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifetime_ms: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_after_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMount>,
@@ -651,6 +715,14 @@ impl Validate for InstanceSpec {
         self.process.validate()?;
         self.restart.validate(self.auto_remove)?;
         validate_lifetime(self.lifetime_ms)?;
+        Sleeper {
+            runtime: self.runtime,
+            auto_remove: self.auto_remove,
+            workspaces: !self.workspaces.is_empty(),
+            private_network: self.private_network.is_some(),
+            credentials: !self.secrets.credentials.is_empty(),
+        }
+        .validate(self.sleep_after_ms)?;
         self.identity.validate()?;
         ca::validate_delivery(&self.identity)?;
         self.placement.validate()?;
@@ -699,6 +771,7 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
+    use crate::NetworkId;
 
     #[test]
     fn test_run_specs_reject_unknown_fields_and_need_an_image() -> Result {
@@ -800,6 +873,58 @@ mod tests {
         let mut clash = spec;
         clash.launch.sidecars[0].name = "migrate".to_owned();
         assert!(clash.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_sleep_after_takes_a_minute_to_thirty_days_and_what_an_in_place_checkpoint_takes()
+    -> Result {
+        let run = |extra: serde_json::Value| -> Result<RunSpec> {
+            let mut value = serde_json::json!({
+                "name": "agent", "image": "alpine", "sleep_after_ms": MINUTE_MS
+            });
+            if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+                value.extend(extra.clone());
+            }
+            Ok(serde_json::from_value(value)?)
+        };
+        assert!(run(serde_json::json!({}))?.validate().is_ok());
+        assert!(
+            run(serde_json::json!({"sleep_after_ms": MAX_SLEEP_AFTER_MS}))?
+                .validate()
+                .is_ok()
+        );
+        for (extra, refusal) in [
+            (
+                serde_json::json!({"sleep_after_ms": MINUTE_MS - 1}),
+                "1 minute to 30 days",
+            ),
+            (
+                serde_json::json!({"sleep_after_ms": MAX_SLEEP_AFTER_MS + 1}),
+                "1 minute to 30 days",
+            ),
+            (serde_json::json!({"runtime": "gvisor"}), "Firecracker"),
+            (
+                serde_json::json!({"auto_remove": true}),
+                "removed when it stops",
+            ),
+            (
+                serde_json::json!({"workspaces": [{"workspace": "shared", "target": "/shared"}]}),
+                "shared workspaces",
+            ),
+            (
+                serde_json::json!({"private_network": {"network": NetworkId::new()}}),
+                "private network",
+            ),
+        ] {
+            let error = run(extra)?.validate().err().map(|error| error.to_string());
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(refusal)),
+                "{error:?} does not mention {refusal}"
+            );
+        }
         Ok(())
     }
 }

@@ -345,7 +345,10 @@ impl Tools {
             )));
         }
 
-        let instance: Instance = self.client.get(&route::instance(&input.sandbox)).await?;
+        let instance: Instance = self
+            .client
+            .post_empty(&route::instance_wake(&input.sandbox))
+            .await?;
         let command = exec::Command {
             argv: input.command,
             workdir: input.workdir,

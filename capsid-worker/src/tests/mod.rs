@@ -118,6 +118,7 @@ fn uncreated_attempt(
             tags: Default::default(),
             image_mib: 0,
             lifetime_ms: None,
+            sleep_after_ms: None,
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

@@ -58,10 +58,13 @@ const WORKER_WORK: &str = "
     )
     ORDER BY rowid";
 
+// An in-place checkpoint being deleted no longer holds its instance, which
+// it was only ever restored into.
 const PINS_INSTANCE: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
         WHERE instance = ?1 AND state <> 'deleted'
+            AND NOT (state = 'deleting' AND json_extract(record, '$.in_place') = 1)
     )";
 
 const IN_PLACE: &str = "
