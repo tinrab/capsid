@@ -138,8 +138,11 @@ impl Operation {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     File,
+
     Directory,
+
     Symlink,
+
     Other,
 }
 

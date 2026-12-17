@@ -53,11 +53,11 @@ const START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-// A status request with `wait_ms` asks the guest again at this interval until
-// the command exits, so a waiting client sends one request instead of many.
 // A write's data, base64 in JSON, and the rest of the request.
 const MAX_FS_BODY_BYTES: usize = 2 * 1024 * 1024;
 
+// A status request with `wait_ms` asks the guest again at this interval until
+// the command exits, so a waiting client sends one request instead of many.
 const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
 const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);

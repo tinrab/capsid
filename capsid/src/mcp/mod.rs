@@ -355,15 +355,20 @@ impl Tools {
         let sandbox: Instance = self.client.get(&route::instance(&input.sandbox)).await?;
         // Capsid removes only a stopped sandbox.
         if matches!(change, Change::Remove) && sandbox.desired != DesiredState::Stopped {
-            self.change_to(sandbox.id, Change::Stop).await?;
+            self.change_to(sandbox.id, Change::Stop, RequestId::new())
+                .await?;
         }
 
-        self.change_to(sandbox.id, change).await?;
+        self.change_to(sandbox.id, change, RequestId::new()).await?;
         Ok(json!({ "id": sandbox.id }))
     }
 
-    async fn change_to(&self, sandbox: InstanceId, change: Change) -> Result<()> {
-        let request = RequestId::new();
+    async fn change_to(
+        &self,
+        sandbox: InstanceId,
+        change: Change,
+        request: RequestId,
+    ) -> Result<()> {
         instance::change(&self.client, sandbox, change, request, None, QUIET).await?;
         Ok(())
     }
@@ -441,15 +446,9 @@ impl Tools {
 
     async fn read(&self, input: input::Read) -> Result<Read> {
         let length = input.length.unwrap_or(MAX_DATA_BYTES);
-        let operation = FsOperation::Read {
-            path: input.path,
-            offset: input.offset,
-            length,
-        };
-        match self.files(&input.sandbox, operation).await? {
-            FsReply::Read { data, end } => Ok(read_reply(data, end)),
-            reply => Err(unexpected(&reply)),
-        }
+        let files = self.sandbox_files(&input.sandbox)?;
+        let (data, end) = files.read(&input.path, input.offset, length).await?;
+        Ok(read_reply(data, end))
     }
 
     async fn write(&self, input: input::Write) -> Result<Value> {
@@ -460,26 +459,22 @@ impl Tools {
                 .map_err(|error| Error::invalid("content is not base64").with_source(error))?,
         };
         let files = self.sandbox_files(&input.sandbox)?;
-        let mut offset = if input.append {
-            files.stat(&input.path).await?.size
+        let start = if input.append {
+            files.append_offset(&input.path).await?
         } else {
             0
         };
-        let mut chunks = data.chunks(usize::try_from(MAX_DATA_BYTES)?).peekable();
-        let mut first = true;
         // An empty write still makes or empties the file.
-        while first || chunks.peek().is_some() {
-            let chunk = chunks.next().unwrap_or_default();
-            let operation = FsOperation::Write {
-                path: input.path.clone(),
-                offset,
-                data: chunk.to_vec(),
-                create: true,
-                truncate: first && !input.append,
-            };
-            files.call(operation).await?;
-            offset += len_u64(chunk.len());
-            first = false;
+        let pieces = data
+            .chunks(usize::try_from(MAX_DATA_BYTES)?)
+            .chain(data.is_empty().then_some(&[][..]));
+        let mut offset = start;
+        for piece in pieces {
+            let truncate = offset == start && !input.append;
+            files
+                .write_at(&input.path, offset, piece.to_vec(), truncate)
+                .await?;
+            offset += len_u64(piece.len());
         }
         Ok(json!({ "bytes": data.len() }))
     }
@@ -514,8 +509,8 @@ impl Tools {
             .await?;
         let sandbox: Instance = self.client.get(&route::instance(record.instance)).await?;
         if sandbox.desired != DesiredState::Stopped {
-            let stop = step(request_id, 1);
-            instance::change(&self.client, sandbox.id, Change::Stop, stop, None, QUIET).await?;
+            self.change_to(sandbox.id, Change::Stop, step(request_id, 1))
+                .await?;
         }
 
         let restored = checkpoint::resume(&self.client, record.id, request_id).await?;
@@ -662,10 +657,6 @@ fn summary(record: &Checkpoint) -> Value {
         "sandbox": record.instance,
         "state": record.state.kind().as_str(),
     })
-}
-
-fn unexpected(reply: &FsReply) -> Error {
-    Error::internal(format!("unexpected file reply: {reply:?}"))
 }
 
 #[cfg(test)]

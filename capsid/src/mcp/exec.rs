@@ -18,7 +18,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::cli::parse;
+use crate::{cli::parse, exit};
 
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -27,9 +27,6 @@ pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 // How long a command has to exit after SIGTERM; one that ignores it is left
 // running, and the call returns without its exit.
 const TERM_GRACE: Duration = Duration::from_secs(10);
-
-// The strongest signal the guest agent forwards to a command.
-const SIGTERM: i32 = 15;
 
 // What a model gets of each stream: the end, where errors and results are.
 const KEPT_BYTES: usize = 64 * 1024;
@@ -150,18 +147,22 @@ pub(crate) async fn run(
             Err(_) => {
                 timed_out = true;
                 deadline = Instant::now() + TERM_GRACE;
-                net::write_frame(&mut writer, &Input::Signal { signal: SIGTERM }).await?;
+                // The strongest signal the guest agent forwards to a command.
+                let signal = Input::Signal {
+                    signal: exit::SIGTERM,
+                };
+                net::write_frame(&mut writer, &signal).await?;
                 continue;
             }
         };
         match event {
             Event::Data {
                 offset,
-                stderr: error,
+                stderr: to_stderr,
                 bytes,
             } => {
                 seen = offset + len_u64(bytes.len());
-                if error {
+                if to_stderr {
                     stderr.push(&bytes);
                 } else {
                     stdout.push(&bytes);

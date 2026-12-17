@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 # this module through `capsid.app` and never run the CLI.
 
 
-def _failed(stderr: str, status: int) -> CapsidError:
+def cli_failure(stderr: str, status: int) -> CapsidError:
     """The failure of a `capsid --json` command: the JSON line it ends stderr with."""
     lines = stderr.strip().splitlines()
     if lines:
@@ -127,7 +127,7 @@ class Cli:
             env=self._env(),
         )
         if result.returncode != 0:
-            raise _failed(result.stderr.decode(errors="replace"), result.returncode)
+            raise cli_failure(result.stderr.decode(errors="replace"), result.returncode)
         return result.stdout
 
     def json(self, *argv: object, timeout: float | None = None) -> Any:
