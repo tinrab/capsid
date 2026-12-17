@@ -1,7 +1,7 @@
 mod copy;
 pub(crate) mod create;
 pub(crate) mod exec;
-mod files;
+pub(crate) mod files;
 mod forward;
 mod group_logs;
 mod local;

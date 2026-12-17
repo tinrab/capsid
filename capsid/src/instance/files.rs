@@ -95,14 +95,16 @@ enum FsCommand {
     },
 }
 
-struct Files<'a> {
-    client: &'a Client,
-    target: Selector,
-    attempt: Option<AttemptId>,
+pub(crate) struct Files<'a> {
+    pub(crate) client: &'a Client,
+
+    pub(crate) target: Selector,
+
+    pub(crate) attempt: Option<AttemptId>,
 }
 
 impl Files<'_> {
-    async fn call(&self, operation: FsOperation) -> Result<FsReply> {
+    pub(crate) async fn call(&self, operation: FsOperation) -> Result<FsReply> {
         Ok(self
             .client
             .post(
@@ -115,14 +117,14 @@ impl Files<'_> {
             .await?)
     }
 
-    async fn stat(&self, path: &str) -> Result<Entry> {
+    pub(crate) async fn stat(&self, path: &str) -> Result<Entry> {
         match self.call(FsOperation::Stat { path: path.into() }).await? {
             FsReply::Stat { entry } => Ok(entry),
             reply => Err(unexpected(&reply)),
         }
     }
 
-    async fn list(&self, path: &str) -> Result<Vec<Entry>> {
+    pub(crate) async fn list(&self, path: &str) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
         let mut after = None;
         loop {

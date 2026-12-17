@@ -73,10 +73,11 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
   It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
+  Its `fs` module has the operations of `capsid fs` on one file at a time, which travel as a copy action, with their limits and replies.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
-- `capsid-file`: file snapshots and publication for `capsid cp`, and in `archive` the canonical tar whose digest is a bundle's ID.
+- `capsid-file`: file snapshots and publication for `capsid cp`, in `operations` the `capsid fs` operations confined to a sandbox's root, and in `archive` the canonical tar whose digest is a bundle's ID.
 - `capsid-raft`: the replicated command log behind several controllers.
 - `capsid-p2p`: peer networking between hosts over libp2p.
 - `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
@@ -88,6 +89,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
+  Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
 - `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, KMS keys, certificate authorities, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
@@ -192,6 +194,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-daemon`: the host service's wiring: the control actor's periodic work, with the leader's ACME orders in `certificates`, the daemon, the internal task dispatcher, helper processes, and `capsid doctor`.
 - `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
+  `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
 
 ### Other directories
 

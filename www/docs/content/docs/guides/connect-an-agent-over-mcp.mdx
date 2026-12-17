@@ -1,0 +1,107 @@
+---
+title: Connect an agent over MCP
+description: Give a coding agent or an editor sandboxes, their files, and checkpoints as MCP tools, with a token that limits what it can reach.
+---
+
+`capsid mcp` is an MCP server on standard input and output.
+A client that speaks the Model Context Protocol, such as a coding agent or an editor, starts it and calls its tools: run a sandbox, run commands in it, read and write its files, and checkpoint, restore, or fork it.
+
+## Add the server
+
+Most clients take a server as a command to start.
+In a client that reads `.mcp.json`, that is:
+
+```json title=".mcp.json"
+{
+  "mcpServers": {
+    "capsid": {
+      "command": "capsid",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+`capsid mcp` connects as the other commands do, so it takes `--context`, `--project`, and `--socket` in `args`.
+On the machine that runs the daemon, it uses the daemon's socket and can do anything you can.
+
+## Limit what it can do
+
+Give the agent a project of its own and a token that only reaches it:
+
+```sh
+capsid project create agent
+capsid pull docker.io/library/python:3.13-slim
+capsid --project agent token create assistant --role member --ttl 30d --credentials assistant.json
+```
+
+`member` can run, change, and remove sandboxes and checkpoints in the project, and run commands in them; it can't see other projects or manage tokens.
+The [roles reference](/docs/reference/roles) has narrower roles if you want them.
+
+Pass the token through the environment:
+
+```json title=".mcp.json"
+{
+  "mcpServers": {
+    "capsid": {
+      "command": "capsid",
+      "args": ["mcp"],
+      "env": { "CAPSID_CREDENTIALS": "/path/to/assistant.json" }
+    }
+  }
+}
+```
+
+A [profile](/docs/reference/profiles) on the project caps how many sandboxes, CPUs, and how much memory the agent can use at once.
+
+## The tools
+
+| Tool                                                                                                 | Does                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `sandbox_run`                                                                                        | Starts a sandbox from an image and waits until it runs                                          |
+| `sandbox_list`, `sandbox_inspect`                                                                    | Lists sandboxes, or describes one in full                                                       |
+| `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                         |
+| `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                |
+| `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running |
+| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_mkdir`, `fs_remove`, `fs_rename`                    | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
+| `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
+
+The server tells the client to start a sandbox with a command that stays up, such as `["sleep", "infinity"]`, and to work in it with `sandbox_exec` and the `fs_` tools.
+The client reads each tool's description and input schema from the server, so the model sees them without your help.
+
+## What the agent gets back
+
+`sandbox_exec` waits up to 60 seconds by default, and up to 600 with `timeout_seconds`.
+A command still running then gets SIGTERM, and the result says `timed_out`.
+It returns the last 64 KiB of stdout and of stderr, with the number of bytes cut before them, since errors and results are usually at the end.
+
+`fs_read` returns up to 1 MiB, as text when the bytes are UTF-8 and as base64 otherwise, and says whether the file ends there.
+`fs_write` takes text, or base64 with `"encoding": "base64"`.
+
+A failed call is a tool error whose text is the failure body that `capsid --json` prints:
+
+```json
+{ "failure": "not_found", "reason": "/work/plan.txt doesn't exist" }
+```
+
+The model can tell a missing file from a stopped sandbox or a full disk by `failure`; [Failures and exit codes](/docs/reference/failures) lists every category.
+
+## Retries
+
+`sandbox_run`, `sandbox_fork`, `checkpoint_create`, `checkpoint_restore`, and `checkpoint_fork` take an optional `request_id` and return the one they used.
+Calling one again with the same ID returns the first call's result instead of doing it twice, so a client can retry after a dropped connection.
+The `fs_` tools are safe to repeat without one, as [Files in a sandbox](/docs/reference/files#retries) explains.
+
+## Try it by hand
+
+The server reads one JSON-RPC message per line:
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"shell","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  | capsid mcp
+```
+
+It answers each request with one line, and ends when its input does.

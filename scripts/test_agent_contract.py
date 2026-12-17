@@ -6,9 +6,18 @@ category's code, a bad command line included, and the API answers with the
 same body. `capsid fs` stats, lists, reads, writes, makes, removes, and renames
 files in a running sandbox, refuses paths that leave it, and names the
 category of each refusal.
+
+`capsid mcp`, driven as an agent's client would drive it, lists its tools,
+runs a sandbox, runs commands in it, writes and reads its files, checkpoints,
+restores, and forks it, and answers a failure with the same body.
 """
 
+import base64
 import json
+import os
+import selectors
+import subprocess
+import time
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
@@ -18,6 +27,65 @@ from cli_session import EXIT_CODES, CliSession
 def failure(result):
     """The failure line a `--json` command ended stderr with."""
     return json.loads(result.stderr.strip().splitlines()[-1])
+
+
+class Mcp:
+    """A client of `capsid mcp` over its standard input and output."""
+
+    def __init__(self, session, log):
+        self.process = subprocess.Popen(
+            [str(session.capsid), "--socket", str(session.socket_path), "mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            env=session.environment,
+        )
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(self.process.stdout, selectors.EVENT_READ)
+        self.buffer = b""
+        self.last_id = 0
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def line(self, deadline):
+        while b"\n" not in self.buffer:
+            if not self.selector.select(max(deadline - time.monotonic(), 0)):
+                raise TimeoutError("capsid mcp did not answer")
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
+                raise EOFError("capsid mcp exited")
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return json.loads(line)
+
+    def request(self, method, params, timeout=300):
+        self.last_id += 1
+        self.send(
+            {"jsonrpc": "2.0", "id": self.last_id, "method": method, "params": params}
+        )
+        deadline = time.monotonic() + timeout
+        while True:
+            message = self.line(deadline)
+            if message.get("id") == self.last_id:
+                assert "error" not in message, message
+                return message["result"]
+
+    def call(self, tool, /, **arguments):
+        """A tool's answer, and whether it is a failure."""
+        result = self.request("tools/call", {"name": tool, "arguments": arguments})
+        [content] = result["content"]
+        return json.loads(content["text"]), result.get("isError", False)
+
+    def answer(self, tool, /, **arguments):
+        value, failed = self.call(tool, **arguments)
+        assert not failed, (tool, value)
+        return value
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait(timeout=30)
 
 
 def main():
@@ -127,7 +195,128 @@ def main():
         assert category("stat", "box", "/") == "conflict"
         report.check("fs_on_a_stopped_sandbox_is_a_conflict")
         session.command("rm", "box", timeout=120)
+
+        with open(report.directory / "mcp.log", "wb") as log:
+            mcp = Mcp(session, log)
+            report.defer(mcp.process.kill)
+            mcp_session(mcp, report)
+            mcp.close()
         report.succeed()
+
+
+def mcp_session(mcp, report):
+    initialized = mcp.request(
+        "initialize",
+        {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "acceptance", "version": "0"},
+        },
+    )
+    assert initialized["serverInfo"]["name"] == "capsid", initialized
+    assert "sandbox_run" in initialized["instructions"], initialized
+    mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    tools = {tool["name"]: tool for tool in mcp.request("tools/list", {})["tools"]}
+    assert {"sandbox_run", "sandbox_exec", "fs_read", "checkpoint_fork"} <= set(tools)
+    assert tools["fs_write"]["inputSchema"]["required"] == [
+        "sandbox",
+        "path",
+        "content",
+    ]
+    report.check("mcp_lists_its_tools_with_their_schemas")
+
+    started = mcp.answer(
+        "sandbox_run",
+        image="base",
+        name="agent",
+        entrypoint="/bin/sh",
+        command=["-c", "exec sleep 3600"],
+        user="0:0",
+        memory_mib=128,
+        writable_mib=64,
+    )
+    assert started["name"] == "agent", started
+    again = mcp.answer(
+        "sandbox_run",
+        image="base",
+        name="agent",
+        entrypoint="/bin/sh",
+        command=["-c", "exec sleep 3600"],
+        user="0:0",
+        memory_mib=128,
+        writable_mib=64,
+        request_id=started["request_id"],
+    )
+    assert again["id"] == started["id"], (started, again)
+    listed = mcp.answer("sandbox_list")
+    assert started["id"] in [sandbox["id"] for sandbox in listed], listed
+    report.check("mcp_runs_a_sandbox_once_for_a_request_id")
+
+    echoed = mcp.answer(
+        "sandbox_exec", sandbox="agent", command=["/bin/busybox", "echo", "hi"]
+    )
+    assert echoed["exit"] == {"kind": "code", "value": 0}, echoed
+    assert echoed["stdout"] == "hi\n" and not echoed["timed_out"], echoed
+    loud = mcp.answer(
+        "sandbox_exec",
+        sandbox="agent",
+        command=["/bin/sh", "-c", "/bin/busybox yes | /bin/busybox head -c 100000"],
+    )
+    assert len(loud["stdout"]) == 65536, len(loud["stdout"])
+    # The guest may drop output a slow reader hasn't taken, as `lost`.
+    assert loud["stdout_dropped"] + loud["lost"] == 100000 - 65536, loud
+    slow = mcp.answer(
+        "sandbox_exec",
+        sandbox="agent",
+        command=["/bin/busybox", "sleep", "60"],
+        timeout_seconds=1,
+    )
+    assert slow["timed_out"], slow
+    report.check("mcp_exec_keeps_the_tail_of_its_output_and_stops_at_its_timeout")
+
+    mcp.answer("fs_mkdir", sandbox="agent", path="/work", parents=True)
+    mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="first")
+    read = mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")
+    assert (read["encoding"], read["content"], read["end"]) == ("text", "first", True)
+    binary = base64.b64encode(b"\xff\x00\x01").decode()
+    mcp.answer(
+        "fs_write",
+        sandbox="agent",
+        path="/work/data.bin",
+        content=binary,
+        encoding="base64",
+    )
+    read = mcp.answer("fs_read", sandbox="agent", path="/work/data.bin")
+    assert (read["encoding"], read["content"]) == ("base64", binary), read
+    names = [
+        entry["name"] for entry in mcp.answer("fs_list", sandbox="agent", path="/work")
+    ]
+    assert names == ["data.bin", "plan.txt"], names
+    missing, failed = mcp.call("fs_read", sandbox="agent", path="/work/absent")
+    assert failed and missing["failure"] == "not_found", missing
+    report.check("mcp_reads_and_writes_files_as_text_or_base64")
+
+    captured = mcp.answer("checkpoint_create", sandbox="agent", name="before")
+    mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="second")
+    mcp.answer("checkpoint_restore", checkpoint=captured["id"])
+    read = mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")
+    assert read["content"] == "first", read
+    report.check("mcp_restores_a_sandbox_to_its_checkpoint")
+
+    forked = mcp.answer("sandbox_fork", sandbox="agent", count=2)
+    assert len(forked["names"]) == 2, forked
+    for name in forked["names"]:
+        read = mcp.answer("fs_read", sandbox=name, path="/work/plan.txt")
+        assert read["content"] == "first", (name, read)
+        mcp.answer("sandbox_remove", sandbox=name)
+    assert mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"]
+    report.check("mcp_forks_a_running_sandbox_and_keeps_it_running")
+
+    mcp.answer("checkpoint_remove", checkpoint=captured["id"])
+    mcp.answer("sandbox_remove", sandbox="agent")
+    gone = mcp.answer("sandbox_inspect", sandbox=started["id"])
+    assert gone["observed"]["kind"] == "removed", gone["observed"]
+    report.check("mcp_removes_what_it_started")
 
 
 if __name__ == "__main__":

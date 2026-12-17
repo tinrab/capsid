@@ -33,6 +33,7 @@ mod kms;
 mod ledger;
 mod limits;
 mod log_sink;
+mod mcp;
 mod membership;
 mod node;
 mod output;

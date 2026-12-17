@@ -384,29 +384,13 @@ struct Settings {
 }
 
 pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    let request_id = args.request.announce("run", output);
     let detach = args.detach;
-    let image = args.image.clone();
-    let pull_policy = args.pull_policy;
-    let entrypoint = args.entrypoint.clone();
-    let settings = settings(client, args, request_id).await?;
-    let auto_remove = settings.auto_remove;
-    let request = RunRequest {
-        request_id,
-        run: run_spec(settings, image, pull_policy, entrypoint),
-    };
-    let response: RunResponse = client.post(route::RUNS, &request).await?;
-    let creation = wait_run(client, request_id, response).await?;
-    output.progress(format_args!(
-        "instance {} attempt {} operation {}",
-        creation.instance.id, creation.instance.attempt, creation.operation.id
-    ));
-
+    let auto_remove = args.auto_remove;
+    let creation = launch(client, args, output).await?;
     let attempt = creation
         .operation
         .attempt
         .or(Some(creation.instance.attempt));
-    wait_operation(client, creation.operation.clone(), output).await?;
     if detach {
         output.show(&creation, |out| {
             writeln!(out, "{}", creation.instance.spec.name)
@@ -438,6 +422,27 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
         wait_removed(client, creation.instance.id).await?;
     }
     Ok(outcome)
+}
+
+// Submits the run and waits until its instance is created and launched.
+pub(crate) async fn launch(client: &Client, args: RunArgs, output: Output) -> Result<Creation> {
+    let request_id = args.request.announce("run", output);
+    let image = args.image.clone();
+    let pull_policy = args.pull_policy;
+    let entrypoint = args.entrypoint.clone();
+    let settings = settings(client, args, request_id).await?;
+    let request = RunRequest {
+        request_id,
+        run: run_spec(settings, image, pull_policy, entrypoint),
+    };
+    let response: RunResponse = client.post(route::RUNS, &request).await?;
+    let creation = wait_run(client, request_id, response).await?;
+    output.progress(format_args!(
+        "instance {} attempt {} operation {}",
+        creation.instance.id, creation.instance.attempt, creation.operation.id
+    ));
+    wait_operation(client, creation.operation.clone(), output).await?;
+    Ok(creation)
 }
 
 async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Result<Settings> {

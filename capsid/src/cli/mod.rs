@@ -11,9 +11,9 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
     daemon, dataset, doctor, durable, egress, events, function, hook, identity, image, instance,
-    issuer, job_group, keyring, kms, ledger, limits, log_sink, node, output::Output, peer, pending,
-    pool, price, private_network, profile, project, proxy, recovery, registry, route, script,
-    secret, service, session, ssh, token, top, usage, volume, workload, workspace,
+    issuer, job_group, keyring, kms, ledger, limits, log_sink, mcp, node, output::Output, peer,
+    pending, pool, price, private_network, profile, project, proxy, recovery, registry, route,
+    script, secret, service, session, ssh, token, top, usage, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -25,7 +25,8 @@ Commands are listed by concept:
   Resources            volume dataset bucket network route key certificate secret kms ca issuer
                        keyring identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
-                       top pending doctor version";
+                       top pending doctor version
+  Agents               mcp api";
 
 #[derive(Parser)]
 #[command(
@@ -270,6 +271,11 @@ pub(crate) enum DaemonCommands {
     )]
     Api,
 
+    #[command(
+        about = "Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent"
+    )]
+    Mcp,
+
     Top(top::TopArgs),
 
     #[command(about = "List what waits for room on a worker, in the order in which it starts")]
@@ -337,6 +343,7 @@ impl DaemonCommands {
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
             Self::Api => api::run(client.clone()).await,
+            Self::Mcp => mcp::run(client).await,
             Self::Top(args) => top::run(args, client, output).await,
             Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,

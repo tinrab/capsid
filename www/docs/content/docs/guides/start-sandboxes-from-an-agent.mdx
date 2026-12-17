@@ -168,4 +168,6 @@ Give the agent `--json`.
 A failure then ends with one line on stderr, such as `{"failure": "not_found", "reason": "..."}`, and `capsid` exits with the category's code, 3 for `not_found`.
 The agent can tell a missing file from a full disk or a stopped sandbox without reading the message; [Failures and exit codes](/docs/reference/failures) lists every category.
 
+An agent that speaks MCP can use the same operations as tools instead; see [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp).
+
 For a larger example, where a model plans the work and others do it, see [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers).
