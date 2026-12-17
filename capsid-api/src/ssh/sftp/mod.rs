@@ -85,6 +85,39 @@ impl Sftp {
         }
     }
 
+    async fn attrs(&self, id: u32, path: &str, follow: bool) -> Result<Attrs, StatusCode> {
+        let entry = self.entry(path, follow).await.map_err(code)?;
+        Ok(Attrs {
+            id,
+            attrs: attributes(&entry),
+        })
+    }
+
+    // Removes a file, or with `directory` an empty directory, after checking
+    // which it is, since one `fs` remove takes either.
+    async fn remove_kind(&self, id: u32, path: String, directory: bool) -> Status {
+        let entry = match self.entry(&path, false).await {
+            Ok(entry) => entry,
+            Err(error) => return failed(id, &error),
+        };
+        match (entry.kind == Kind::Directory, directory) {
+            (true, false) => status(id, StatusCode::Failure, &format!("{path} is a directory")),
+            (false, true) => status(
+                id,
+                StatusCode::Failure,
+                &format!("{path} isn't a directory"),
+            ),
+            _ => {
+                let operation = FsOperation::Remove {
+                    path,
+                    recursive: false,
+                    missing_ok: false,
+                };
+                self.done(id, operation).await
+            }
+        }
+    }
+
     async fn done(&self, id: u32, operation: FsOperation) -> Status {
         reply(id, self.call(operation).await.map(drop))
     }
@@ -172,28 +205,16 @@ impl Handler for Sftp {
     }
 
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
-        let entry = self.entry(&normalize(&path), true).await.map_err(code)?;
-        Ok(Attrs {
-            id,
-            attrs: attributes(&entry),
-        })
+        self.attrs(id, &normalize(&path), true).await
     }
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
-        let entry = self.entry(&normalize(&path), false).await.map_err(code)?;
-        Ok(Attrs {
-            id,
-            attrs: attributes(&entry),
-        })
+        self.attrs(id, &normalize(&path), false).await
     }
 
     async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, StatusCode> {
         let path = self.path(&handle)?.to_owned();
-        let entry = self.entry(&path, true).await.map_err(code)?;
-        Ok(Attrs {
-            id,
-            attrs: attributes(&entry),
-        })
+        self.attrs(id, &path, true).await
     }
 
     async fn open(
@@ -218,7 +239,7 @@ impl Handler for Sftp {
                 data: Vec::new(),
                 create,
                 truncate: flags.contains(OpenFlags::TRUNCATE),
-                mode: attrs.permissions.map(|mode| mode & MAX_MODE & !UMASK),
+                mode: attrs.permissions.map(created),
             };
             self.call(operation).await.map_err(code)?;
         } else if self.entry(&path, true).await.map_err(code)?.kind == Kind::Directory {
@@ -364,23 +385,7 @@ impl Handler for Sftp {
     }
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, StatusCode> {
-        let path = normalize(&filename);
-        match self.entry(&path, false).await {
-            Ok(entry) if entry.kind == Kind::Directory => Ok(status(
-                id,
-                StatusCode::Failure,
-                &format!("{path} is a directory"),
-            )),
-            Ok(_) => {
-                let operation = FsOperation::Remove {
-                    path,
-                    recursive: false,
-                    missing_ok: false,
-                };
-                Ok(self.done(id, operation).await)
-            }
-            Err(error) => Ok(failed(id, &error)),
-        }
+        Ok(self.remove_kind(id, normalize(&filename), false).await)
     }
 
     async fn mkdir(
@@ -405,7 +410,7 @@ impl Handler for Sftp {
         };
         let operation = FsOperation::Set {
             path,
-            mode: Some(mode & MAX_MODE & !UMASK),
+            mode: Some(created(mode)),
             size: None,
             times: None,
         };
@@ -413,23 +418,7 @@ impl Handler for Sftp {
     }
 
     async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
-        let path = normalize(&path);
-        match self.entry(&path, false).await {
-            Ok(entry) if entry.kind == Kind::Directory => {
-                let operation = FsOperation::Remove {
-                    path,
-                    recursive: false,
-                    missing_ok: false,
-                };
-                Ok(self.done(id, operation).await)
-            }
-            Ok(_) => Ok(status(
-                id,
-                StatusCode::Failure,
-                &format!("{path} isn't a directory"),
-            )),
-            Err(error) => Ok(failed(id, &error)),
-        }
+        Ok(self.remove_kind(id, normalize(&path), true).await)
     }
 
     // SFTP's own rename leaves a target that exists, as `rename` in sshd's
@@ -493,6 +482,11 @@ fn normalize(path: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+// The mode of a file or directory the client makes.
+fn created(mode: u32) -> u32 {
+    mode & MAX_MODE & !UMASK
 }
 
 // The two SSH strings of a `posix-rename` request: each a 32-bit length,

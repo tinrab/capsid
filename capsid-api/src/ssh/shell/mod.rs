@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, future, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future, sync::Arc};
 
 use capsid_attachment::{
-    Channel as GuestChannel, Operation,
+    Channel as GuestChannel,
     selection::{Purpose, Selection},
 };
 use capsid_core::{Category, ErrorReport};
@@ -20,6 +20,7 @@ use russh_sftp::server;
 use tokio::io::{ReadHalf, WriteHalf, split};
 
 use crate::{
+    attachments,
     sessions::Permit,
     ssh::{Authorized, Gateway, SFTP, connection::SignedIn, sftp::Sftp},
 };
@@ -30,7 +31,11 @@ const LOGIN_SHELL: &str = r#"shell=$( (getent passwd "$(id -un)" | cut -d: -f7) 
 
 const HANGUP: i32 = 1;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+const INTERRUPT: i32 = 2;
+
+const QUIT: i32 = 3;
+
+const TERMINATE: i32 = 15;
 
 // SSH's extended data type for stderr.
 const STDERR: u32 = 1;
@@ -85,9 +90,9 @@ fn size(columns: u32, rows: u32) -> Option<Size> {
 fn signal_number(signal: &Sig) -> Option<i32> {
     match signal {
         Sig::HUP => Some(HANGUP),
-        Sig::INT => Some(2),
-        Sig::QUIT => Some(3),
-        Sig::TERM => Some(15),
+        Sig::INT => Some(INTERRUPT),
+        Sig::QUIT => Some(QUIT),
+        Sig::TERM => Some(TERMINATE),
         _ => None,
     }
 }
@@ -95,9 +100,9 @@ fn signal_number(signal: &Sig) -> Option<i32> {
 // The signals SSH has a name for.
 fn named(signal: i32) -> Option<Sig> {
     Some(match signal {
-        1 => Sig::HUP,
-        2 => Sig::INT,
-        3 => Sig::QUIT,
+        HANGUP => Sig::HUP,
+        INTERRUPT => Sig::INT,
+        QUIT => Sig::QUIT,
         4 => Sig::ILL,
         6 => Sig::ABRT,
         8 => Sig::FPE,
@@ -106,7 +111,7 @@ fn named(signal: i32) -> Option<Sig> {
         11 => Sig::SEGV,
         13 => Sig::PIPE,
         14 => Sig::ALRM,
-        15 => Sig::TERM,
+        TERMINATE => Sig::TERM,
         _ => return None,
     })
 }
@@ -119,7 +124,7 @@ fn status(code: i32) -> Exit {
 fn exit(outcome: ExitOutcome) -> Exit {
     match outcome {
         ExitOutcome::Code(code) => status(code),
-        ExitOutcome::Unhealthy => Exit::Signal(15),
+        ExitOutcome::Unhealthy => Exit::Signal(TERMINATE),
         ExitOutcome::Signal(signal) if named(signal).is_some() => Exit::Signal(signal),
         // A shell's convention for a signal SSH has no name for.
         ExitOutcome::Signal(signal) => status(128_i32.wrapping_add(signal)),
@@ -131,6 +136,14 @@ fn exit(outcome: ExitOutcome) -> Exit {
 fn failure_line(reason: &str, tty: bool) -> Vec<u8> {
     let end = if tty { "\r\n" } else { "\n" };
     format!("capsid: {reason}{end}").into_bytes()
+}
+
+// Tells the client why the command failed, and exits with the code the CLI
+// gives the same failure.
+async fn fail(handle: &Handle, id: ChannelId, tty: bool, error: &Error) -> Exit {
+    let line = failure_line(&error.report().to_string(), tty);
+    let _ = handle.extended_data(id, STDERR, line).await;
+    Exit::Status(exit_code(error.category()).into())
 }
 
 // Serves one session channel: it gathers the terminal and environment the
@@ -176,11 +189,7 @@ pub(crate) async fn run(
     let tty = terminal.tty;
     let exit = match start(&gateway, &signed_in, terminal, command).await {
         Ok(started) => relay(&mut channel, &handle, started, tty).await,
-        Err(error) => {
-            let line = failure_line(&error.report().to_string(), tty);
-            let _ = handle.extended_data(id, STDERR, line).await;
-            Some(Exit::Status(exit_code(error.category()).into()))
-        }
+        Err(error) => Some(fail(&handle, id, tty, &error).await),
     };
     if let Some(exit) = exit {
         finish(&handle, id, exit).await;
@@ -203,9 +212,8 @@ async fn serve_sftp(
         }
         Err(error) => {
             let id = channel.id();
-            let line = failure_line(&error.report().to_string(), false);
-            let _ = handle.extended_data(id, STDERR, line).await;
-            finish(handle, id, Exit::Status(exit_code(error.category()).into())).await;
+            let exit = fail(handle, id, false, &error).await;
+            finish(handle, id, exit).await;
         }
     }
 }
@@ -227,12 +235,13 @@ async fn start(
         .authorize(&signed_in.presented, &signed_in.login)
         .await?;
     let permit = state.session(&state.sessions, "SSH session")?;
-    let Selection::Worker { target } = state
+    let selection = state
         .attachment_target(instance, None, Purpose::Command)
-        .await?
-    else {
+        .await?;
+    let Selection::Worker { target } = &selection else {
         return Err(Error::conflict("the sandbox is not running"));
     };
+    let target = target.clone();
     let exec_id = RequestId::new().to_string();
     let action = GuestAction::ExecSession {
         argv: argv(command),
@@ -247,9 +256,6 @@ async fn start(
         },
         initial_size: terminal.size,
     };
-    let selection = Selection::Worker {
-        target: target.clone(),
-    };
     let started = state
         .guest_result(selection, exec_id.clone(), action)
         .await?;
@@ -259,15 +265,7 @@ async fn start(
         _ => return Err(Error::unsupported("unsupported streaming exec response")),
     }
 
-    let mut guest = state
-        .cluster
-        .attachments
-        .open(target, Operation::Attach { exec_id, offset: 0 })
-        .await?;
-    let event =
-        capsid_host::with_deadline(HANDSHAKE_TIMEOUT, "exec attachment", guest.read_frame())
-            .await??;
-    capsid_runtime::attached(event)?;
+    let guest = attachments::open_session(&state, target, exec_id, 0).await?;
     Ok(Started {
         guest,
         _permit: permit,
@@ -296,12 +294,6 @@ async fn output(
     id: ChannelId,
     tty: bool,
 ) -> Exit {
-    let failed = |reason: String| async move {
-        let _ = handle
-            .extended_data(id, STDERR, failure_line(&reason, tty))
-            .await;
-        Exit::Status(exit_code(Category::Internal).into())
-    };
     loop {
         let sent = match net::read_frame::<Event>(from_guest).await {
             Ok(Event::Data { stderr, bytes, .. }) if stderr => {
@@ -309,13 +301,18 @@ async fn output(
             }
             Ok(Event::Data { bytes, .. }) => handle.data(id, bytes).await.is_ok(),
             Ok(Event::Exit { outcome }) => return exit(outcome),
-            Ok(Event::Error { message }) => return failed(message).await,
+            Ok(Event::Error { message }) => {
+                return fail(handle, id, tty, &Error::internal(message)).await;
+            }
             Ok(Event::Rejected { reason }) => {
-                return failed(format!("the command's output was refused: {reason:?}")).await;
+                let error =
+                    Error::internal(format!("the command's output was refused: {reason:?}"));
+                return fail(handle, id, tty, &error).await;
             }
             Ok(Event::Gap { .. } | Event::Attached) => true,
-            Err(error) => return failed(error.report().to_string()).await,
+            Err(error) => return fail(handle, id, tty, &Error::from(error)).await,
         };
+        // The client is gone, so nobody reads a reason.
         if !sent {
             return Exit::Status(exit_code(Category::Internal).into());
         }

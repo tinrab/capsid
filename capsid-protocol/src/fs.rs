@@ -303,7 +303,7 @@ mod tests {
         };
         assert!(list.validate().is_err());
         let set = |mode, size| Operation::Set {
-            path: "/tmp/x".into(),
+            path: "/work/x".into(),
             mode,
             size,
             times: None,

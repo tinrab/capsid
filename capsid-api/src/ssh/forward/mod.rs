@@ -1,4 +1,4 @@
-use std::num::NonZeroU16;
+use std::{num::NonZeroU16, sync::Arc};
 
 use capsid_attachment::{Channel as GuestChannel, Operation};
 use capsid_error::Result;
@@ -29,14 +29,14 @@ pub(crate) fn port(host: &str, port: u32) -> Option<NonZeroU16> {
 
 // Connects the channel to the sandbox's port and relays it until either side
 // closes; a channel the gateway can't connect is refused.
-pub(crate) async fn forward(
+pub(crate) async fn run(
     channel: Channel<Msg>,
     reply: ChannelOpenHandle,
-    gateway: &Gateway,
-    signed_in: &SignedIn,
+    gateway: Arc<Gateway>,
+    signed_in: SignedIn,
     port: NonZeroU16,
 ) {
-    match connect(gateway, signed_in, port).await {
+    match connect(&gateway, &signed_in, port).await {
         Ok((mut guest, _permit)) => {
             reply.accept().await;
             let mut stream = channel.into_stream();

@@ -139,10 +139,13 @@ impl Handler for Connection {
                 .await;
             return Ok(());
         };
-        let gateway = Arc::clone(&self.gateway);
-        tokio::spawn(async move {
-            forward::forward(channel, reply, &gateway, &signed_in, port).await;
-        });
+        tokio::spawn(forward::run(
+            channel,
+            reply,
+            Arc::clone(&self.gateway),
+            signed_in,
+            port,
+        ));
         Ok(())
     }
 

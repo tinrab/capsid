@@ -41,13 +41,11 @@ pub(crate) fn duration(value: &str) -> Result<Duration> {
         .ok_or_else(invalid)
 }
 
-// Whole seconds of a duration flag whose wire field counts seconds, within
-// `range`.
 // Permission bits in octal, as chmod(1) takes them: `640` or `0640`.
 pub(crate) fn mode(value: &str) -> Result<u32> {
     u32::from_str_radix(value, 8)
         .ok()
-        .filter(|mode| *mode <= MAX_MODE && !value.is_empty())
+        .filter(|mode| *mode <= MAX_MODE && value.bytes().all(|byte| byte.is_ascii_digit()))
         .ok_or_else(|| {
             Error::invalid(format!(
                 "invalid mode {value:?}: a mode is octal permission bits, such as 640 or 4755"
@@ -55,6 +53,8 @@ pub(crate) fn mode(value: &str) -> Result<u32> {
         })
 }
 
+// Whole seconds of a duration flag whose wire field counts seconds, within
+// `range`.
 pub(crate) fn seconds(duration: Duration, flag: &str, range: RangeInclusive<u64>) -> Result<u64> {
     let seconds = duration.as_secs();
     if duration.subsec_nanos() != 0 || !range.contains(&seconds) {
@@ -139,6 +139,17 @@ mod tests {
             "18446744073709551615d",
         ] {
             assert!(duration(value).is_err(), "{value}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_modes_are_octal_permission_bits() -> Result {
+        assert_eq!(mode("640")?, 0o640);
+        assert_eq!(mode("0755")?, 0o755);
+        assert_eq!(mode("4755")?, 0o4755);
+        for value in ["", "+640", "-1", "8", "rwx", "17777"] {
+            assert!(mode(value).is_err(), "{value}");
         }
         Ok(())
     }

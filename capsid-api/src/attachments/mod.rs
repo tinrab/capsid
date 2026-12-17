@@ -28,7 +28,9 @@ use tokio::time;
 use crate::{ApiState, PeerSocket, control::instances::Select, proxy_session};
 
 pub(crate) use crate::attachments::{
-    bundles::deliver_bundles, copy::open_copy, session::attach_session,
+    bundles::deliver_bundles,
+    copy::open_copy,
+    session::{attach_session, open_session},
 };
 
 pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
