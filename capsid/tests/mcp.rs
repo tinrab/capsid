@@ -5,12 +5,13 @@ use rmcp::{ServiceExt as _, model::CallToolRequestParams, transport::TokioChildP
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
-const TOOLS: [&str; 19] = [
+const TOOLS: [&str; 20] = [
     "checkpoint_create",
     "checkpoint_fork",
     "checkpoint_list",
     "checkpoint_remove",
     "checkpoint_restore",
+    "fs_chmod",
     "fs_list",
     "fs_mkdir",
     "fs_read",

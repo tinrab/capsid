@@ -1310,7 +1310,6 @@
     return received(answer, bytes);
   };
 
-
   const guestJson = async (method, path, value, what, headers = {}) => {
     const response = await guestCall(method, path, {
       headers: { "content-type": "application/json", ...headers },
