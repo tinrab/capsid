@@ -4,17 +4,17 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
     SessionId,
-    access::{Bearer, Principal, Subject},
+    access::{Action, Bearer, Object, ObjectKind, Principal, Subject, Verb},
     activity::Entry,
     api::route,
-    oidc::{Provider, Session, SignInRequest},
+    oidc::{CURRENT_SESSION, Provider, Revoked, Session, SignInRequest},
     time::UnixMillis,
 };
 use capsid_oidc::Person;
 use capsid_store::ControllerStore;
 use zeroize::Zeroizing;
 
-use crate::tokens::{new_secret, secret_digest};
+use crate::tokens::{Caller, new_secret, secret_digest};
 
 // The provider a sign-in names, with its client secret.
 pub(crate) struct Find {
@@ -155,5 +155,78 @@ fn entry(session: &Session) -> Entry {
         status: 200,
         category: None,
         peer: session.peer.clone(),
+    }
+}
+
+const READ: Action = Action::new(ObjectKind::Session, Verb::Read);
+
+const WRITE: Action = Action::new(ObjectKind::Session, Verb::Write);
+
+// Everyone's sessions where the caller holds `session.read`; otherwise a
+// person's own.
+pub(crate) struct List {
+    pub caller: Caller,
+}
+
+impl Request for List {
+    type Reply = Vec<Session>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Session>> {
+        let Self { caller } = self;
+        let store = context.store;
+        if caller.holds_here(store, READ, context.wall)? {
+            return Ok(store.list_sessions()?);
+        }
+
+        match &caller.principal {
+            Principal::Person { provider, name, .. } => Ok(store.person_sessions(*provider, name)?),
+            _ => Err(caller.denied(READ, &Object::scope(caller.acting()))),
+        }
+    }
+}
+
+// Ends a session: the caller's own, by its ID or as `current`, or another
+// where the caller holds `session.write`.
+pub(crate) struct Revoke {
+    pub caller: Caller,
+
+    pub id: String,
+}
+
+impl Request for Revoke {
+    type Reply = Revoked;
+
+    fn run(self, context: Context<'_>) -> Result<Revoked> {
+        let Self { caller, id } = self;
+        let store = context.store;
+        let now = context.wall;
+        let id = match (id.as_str(), &caller.principal) {
+            (CURRENT_SESSION, Principal::Person { session, .. }) => *session,
+            (CURRENT_SESSION, _) => {
+                return Err(Error::invalid(format!(
+                    "{} has no session of its own",
+                    caller.principal
+                )));
+            }
+            (id, _) => id.parse::<SessionId>()?,
+        };
+        let session = store.find_session(id)?;
+        let own = matches!(
+            &caller.principal,
+            Principal::Person { provider, name, .. }
+                if *provider == session.provider && *name == session.person
+        );
+        if !own {
+            caller.require(
+                store,
+                WRITE,
+                &Object::scope(session.project),
+                session.project,
+                now,
+            )?;
+        }
+
+        let session = store.revoke_session(id, now)?;
+        Ok(Revoked { session })
     }
 }

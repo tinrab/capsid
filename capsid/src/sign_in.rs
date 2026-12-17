@@ -1,13 +1,18 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use capsid_client::{Client, Credentials};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_model::oidc::{SignInLine, SignInRequest};
-use clap::Args;
+use capsid_host::atomic_json;
+use capsid_model::{
+    api::route,
+    oidc::{CURRENT_SESSION, Revoked, Session, SignInLine, SignInRequest},
+};
+use clap::{Args, Subcommand};
 
 use crate::{
     context,
-    output::{self, Output},
+    output::{self, Output, Table},
 };
 
 #[derive(Args)]
@@ -16,6 +21,17 @@ pub(crate) struct LoginArgs {
         help = "A sign-in file from `capsid oidc sign-in-file`; the context it makes is named by --context, or after the provider. Without one, signs in again through the selected context"
     )]
     file: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    #[command(
+        about = "Your own sessions, or everyone's in the selected project where you hold session.read"
+    )]
+    Ls,
+
+    #[command(about = "Ends a session, which stops its bearer at once")]
+    Revoke { id: String },
 }
 
 // Signs a person in through the provider a sign-in file or context names,
@@ -97,4 +113,54 @@ fn show(line: &SignInLine, output: Output) {
     } else {
         eprintln!("To sign in, open {verification_uri}\nand enter the code {user_code}");
     }
+}
+
+// Revokes the context's session, unless it has ended already, and forgets
+// its bearer; the context stays, for the next `capsid login`.
+pub(crate) async fn logout(context: Option<&str>, output: Output) -> Result<ExitCode> {
+    let (name, path, mut credentials) = context::sign_in_credentials(context)?;
+    if !credentials.token.is_empty() {
+        let client = Client::https(&credentials)?;
+        let revoked = client
+            .post_empty::<Revoked>(&route::session_revoke(CURRENT_SESSION))
+            .await;
+        match revoked {
+            Ok(revoked) => output.describe(&revoked.session)?,
+            Err(error) if error.category() == Category::Unauthenticated => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        credentials.token.clear();
+        credentials.expires_at = None;
+        atomic_json(&path, &credentials)?;
+    }
+
+    output.progress(format_args!("signed out of context {name}"));
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
+    match command {
+        Command::Ls => {
+            let sessions: Vec<Session> = client.get(route::SESSIONS).await?;
+            let mut table = Table::new("ID\tPERSON\tPROVIDER\tEXPIRES\tREVOKED");
+            for session in &sessions {
+                table.row(format_args!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    session.id,
+                    session.person,
+                    session.provider_name,
+                    session.expires_at.timestamp(),
+                    session.revoked_at.is_some()
+                ));
+            }
+
+            output.table(&sessions, table)?;
+        }
+        Command::Revoke { id } => {
+            let revoked: Revoked = client.post_empty(&route::session_revoke(&id)).await?;
+            output.describe(&revoked.session)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

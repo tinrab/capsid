@@ -121,6 +121,7 @@ routes! {
         WHOAMI = "/v1/whoami";
         OIDC_PROVIDERS = "/v1/oidc-providers";
         SIGN_IN = "/v1/sign-in";
+        SESSIONS = "/v1/sessions";
         ACCESS = "/v1/access";
         ACCESS_REVOKE = "/v1/access/revoke";
         ROLES = "/v1/roles";
@@ -275,6 +276,9 @@ routes! {
 
         OIDC_PROVIDER, oidc_provider = "/v1/oidc-providers/{target}" (target);
         OIDC_PROVIDER_REMOVE, oidc_provider_remove = "/v1/oidc-providers/{target}/remove" (target);
+
+        // `current` names the caller's own session.
+        SESSION_REVOKE, session_revoke = "/v1/sessions/{id}/revoke" (id);
 
         KMS_KEY, kms_key = "/v1/kms/{target}" (target);
         KMS_KEY_ROTATE, kms_key_rotate = "/v1/kms/{target}/rotate" (target);

@@ -151,6 +151,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Context(command) => context::run(command, output),
         Commands::Ssh(args) => ssh::run(args, context),
         Commands::Login(args) => block_on(sign_in::login(args, context, output)),
+        Commands::Logout => block_on(sign_in::logout(context, output)),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),
         Commands::Up(args) => block_on(service::up(args, socket, output)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),

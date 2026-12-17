@@ -76,3 +76,9 @@ A change of groups at the provider shows at the next sign-in.
 Its bearer is `capsid_session_ID_SECRET`; the controller keeps only the secret's SHA-256.
 
 A person keeps at most 16 live sessions, and the next sign-in revokes the oldest.
+
+| Command                    | Route                                       | Needs                                    |
+| -------------------------- | ------------------------------------------- | ---------------------------------------- |
+| `capsid session ls`        | `GET /v1/sessions`                          | Your own; everyone's with `session.read` |
+| `capsid session revoke ID` | `POST /v1/sessions/ID/revoke`               | Your own; anyone's with `session.write`  |
+| `capsid logout`            | `POST /v1/sessions/current/revoke`          | A session                                |

@@ -27,7 +27,7 @@ Commands are listed by concept:
                        keyring identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version
-  People               login whoami oidc token access role
+  People               login logout whoami session oidc token access role
   Agents               mcp api";
 
 #[derive(Parser)]
@@ -89,6 +89,9 @@ pub(crate) enum Commands {
         about = "Sign in through a cluster's or project's OpenID Connect provider, with the code it shows at your provider"
     )]
     Login(sign_in::LoginArgs),
+
+    #[command(about = "End the selected context's session and forget its bearer")]
+    Logout,
 
     Ssh(ssh::SshArgs),
 
@@ -253,6 +256,9 @@ pub(crate) enum DaemonCommands {
     #[command(about = "OpenID Connect providers that people sign in through")]
     Oidc(oidc::OidcArgs),
 
+    #[command(subcommand, about = "The sessions of people who signed in")]
+    Session(sign_in::Command),
+
     #[command(
         subcommand,
         about = "Grant and revoke roles on objects, and list who holds them"
@@ -345,6 +351,7 @@ impl DaemonCommands {
             Self::Profile(args) => profile::run(*args, client, output).await,
             Self::Token(command) => token::run(command, client, output).await,
             Self::Oidc(args) => oidc::run(args, client, output).await,
+            Self::Session(command) => sign_in::run(command, client, output).await,
             Self::Access(command) => access::run(command, client, output).await,
             Self::Role(args) => access::run_role(args, client, output).await,
             Self::Whoami => {
@@ -400,7 +407,7 @@ impl Commands {
             Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),
             Self::Up(_) | Self::Daemon(_) | Self::Transport(_) => Scope::LocalSocket,
-            Self::Ssh(_) | Self::Login(_) => Scope::Context,
+            Self::Ssh(_) | Self::Login(_) | Self::Logout => Scope::Context,
             Self::Context(_)
             | Self::Worker(_)
             | Self::Proxy(_)

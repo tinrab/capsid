@@ -27,6 +27,9 @@ pub const MAX_SESSIONS_PER_PERSON: usize = 16;
 
 pub const DEFAULT_NAME_CLAIM: &str = "email";
 
+// What `capsid logout` revokes in place of a session ID: the caller's own.
+pub const CURRENT_SESSION: &str = "current";
+
 const MAX_DOMAINS: usize = 32;
 
 const MAX_SCOPES: usize = 16;
@@ -392,6 +395,13 @@ pub enum SignInLine {
 
         reason: String,
     },
+}
+
+// Who `capsid session revoke` and `capsid logout` end.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revoked {
+    pub session: Session,
 }
 
 #[cfg(test)]

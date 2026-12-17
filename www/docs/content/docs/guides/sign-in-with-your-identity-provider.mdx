@@ -77,6 +77,18 @@ It lasts 12 hours, or what the provider's `--session-ttl` sets.
 
 When the session ends, commands fail with `; run capsid login`, and `capsid login` alone signs in again through the active context.
 
+## See and end sessions
+
+```sh
+capsid session ls
+capsid session revoke 0b9d5a3e-6f43-4b8e-9d0e-3a5f1c2d7e88
+capsid logout
+```
+
+`capsid session ls` lists your own sessions, or everyone's in the project where you hold `session.read`.
+A revoked session stops at its next request.
+`capsid logout` revokes the active context's session and forgets its bearer.
+
 `capsid activity` records each sign-in as `POST /v1/sign-in` with the person and the address they came from, and every request after it under their name.
 
 The [OIDC reference](/docs/reference/oidc) lists every setting and limit.

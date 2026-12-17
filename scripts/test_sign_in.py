@@ -5,9 +5,13 @@ A project's provider points at a fake provider over HTTPS with its own CA.
 `capsid login` with the provider's sign-in file shows a device code, and once
 the suite approves it at the provider, the controller verifies the ID token
 and opens a session that acts as the person. A person who holds no role, and
-one who declines at the provider, are refused. A grant to the person lets
-them run commands in a sandbox, the sign-in is in the activity log with the
-client's address, and `whoami` names the person and their groups.
+an email outside the provider's domains, are refused. A grant to a person
+lets them in, and a grant to the person's group lets them run commands in a
+sandbox. The sign-in is in the activity log with the client's address,
+`whoami` names the person and their groups, and `session ls` lists the
+session. Revoking it stops the next request, with a hint to sign in again;
+`capsid logout` ends a session the same way, an expired session gets the
+same hint, and removing the provider removes its grants and sessions.
 """
 
 import json
@@ -15,6 +19,7 @@ import os
 import shutil
 import socket
 import subprocess
+import time
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import Blocked, suite
@@ -168,6 +173,28 @@ def main():
         assert written["sign_in"] == {"provider": "corp", "project": "shop"}, written
         report.check("a_provider_keeps_its_client_secret_and_writes_a_sign_in_file")
 
+        # Bob signs in first through a provider whose sessions last the
+        # shortest lifetime, so his has expired by the end of the suite.
+        session.command(
+            *shop, "oidc", "create", "brief",
+            "--issuer", provider.issuer, "--client-id", CLIENT_ID,
+            "--client-secret-file", secret, "--ca-file", provider.ca_file,
+            "--session-ttl", "5m",
+        )  # fmt: skip
+        brief_file = root / "brief.json"
+        session.command(*shop, "oidc", "sign-in-file", "brief", "--output", brief_file)
+        session.command(
+            *shop, "access", "grant", "viewer", "--to", "person/brief/bob@acme.example"
+        )
+        bob = Person(session.capsid, root, "bob")
+        bob_in = bob.login(provider, brief_file, approve={"email": "bob@acme.example"})
+        assert bob_in.returncode == 0, bob_in
+        bob_session = json.loads(bob_in.stdout)
+        assert "groups" not in bob_session, bob_session
+        assert bob.json("inspect", "box")["observed"]["kind"] == "running"
+        assert [role["role"] for role in bob.json("whoami")["roles"]] == ["viewer"]
+        report.check("a_grant_to_a_person_lets_them_in_without_a_group")
+
         alice = Person(session.capsid, root, "alice")
         claims = {"email": "alice@acme.example", "groups": ["devs"], "sub": "alice"}
         refused = alice.login(
@@ -177,14 +204,20 @@ def main():
         assert "alice@acme.example holds no role through corp" in refused.stderr, (
             refused
         )
+        stranger = alice.login(
+            provider,
+            sign_in_file,
+            "--context", "alice",
+            approve={"email": "mallory@evil.example"},
+        )  # fmt: skip
+        assert stranger.returncode == EXIT_CODES["permission_denied"], stranger
+        assert "not in a domain this provider admits" in stranger.stderr, stranger
         declined = alice.login(provider, sign_in_file, "--context", "alice", deny=True)
         assert declined.returncode == EXIT_CODES["permission_denied"], declined
         assert "declined" in declined.stderr, declined.stderr
-        report.check("a_person_without_a_role_or_who_declines_is_refused")
+        report.check("a_person_without_a_role_or_outside_the_domains_is_refused")
 
-        session.command(
-            *shop, "access", "grant", "member", "--to", "person/corp/alice@acme.example"
-        )
+        session.command(*shop, "access", "grant", "member", "--to", "group/corp/devs")
         signed_in = alice.login(
             provider, sign_in_file, "--context", "alice", approve=claims
         )
@@ -201,7 +234,7 @@ def main():
         assert [role["role"] for role in whoami["roles"]] == ["member"], whoami
         ran = alice.execute("exec", "box", "--", "echo", "from alice")
         assert ran.stdout == "from alice\n", ran
-        report.check("a_grant_to_a_person_lets_them_run_commands_in_a_sandbox")
+        report.check("a_group_grant_lets_the_person_run_commands_in_a_sandbox")
 
         entries = session.json(*shop, "activity")
         [entry] = [
@@ -213,7 +246,44 @@ def main():
         assert entry["principal"]["kind"] == "person", entry
         assert entry["principal"]["name"] == "alice@acme.example", entry
         assert entry["peer"].startswith("127.0.0.1:"), entry
-        report.check("the_sign_in_is_in_the_activity_log")
+        [listed] = alice.json("session", "ls")
+        assert listed["id"] == opened["id"], listed
+        everyone = {s["id"] for s in session.json(*shop, "session", "ls")}
+        assert everyone == {opened["id"], bob_session["id"]}, everyone
+        report.check("the_sign_in_is_in_the_activity_log_and_session_ls_lists_it")
+
+        session.command(*shop, "session", "revoke", opened["id"])
+        stopped = alice.execute("ps", expected=EXIT_CODES["unauthenticated"])
+        assert "; run capsid login" in stopped.stderr, stopped.stderr
+        report.check("a_revoked_session_stops_requests_with_a_hint_to_sign_in")
+
+        again = alice.login(provider, approve=claims)
+        assert again.returncode == 0, again
+        alice.execute("ps")
+        alice.execute("logout")
+        context = json.loads((alice.home / "capsid/credentials/alice.json").read_text())
+        assert "token" not in context and context["sign_in"]["provider"] == "corp"
+        alice.execute("ps", expected=EXIT_CODES["unauthenticated"])
+        revoked = [
+            s for s in session.json(*shop, "session", "ls") if s.get("revoked_at")
+        ]
+        assert len(revoked) == 2, revoked
+        report.check("login_again_signs_in_and_logout_ends_the_session")
+
+        left = (bob_session["expires_at"] - time.time() * 1000) / 1000
+        time.sleep(max(left, 0) + 2)
+        expired = bob.execute("ps", expected=EXIT_CODES["unauthenticated"])
+        assert "; run capsid login" in expired.stderr, expired.stderr
+        report.check("an_expired_session_fails_with_a_hint_to_sign_in")
+
+        session.command(*shop, "oidc", "rm", "corp")
+        session.command(*shop, "oidc", "rm", "brief")
+        grants = session.json(*shop, "access", "ls")
+        assert not any(
+            grant["subject"]["kind"] in ("person", "group") for grant in grants
+        ), grants
+        assert session.json(*shop, "session", "ls") == []
+        report.check("removing_the_provider_removes_its_grants_and_sessions")
 
         session.command(*shop, "stop", "box", timeout=120)
         session.command(*shop, "rm", "box", timeout=120)

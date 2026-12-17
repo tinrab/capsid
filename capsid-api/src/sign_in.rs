@@ -3,17 +3,17 @@ use std::{collections::HashMap, sync::Arc};
 use axum::{
     Extension, Json,
     body::{Body, Bytes},
-    extract::ConnectInfo,
+    extract::{ConnectInfo, Path},
     http::header,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use capsid_core::{ErrorReport, millis, units::SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
     OidcId,
     api::route,
-    oidc::{Provider, SignInLine, SignInRequest},
+    oidc::{Provider, Revoked, Session, SignInLine, SignInRequest},
     time::UnixMillis,
 };
 use capsid_oidc::{DeviceCode, Mapping, Poll, Settings};
@@ -178,6 +178,19 @@ async fn finish(
         .await
 }
 
+async fn list(state: ApiState) -> Result<Json<Vec<Session>>> {
+    let caller = state.caller()?.clone();
+    state.reply(control::List { caller }).await
+}
+
+async fn revoke(state: ApiState, Path(id): Path<String>) -> Result<Json<Revoked>> {
+    let caller = state.caller()?.clone();
+    state.reply(control::Revoke { caller, id }).await
+}
+
 pub(crate) fn routes() -> Routes {
-    Routes::new().route(route::SIGN_IN, Access::Open, post(sign_in))
+    Routes::new()
+        .route(route::SIGN_IN, Access::Open, post(sign_in))
+        .route(route::SESSIONS, Access::Authenticated, get(list))
+        .route(route::SESSION_REVOKE, Access::Authenticated, post(revoke))
 }
