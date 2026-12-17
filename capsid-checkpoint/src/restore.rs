@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File},
     io,
+    os::unix::net::UnixStream,
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
@@ -34,7 +35,8 @@ use crate::{
     keys,
     manifest::{validate, verify_manifest},
     opened,
-    pages::PageServer,
+    pages::{PageServer, Pieces},
+    transfer::{self, lazy},
 };
 
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,8 +79,9 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
 pub enum Memory {
     // restore-memory, linked to the checkpoint's opened copy.
     Linked,
-    // The sealed memory file, which a page server opens piece by piece.
-    Served(SealedFile),
+    // The sealed memory file, which a page server opens piece by piece, and
+    // for a copy that is still arriving, the worker's socket to ask for them.
+    Served(Pieces),
 }
 
 pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<Memory> {
@@ -87,7 +90,14 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
     validate(config, !restore.fork)?;
-    let directory = root.checkpoint(restore.checkpoint);
+    // A copy that is still arriving runs from its staging.
+    let lazy =
+        !transfer::present(root, restore.checkpoint) && lazy::ready(root, restore.checkpoint);
+    let directory = if lazy {
+        lazy::directory(root, restore.checkpoint)
+    } else {
+        root.checkpoint(restore.checkpoint).to_path_buf()
+    };
     let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
     // A fork runs the captured spec under its own name, where its own rules put
     // it.
@@ -109,14 +119,23 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         ));
     }
 
-    verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
+    verify_manifest(
+        &manifest,
+        &directory,
+        root,
+        &config.runtime.firecracker()?.firecracker,
+    )?;
     let key = keys::handed_over(root, config.attempt, restore.checkpoint)?;
     let lock = opened::lock(root, restore.checkpoint)?;
     // Forks, and every restore once a copy exists, map one opened copy, so
     // their VMs share the pages none of them wrote. Any other restore starts
     // on a page server and writes no plaintext memory, unless the host has no
-    // userfaultfd.
-    let memory = if restore.fork
+    // userfaultfd; so does a restore whose copy is still arriving, which the
+    // worker makes only on a host with one.
+    let memory = if lazy {
+        let arrivals = UnixStream::connect(directory.join(lazy::PIECES_SOCKET))?;
+        served(&directory, &manifest, &key, vm, config.mode, Some(arrivals))?
+    } else if restore.fork
         || opened::directory(root, restore.checkpoint).try_exists()?
         || !userfault::available(config.mode == RuntimeMode::Jailed)
     {
@@ -124,7 +143,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
         Memory::Linked
     } else {
-        served(root, &manifest, &key, vm, config.mode)?
+        served(&directory, &manifest, &key, vm, config.mode, None)?
     };
     drop(lock);
     capsid_host::rename_durable(
@@ -135,16 +154,16 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     Ok(memory)
 }
 
-// Opens the machine state and the disk into `vm`, and the memory for a page
-// server.
+// Opens the machine state and the disk from `sealed` into `vm`, and the
+// memory for a page server.
 fn served(
-    root: &StateRoot,
+    sealed: &Path,
     manifest: &Manifest,
     key: &SealingKey,
     vm: &Path,
     mode: RuntimeMode,
+    arrivals: Option<UnixStream>,
 ) -> Result<Memory> {
-    let sealed = root.checkpoint(manifest.id);
     for (name, target) in [
         (SNAPSHOT_MACHINE, RESTORE_MACHINE),
         (PRIVATE_DISK, RESTORE_PRIVATE),
@@ -161,11 +180,12 @@ fn served(
         }
     }
 
-    Ok(Memory::Served(SealedFile::open(
+    let memory = SealedFile::open(
         key,
         keys::binding(manifest.id, SNAPSHOT_MEMORY)?,
         File::open(sealed.join(SNAPSHOT_MEMORY))?,
-    )?))
+    )?;
+    Ok(Memory::Served(Pieces::new(memory, arrivals)))
 }
 
 // Loads the restore, on a page server if `memory` is served, which runs on
@@ -177,7 +197,7 @@ pub fn load(config: &SupervisorConfig, vm: &Path, memory: Memory) -> Result<Opti
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
     let server = match memory {
         Memory::Linked => None,
-        Memory::Served(sealed) => Some(PageServer::start(sealed, vm, config.mode)?),
+        Memory::Served(pieces) => Some(PageServer::start(pieces, vm, config.mode)?),
     };
     resume(
         config,

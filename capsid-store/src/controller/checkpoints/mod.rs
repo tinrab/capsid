@@ -1,11 +1,13 @@
 pub(crate) mod keys;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, ObservedState,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, NodeId, ObservedState,
     OperationKind, OperationState, RequestId, Runtime,
     access::Principal,
-    checkpoint::{Checkpoint, CreateRequest, Export, RestoreSource, State},
+    checkpoint::{Checkpoint, CheckpointRoute, CreateRequest, Export, RestoreSource, State},
     restart::{Origin, Phase},
 };
 use rusqlite::{Connection, params};
@@ -280,8 +282,7 @@ fn mutation_target(
 
 // Records the first attempt of a fork as a restore of a ready checkpoint, in
 // the transaction that creates the forked instance. A fork placed on another
-// worker than the source's requests an export of the checkpoint, which that
-// worker fetches from the controllers.
+// worker reads the checkpoint from its holder.
 pub(crate) fn admit_fork(
     connection: &Connection,
     checkpoint: CheckpointId,
@@ -296,10 +297,6 @@ pub(crate) fn admit_fork(
         return Err(StoreError::conflict(
             "an idle checkpoint restores only into its own sandbox",
         ));
-    }
-
-    if record.holder != fork.worker && record.export.is_none() {
-        request_export(&mut record)?;
     }
 
     record.restores.push(fork.attempt);
@@ -569,6 +566,34 @@ impl ControllerStore {
 
     pub fn find_checkpoint(&self, target: impl Into<Target<CheckpointId>>) -> Result<Checkpoint> {
         named::find_named(&self.connection, self.scope, target)
+    }
+
+    // The checkpoints that `node` holds and another worker restores, or that
+    // `node` restores from another holder, with the workers that read them.
+    pub fn checkpoint_routes(&self, node: NodeId) -> Result<Vec<CheckpointRoute>> {
+        let workers: BTreeMap<AttemptId, NodeId> = instances::live(&self.connection, Scope::All)?
+            .into_iter()
+            .map(|instance| (instance.attempt, instance.worker))
+            .collect();
+        let records: Vec<Checkpoint> = records::list(&self.connection, ALL, [])?;
+        Ok(records
+            .into_iter()
+            .filter(|record| matches!(record.state, State::Ready | State::Restoring { .. }))
+            .filter_map(|record| {
+                let readers: BTreeSet<NodeId> = record
+                    .restores
+                    .iter()
+                    .filter_map(|attempt| workers.get(attempt).copied())
+                    .filter(|reader| *reader != record.holder)
+                    .collect();
+                (record.holder == node || readers.contains(&node)).then(|| CheckpointRoute {
+                    checkpoint: record.id,
+                    holder: record.holder,
+                    readers: readers.into_iter().collect(),
+                })
+            })
+            .filter(|route| !route.readers.is_empty())
+            .collect())
     }
 
     pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool> {

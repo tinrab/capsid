@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IoSliceMut, Read},
+    io::{self, IoSliceMut, Read, Write as _},
     mem::MaybeUninit,
     os::{
         fd::OwnedFd,
@@ -14,7 +14,7 @@ use capsid_core::{ErrorReport, len_u64, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_host::{
     NOBODY, net,
-    secret::{PIECE_BYTES, SealedFile},
+    secret::{PIECE_BYTES, SealedFile, Value},
     userfault::{Event, Userfault},
 };
 use capsid_model::RuntimeMode;
@@ -58,7 +58,7 @@ pub struct PageServer {
 }
 
 impl PageServer {
-    pub fn start(sealed: SealedFile, vm: &Path, mode: RuntimeMode) -> Result<Self> {
+    pub fn start(pieces: Pieces, vm: &Path, mode: RuntimeMode) -> Result<Self> {
         let vmm = match mode {
             RuntimeMode::Jailed => NOBODY,
             RuntimeMode::DiagnosticUnjailed => process::geteuid().as_raw(),
@@ -66,7 +66,7 @@ impl PageServer {
         let listener = net::bind_std_socket_for(&vm.join(MEMORY_SOCKET), vmm)?;
         let thread = thread::Builder::new()
             .name("page server".into())
-            .spawn(move || run(&listener, vmm, &sealed))?;
+            .spawn(move || run(&listener, vmm, pieces))?;
         Ok(Self { thread })
     }
 
@@ -75,11 +75,11 @@ impl PageServer {
     }
 }
 
-fn run(listener: &UnixListener, vmm: u32, sealed: &SealedFile) -> Result<()> {
+fn run(listener: &UnixListener, vmm: u32, mut pieces: Pieces) -> Result<()> {
     let (stream, process) = accept(listener, vmm)?;
     let result = handshake(&stream).and_then(|(regions, userfault)| {
-        let placement = Placement::create(regions, sealed.length())?;
-        serve(sealed, &placement, &mut Userfault::new(userfault))
+        let placement = Placement::create(regions, pieces.sealed.length())?;
+        serve(&mut pieces, &placement, &mut Userfault::new(userfault))
     });
     let Err(error) = result else {
         return Ok(());
@@ -163,6 +163,37 @@ fn handshake(stream: &UnixStream) -> Result<(Vec<Region>, OwnedFd)> {
             }
             Err(error) => return Err(error.into()),
         }
+    }
+}
+
+// The pieces of a restore's sealed memory. While the worker still copies
+// the file from the checkpoint's holder, each piece with data is asked of it
+// on `arrivals` before it is read; the answer comes once it has arrived.
+pub struct Pieces {
+    sealed: SealedFile,
+    arrivals: Option<UnixStream>,
+}
+
+impl Pieces {
+    pub fn new(sealed: SealedFile, arrivals: Option<UnixStream>) -> Self {
+        Self { sealed, arrivals }
+    }
+
+    fn piece(&mut self, index: u64) -> Result<Option<Value>> {
+        if let Some(arrivals) = &mut self.arrivals
+            && self.sealed.holds_data(index)
+        {
+            let (offset, length) = self.sealed.piece_span(index);
+            arrivals.write_all(&offset.to_be_bytes())?;
+            arrivals.write_all(&length.to_be_bytes())?;
+            let mut answer = [1];
+            arrivals.read_exact(&mut answer)?;
+            if answer != [0] {
+                return Err(Error::invalid("the worker sent an invalid answer"));
+            }
+        }
+
+        Ok(self.sealed.piece(index)?)
     }
 }
 
@@ -305,9 +336,9 @@ impl Guest for Userfault {
 // Places the piece of each fault as it comes, and the next piece in order
 // when none waits, until every piece is placed; then gives the memory back to
 // the VMM.
-fn serve(sealed: &SealedFile, placement: &Placement, guest: &mut impl Guest) -> Result<()> {
-    let pieces = placement.pieces();
-    let mut placed = vec![false; to_usize(pieces, "piece count")?];
+fn serve(pieces: &mut Pieces, placement: &Placement, guest: &mut impl Guest) -> Result<()> {
+    let count = placement.pieces();
+    let mut placed = vec![false; to_usize(count, "piece count")?];
     let mut next = 0;
     loop {
         while let Some(address) = guest.next_fault()? {
@@ -324,7 +355,7 @@ fn serve(sealed: &SealedFile, placement: &Placement, guest: &mut impl Guest) -> 
                 continue;
             }
 
-            place(sealed, placement, guest, index)?;
+            place(pieces, placement, guest, index)?;
             placed[slot] = true;
         }
 
@@ -332,11 +363,11 @@ fn serve(sealed: &SealedFile, placement: &Placement, guest: &mut impl Guest) -> 
             next += 1;
         }
 
-        if next == pieces {
+        if next == count {
             break;
         }
 
-        place(sealed, placement, guest, next)?;
+        place(pieces, placement, guest, next)?;
         placed[to_usize(next, "piece index")?] = true;
     }
 
@@ -347,12 +378,12 @@ fn serve(sealed: &SealedFile, placement: &Placement, guest: &mut impl Guest) -> 
 }
 
 fn place(
-    sealed: &SealedFile,
+    pieces: &mut Pieces,
     placement: &Placement,
     guest: &mut impl Guest,
     index: u64,
 ) -> Result<()> {
-    let piece = sealed.piece(index)?;
+    let piece = pieces.piece(index)?;
     for span in placement.spans(index)? {
         match &piece {
             Some(bytes) => guest.copy(

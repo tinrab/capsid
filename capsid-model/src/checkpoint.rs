@@ -223,6 +223,18 @@ pub struct RestoreReply {
     pub operation: Operation,
 }
 
+// Who reads a checkpoint from the worker that holds it: the workers of the
+// attempts that restore it. Both ends find it in their route table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointRoute {
+    pub checkpoint: CheckpointId,
+
+    pub holder: NodeId,
+
+    pub readers: Vec<NodeId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreSource {

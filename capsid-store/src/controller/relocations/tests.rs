@@ -116,11 +116,13 @@ fn test_a_move_checkpoints_the_source_and_hands_its_name_to_the_replacement() ->
     );
     assert_eq!(store.find_instance("session")?.id, moved.id);
     assert_eq!(store.find_instance(source.id)?.replaced_by, Some(moved.id));
+    // The replacement reads the checkpoint from its holder; nothing is
+    // exported.
     assert_eq!(
         store
             .find_checkpoint(checkpoint.id.to_string().as_str())?
             .export,
-        Some(checkpoint::Export::Requested)
+        None
     );
     assert!(
         store

@@ -57,6 +57,7 @@ If there isn't room for all of them, or one fails to start, none is left.
 
 They start on the worker that keeps the checkpoint, where they share the memory they haven't changed.
 Whatever one does, the others don't see.
+A fork you place on another worker reads the checkpoint from the one that keeps it, and starts before all of the memory has arrived.
 
 ## Go back
 

@@ -171,11 +171,18 @@ def cluster(
     [away] = box.fork(1, node=nodes[1])
     report["cluster_away_fork_seconds"] = round(time.monotonic() - started, 3)
     report.check(
-        "a fork starts on the other worker from a checkpoint exported to the controller",
+        "a fork starts on the other worker, reading the checkpoint from the worker that holds it",
         away.inspect()["worker"] == nodes[1]
         and ticking(away)
         and away.read("before.txt") == b"written before the fork\n",
     )
+    # The cluster's workers run without the jailer; where they can make a
+    # userfaultfd, the fork starts on a page server while its copy arrives.
+    if userfaultfd(jailed=False):
+        report.check(
+            "a fork on the other worker starts on a page server, with no plain memory file",
+            not (vm_directory(root / "worker1", away) / "restore-memory").exists(),
+        )
     machines = {machine(fork) for fork in [*forks, away]}
     report.check(
         "each fork has its own machine identity on either worker",
@@ -224,6 +231,10 @@ def cluster(
     report.check(
         "forks of a sandbox on a worker spread over both workers when asked",
         set(placed) == set(nodes),
+    )
+    report.check(
+        "forks on the other worker need no export of the checkpoint",
+        "export" not in cli.json("checkpoint", "inspect", checkpoint.id),
     )
     for fork in spread:
         fork.remove()
@@ -345,7 +356,9 @@ def main():
         session.command("pull", args.image, timeout=900)
         cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
         if args.cluster:
-            nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
+            nodes = start_cluster(
+                session, root, output, args.assets.resolve(), workers, ingress=True
+            )
 
             def wait_online(node):
                 session.wait(

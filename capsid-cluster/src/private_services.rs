@@ -15,6 +15,7 @@ use capsid_identity::Membership;
 use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
+    checkpoint::CheckpointRoute,
     cluster::Role,
     private_network::{CallRoute, ConnectRequest, Endpoint, Fencing, HOLD_TIMEOUT, Routes},
     publication,
@@ -57,6 +58,10 @@ pub(crate) struct RouteTable {
     pub routes: Routes,
 
     pub ingress: BTreeMap<NodeId, Ingress>,
+
+    // The checkpoints this worker holds for others to read, or reads from
+    // their holders.
+    pub checkpoints: Vec<CheckpointRoute>,
 }
 
 impl RouteTable {
@@ -140,12 +145,26 @@ impl RouteTable {
             }
         }
 
+        // A worker that restores a checkpoint reads it from its holder.
+        let checkpoints = store.checkpoint_routes(node)?;
+        for route in &checkpoints {
+            if route.holder != node
+                && let Some(address) = workers.get(&route.holder)
+            {
+                ingress.insert(route.holder, *address);
+            }
+        }
+
         // An instance here that calls durables reaches the sandbox of a key
         // on any worker.
         if store.calls_durables(node)? {
             ingress.extend(workers);
         }
-        Ok(Self { routes, ingress })
+        Ok(Self {
+            routes,
+            ingress,
+            checkpoints,
+        })
     }
 
     // Refuses a table that a worker could not receive.

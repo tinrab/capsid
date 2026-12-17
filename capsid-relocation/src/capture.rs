@@ -231,6 +231,11 @@ fn verified_manifest(
         ));
     }
 
-    verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
+    verify_manifest(
+        &manifest,
+        &root.checkpoint(manifest.id),
+        root,
+        &config.runtime.firecracker()?.firecracker,
+    )?;
     Ok(manifest)
 }

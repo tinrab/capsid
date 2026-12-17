@@ -1,3 +1,5 @@
+pub mod lazy;
+
 use std::{collections::BTreeSet, future::Future, path::Path};
 
 use capsid_core::Scratch;

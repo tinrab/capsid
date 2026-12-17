@@ -36,7 +36,10 @@ pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
 pub use random::random_hex;
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
-pub use sealed_file::{FileBinding, PIECE_BYTES, SealedFile, open_file, seal_file, sealed_length};
+pub use sealed_file::{
+    FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, header_bytes, open_file, seal_file,
+    sealed_length,
+};
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
 

@@ -138,7 +138,7 @@ fn test_the_page_server_places_the_faulted_piece_first_then_the_rest() -> testin
     // A fault in the fourth piece, which sits in the second region.
     let fault = BASES[1] + 3 * PIECE_BYTES - BOUNDARY + 100;
     let mut guest = guest([fault])?;
-    serve(&sealed, &placement, &mut guest)?;
+    serve(&mut Pieces::new(sealed, None), &placement, &mut guest)?;
 
     assert_eq!(guest.memory, data);
     assert_eq!(
@@ -175,7 +175,7 @@ fn test_a_fault_on_a_placed_piece_only_wakes_its_page() -> testing::Result {
     let (_directory, sealed) = sealed(&data)?;
     let placement = Placement::create(regions(), LENGTH)?;
     let mut guest = guest([BASES[0] + 10, BASES[0] + PAGE + 10])?;
-    serve(&sealed, &placement, &mut guest)?;
+    serve(&mut Pieces::new(sealed, None), &placement, &mut guest)?;
     assert_eq!(guest.calls[1], Call::Wake(BASES[0] + PAGE));
     assert_eq!(guest.memory, data);
     Ok(())
@@ -186,7 +186,7 @@ fn test_a_fault_outside_guest_memory_fails() -> testing::Result {
     let (_directory, sealed) = sealed(&memory()?)?;
     let placement = Placement::create(regions(), LENGTH)?;
     let mut guest = guest([BASES[0] + BOUNDARY])?;
-    assert!(serve(&sealed, &placement, &mut guest).is_err());
+    assert!(serve(&mut Pieces::new(sealed, None), &placement, &mut guest).is_err());
     Ok(())
 }
 

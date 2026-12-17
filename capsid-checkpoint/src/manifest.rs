@@ -52,10 +52,16 @@ pub struct CaptureIntent {
     pub in_place: bool,
 }
 
-// Checks that this host can restore the checkpoint `manifest` describes. Its
-// sealed files are not hashed: each record's seal binds the checkpoint, the
-// file, the record's place, and the end, so a damaged file fails as it opens.
-pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path) -> Result<()> {
+// Checks that this host can restore the checkpoint `manifest` describes from
+// the files in `directory`. They are not hashed: each piece's seal binds the
+// checkpoint, the file, the piece's place, and the file's length, so a
+// damaged file fails as it opens.
+pub fn verify_manifest(
+    manifest: &Manifest,
+    directory: &Path,
+    root: &StateRoot,
+    firecracker: &Path,
+) -> Result<()> {
     if manifest.version != versions::CHECKPOINT
         || manifest.compatibility != compatibility(firecracker)?
     {
@@ -64,7 +70,6 @@ pub fn verify_manifest(manifest: &Manifest, root: &StateRoot, firecracker: &Path
         ));
     }
 
-    let directory = root.checkpoint(manifest.id);
     for (file, expected) in [
         (SNAPSHOT_MEMORY, &manifest.memory),
         (SNAPSHOT_MACHINE, &manifest.machine_state),

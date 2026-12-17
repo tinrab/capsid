@@ -202,6 +202,7 @@ mod tests {
                 ..Routes::default()
             },
             ingress: BTreeMap::new(),
+            checkpoints: Vec::new(),
         };
         let serving = table(vec![ServeRoute {
             backend,

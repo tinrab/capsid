@@ -248,10 +248,11 @@ pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Resu
 }
 
 // Serves a checkpoint exported to the controllers to a worker that
-// restores it.
+// restores it. A worker asks here when it can't read the checkpoint from its
+// holder, so the first ask exports it.
 fn checkpoint_chunk(
     root: &StateRoot,
-    store: &ControllerStore,
+    store: &mut ControllerStore,
     node: NodeId,
     request: CheckpointChunk,
 ) -> Result<ArtifactSource> {
@@ -264,7 +265,11 @@ fn checkpoint_chunk(
         ));
     }
 
-    let record = store.find_checkpoint(request.checkpoint)?;
+    let mut record = store.find_checkpoint(request.checkpoint)?;
+    if record.export.is_none() {
+        record = store.export_checkpoint(record.id)?;
+    }
+
     if record.export != Some(Export::Ready) || !checkpoints::present(root, record.id) {
         return Err(Error::busy(
             "checkpoint is still being exported to the controllers",

@@ -195,24 +195,12 @@ impl Request for Fork {
         }
 
         worker::validate_image(context.root, &template)?;
-        // A worker learns of an export it should make through its sandbox, so
-        // a checkpoint left on a worker that its sandbox moved away from
-        // forks only from an export that is ready.
-        let source = context.store.find_instance(record.instance)?.worker;
-        let exported = record.export == Some(checkpoint::Export::Ready);
-        if record.holder != source && !exported {
-            return Err(Error::conflict(
-                "the checkpoint stayed on a worker that its sandbox has left, and has no export to fork from",
-            ));
-        }
-
         let candidates = restore_candidates(context.root, context.store, manifest, record.holder)?;
         if candidates.is_empty() {
             return Err(Error::busy("no online worker can restore this checkpoint"));
         }
 
         // Forks stay beside the checkpoint's files unless placed elsewhere.
-        let placed = placed || record.holder != source;
         let holder = record.holder;
         Ok(context
             .store

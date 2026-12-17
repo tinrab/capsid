@@ -3,6 +3,7 @@ mod artifacts;
 pub mod attachments;
 mod bootstrap;
 mod checkpoint_keys;
+mod checkpoint_reads;
 pub mod controllers;
 mod conversion;
 mod delivery;

@@ -22,7 +22,7 @@ const MAGIC: &[u8; 8] = b"CAPSIDP1";
 
 pub const PIECE_BYTES: u64 = MAX_SECRET_BYTES as u64;
 
-const PREFIX_LEN: usize = MAGIC.len() + 8;
+pub const PREFIX_LEN: usize = MAGIC.len() + 8;
 
 const PREFIX_BYTES: u64 = PREFIX_LEN as u64;
 
@@ -92,6 +92,25 @@ impl Layout {
                 .saturating_add(OVERHEAD),
         }
     }
+}
+
+// How many bytes of a sealed file come before its first piece, from the
+// first `PREFIX_LEN` bytes of the file: what must be there to open it.
+pub fn header_bytes(prefix: &[u8]) -> Result<u64> {
+    let (magic, rest) = prefix
+        .split_first_chunk::<8>()
+        .ok_or_else(|| Error::invalid("a sealed file is truncated or damaged"))?;
+    let length = rest
+        .first_chunk::<8>()
+        .ok_or_else(|| Error::invalid("a sealed file is truncated or damaged"))?;
+    if magic != MAGIC {
+        return Err(Error::invalid("not a sealed file"));
+    }
+
+    Ok(Layout {
+        length: u64::from_be_bytes(*length),
+    }
+    .header_end())
 }
 
 // The length of the sealed file of `length` bytes. Its pieces of zeros are
@@ -228,6 +247,14 @@ impl SealedFile {
 
     pub fn pieces(&self) -> u64 {
         self.layout.pieces()
+    }
+
+    // Where piece `index` sits in the sealed file, as an offset and a length.
+    pub fn piece_span(&self, index: u64) -> (u64, u64) {
+        (
+            self.layout.slot(index),
+            self.layout.piece_bytes(index) + OVERHEAD,
+        )
     }
 
     pub fn holds_data(&self, index: u64) -> bool {

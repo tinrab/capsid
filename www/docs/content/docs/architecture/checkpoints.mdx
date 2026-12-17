@@ -45,6 +45,14 @@ When the guest touches a page, the page server decrypts the piece that holds it 
 If the page server fails before then, it stops the VM, whose missing memory would otherwise read as zeros.
 A host without a userfaultfd, which `capsid doctor` reports, makes an opened copy for these restores too.
 
+A fork or a move to another worker reads the checkpoint straight from the worker that holds it, over the cluster's certificates; the controllers' routes tell both workers which checkpoints one may read from the other.
+The machine state, the disk, and the start of the memory file come first, and the restore starts as soon as they're there, on a page server that asks the copy for each piece the guest touches before it has arrived.
+The copy fetches those pieces before the rest, which it fetches in order, and once every piece is there and the file matches its hash, it is an ordinary copy that later forks on that worker share.
+A worker without a userfaultfd copies the whole checkpoint before the restore starts.
+The holder keeps the files it serves open until the copy is done, so a move that removes its checkpoint once the sandbox runs on the new worker doesn't cut the copy short.
+A worker that can't reach the holder, such as one started with `--control-only`, copies the checkpoint from an export on the controllers instead, which the leader asks the holder for the first time a worker needs it.
+If the holder is offline, only an export made before helps; `capsid checkpoint export` makes one.
+
 **Move** takes a checkpoint, restores it on another worker under the same name, and removes the original.
 If the restore fails, the original is brought back.
 

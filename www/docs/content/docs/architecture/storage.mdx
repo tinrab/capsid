@@ -77,8 +77,8 @@ If the connection drops, the copy continues from the last piece.
 When everything has arrived, the receiver checks the hash and only then gives the file its real name.
 So a half-copied disk never looks like a finished one.
 
-Workers don't send disks to each other directly.
-They upload to the controllers and download from them, which also means that the copy survives if the first worker dies.
+Workers send volumes and backups to each other through the controllers: they upload to the controllers and download from them, which also means that the copy survives if the first worker dies.
+A checkpoint goes from the worker that holds it straight to the one that restores it, and through an export on the controllers only when the two can't connect or the holder is offline.
 
 ## Objects of buckets
 
