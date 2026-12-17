@@ -7,7 +7,7 @@ use std::{
 use capsid_core::{Category, frame, len_u64};
 use capsid_database::{AuthorityEpoch, Result, StoreError, records};
 use capsid_host::secret::{
-    Binding, Context, MAX_SECRET_BYTES, Record, SealedReader, SealedWriter, SealingKey,
+    Context, MAX_SECRET_BYTES, SealedReader, SealedWriter, SealingKey, StreamBinding,
 };
 use capsid_model::{
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
@@ -128,8 +128,8 @@ pub fn write_snapshot(
     Ok(header)
 }
 
-fn binding(header: &SnapshotHeader) -> Binding {
-    Binding::Snapshot {
+fn binding(header: &SnapshotHeader) -> StreamBinding {
+    StreamBinding {
         authority: header.authority,
         snapshot: header.id,
     }
@@ -190,7 +190,7 @@ struct Payload<'a, R> {
 impl<R: Read> Payload<'_, R> {
     // Whether another chunk was read.
     fn next(&mut self) -> Result<bool> {
-        let record = self.records.next_record().map_err(|error| {
+        let record = self.records.next_chunk().map_err(|error| {
             if error.category() == Category::InvalidInput {
                 invalid_snapshot("a chunk does not open; the file is damaged")
             } else {
@@ -198,14 +198,11 @@ impl<R: Read> Payload<'_, R> {
             }
         })?;
         match record {
-            Some(Record::Data(chunk)) => {
+            Some(chunk) => {
                 self.buffer = chunk.expose().to_vec();
                 self.position = 0;
                 Ok(true)
             }
-            Some(Record::Zeros(_)) => Err(invalid_snapshot(
-                "a chunk does not open; the file is damaged",
-            )),
             None => Ok(false),
         }
     }

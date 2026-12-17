@@ -479,7 +479,8 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
 }
 
 #[test]
-fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
+fn test_a_fork_on_another_worker_sends_no_export_and_an_operators_export_reaches_the_source()
+-> Result {
     use capsid_model::checkpoint::{CreateRequest, Export, State};
 
     let mut store = testing::store()?;
@@ -522,13 +523,19 @@ fn test_a_fork_on_another_worker_sends_the_source_worker_an_export() -> Result {
             .on(other)
             .fork(record.id),
     )?;
-    let sent: Vec<_> = drain(&mut store)?
-        .into_iter()
-        .filter(|command| command.instance.id == source.id)
-        .flat_map(|command| command.checkpoints)
-        .collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].export, Some(Export::Requested));
+    let mut sent = |store: &mut ControllerStore| -> Result<Vec<_>> {
+        Ok(drain(store)?
+            .into_iter()
+            .filter(|command| command.instance.id == source.id)
+            .flat_map(|command| command.checkpoints)
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(sent(&mut store)?, []);
+
+    store.export_checkpoint("parked")?;
+    let exports = sent(&mut store)?;
+    assert_eq!(exports.len(), 1);
+    assert_eq!(exports[0].export, Some(Export::Requested));
     Ok(())
 }
 

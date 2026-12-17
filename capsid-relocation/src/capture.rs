@@ -4,7 +4,7 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{
     CaptureFailure, CaptureIntent,
     keys::{self, KeyRequest, Keys, Lookup},
-    verify_manifest,
+    opened, verify_manifest,
 };
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, IgnoreNotFound};
@@ -104,6 +104,7 @@ fn capture_or_explain(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint
 }
 
 fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
+    opened::remove(root, record.id)?;
     fs::remove_dir_all(root.checkpoint(record.id)).ignore_not_found()?;
     if root.checkpoints().try_exists()? {
         capsid_host::sync_directory(root.checkpoints())?;
@@ -230,6 +231,11 @@ fn verified_manifest(
         ));
     }
 
-    verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
+    verify_manifest(
+        &manifest,
+        &root.checkpoint(manifest.id),
+        root,
+        &config.runtime.firecracker()?.firecracker,
+    )?;
     Ok(manifest)
 }

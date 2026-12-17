@@ -70,6 +70,10 @@ pub const SEGMENT_ALPN: &[u8] = b"capsid-segment-v1";
 // Calls to a ledger's sequencer from a worker whose sandboxes bind it.
 pub const LEDGER_ALPN: &[u8] = b"capsid-ledger-v1";
 
+// Reads of a checkpoint's files from the worker that holds it, by a worker
+// that restores it, over one connection for the whole copy.
+pub const CHECKPOINT_ALPN: &[u8] = b"capsid-checkpoint-v1";
+
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

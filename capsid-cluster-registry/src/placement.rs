@@ -106,15 +106,16 @@ pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result
         .collect())
 }
 
-// The placement candidates that can restore a checkpoint with this manifest.
+// The placement candidates that can restore a checkpoint with this manifest,
+// kept by `holder`.
 pub fn restore_candidates(
     root: &StateRoot,
     store: &ControllerStore,
     manifest: &Manifest,
+    holder: NodeId,
 ) -> Result<Vec<Candidate>> {
     // The worker that captured it has the files; any other one needs room for
     // a copy.
-    let holder = store.find_instance(manifest.instance)?.worker;
     Ok(placement_candidates(root, store)?
         .into_iter()
         .filter(|candidate| {

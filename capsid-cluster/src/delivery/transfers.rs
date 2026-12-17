@@ -1,12 +1,16 @@
 use std::{
     collections::{BTreeSet, HashSet},
     future,
+    sync::Arc,
     time::Duration,
 };
 
 use capsid_artifact::{ArtifactCache, image::transfer_objects};
 use capsid_bundle as bundle;
-use capsid_checkpoint::transfer as checkpoints;
+use capsid_checkpoint::{
+    opened,
+    transfer::{self as checkpoints, lazy},
+};
 use capsid_cluster_protocol::{CHUNK_BYTES, Route};
 use capsid_core::{Category, ErrorReport, throttle::Every, units};
 use capsid_dataset::{self as dataset, Key, Output};
@@ -14,7 +18,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    CheckpointId, DesiredState, InstanceId, ObservedState,
+    CheckpointId, DesiredState, InstanceId, NodeId, ObservedState,
     cluster::{Role, WorkerSession},
     volume::Volume,
 };
@@ -25,19 +29,22 @@ use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use tokio::{
+    sync::Mutex as AsyncMutex,
     task::{self, JoinSet},
     time,
 };
 
 use crate::{
     artifacts,
-    delivery::{Loop, RETRY_INTERVAL, Status},
+    checkpoint_reads::HolderReads,
+    delivery::{Loop, RETRY_INTERVAL, Status, TransferOptions},
     dispatch::{
         Artifact, Asset, BundleChunk, CheckpointChunk, DatasetChunk, DatasetStep, DatasetUpload,
         Image, ImageRequest, Subject, Upload, VolumeChunk,
     },
     enrolled::Signals,
     polling::SessionWork,
+    private_services::RouteTable,
 };
 
 // Work that no signal announced, such as a checkpoint whose source has only
@@ -116,6 +123,7 @@ pub(crate) struct Transfers {
     // The controller on this host keeps bundles that no instance here uses,
     // and sweeps them itself.
     beside_controller: bool,
+    restores_lazily: bool,
     swept: Every,
     images: Lane,
     bundles: Lane,
@@ -138,14 +146,15 @@ impl Transfers {
         link: MemberLink,
         signals: Signals,
         status: Status,
-        beside_controller: bool,
+        options: TransferOptions,
     ) -> Self {
         Self {
             root,
             link,
             signals,
             status,
-            beside_controller,
+            beside_controller: options.beside_controller,
+            restores_lazily: options.restores_lazily,
             swept: Every::new(bundle::SWEEP_INTERVAL),
             images: Lane::default(),
             bundles: Lane::default(),
@@ -177,6 +186,7 @@ impl Transfers {
             link: self.link.clone(),
             session,
             beside_controller: self.beside_controller,
+            restores_lazily: self.restores_lazily,
         }
     }
 
@@ -303,6 +313,7 @@ impl Transfers {
             .map(|(_, source)| source.checkpoint)
             .collect();
         checkpoints::sweep(&self.root, &restores)?;
+        opened::sweep(&self.root)?;
         snapshot::sweep(&self.root)?;
         Ok(())
     }
@@ -467,6 +478,20 @@ fn used_datasets(root: &StateRoot, journal: &WorkerJournal) -> Result<BTreeSet<K
     Ok(used)
 }
 
+// The worker that holds checkpoint `id` for this one to read, when its
+// routes name one and a way to reach it.
+fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
+    let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    Ok(RouteTable::load(root)?.and_then(|table| {
+        table
+            .checkpoints
+            .iter()
+            .find(|route| route.checkpoint == id && route.holder != here)
+            .map(|route| route.holder)
+            .filter(|holder| table.ingress.contains_key(holder))
+    }))
+}
+
 fn missing_checkpoints(root: &StateRoot) -> Result<Vec<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
@@ -489,6 +514,7 @@ struct Leader {
     link: MemberLink,
     session: WorkerSession,
     beside_controller: bool,
+    restores_lazily: bool,
 }
 
 impl Leader {
@@ -602,10 +628,44 @@ impl Leader {
         }
     }
 
-    // A restore on another worker than the checkpoint's source waits here until
-    // the controllers hold the export.
+    // A restore reads its checkpoint from the worker that holds it, when its
+    // routes reach one, and otherwise, or when the holder fails, from an
+    // export on the controllers, which the first ask requests and which is
+    // asked for again until they hold it.
     async fn fetch_checkpoint(&self, instance: InstanceId, id: CheckpointId) -> Result<()> {
-        let fetched = checkpoints::fetch(&self.root, id, None, Retention::Sweep, |part, offset| {
+        if let Some(holder) = holder(&self.root, id)?
+            && self.fetch_held_checkpoint(holder, id).await.is_ok()
+        {
+            return Ok(());
+        }
+
+        let fetched = self.fetch_exported_checkpoint(instance, id).await;
+        self.unless_busy(fetched).await
+    }
+
+    async fn fetch_held_checkpoint(&self, holder: NodeId, id: CheckpointId) -> Result<()> {
+        let reads = Arc::new(AsyncMutex::new(HolderReads::new(
+            self.root.clone(),
+            holder,
+            id,
+        )));
+        let read = |part, offset| {
+            let reads = Arc::clone(&reads);
+            async move { reads.lock().await.read(part, offset).await }
+        };
+        if self.restores_lazily {
+            lazy::fetch(&self.root, id, read).await
+        } else {
+            checkpoints::fetch(&self.root, id, None, Retention::Sweep, read).await
+        }
+    }
+
+    async fn fetch_exported_checkpoint(
+        &self,
+        instance: InstanceId,
+        id: CheckpointId,
+    ) -> Result<()> {
+        checkpoints::fetch(&self.root, id, None, Retention::Sweep, |part, offset| {
             let request = Artifact::Checkpoint(CheckpointChunk {
                 session: self.session,
                 instance,
@@ -615,8 +675,7 @@ impl Leader {
             });
             async move { self.artifact(&request).await }
         })
-        .await;
-        self.unless_busy(fetched).await
+        .await
     }
 
     async fn export(&self, id: CheckpointId) -> Result<()> {
@@ -776,9 +835,10 @@ mod tests {
                 link: MemberLink::new(directory.clone(), Role::Worker),
                 root: directory,
                 beside_controller: false,
+                restores_lazily: false,
                 session: WorkerSession {
                     cluster: capsid_model::ClusterId::new(),
-                    node: capsid_model::NodeId::new(),
+                    node: NodeId::new(),
                     agent: capsid_model::AgentTag {
                         id: capsid_model::AgentId::new(),
                         generation: num::NonZeroU64::MIN,

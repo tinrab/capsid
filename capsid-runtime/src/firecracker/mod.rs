@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-pub use api::{VmState, create_snapshot, listens, load_snapshot, set_state, state};
+pub use api::{MemorySource, VmState, create_snapshot, listens, load_snapshot, set_state, state};
 use capsid_core::files;
 use capsid_host::{StateRoot, systemd};
 use capsid_model::{AttemptId, RuntimeMode};
@@ -38,6 +38,9 @@ pub const CONFIG: &str = "config.json";
 pub const API_SOCKET: &str = "api.sock";
 
 pub const VSOCK_SOCKET: &str = "vsock.sock";
+
+// The page server's socket, which a restore's VMM connects to for its memory.
+pub const MEMORY_SOCKET: &str = "memory.sock";
 
 // The directory a capture writes its snapshot into, and the snapshot copies
 // a restore loads from.

@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_core::{Category, io_category};
+use capsid_host::verified;
 use capsid_protocol::ContentDigest;
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,7 @@ impl Artifact {
         })
     }
 
+    // Hashes the file unless it was verified and is unchanged since.
     pub fn verify(&self) -> Result<(), ArtifactError> {
         let mut source = File::open(&self.path).map_err(io_error(&self.path))?;
         let metadata = source.metadata().map_err(io_error(&self.path))?;
@@ -109,11 +111,17 @@ impl Artifact {
             });
         }
 
+        if verified::is_verified(&source, &metadata, &self.digest) {
+            return Ok(());
+        }
+
         if ContentDigest::read(&mut source).map_err(io_error(&self.path))? != self.digest {
             return Err(ArtifactError::Checksum {
                 path: self.path.clone(),
             });
         }
+
+        verified::record_verified(&source, &metadata, &self.digest);
         Ok(())
     }
 

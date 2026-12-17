@@ -4,6 +4,7 @@ mod launch;
 mod private;
 mod random;
 mod sealed;
+mod sealed_file;
 mod shamir;
 mod value;
 
@@ -34,7 +35,11 @@ pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
 pub use random::random_hex;
-pub use sealed::{Binding, Record, SealedReader, SealedWriter, open_file, seal_file, sealed_bound};
+pub use sealed::{SealedReader, SealedWriter, StreamBinding};
+pub use sealed_file::{
+    FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, header_bytes, open_file, seal_file,
+    sealed_length,
+};
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
 
@@ -58,12 +63,13 @@ enum Purpose {
     Credential = 6,
     SnapshotKey = 7,
     SnapshotChunk = 8,
-    FileRecord = 9,
+    FileHeader = 9,
     CheckpointKey = 10,
     AcmeAccount = 11,
     TlsKey = 12,
     KmsKey = 13,
     CaKey = 14,
+    FilePiece = 15,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -259,25 +265,32 @@ impl Context {
         )
     }
 
-    // One record of a sealed file, the file numbered `file` of the artifact
-    // `artifact`. The artifact's key is its own, so no cluster is bound.
-    pub fn file_record(
-        artifact: Uuid,
-        file: u8,
-        index: u64,
-        zeros: bool,
-        last: bool,
-    ) -> Result<Self> {
+    // The envelope `index` of the map of a sealed file, the file numbered
+    // `file` of the artifact `artifact`, whose plaintext is `length` bytes.
+    // The artifact's key is its own, so no cluster is bound.
+    pub fn file_header(artifact: Uuid, file: u8, index: u64, length: u64) -> Result<Self> {
+        Self::file(Purpose::FileHeader, artifact, file, index, length)
+    }
+
+    // Piece `index` of the same sealed file.
+    pub fn file_piece(artifact: Uuid, file: u8, index: u64, length: u64) -> Result<Self> {
+        Self::file(Purpose::FilePiece, artifact, file, index, length)
+    }
+
+    fn file(purpose: Purpose, artifact: Uuid, file: u8, index: u64, length: u64) -> Result<Self> {
         identity(artifact)?;
+        // A file of at most 2^64 bytes has fewer than 2^48 pieces, which
+        // leaves the top byte for the file's number.
+        if index >> 56 != 0 {
+            return Err(Error::invalid("a sealed piece index is out of range"));
+        }
+
         Ok(Self {
-            purpose: Purpose::FileRecord,
+            purpose,
             authority: Uuid::nil(),
             project: Uuid::nil(),
             secret: artifact,
-            numbers: [
-                index,
-                u64::from(file) << 2 | u64::from(zeros) << 1 | u64::from(last),
-            ],
+            numbers: [u64::from(file) << 56 | index, length],
         })
     }
 

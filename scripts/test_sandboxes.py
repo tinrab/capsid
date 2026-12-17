@@ -12,6 +12,8 @@ back, and move off a draining worker.
 
 import contextlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -43,6 +45,31 @@ SERVER_PROBE = (
     "import urllib.request;"
     "print(urllib.request.urlopen('http://127.0.0.1:8000/served.txt', timeout=2).read().decode())"
 )
+
+
+def vm_directory(root: Path, sandbox: capsid.Sandbox) -> Path:
+    """The directory of a sandbox's VM: its jail's root, or the attempt's `vm`."""
+    attempt = sandbox.inspect()["attempt"]
+    jail = root / "jails" / "firecracker" / attempt / "root"
+    return jail if jail.exists() else root / "attempts" / attempt / "vm"
+
+
+# The inode of the memory file a sandbox's VM maps.
+def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
+    return (vm_directory(root, sandbox) / "restore-memory").stat().st_ino
+
+
+def userfaultfd(jailed: bool) -> bool:
+    """Whether the host's VMMs can create a userfaultfd, as `capsid doctor` checks."""
+    device = Path("/dev/userfaultfd")
+    if jailed:
+        return device.is_char_device()
+    sysctl = Path("/proc/sys/vm/unprivileged_userfaultfd")
+    return (
+        (device.is_char_device() and os.access(device, os.R_OK | os.W_OK))
+        or (sysctl.exists() and sysctl.read_text().strip() == "1")
+        or os.geteuid() == 0
+    )
 
 
 def ticking(sandbox):
@@ -125,7 +152,7 @@ def cluster(
         "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
     )
     started = time.monotonic()
-    forks = box.fork(2, spread=False)
+    forks = box.fork(2)
     report["cluster_fork_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "forks of a sandbox kept beside it start on the same worker",
@@ -144,11 +171,18 @@ def cluster(
     [away] = box.fork(1, node=nodes[1])
     report["cluster_away_fork_seconds"] = round(time.monotonic() - started, 3)
     report.check(
-        "a fork starts on the other worker from a checkpoint exported to the controller",
+        "a fork starts on the other worker, reading the checkpoint from the worker that holds it",
         away.inspect()["worker"] == nodes[1]
         and ticking(away)
         and away.read("before.txt") == b"written before the fork\n",
     )
+    # The cluster's workers run without the jailer; where they can make a
+    # userfaultfd, the fork starts on a page server while its copy arrives.
+    if userfaultfd(jailed=False):
+        report.check(
+            "a fork on the other worker starts on a page server, with no plain memory file",
+            not (vm_directory(root / "worker1", away) / "restore-memory").exists(),
+        )
     machines = {machine(fork) for fork in [*forks, away]}
     report.check(
         "each fork has its own machine identity on either worker",
@@ -190,13 +224,17 @@ def cluster(
         and not holds(root / "worker0" / "checkpoints" / checkpoint.id, marker),
     )
     started = time.monotonic()
-    spread = checkpoint.fork(4)
+    spread = checkpoint.fork(4, spread=True)
     report["cluster_spread_fork_seconds"] = round(time.monotonic() - started, 3)
     placed = [fork.inspect()["worker"] for fork in spread]
     report["cluster_spread_workers"] = placed
     report.check(
-        "forks of a sandbox on a worker spread over both workers by default",
+        "forks of a sandbox on a worker spread over both workers when asked",
         set(placed) == set(nodes),
+    )
+    report.check(
+        "forks on the other worker need no export of the checkpoint",
+        "export" not in cli.json("checkpoint", "inspect", checkpoint.id),
     )
     for fork in spread:
         fork.remove()
@@ -318,7 +356,9 @@ def main():
         session.command("pull", args.image, timeout=900)
         cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
         if args.cluster:
-            nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
+            nodes = start_cluster(
+                session, root, output, args.assets.resolve(), workers, ingress=True
+            )
 
             def wait_online(node):
                 session.wait(
@@ -481,14 +521,57 @@ def main():
             "a checkpoint's files hold no copy of the guest's memory or disk",
             len(marker) == 32 and not holds(root / "checkpoints" / saved.id, marker),
         )
+        copy = root / "opened" / saved.id
+        report.check(
+            "a capture keeps its plaintext as the checkpoint's opened copy",
+            (copy / "memory").exists() and (copy / "private.ext4").exists(),
+        )
         [opened] = saved.fork(1)
         report.check(
             "a fork opens the sealed checkpoint with the guest's memory and disk",
             opened.read("/root/marker").decode() == marker,
         )
-        opened.remove()
-        saved.remove()
+        report.check(
+            "the source and a fork map the one opened copy of the checkpoint",
+            restore_inode(root, opened)
+            == restore_inode(root, box)
+            == (copy / "memory").stat().st_ino,
+        )
+        # As if the sweep had removed the idle copy: the next fork opens it again.
+        shutil.rmtree(copy)
+        [again] = saved.fork(1)
+        report.check(
+            "a fork with no opened copy opens the sealed checkpoint once more",
+            again.read("/root/marker").decode() == marker
+            and restore_inode(root, again) == (copy / "memory").stat().st_ino,
+        )
+        # Without an opened copy, a restore serves its memory from the sealed
+        # file when the host has a userfaultfd, and opens a copy otherwise.
         holder.kill()
+        box.stop()
+        shutil.rmtree(copy)
+        saved.restore()
+        memory = vm_directory(root, box) / "restore-memory"
+        restored = box.read("/root/marker").decode() == marker and ticking(box)
+        if userfaultfd(not args.diagnostic_unjailed):
+            report.check(
+                "a restore with no opened copy serves its memory from the sealed file",
+                restored and not memory.exists() and not copy.exists(),
+            )
+        else:
+            report.check(
+                "a host without a userfaultfd restores from an opened copy",
+                restored and memory.exists() and copy.exists(),
+            )
+        saved.remove()
+        report.check(
+            "removing a checkpoint removes its opened copy, and its forks keep running",
+            not copy.exists()
+            and opened.read("/root/marker").decode() == marker
+            and again.exec("true").returncode == 0,
+        )
+        opened.remove()
+        again.remove()
 
         started = time.monotonic()
         forks = box.fork(4)

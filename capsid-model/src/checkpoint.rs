@@ -3,8 +3,8 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, Operation, ProjectId, RequestId,
-    RuntimeMode, access::Principal, placement::Rules,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
+    RequestId, RuntimeMode, access::Principal, placement::Rules,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +156,10 @@ pub struct Checkpoint {
 
     pub instance: InstanceId,
 
+    // The worker that captured it and keeps its files; the instance may move
+    // on and leave them there.
+    pub holder: NodeId,
+
     pub source_attempt: AttemptId,
 
     pub create_request: RequestId,
@@ -217,6 +221,18 @@ pub struct RestoreReply {
     pub checkpoint: Checkpoint,
 
     pub operation: Operation,
+}
+
+// Who reads a checkpoint from the worker that holds it: the workers of the
+// attempts that restore it. Both ends find it in their route table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointRoute {
+    pub checkpoint: CheckpointId,
+
+    pub holder: NodeId,
+
+    pub readers: Vec<NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

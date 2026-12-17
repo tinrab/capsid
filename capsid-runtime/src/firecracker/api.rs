@@ -51,6 +51,15 @@ struct SnapshotCreate<'a> {
 #[derive(Serialize)]
 enum BackendType {
     File,
+    Uffd,
+}
+
+// Where a restored VM's memory comes from: a file it maps, or a page server
+// on a Unix socket that fills it as the guest touches it.
+#[derive(Debug, Clone, Copy)]
+pub enum MemorySource<'a> {
+    File(&'a str),
+    PageServer(&'a str),
 }
 
 #[derive(Serialize)]
@@ -111,7 +120,16 @@ pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()>
     )
 }
 
-pub fn load_snapshot(socket: &Path, machine: &str, memory: &str, vsock: &str) -> Result<()> {
+pub fn load_snapshot(
+    socket: &Path,
+    machine: &str,
+    memory: MemorySource<'_>,
+    vsock: &str,
+) -> Result<()> {
+    let (backend_type, backend_path) = match memory {
+        MemorySource::File(path) => (BackendType::File, path),
+        MemorySource::PageServer(path) => (BackendType::Uffd, path),
+    };
     send_json(
         socket,
         "PUT",
@@ -119,8 +137,8 @@ pub fn load_snapshot(socket: &Path, machine: &str, memory: &str, vsock: &str) ->
         &SnapshotLoad {
             snapshot_path: machine,
             mem_backend: MemoryBackend {
-                backend_type: BackendType::File,
-                backend_path: memory,
+                backend_type,
+                backend_path,
             },
             resume_vm: false,
             vsock_override: VsockOverride { uds_path: vsock },

@@ -5,7 +5,7 @@ use std::{
     fs::{self, DirBuilder, File},
     io::{self, ErrorKind},
     num::NonZero,
-    os::unix::fs::{DirBuilderExt as _, PermissionsExt},
+    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt},
     path::{Path, PathBuf},
     result,
     time::{Duration, Instant, SystemTime},
@@ -15,7 +15,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{
     self as checkpoint, compatibility,
     keys::{self, host_key},
-    restore,
+    opened, restore,
 };
 use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
@@ -36,7 +36,7 @@ use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 // Snapshots take at most one part in this many of the disk that nothing else
 // uses.
@@ -334,49 +334,36 @@ pub(crate) fn claim(
             return gvisor::claim(state, config, &source, &manifest, disk);
         }
 
-        for (name, target, size) in [
-            (SNAPSHOT_MEMORY, RESTORE_MEMORY, manifest.memory_bytes),
-            (SNAPSHOT_MACHINE, RESTORE_MACHINE, manifest.machine_bytes),
+        for (name, size) in [
+            (SNAPSHOT_MEMORY, manifest.memory_bytes),
+            (SNAPSHOT_MACHINE, manifest.machine_bytes),
+            (PRIVATE_DISK, manifest.disk_bytes),
         ] {
             if open_file(&source.join(name))?.metadata()?.len() != size {
                 return Err(Error::invalid("snapshot file size does not match"));
             }
+        }
 
-            fs::remove_file(vm.join(target)).ignore_not_found()?;
-            match &key {
-                None => fs::hard_link(source.join(name), vm.join(target))?,
-                // Each restore opens its own copy, which only its VMM reads.
-                Some(key) => {
-                    let file = keys::open(
-                        key,
-                        keys::binding(manifest.checkpoint, name)?,
-                        &source.join(name),
-                        &vm.join(target),
-                    )?;
-                    if config.mode == RuntimeMode::Jailed {
-                        capsid_host::fchown_nobody(&file)?;
-                    }
-
-                    file.set_permissions(fs::Permissions::from_mode(0o400))?;
-                }
+        // Clones of a sealed snapshot share one opened copy of it, as clones
+        // of a plain one share the snapshot's own files.
+        let (plain, _opening) = match &key {
+            None => (source.clone(), None),
+            Some(key) => {
+                let (opened, lock) = open_once(&source, &manifest, key, config.mode)?;
+                (opened, Some(lock))
             }
+        };
+        for (name, target) in [
+            (SNAPSHOT_MEMORY, RESTORE_MEMORY),
+            (SNAPSHOT_MACHINE, RESTORE_MACHINE),
+        ] {
+            fs::remove_file(vm.join(target)).ignore_not_found()?;
+            fs::hard_link(plain.join(name), vm.join(target))?;
         }
 
         let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
         fs::remove_file(staging.path()).ignore_not_found()?;
-        let output = match &key {
-            Some(key) => keys::open(
-                key,
-                keys::binding(manifest.checkpoint, PRIVATE_DISK)?,
-                &source.join(PRIVATE_DISK),
-                staging.path(),
-            )?,
-            None => capsid_host::clone_private(
-                &source.join(PRIVATE_DISK),
-                staging.path(),
-                Some(manifest.disk_bytes),
-            )?,
-        };
+        let output = capsid_host::clone_private(&plain.join(PRIVATE_DISK), staging.path(), None)?;
         if config.mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&output)?;
         }
@@ -415,6 +402,77 @@ pub(crate) fn claim(
         sockets: manifest.sockets,
         hold,
     }))
+}
+
+// The plaintext of a sealed snapshot, which its clones link while it lasts;
+// the sweep removes it once no clone has linked it for a while.
+const OPENED: &str = "opened";
+
+// Held while the opened copy is made, linked, or removed.
+const OPENING: &str = "opening.lock";
+
+fn open_once(
+    source: &Path,
+    manifest: &Manifest,
+    key: &SealingKey,
+    mode: RuntimeMode,
+) -> Result<(PathBuf, FileLock)> {
+    let opened = source.join(OPENED);
+    let lock = capsid_host::lock_file(&source.join(OPENING))?;
+    if opened.try_exists()? {
+        return Ok((opened, lock));
+    }
+
+    let staging = source.join(format!(".{OPENED}"));
+    remove_root(&staging)?;
+    files::private_directory(&staging)?;
+    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
+        let file = keys::open(
+            key,
+            keys::binding(manifest.checkpoint, name)?,
+            &source.join(name),
+            &staging.join(name),
+        )?;
+        if name == PRIVATE_DISK {
+            continue;
+        }
+
+        if mode == RuntimeMode::Jailed {
+            capsid_host::fchown_nobody(&file)?;
+        }
+
+        file.set_permissions(fs::Permissions::from_mode(0o400))?;
+    }
+
+    capsid_host::rename_durable(&staging, &opened)?;
+    Ok((opened, lock))
+}
+
+// Removes a snapshot's opened copy that no clone has linked for a while.
+fn drop_unused_opened(snapshot: &Path) -> Result<()> {
+    let opened = snapshot.join(OPENED);
+    if !opened.try_exists()? || !opened::unused_for(&opened, opened::IDLE)? {
+        return Ok(());
+    }
+
+    if let Some(_lock) = capsid_host::try_lock_file(&snapshot.join(OPENING))?
+        && opened::unused_for(&opened, opened::IDLE)?
+    {
+        remove_root(&opened)?;
+    }
+    Ok(())
+}
+
+// Blocks taken by a snapshot's opened copy.
+fn opened_bytes(snapshot: &Path) -> Result<u64> {
+    let mut bytes = 0_u64;
+    let Some(entries) = fs::read_dir(snapshot.join(OPENED)).ignore_not_found()? else {
+        return Ok(0);
+    };
+    for entry in entries {
+        bytes = bytes.saturating_add(entry?.metadata()?.blocks().saturating_mul(512));
+    }
+    Ok(bytes)
 }
 
 enum Opening {
@@ -457,6 +515,7 @@ pub(crate) fn resume(
         restore.checkpoint,
         restore.source_attempt,
         restore.after_setup,
+        false,
     )
 }
 
@@ -711,6 +770,7 @@ fn list(state: &StateRoot) -> Result<Vec<Stored>> {
                 None => continue,
             },
         };
+        let bytes = bytes.saturating_add(opened_bytes(&path)?);
         snapshots.push(Stored {
             path,
             used,
@@ -795,6 +855,8 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
             empty(&stored.path)?;
         } else if !stored.path.join(MANIFEST).try_exists()? {
             removed += usize::from(remove(&stored.path)?);
+        } else {
+            drop_unused_opened(&stored.path)?;
         }
     }
 

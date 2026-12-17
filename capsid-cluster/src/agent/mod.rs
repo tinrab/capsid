@@ -12,7 +12,7 @@ use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{Streams, gateway as guest};
-use capsid_host::{ServiceTask, StateRoot};
+use capsid_host::{ServiceTask, StateRoot, userfault};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
 };
@@ -23,7 +23,7 @@ use capsid_membership::{
     renew_locked,
 };
 use capsid_model::{
-    AgentTag, ClusterId, NodeId, ProcessIdentity,
+    AgentTag, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Endpoint, Labels, Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
@@ -45,7 +45,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     attachments::worker::{Attachments, Handles},
     checkpoint_keys::LeaderKeys,
-    delivery::{Delivery, Replicated},
+    delivery::{Delivery, Replicated, TransferOptions},
     durables::ShardOwners,
     edge::{Replicas, Shares},
     enrolled::Enrolled,
@@ -649,6 +649,9 @@ impl Services {
             ..WorkerConfig::new(host)
         })?;
 
+        // A restore may start before its checkpoint has arrived only where a
+        // page server can serve the memory as it arrives.
+        let restores_lazily = userfault::available(worker.mode == RuntimeMode::Jailed);
         let worker = Enrolled::start(worker)?;
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
@@ -661,7 +664,10 @@ impl Services {
                 shards: shards.clone(),
                 ledgers: ledgers.clone(),
             },
-            matches!(reach, Reach::Controller),
+            TransferOptions {
+                beside_controller: matches!(reach, Reach::Controller),
+                restores_lazily,
+            },
         )?;
         let attachments = Attachments::start(
             root.clone(),

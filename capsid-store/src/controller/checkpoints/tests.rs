@@ -203,7 +203,7 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
 }
 
 #[test]
-fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() -> Result {
+fn test_a_fork_on_another_worker_reads_from_the_holder_and_an_export_is_the_operators() -> Result {
     let mut store = testing::store()?;
     let (holder, other) = (NodeId::new(), NodeId::new());
     let on = |node, name| NewInstance {
@@ -244,17 +244,26 @@ fn test_a_fork_on_another_worker_requests_one_export_that_the_source_finishes() 
     };
 
     store.create_instance(on(holder, "beside").fork(record.id))?;
-    assert_eq!(store.find_checkpoint("parked")?.export, None);
-    assert_eq!(exports(&store)?, []);
+    assert_eq!(store.checkpoint_routes(holder)?, []);
 
     store.create_instance(on(other, "away").fork(record.id))?;
     store.create_instance(on(other, "again").fork(record.id))?;
+    assert_eq!(store.find_checkpoint("parked")?.export, None);
+    assert_eq!(exports(&store)?, []);
+    let route = CheckpointRoute {
+        checkpoint: record.id,
+        holder,
+        readers: vec![other],
+    };
+    assert_eq!(store.checkpoint_routes(holder)?, vec![route.clone()]);
+    assert_eq!(store.checkpoint_routes(other)?, [route]);
+    assert_eq!(store.checkpoint_routes(NodeId::new())?, []);
+
     assert_eq!(
-        store.find_checkpoint("parked")?.export,
+        store.export_checkpoint("parked")?.export,
         Some(Export::Requested)
     );
     assert_eq!(exports(&store)?.len(), 1);
-
     store.finish_checkpoint_export(record.id)?;
     assert_eq!(store.find_checkpoint("parked")?.export, Some(Export::Ready));
     assert_eq!(exports(&store)?, []);

@@ -104,6 +104,9 @@ directory! {
         checkpoints = "checkpoints";
         checkpoint_lock = "checkpoints.lock";
         checkpoint_promises = "checkpoint-promises";
+        // The plaintext of checkpoints that restores here map, one directory
+        // each, shared by every sandbox started from it.
+        opened = "opened";
         // The storage of durables: a directory for each class, with one for
         // each shard this worker keeps.
         durables = "durables";

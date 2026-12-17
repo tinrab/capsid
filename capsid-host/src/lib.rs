@@ -16,6 +16,8 @@ pub mod systemd;
 mod task;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod userfault;
+pub mod verified;
 
 pub use boot_time::BootTime;
 pub use copy::{copy_exact, create_private};

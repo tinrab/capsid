@@ -10,7 +10,7 @@ use std::{
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::restore;
+use capsid_checkpoint::{pages::PageServer, restore};
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
@@ -80,6 +80,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         snapshot: None,
         setup: None,
         clone: None,
+        memory: None,
     }
     .run();
     // Keep the lock until child termination and final publication are confirmed.
@@ -279,6 +280,8 @@ pub(crate) struct Attempt<'a> {
     pub snapshot: Option<snapshot::Plan>,
     pub setup: Option<snapshot::Plan>,
     pub clone: Option<snapshot::Restore>,
+    // Where a restore's memory comes from, from its preparation to its load.
+    memory: Option<restore::Memory>,
 }
 
 struct Launched {
@@ -287,6 +290,7 @@ struct Launched {
     network: Option<NetworkLease>,
     publications: TcpPorts,
     serial: Option<JoinHandle<capsid_host::Result<()>>>,
+    pages: Option<PageServer>,
 }
 
 impl Attempt<'_> {
@@ -352,6 +356,7 @@ impl Attempt<'_> {
             network,
             publications,
             serial,
+            pages: None,
         };
         let result = self.monitor(&root, &mut launched, environment);
         self.shut_down(launched, result)
@@ -484,7 +489,7 @@ impl Attempt<'_> {
         let private = state.instance(config.instance);
         files::private_directory(&private)?;
         if config.restore.is_some() {
-            restore::prepare(state, config, &root)?;
+            self.memory = Some(restore::prepare(state, config, &root)?);
         }
 
         let disk = private.private_disk();
@@ -665,8 +670,8 @@ impl Attempt<'_> {
         launched: &mut Launched,
         environment: Option<LaunchEnvironment>,
     ) -> Result<()> {
-        if self.config.restore.is_some() {
-            restore::load(self.config, root)?;
+        if let Some(memory) = self.memory.take() {
+            launched.pages = restore::load(self.config, root, memory)?;
         }
 
         if let Some(clone) = &mut self.clone {
@@ -724,8 +729,10 @@ impl Attempt<'_> {
         }
 
         let exit = launched.process.wait()?;
+        // A page server that failed killed the VMM, and says why.
+        let pages_result = launched.pages.map_or(Ok(()), PageServer::join);
         let disk_result = self.release_disks(launched.disk.as_mut());
-        let result = result.and(disk_result);
+        let result = result.and(pages_result).and(disk_result);
         let network_result = launched
             .network
             .as_mut()

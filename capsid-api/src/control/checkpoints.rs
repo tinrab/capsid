@@ -195,13 +195,13 @@ impl Request for Fork {
         }
 
         worker::validate_image(context.root, &template)?;
-        let candidates = restore_candidates(context.root, context.store, manifest)?;
+        let candidates = restore_candidates(context.root, context.store, manifest, record.holder)?;
         if candidates.is_empty() {
             return Err(Error::busy("no online worker can restore this checkpoint"));
         }
 
-        // The source's worker holds the checkpoint's files.
-        let source = context.store.find_instance(record.instance)?.worker;
+        // Forks stay beside the checkpoint's files unless placed elsewhere.
+        let holder = record.holder;
         Ok(context
             .store
             .create_instances(forks.into_iter().map(|(request, spec)| {
@@ -209,7 +209,7 @@ impl Request for Fork {
                 if placed {
                     new.scheduled(&candidates)
                 } else {
-                    new.targeted(source, &candidates)
+                    new.targeted(holder, &candidates)
                 }
             }))?)
     }

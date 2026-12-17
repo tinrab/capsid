@@ -26,6 +26,16 @@ use crate::{
     private_calls::CallCounter,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TransferOptions {
+    // The controller on this host keeps bundles that no instance here uses,
+    // and sweeps them itself.
+    pub beside_controller: bool,
+    // A restore here may start while its checkpoint still arrives from the
+    // worker that holds it.
+    pub restores_lazily: bool,
+}
+
 // How long a loop waits after an error.
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -88,7 +98,7 @@ impl Delivery {
         calls: &CallCounter,
         shares: &Shares,
         replicated: &Replicated,
-        beside_controller: bool,
+        options: TransferOptions,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
         let status = Status::default();
@@ -124,7 +134,7 @@ impl Delivery {
                     link.clone(),
                     signals.clone(),
                     status.clone(),
-                    beside_controller,
+                    options,
                 ),
             ),
             status,

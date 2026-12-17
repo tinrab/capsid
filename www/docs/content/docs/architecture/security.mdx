@@ -97,8 +97,10 @@ It is encrypted under a key that each host keeps in `/dev/shm`, and a host resta
 `capsid doctor` checks that `/dev/shm` is a tmpfs; without one a host keeps no such snapshots.
 A snapshot of a guest that has booted and waits for its launch is not encrypted: it holds nothing of the launch.
 
-What a running sandbox uses is not encrypted: its disk, and the copy of a checkpoint's memory it was started from.
-Nor are the blocks that an unencrypted file of a capture leaves on the disk after it is deleted.
+What a running sandbox uses is not encrypted: its disk, and the opened copy of the checkpoint or snapshot it was started from.
+A host keeps one opened copy of a checkpoint for all the sandboxes it starts from it, and a capture leaves its unencrypted files as that copy; the copy stays for ten minutes after the last sandbox that uses it stops, or until its checkpoint is removed.
+A restore that finds no opened copy, on a host with a userfaultfd, decrypts memory straight into the VM through its [page server](/docs/architecture/checkpoints), so that memory is never written to disk unencrypted; its disk and CPU state are.
+Nor are the blocks that a deleted unencrypted file leaves on the disk encrypted; only full-disk encryption covers them.
 
 ## Edge certificates
 

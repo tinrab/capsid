@@ -11,7 +11,7 @@ use std::{
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_checkpoint::{
     keys::{self, KeyRequest, Lookup},
-    transfer as checkpoints,
+    transfer::{self as checkpoints, lazy},
 };
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_dataset as dataset;
@@ -481,13 +481,16 @@ impl Worker {
             return self.wait(instance, PendingReason::FetchingDataset);
         }
 
-        // And a checkpoint that another worker captured, once the controllers
-        // hold its export, and its key, which the supervisor opens it with.
+        // And a checkpoint that another worker captured, once it is here or
+        // a lazy copy has what a restore starts with, and its key, which the
+        // supervisor opens it with.
         if let Some(source) = self
             .journal
             .checkpoint_restore_source(instance.id, instance.attempt)?
         {
-            if !checkpoints::present(&self.root, source.checkpoint) {
+            if !checkpoints::present(&self.root, source.checkpoint)
+                && !lazy::ready(&self.root, source.checkpoint)
+            {
                 return Ok(());
             }
 

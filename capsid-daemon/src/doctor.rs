@@ -12,6 +12,7 @@ use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{
     effective_capabilities, find_executable,
     secret::{KeyDirectory, MEMORY},
+    userfault,
 };
 use capsid_model::{RuntimeMode, versions};
 use capsid_preparation as preparation;
@@ -232,6 +233,28 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         key_directory(),
         "Mount a tmpfs on /dev/shm; without one the worker keeps no snapshots taken after an application's setup.",
     ));
+    report.checks.push(Check::from_result(
+        "userfaultfd",
+        userfaultfd(),
+        "Run a kernel with /dev/userfaultfd (Linux 6.1 or later); without it, restores open a plain copy of a checkpoint's memory on disk instead of serving it from the sealed file.",
+    ));
+}
+
+// A restore that finds no opened copy serves its memory from a page server,
+// which needs a userfaultfd that the VMM creates.
+fn userfaultfd() -> Result<String, ProbeError> {
+    if !userfault::available(true) {
+        return Err(ProbeError::Unmet("/dev/userfaultfd is missing".into()));
+    }
+
+    if userfault::available(false) {
+        Ok("/dev/userfaultfd is present, and VMMs without the jailer may use it too".into())
+    } else {
+        Ok(
+            "/dev/userfaultfd is present for jailed VMMs; VMMs without the jailer can't use it"
+                .into(),
+        )
+    }
 }
 
 // Keys that seal snapshots after a setup, and that a worker hands its

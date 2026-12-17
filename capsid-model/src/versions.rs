@@ -3,7 +3,7 @@ pub const CLUSTER_PROTOCOL: u32 = 3;
 pub const STATE_RECORD: u32 = 3;
 
 // Checkpoint manifests, whose files are sealed.
-pub const CHECKPOINT: u32 = 4;
+pub const CHECKPOINT: u32 = 5;
 
 pub const DOCTOR_REPORT: u32 = 1;
 

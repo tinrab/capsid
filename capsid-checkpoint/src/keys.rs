@@ -1,6 +1,5 @@
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, Write},
     path::Path,
 };
 
@@ -8,7 +7,7 @@ use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    secret::{Binding, KeyDirectory, SealingKey, open_file, seal_file},
+    secret::{FileBinding, KeyDirectory, SealingKey, open_file, seal_file},
 };
 use capsid_model::{AttemptId, CheckpointId, InstanceId};
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
@@ -123,36 +122,31 @@ pub fn discard(root: &StateRoot, attempt: AttemptId) -> Result<()> {
 
 // Each file of a checkpoint is sealed for its place, so files can't be
 // swapped within a checkpoint or between checkpoints.
-pub fn binding(checkpoint: CheckpointId, file: &str) -> Result<Binding> {
+pub fn binding(checkpoint: CheckpointId, file: &str) -> Result<FileBinding> {
     let file = match file {
         SNAPSHOT_MEMORY => 1,
         SNAPSHOT_MACHINE => 2,
         PRIVATE_DISK => 3,
         _ => return Err(Error::internal("not a checkpoint file")),
     };
-    Ok(Binding::File {
+    Ok(FileBinding {
         artifact: checkpoint.as_uuid(),
         file,
     })
 }
 
 // Seals `source` into a new private file at `target`.
-pub fn seal(key: &SealingKey, binding: Binding, source: &Path, target: &Path) -> Result<()> {
-    let input = File::open(source)?;
-    let mut out = BufWriter::new(capsid_host::create_private(target)?);
-    seal_file(key, binding, &input, &mut out)?;
-    out.flush()?;
-    out.into_inner()
-        .map_err(|error| Error::from(error.into_error()))?
-        .sync_all()?;
+pub fn seal(key: &SealingKey, binding: FileBinding, source: &Path, target: &Path) -> Result<()> {
+    let file = capsid_host::create_private(target)?;
+    seal_file(key, binding, &File::open(source)?, &file)?;
+    file.sync_all()?;
     Ok(())
 }
 
 // Opens the sealed file `source` into a new private file at `target`.
-pub fn open(key: &SealingKey, binding: Binding, source: &Path, target: &Path) -> Result<File> {
+pub fn open(key: &SealingKey, binding: FileBinding, source: &Path, target: &Path) -> Result<File> {
     let file = capsid_host::create_private(target)?;
-    let mut input = BufReader::new(File::open(source)?);
-    open_file(key, binding, &mut input, &file)?;
+    open_file(key, binding, File::open(source)?, &file)?;
     file.sync_all()?;
     Ok(file)
 }

@@ -1,4 +1,4 @@
-use std::{os::unix::fs::FileExt, path::Path};
+use std::{fs::File, os::unix::fs::FileExt, path::Path};
 
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
@@ -31,7 +31,12 @@ pub enum Part {
 // Answers a request at offset with one data extent of at most EXTENT_BYTES,
 // or with the length of the hole there, so a sparse file travels as its data.
 pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
-    let file = open_file(path)?;
+    read_extent_from(&open_file(path)?, offset)
+}
+
+// `read_extent` from a file already open, which a holder keeps open so a
+// reader's copy outlives the file's removal.
+pub fn read_extent_from(file: &File, offset: u64) -> Result<Vec<u8>> {
     let size = file.metadata()?.len();
     if offset >= size {
         return Err(Error::invalid(
@@ -39,7 +44,7 @@ pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
         ));
     }
 
-    let data = match seek(&file, SeekFrom::Data(offset)) {
+    let data = match seek(file, SeekFrom::Data(offset)) {
         Ok(data) => data.min(size),
         Err(Errno::NXIO) => size,
         Err(error) => return Err(error.into()),
@@ -50,7 +55,7 @@ pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
         return Ok(reply);
     }
 
-    let end = seek(&file, SeekFrom::Hole(offset))?
+    let end = seek(file, SeekFrom::Hole(offset))?
         .min(size)
         .min(offset + len_u64(EXTENT_BYTES));
     let mut reply = vec![DATA; 1 + to_usize(end - offset, "transfer extent length")?];

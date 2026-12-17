@@ -405,6 +405,7 @@ A `Process` has `stdout` and `stderr` as bytes, `text` for standard output as a 
 `wait()` waits for a spawned command, and `kill()` sends it SIGTERM.
 
 A `Checkpoint` has `fork(n=1)`, `restore()` to take the original back to that point, `export()` to keep a copy on the controllers, and `remove()`.
+Forks start beside the checkpoint, where they share its memory; `fork` and `Sandbox.fork` take `spread=True` to place them on any worker that can restore it, or `node` to name one.
 
 ## Inside a sandbox
 
