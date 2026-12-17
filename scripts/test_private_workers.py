@@ -99,10 +99,21 @@ def lab(args):
                 if child.poll() is None:
                     child.terminate()
                     child.wait(timeout=10)
-            for index in range(len(namespaces)):
+
+            # A veth goes with its namespace, so a link listed here may be
+            # gone by the time it is deleted.
+            def linked(name):
                 links = json.loads(command("ip", "-j", "link"))
-                if any(v["ifname"] == f"control{index}" for v in links):
-                    command("ip", "link", "del", f"control{index}")
+                return any(link["ifname"] == name for link in links)
+
+            for index in range(len(namespaces)):
+                name = f"control{index}"
+                if linked(name):
+                    try:
+                        command("ip", "link", "del", name)
+                    except RuntimeError:
+                        if linked(name):
+                            raise
 
         cluster = Cluster(report, session, 2, cpus=2, shared=True)
         workers = cluster.workers

@@ -94,7 +94,7 @@ def serve(storage, port, mode):
     )
 
 
-def attach(client, port, *, target="/workspaces/alpha", remote="/data", options=""):
+def attach(client, port, *, target="/mnt/alpha", remote="/data", options=""):
     quoted = shlex.quote(target)
     execute(
         client,
@@ -137,7 +137,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
         attach(guest, port)
     report.check("dynamic mounts after application launch")
     started = time.monotonic()
-    execute(child, "/bin/workspace-probe publish /workspaces/alpha/result first")
+    execute(child, "/bin/workspace-probe publish /mnt/alpha/result first")
     report["sessions"] = {
         "writer": child.request({"kind": "exec_status", "exec_id": "mount-2300"}),
         "reader": parent.request({"kind": "exec_status", "exec_id": "mount-2301"}),
@@ -150,23 +150,23 @@ def sshfs_probe(storage, parent, child, bridges, report):
     }
     report["publication_probe"] = {
         "storage": execute(storage, "/bin/busybox find /state/storage/alpha -type f"),
-        "writer": execute(child, "/bin/busybox ls -la /workspaces/alpha"),
-        "reader": execute(parent, "/bin/busybox ls -la /workspaces/alpha"),
+        "writer": execute(child, "/bin/busybox ls -la /mnt/alpha"),
+        "reader": execute(parent, "/bin/busybox ls -la /mnt/alpha"),
     }
-    assert execute(parent, "cat /workspaces/alpha/result") == "first"
+    assert execute(parent, "cat /mnt/alpha/result") == "first"
     report["visibility_ms"] = (time.monotonic() - started) * 1000
     report.check("writer fsync and atomic publication visible after reader reopen")
-    execute(parent, "echo forbidden > /workspaces/alpha/forbidden", success=False)
-    assert execute(child, "test ! -e /workspaces/alpha/forbidden") == ""
+    execute(parent, "echo forbidden > /mnt/alpha/forbidden", success=False)
+    assert execute(child, "test ! -e /mnt/alpha/forbidden") == ""
     report.check("server read-only grant rejects guest root on a writable client mount")
-    execute(child, "/bin/workspace-probe publish /workspaces/alpha/result second")
-    assert execute(parent, "cat /workspaces/alpha/result") == "second"
+    execute(child, "/bin/workspace-probe publish /mnt/alpha/result second")
+    assert execute(parent, "cat /mnt/alpha/result") == "second"
     report.check("atomic replacement visible to live reader")
     if report["workspace_quotas"]:
         execute(storage, "/bin/workspace-probe quota /dev/vdd 65536 16")
         execute(
             child,
-            "/bin/busybox dd if=/dev/zero of=/workspaces/alpha/quota-large bs=4096 count=256",
+            "/bin/busybox dd if=/dev/zero of=/mnt/alpha/quota-large bs=4096 count=256",
             success=False,
         )
         byte_usage, inode_usage = map(
@@ -174,18 +174,18 @@ def sshfs_probe(storage, parent, child, bridges, report):
         )
         assert 0 < byte_usage <= 65536, (byte_usage, inode_usage)
         execute(storage, "echo receipt > /state/storage/control-receipt")
-        assert execute(parent, "cat /workspaces/alpha/result") == "second"
-        execute(child, "/bin/busybox rm /workspaces/alpha/quota-large")
+        assert execute(parent, "cat /mnt/alpha/result") == "second"
+        execute(child, "/bin/busybox rm /mnt/alpha/quota-large")
         execute(
             child,
-            "set -e; for i in $(/bin/busybox seq 1 40); do touch /workspaces/alpha/quota-$i; done",
+            "set -e; for i in $(/bin/busybox seq 1 40); do touch /mnt/alpha/quota-$i; done",
             success=False,
         )
         byte_usage, inode_usage = map(
             int, execute(storage, "/bin/workspace-probe quota-status /dev/vdd").split()
         )
         assert inode_usage == 16, (byte_usage, inode_usage)
-        execute(child, "/bin/busybox rm /workspaces/alpha/quota-*")
+        execute(child, "/bin/busybox rm /mnt/alpha/quota-*")
         report["quota_usage_after_inode_limit"] = {
             "bytes": byte_usage,
             "inodes": inode_usage,
@@ -203,17 +203,16 @@ def sshfs_probe(storage, parent, child, bridges, report):
     attach(
         parent,
         2302,
-        target="/workspaces/scope",
+        target="/mnt/scope",
         remote="/",
         options=",follow_symlinks,no_contain_symlinks",
     )
-    execute(child, "/bin/busybox ln -s /state/private /workspaces/alpha/escape")
+    execute(child, "/bin/busybox ln -s /state/private /mnt/alpha/escape")
     for path in ("state/private", "beta/secret", "data/escape"):
-        execute(parent, f"cat /workspaces/scope/{path}", success=False)
+        execute(parent, f"cat /mnt/scope/{path}", success=False)
     execute(
         parent,
-        "mkdir -p /workspaces/claim; /bin/sshfs unused:/data /workspaces/claim "
-        "-f -o vsock=2:2300",
+        "mkdir -p /mnt/claim; /bin/sshfs unused:/data /mnt/claim -f -o vsock=2:2300",
         success=False,
     )
     report.check(
@@ -224,23 +223,22 @@ def sshfs_probe(storage, parent, child, bridges, report):
         {"kind": "exec_status", "exec_id": "server-2300"},
         lambda r: r.get("state", {}).get("kind") == "exited",
     )
-    execute(child, "echo stale > /workspaces/alpha/stale", success=False)
+    execute(child, "echo stale > /mnt/alpha/stale", success=False)
     report["disconnected_io"] = execute(
-        child, "/bin/workspace-probe assert-disconnected /workspaces/alpha/result"
+        child, "/bin/workspace-probe assert-disconnected /mnt/alpha/result"
     )
-    assert execute(parent, "test ! -e /workspaces/alpha/stale") == ""
+    assert execute(parent, "test ! -e /mnt/alpha/stale") == ""
     bridges.pop(0).close()
     report.check("confirmed server termination fences mounted writer")
     serve(storage, 2303, "writer")
     bridges.append(Bridge(parent, storage, 2303))
-    attach(parent, 2303, target="/workspaces/replacement")
-    execute(parent, "/bin/workspace-probe publish /workspaces/replacement/result third")
-    assert execute(parent, "cat /workspaces/alpha/result") == "third"
-    execute(child, "echo stale > /workspaces/alpha/stale", success=False)
+    attach(parent, 2303, target="/mnt/replacement")
+    execute(parent, "/bin/workspace-probe publish /mnt/replacement/result third")
+    assert execute(parent, "cat /mnt/alpha/result") == "third"
+    execute(child, "echo stale > /mnt/alpha/stale", success=False)
     execute(
         child,
-        "mkdir -p /workspaces/claim; /bin/sshfs unused:/data /workspaces/claim "
-        "-f -o vsock=2:2303",
+        "mkdir -p /mnt/claim; /bin/sshfs unused:/data /mnt/claim -f -o vsock=2:2303",
         success=False,
     )
     report.check("replacement writer succeeds while old guest stays fenced")
@@ -254,7 +252,7 @@ def sshfs_probe(storage, parent, child, bridges, report):
         for target in targets:
             execute(
                 guest,
-                f"while /bin/busybox umount /workspaces/{target}; do :; done",
+                f"while /bin/busybox umount /mnt/{target}; do :; done",
             )
     for bridge in bridges:
         bridge.close()
@@ -343,21 +341,21 @@ EXPORT {
     for guest in (child, parent):
         execute(
             guest,
-            "mkdir -p /workspaces/alpha; /bin/busybox mount -t nfs4 "
+            "mkdir -p /mnt/alpha; /bin/busybox mount -t nfs4 "
             "-o vers=4.1,proto=tcp,addr=127.0.0.1,clientaddr=127.0.0.1,port=2049,"
-            "soft,timeo=10,retrans=1 127.0.0.1:/alpha /workspaces/alpha",
+            "soft,timeo=10,retrans=1 127.0.0.1:/alpha /mnt/alpha",
         )
-        assert execute(guest, "cat /workspaces/alpha/.workspace") == "alpha\n"
+        assert execute(guest, "cat /mnt/alpha/.workspace") == "alpha\n"
         mounts = execute(guest, "cat /proc/mounts")
         entry = next(
-            line for line in mounts.splitlines() if " /workspaces/alpha nfs4 " in line
+            line for line in mounts.splitlines() if " /mnt/alpha nfs4 " in line
         )
         assert "vers=4.1," in entry, entry
         report.setdefault("nfs_mounts", []).append(entry)
     report.check("NFSv4.1 dynamic mounts through fixed vsock routes")
-    execute(child, "/bin/workspace-probe publish /workspaces/alpha/result nfs")
-    assert execute(parent, "cat /workspaces/alpha/result") == "nfs"
-    execute(parent, "echo forbidden > /workspaces/alpha/forbidden", success=False)
+    execute(child, "/bin/workspace-probe publish /mnt/alpha/result nfs")
+    assert execute(parent, "cat /mnt/alpha/result") == "nfs"
+    execute(parent, "echo forbidden > /mnt/alpha/forbidden", success=False)
     report.check("NFS publication and server read-only enforcement")
     report["service_memory"] = execute(
         storage,
@@ -365,7 +363,7 @@ EXPORT {
         "/bin/busybox awk '/^(Name|VmRSS|VmHWM|Threads):/ {print}' /proc/$pid/status; done",
     )
     for guest in (child, parent):
-        execute(guest, "/bin/busybox umount /workspaces/alpha")
+        execute(guest, "/bin/busybox umount /mnt/alpha")
     for bridge in bridges:
         bridge.close()
     bridges.clear()

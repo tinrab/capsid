@@ -127,6 +127,26 @@ def main():
             daemon_args=("--seal-file", key),
         )
         report.defer(session.stop_daemon)
+
+        # Sandboxes have supervisors that outlive the daemon.
+        @report.defer
+        def remove_instances():
+            if session.daemon is None or session.daemon.poll() is not None:
+                return
+            for function in session.json("function", "ls", expected=None) or []:
+                session.execute(
+                    "function",
+                    "rm",
+                    function["name"],
+                    expected=None,
+                    timeout=300,
+                )
+            for instance in session.json("--all-projects", "ps", expected=None) or []:
+                session.execute(
+                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
+                )
+                session.execute("--all-projects", "rm", instance["id"], expected=None)
+
         subprocess.run(
             [session.capsid, "keyring", "keygen", "--output", key],
             capture_output=True,

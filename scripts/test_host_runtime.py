@@ -16,6 +16,7 @@ or instance behind; a second run of the Python layout uses its interpreter.
 
 import os
 import subprocess
+import uuid
 from pathlib import Path
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
@@ -86,7 +87,7 @@ def main():
             "set",
             "hosted",
             "--runtimes",
-            "host/standard",
+            "host",
             "--host-ports",
             f"{port}-{port}",
         )
@@ -102,11 +103,14 @@ def main():
             "host",
             timeout=300,
         )
+        # A queued run waits only while its client asks again, so the run
+        # is sent once more, as the same request, after the restart.
+        waited = (
+            *("run", "-d", "--name", "waited", "--request-id", str(uuid.uuid4())),
+            *(*host, "base", "--", "-c", "true"),
+        )
         with subprocess.Popen(
-            [
-                *(session.capsid, "--socket", session.socket_path, *dev),
-                *("run", "-d", "--name", "waited", *host, "base", "--", "-c", "true"),
-            ],
+            [*(session.capsid, "--socket", session.socket_path, *dev), *waited],
             env=session.environment,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -121,6 +125,7 @@ def main():
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
         session.start()
+        session.command(*dev, *waited, timeout=120)
         session.wait(
             lambda: (
                 session.json(*dev, "inspect", "waited")["observed"]["kind"] == "stopped"

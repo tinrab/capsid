@@ -198,7 +198,7 @@ class Route:
         assert self.error is None, self.error
 
 
-def mount(client, storage, port, grant, routes, target="/workspaces/alpha"):
+def mount(client, storage, port, grant, routes, target="/mnt/alpha"):
     execute(
         client,
         f"mkdir -p {target}; /bin/busybox mount -t tmpfs -o ro,nodev,nosuid,size=4k unavailable {target}",

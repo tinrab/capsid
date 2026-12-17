@@ -83,31 +83,31 @@ def checks(storage, parent, child, routes, report):
     mount(child, storage, 2400, writer, routes)
     mount(parent, storage, 2401, reader, routes)
     started = time.monotonic()
-    execute(child, "/bin/workspace-probe publish /workspaces/alpha/result first")
-    assert execute(parent, "cat /workspaces/alpha/result") == "first"
-    execute(child, "/bin/workspace-probe publish /workspaces/alpha/result second")
-    assert execute(parent, "cat /workspaces/alpha/result") == "second"
+    execute(child, "/bin/workspace-probe publish /mnt/alpha/result first")
+    assert execute(parent, "cat /mnt/alpha/result") == "first"
+    execute(child, "/bin/workspace-probe publish /mnt/alpha/result second")
+    assert execute(parent, "cat /mnt/alpha/result") == "second"
     report["publish_reopen_ms"] = (time.monotonic() - started) * 1000
     report.check(
         "live reader publication and atomic replacement through service-owned sessions"
     )
-    execute(parent, "echo forbidden > /workspaces/alpha/forbidden", success=False)
+    execute(parent, "echo forbidden > /mnt/alpha/forbidden", success=False)
     execute(
         child,
-        f"/bin/busybox ln -s /storage/workspaces/{foreign}/data /workspaces/alpha/foreign",
+        f"/bin/busybox ln -s /storage/workspaces/{foreign}/data /mnt/alpha/foreign",
     )
-    execute(parent, "cat /workspaces/alpha/foreign/result", success=False)
-    execute(child, "/bin/busybox ln -s /state/private /workspaces/alpha/private")
-    execute(parent, "cat /workspaces/alpha/private", success=False)
+    execute(parent, "cat /mnt/alpha/foreign/result", success=False)
+    execute(child, "/bin/busybox ln -s /state/private /mnt/alpha/private")
+    execute(parent, "cat /mnt/alpha/private", success=False)
     report.check("reader root cannot write or follow foreign and private paths")
     execute(
         child,
-        "/bin/busybox dd if=/dev/zero of=/workspaces/alpha/large bs=4096 count=256",
+        "/bin/busybox dd if=/dev/zero of=/mnt/alpha/large bs=4096 count=256",
         success=False,
     )
     execute(
         child,
-        "for n in $(/bin/busybox seq 1 32); do touch /workspaces/alpha/i-$n || exit 1; done",
+        "for n in $(/bin/busybox seq 1 32); do touch /mnt/alpha/i-$n || exit 1; done",
         success=False,
     )
     usage = rpc(storage, {"kind": "inspect", "workspace": workspace})
@@ -136,19 +136,17 @@ def checks(storage, parent, child, routes, report):
         5,
         description="revoked client transport closing",
     )
-    execute(child, "/bin/workspace-probe assert-disconnected /workspaces/alpha/result")
+    execute(child, "/bin/workspace-probe assert-disconnected /mnt/alpha/result")
     replacement = grant(storage, workspace, child)
     rpc(storage, {"kind": "grant", "grant": replacement})
-    mount(child, storage, 2402, replacement, routes, target="/workspaces/replacement")
+    mount(child, storage, 2402, replacement, routes, target="/mnt/replacement")
     execute(
         child,
-        "/bin/busybox rm /workspaces/replacement/large /workspaces/replacement/i-* /workspaces/replacement/foreign /workspaces/replacement/private",
+        "/bin/busybox rm /mnt/replacement/large /mnt/replacement/i-* /mnt/replacement/foreign /mnt/replacement/private",
     )
-    execute(
-        child, "/bin/workspace-probe publish /workspaces/replacement/result retained"
-    )
-    assert execute(parent, "cat /workspaces/alpha/result") == "retained"
-    execute(child, "/bin/workspace-probe assert-disconnected /workspaces/alpha/result")
+    execute(child, "/bin/workspace-probe publish /mnt/replacement/result retained")
+    assert execute(parent, "cat /mnt/alpha/result") == "retained"
+    execute(child, "/bin/workspace-probe assert-disconnected /mnt/alpha/result")
     report.check(
         "confirmed writer revocation precedes replacement while old client stays mounted and fenced"
     )
@@ -169,8 +167,8 @@ def checks(storage, parent, child, routes, report):
             rpc(storage, {"kind": "grant", "grant": old})["grant"]["state"] == "revoked"
         )
     for client, port, target in (
-        (parent, 2401, "/workspaces/alpha"),
-        (child, 2402, "/workspaces/replacement"),
+        (parent, 2401, "/mnt/alpha"),
+        (child, 2402, "/mnt/replacement"),
     ):
         client.wait(
             {"kind": "exec_status", "exec_id": f"mount-{port}"},
@@ -307,8 +305,8 @@ def main():
         assert rpc(storage, create)["state"] == "ready"
         recovered = grant(storage, workspace, parent, "read_only")
         rpc(storage, {"kind": "grant", "grant": recovered})
-        mount(parent, storage, 2403, recovered, routes, target="/workspaces/recovered")
-        assert execute(parent, "cat /workspaces/recovered/result") == "retained"
+        mount(parent, storage, 2403, recovered, routes, target="/mnt/recovered")
+        assert execute(parent, "cat /mnt/recovered/result") == "retained"
         rpc(storage, {"kind": "revoke", "grant": recovered})
         rpc(storage, {**create, "kind": "delete"}, lose_response=True)
         assert rpc(storage, {**create, "kind": "delete"})["state"] == "removed"
