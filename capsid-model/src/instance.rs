@@ -320,6 +320,11 @@ pub struct Instance {
     // Why the last sleep or wake failed; the sandbox ran on as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_error: Option<String>,
+
+    // When the current run's lifetime ends: set as an attempt is asked to
+    // start, and kept through a sleep and its wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_ends: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

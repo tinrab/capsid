@@ -1,5 +1,6 @@
-use std::time::Duration;
+use std::{fs, io::Write as _, time::Duration};
 
+use capsid_core::millis;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
@@ -12,7 +13,10 @@ use crate::{
     agent::{Agent, MainProcess},
     barrier::Barrier,
     platform,
+    wakefulness::EventKind,
 };
+
+const URANDOM: &str = "/dev/urandom";
 
 impl Agent {
     pub(crate) fn checkpoint_action(
@@ -31,6 +35,7 @@ impl Agent {
                 attempt,
                 realtime_ns,
                 fork,
+                entropy,
             } => {
                 if envelope != attempt {
                     return Err(Error::conflict(
@@ -38,7 +43,7 @@ impl Agent {
                     ));
                 }
 
-                self.bind_checkpoint(checkpoint, attempt, realtime_ns, fork)
+                self.bind_checkpoint(checkpoint, attempt, realtime_ns, fork, &entropy)
             }
             Action::Prepare { checkpoint } => {
                 self.check_envelope(envelope)?;
@@ -70,15 +75,27 @@ impl Agent {
         attempt: AttemptId,
         realtime_ns: u64,
         fork: bool,
+        entropy: &[u8],
     ) -> Result<Status> {
         let barrier = self
             .checkpoint
             .as_mut()
             .ok_or_else(|| Error::not_found("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
-        // gVisor takes the time from the host.
+        // gVisor takes the time and its randomness from the host.
+        let mut slept_ms = None;
         if platform::current() == Platform::Vm {
+            // The guest's clock stopped at the capture.
+            let captured =
+                Duration::try_from(time::clock_gettime(ClockId::Realtime)).unwrap_or_default();
             set_realtime(realtime_ns)?;
+            slept_ms = Some(millis(
+                Duration::from_nanos(realtime_ns).saturating_sub(captured),
+            ));
+            fs::OpenOptions::new()
+                .write(true)
+                .open(URANDOM)?
+                .write_all(entropy)?;
         }
 
         // A fork, or a sandbox restored from a boot snapshot that others
@@ -92,6 +109,15 @@ impl Agent {
             && let Some(credentials) = &self.credentials
         {
             credentials.refresh();
+        }
+
+        // A bind the host asks for again finds the attempt already bound.
+        if attempt != self.attempt {
+            if fork {
+                self.wakefulness.record(EventKind::Forked, None);
+            } else {
+                self.wakefulness.record(EventKind::Woke, slept_ms);
+            }
         }
 
         self.attempt = attempt;
@@ -144,6 +170,9 @@ impl Agent {
         }
 
         self.checkpoint = Some(Barrier::new(checkpoint, self.attempt, before_launch));
+        if !before_launch {
+            self.wakefulness.notify_sleeping();
+        }
         Ok(())
     }
 

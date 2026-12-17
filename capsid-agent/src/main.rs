@@ -11,15 +11,17 @@ mod identity;
 mod inbound;
 mod layer;
 mod lifecycle;
+mod local_api;
 mod pause;
 mod platform;
 mod process;
 mod sessions;
 mod storage;
 mod volumes;
+mod wakefulness;
 mod workspaces;
 
-use std::{process::ExitCode, thread};
+use std::{process::ExitCode, sync::Arc, thread};
 
 use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result, boot, transport::Transport};
@@ -27,7 +29,10 @@ use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
 use nix::unistd::{getpid, sync};
 
-use crate::{agent::Agent, control::Control, identity::ApplicationRoot, process::kill_all};
+use crate::{
+    agent::Agent, control::Control, identity::ApplicationRoot, process::kill_all,
+    wakefulness::Wakefulness,
+};
 
 #[derive(Parser)]
 #[command(name = "capsid-agent", about = "Guest init and application supervisor")]
@@ -72,9 +77,10 @@ fn run() -> Result<()> {
         root.ensure_machine_id(boot.attempt)?;
     }
 
-    let storage = guest::start(&transport)?;
+    let wakefulness = Arc::new(Wakefulness::default());
+    let storage = guest::start(&transport, &wakefulness)?;
 
-    let mut agent = Agent::create(&boot, root, transport.clone(), storage)?;
+    let mut agent = Agent::create(&boot, root, transport.clone(), storage, wakefulness)?;
     Control::start(&boot, &transport, &mut agent)?.serve()?;
     kill_all();
     sync();

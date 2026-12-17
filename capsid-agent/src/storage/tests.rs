@@ -11,6 +11,7 @@ use capsid_protocol::{DurableClassId, durable::SandboxSeat};
 use serde_json::{Value as Json, json};
 
 use super::*;
+use crate::local_api::read_head;
 
 const PAGE_SIZE: usize = 4096;
 

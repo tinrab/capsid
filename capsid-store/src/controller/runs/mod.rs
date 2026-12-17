@@ -514,6 +514,7 @@ impl Creator {
         let worker = choice.node;
         placement::release(tx, request)?;
         let intent = admit_creation(tx, project, request, &spec, worker)?;
+        let lifetime_ends = instances::lifetime_ends(&spec);
         let mut instance = Instance {
             created_by: self.actor.clone(),
             project,
@@ -541,6 +542,7 @@ impl Creator {
             operation: OperationId::new(),
             sleep: None,
             sleep_error: None,
+            lifetime_ends,
         };
         let operation = record_creation(tx, request, &mut instance, fork, intent)?;
         Ok(Outcome::Created(Creation {

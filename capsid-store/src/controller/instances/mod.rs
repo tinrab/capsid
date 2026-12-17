@@ -959,6 +959,11 @@ fn begin_attempt(
     }
 
     instance.attempt = AttemptId::new();
+    // A wake goes on with the lifetime of the run that fell asleep.
+    if instance.sleep.is_none() {
+        instance.lifetime_ends = lifetime_ends(&instance.spec);
+    }
+
     instance.startup_workspaces = workspaces::startup_mounts(tx, id)?;
     instance.observed = ObservedState::Pending {
         stage: StartupStage::Admission,
@@ -1052,6 +1057,12 @@ pub(crate) fn bind_copy_in(
     )?;
 
     Ok(())
+}
+
+// A run's lifetime counts from when its attempt is asked to start.
+pub(crate) fn lifetime_ends(spec: &InstanceSpec) -> Option<UnixMillis> {
+    spec.lifetime_ms
+        .map(|lifetime| UnixMillis::now().after(lifetime))
 }
 
 #[cfg(test)]

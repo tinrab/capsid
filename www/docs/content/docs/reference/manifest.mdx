@@ -53,7 +53,7 @@ In TOML, put plain fields like `replicas` before the first `[table]`.
 | `stop_grace_ms`     | 2,000       | How long the program has after the signal before it's killed, up to 300,000 |
 | `pre_stop`          | none        | A command to run before the signal, as a list                               |
 | `restart`           | `never`     | `never`, `on_failure`, or `unless_stopped`. Jobs use `[job]` instead        |
-| `lifetime_ms`       | no limit    | Stops each attempt after this long, up to 30 days                           |
+| `lifetime_ms`       | no limit    | Stops each attempt this long after it was asked to start, up to 30 days     |
 
 A command has at most 128 arguments of 4,096 bytes each.
 The environment has at most 128 variables, with values of up to 4,096 bytes.

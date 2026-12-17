@@ -145,9 +145,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             deadlines: Deadlines {
                 startup: Instant::now() + STARTUP_TIMEOUT,
                 lifetime: config
-                    .spec
-                    .lifetime_ms
-                    .map(|lifetime| Instant::now() + Duration::from_millis(lifetime)),
+                    .lifetime_ends
+                    .map(|ends| Instant::now() + ends.duration_since(UnixMillis::now())),
                 stop: None,
                 terminal: None,
             },

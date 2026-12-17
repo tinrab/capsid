@@ -161,6 +161,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             instance: created.instance.id,
             attempt,
             spec: created.instance.spec,
+            lifetime_ends: None,
             mode: RuntimeMode::DiagnosticUnjailed,
             runtime: RuntimeConfig::Firecracker(Firecracker {
                 firecracker: "/unused/firecracker".into(),

@@ -299,7 +299,7 @@ impl Request for Wake {
             return Ok(instance);
         }
 
-        context.store.wake_instance(instance.id)?;
+        context.store.wake_instance(instance.id, context.wall)?;
         Ok(context.store.find_instance(instance.id)?)
     }
 }
@@ -452,7 +452,7 @@ pub(crate) fn start(
     }
 
     if instance.sleep.is_some() {
-        match context.store.wake_instance(instance.id)? {
+        match context.store.wake_instance(instance.id, context.wall)? {
             Woken::Waking(Some(operation)) => return Ok(StartReply::Accepted { operation }),
             Woken::Waking(None) => {
                 return Ok(StartReply::Waiting {

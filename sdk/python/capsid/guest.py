@@ -16,12 +16,16 @@ are needed.
     db = capsid.service("db")  # db.ready, db.ordinals; db.follow() for changes
     for event in capsid.events(["workload"]):  # with `events = ["workload"]`
         print(event["name"], event["state"])
+    capsid.hold(600)  # keep the sandbox awake for ten minutes
+    for event in capsid.lifecycle():  # sleeping, woke, forked
+        print(event["kind"])
     capsid.result(b"done")  # read on the host with `capsid result <instance>`
 """
 
 import base64
 import http.client
 import json
+import math
 import os
 import socket
 import urllib.parse
@@ -232,6 +236,33 @@ def events(
         page = _client(client).call("GET", "/events", page_query)
         yield from page["events"]
         after = page["next"]
+
+
+def lifecycle(
+    after: int = 0, wait: float = 30, client: Client | None = None
+) -> Iterator[dict[str, Any]]:
+    """Yield this sandbox's own lifecycle events, forever.
+
+    `sleeping` comes as it is about to be captured, to sleep or for a checkpoint
+    or a move; `woke`, with `slept_ms`, after it continues from a capture; and
+    `forked` in a fork. Each has a `sequence`, numbered from 1 since the sandbox
+    booted, and `after` resumes past one.
+    """
+    while True:
+        query = {"after": after, "wait_ms": _milliseconds(wait)}
+        page = _client(client).call("GET", "/self/events", query)
+        yield from page["events"]
+        after = page["next"]
+
+
+def hold(seconds: float, client: Client | None = None) -> None:
+    """Keep this sandbox awake for `seconds`, at most an hour, while a program
+    works in the background; `hold(0)` lets it go.
+
+    A hold is a lease: call again before it runs out to hold longer, so a
+    program that crashes can't keep the sandbox awake.
+    """
+    _client(client).call("POST", "/self/hold", body={"seconds": math.ceil(seconds)})
 
 
 class Service:

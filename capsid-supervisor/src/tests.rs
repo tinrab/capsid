@@ -68,6 +68,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             priority: Default::default(),
             preemptible: false,
         },
+        lifetime_ends: None,
         mode: RuntimeMode::DiagnosticUnjailed,
         runtime: RuntimeConfig::Firecracker(Firecracker {
             firecracker: "/does/not/exist/firecracker".into(),

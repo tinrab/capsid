@@ -29,13 +29,22 @@ capsid exec box -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/
 A sandbox is busy while any of these is true:
 
 - a command runs in it, including one started with `capsid exec -d` and an SSH shell;
-- a TCP connection into one of its listening ports is open, such as one from `capsid forward`, SSH port forwarding, or a published port.
-
-Programs that use the CPU on their own don't count.
-To keep a background job awake, run it with `capsid exec -d`.
+- a TCP connection into one of its listening ports is open, such as one from `capsid forward`, SSH port forwarding, or a published port;
+- a program in it holds it awake.
 
 Ten minutes after the last of these ends, the sandbox sleeps.
 Its worker checks every 2 seconds, and a sandbox that just started or woke counts as idle from then.
+
+Programs that use the CPU on their own don't count.
+To keep a background job awake, run it with `capsid exec -d`, or let it hold the sandbox awake itself:
+
+```python
+import capsid
+
+capsid.hold(600)  # ten minutes; call again before they run out
+```
+
+A hold lasts at most an hour, and `capsid.hold(0)` lets the sandbox go.
 
 ## See it sleep
 
@@ -77,6 +86,26 @@ If its worker has no memory free for it by then, the call fails with the reason,
 A sleeping sandbox stays on the worker it slept on.
 
 A wake starts a new attempt of the same instance, with the same name, files, and memory.
+Its clock is set again, and its kernel gets fresh random bytes.
+
+## Know when it slept
+
+A program in the sandbox can follow its own sleeps and wakes, for example to reconnect to a database after a long sleep:
+
+```python
+import capsid
+
+for event in capsid.lifecycle():
+    if event["kind"] == "woke":
+        print("slept for", event["slept_ms"], "ms")
+```
+
+The [guest API](/docs/reference/guest-api#sleep-and-wake) has the events.
+
+## Lifetimes
+
+A sandbox started with `--lifetime 2h` stops two hours after it was started, asleep or awake: a wake doesn't start the time again.
+One whose lifetime ends while it sleeps stays stopped, and its saved memory is thrown away.
 
 ## Published ports don't wake it
 

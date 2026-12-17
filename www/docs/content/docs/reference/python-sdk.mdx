@@ -437,6 +437,8 @@ These use the [guest API](/docs/reference/guest-api).
 | `capsid.result(data)`                  | Posts up to 1 MiB as the result                                     |
 | `capsid.broker(name)`                  | The URL of a broker route. `capsid.brokers()` lists all             |
 | `capsid.events(kinds)`                 | Yields the project's events, forever                                |
+| `capsid.lifecycle()`                   | Yields this sandbox's own `sleeping`, `woke`, and `forked` events   |
+| `capsid.hold(seconds)`                 | Keeps this sandbox awake for up to an hour; `hold(0)` lets it go    |
 | `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes  |
 | `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all |
 | `capsid.Ledger(name)`                  | A shared ledger                                                     |

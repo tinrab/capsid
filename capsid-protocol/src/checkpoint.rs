@@ -1,3 +1,4 @@
+use capsid_core::encoding;
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, CheckpointId};
@@ -21,6 +22,11 @@ pub enum Action {
         // guest takes a new machine identity.
         #[serde(default)]
         fork: bool,
+
+        // Random bytes from the host, which the guest mixes into its kernel's
+        // pool, so a restore doesn't go on from its capture's random state.
+        #[serde(with = "encoding")]
+        entropy: Vec<u8>,
     },
 
     Resume {

@@ -174,6 +174,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             spec: instance.spec.clone(),
+            lifetime_ends: instance.lifetime_ends,
             mode: self.mode,
             runtime: self.drivers.runtime(instance.spec.runtime)?,
             gpus,

@@ -302,6 +302,7 @@ impl Controller {
                 instance: instance.id,
                 attempt,
                 spec,
+                lifetime_ends: None,
                 mode: self.mode,
                 runtime: self.drivers.runtime(instance.spec.runtime)?,
                 gpus: None,

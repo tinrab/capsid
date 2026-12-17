@@ -23,13 +23,23 @@ use capsid_protocol::{
 use nix::mount::{MsFlags, mount};
 
 use crate::{
+    local_api::{self, Head},
     platform,
-    storage::{self, Gateway, Head, Storage},
+    storage::{self, Gateway, Storage},
+    wakefulness::{self, Wakefulness},
 };
 
-// Serves the guest API: the storage of a durable sandbox here, and the rest
-// through the host.
-pub(crate) fn start(transport: &Transport) -> Result<Arc<Storage>> {
+// What the agent answers on the guest API itself.
+#[derive(Clone)]
+struct Answerers {
+    storage: Arc<Storage>,
+
+    wakefulness: Arc<Wakefulness>,
+}
+
+// Serves the guest API: the storage of a durable sandbox and the sandbox's
+// own lifecycle here, and the rest through the host.
+pub(crate) fn start(transport: &Transport, wakefulness: &Arc<Wakefulness>) -> Result<Arc<Storage>> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
@@ -56,16 +66,19 @@ pub(crate) fn start(transport: &Transport) -> Result<Arc<Storage>> {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
     let active = Arc::new(AtomicUsize::new(0));
     let shared = Arc::clone(&active);
+    let answerers = Answerers {
+        storage: Arc::clone(&storage),
+        wakefulness: Arc::clone(wakefulness),
+    };
     let host = transport.clone();
-    let served = Arc::clone(&storage);
+    let served = answerers.clone();
     thread::spawn(move || serve(unix.incoming(), &shared, &host, &served));
     // On the host the loopback address is the host's own, which every other
     // instance and process shares, so the API stays on the socket.
     if platform::current() != Platform::Host {
         let tcp = TcpListener::bind(LOOPBACK)?;
         let host = transport.clone();
-        let served = Arc::clone(&storage);
-        thread::spawn(move || serve(tcp.incoming(), &active, &host, &served));
+        thread::spawn(move || serve(tcp.incoming(), &active, &host, &answerers));
     }
     Ok(storage)
 }
@@ -74,7 +87,7 @@ fn serve<S: Local>(
     incoming: impl Iterator<Item = io::Result<S>>,
     active: &Arc<AtomicUsize>,
     transport: &Transport,
-    storage: &Arc<Storage>,
+    answerers: &Answerers,
 ) {
     for local in incoming {
         let Ok(local) = local else { continue };
@@ -85,9 +98,9 @@ fn serve<S: Local>(
 
         let active = Arc::clone(active);
         let transport = transport.clone();
-        let storage = Arc::clone(storage);
+        let answerers = answerers.clone();
         thread::spawn(move || {
-            if let Err(error) = answer(local, &transport, &storage) {
+            if let Err(error) = answer(local, &transport, &answerers) {
                 diagnostic::warning!("local socket: {}", error.report());
             }
 
@@ -96,12 +109,18 @@ fn serve<S: Local>(
     }
 }
 
-// Answers a request to the storage here, and passes any other to the host
-// byte for byte, the head already read included.
-fn answer<S: Local>(mut local: S, transport: &Transport, storage: &Arc<Storage>) -> Result<()> {
-    let head = storage::read_head(&mut local)?;
+// Answers a request to the storage or the lifecycle here, and passes any
+// other to the host byte for byte, the head already read included.
+fn answer<S: Local>(mut local: S, transport: &Transport, answerers: &Answerers) -> Result<()> {
+    let head = local_api::read_head(&mut local)?;
     if storage::serves(&head) {
-        storage::serve(storage, head, &mut local);
+        storage::serve(&answerers.storage, head, &mut local);
+        let _ = Local::shutdown(&local, Shutdown::Both);
+        return Ok(());
+    }
+
+    if wakefulness::serves(&head) {
+        wakefulness::serve(&answerers.wakefulness, &head, &mut local);
         let _ = Local::shutdown(&local, Shutdown::Both);
         return Ok(());
     }

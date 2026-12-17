@@ -54,6 +54,35 @@ Read it on the outside with `capsid result NAME`.
 `GET /v1/events` returns changes in the sandbox's project, of the kinds that its `events` setting allows.
 Pass `next` from one page as `after` for the next one.
 
+## Sleep and wake
+
+The guest agent answers these itself, for the sandbox it runs in.
+
+| Request                                | Does                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------ |
+| `GET /v1/self/events?after=N&wait_ms=` | Returns the sandbox's own `events` after sequence `N`, and `next` to pass as `after` |
+| `POST /v1/self/hold`                   | Keeps the sandbox awake for `seconds`, at most 3,600; `0` lets it go                 |
+
+An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
+
+| Kind       | When                                                                                      |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| `sleeping` | The sandbox is about to be captured: it falls asleep, or a checkpoint or a move takes it  |
+| `woke`     | It goes on after a capture, with `slept_ms`, how long it was captured by the host's clock |
+| `forked`   | It's a fork that just started from a checkpoint                                           |
+
+The agent keeps the newest 64 events.
+A program waiting for events when the sandbox is about to be captured gets `sleeping` up to a second before its processes stop; it may handle it only after the wake.
+After a wake, the clock is set from the host and the kernel's random pool gets fresh bytes from the host.
+
+A hold counts as use, so a sandbox with [`--sleep-after`](/docs/guides/let-idle-sandboxes-sleep) doesn't sleep while it lasts.
+Renew it before it runs out to hold longer: a program that crashes then can't keep the sandbox awake.
+
+```sh
+curl -s http://127.0.0.1:7377/v1/self/hold -H 'content-type: application/json' -d '{"seconds": 600}'
+curl -s 'http://127.0.0.1:7377/v1/self/events?after=0&wait_ms=30000'
+```
+
 ## Private services
 
 `GET /v1/services/NAME` returns the address of a service that the sandbox may call, the ports, and how many backends are ready.

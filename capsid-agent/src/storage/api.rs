@@ -4,19 +4,17 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_core::Category;
 use capsid_durable_sqlite::Value;
 use capsid_guest::{Error, Result};
 use capsid_protocol::guest::{ALARM_PATH, PATH_PREFIX, STORAGE_KV_PATH, STORAGE_SQL_PATH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::storage::Storage;
-
-// As much of a request's head as the agent reads to see where it goes.
-const MAX_HEAD_BYTES: usize = 64 * 1024;
-
-const MAX_HEADERS: usize = 64;
+use crate::{
+    local_api::{Answer, Head, body, reply},
+    storage::Storage,
+};
 
 // As much as one request to the storage carries: a commit's worth of SQL and
 // values.
@@ -26,99 +24,10 @@ const MAX_STATEMENTS: usize = 1024;
 
 const MAX_KEY_BYTES: usize = 2048;
 
-const READ_CHUNK: usize = 8192;
-
-// The start of a request on the guest API, as far as the agent read it.
-pub(crate) struct Head {
-    // What was read, which goes to the host unchanged when the request isn't
-    // the agent's.
-    pub(crate) bytes: Vec<u8>,
-
-    // The length of the head within `bytes`, once it is whole.
-    length: Option<usize>,
-
-    method: String,
-
-    path: String,
-
-    content_length: Option<usize>,
-
-    chunked: bool,
-}
-
-// Reads the head of a request; a head that doesn't parse, or is too long,
-// is passed on as it is.
-pub(crate) fn read_head(local: &mut impl Read) -> Result<Head> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0; READ_CHUNK];
-    loop {
-        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
-        let mut request = httparse::Request::new(&mut headers);
-        match request.parse(&bytes) {
-            Ok(httparse::Status::Complete(length)) => {
-                let header = |name: &str| {
-                    request
-                        .headers
-                        .iter()
-                        .find(|header| header.name.eq_ignore_ascii_case(name))
-                        .map(|header| String::from_utf8_lossy(header.value).trim().to_owned())
-                };
-                let content_length = header("content-length")
-                    .map(|value| value.parse::<usize>())
-                    .transpose()
-                    .map_err(|error| Error::invalid("invalid content length").with_source(error))?;
-                let chunked = header("transfer-encoding")
-                    .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
-                let (method, path) = (
-                    request.method.unwrap_or_default().to_owned(),
-                    request.path.unwrap_or_default().to_owned(),
-                );
-                return Ok(Head {
-                    bytes,
-                    length: Some(length),
-                    method,
-                    path,
-                    content_length,
-                    chunked,
-                });
-            }
-            Ok(httparse::Status::Partial) if bytes.len() < MAX_HEAD_BYTES => {}
-            Ok(httparse::Status::Partial) | Err(_) => return Ok(Head::unread(bytes)),
-        }
-
-        let read = local.read(&mut chunk)?;
-        if read == 0 {
-            return Ok(Head::unread(bytes));
-        }
-
-        bytes.extend_from_slice(&chunk[..read]);
-    }
-}
-
-impl Head {
-    fn unread(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
-            length: None,
-            method: String::new(),
-            path: String::new(),
-            content_length: None,
-            chunked: false,
-        }
-    }
-
-    fn route(&self) -> (&str, Option<&str>) {
-        match self.path.split_once('?') {
-            Some((path, query)) => (path, Some(query)),
-            None => (self.path.as_str(), None),
-        }
-    }
-}
-
 // Whether the agent answers the request itself: the storage and the alarm
 // of a durable sandbox.
 pub(crate) fn serves(head: &Head) -> bool {
-    if head.length.is_none() {
+    if !head.whole() {
         return false;
     }
 
@@ -136,112 +45,14 @@ pub(crate) fn serves(head: &Head) -> bool {
 
 // Answers one request to the storage, then closes the connection.
 pub(crate) fn serve(storage: &Arc<Storage>, head: Head, local: &mut (impl Read + Write)) {
-    let answer = body(&head, local).and_then(|body| handle(storage, &head, &body));
-    let (status, body) = match answer {
-        Ok(Answer { status, body }) => {
-            // Storage that answered belongs to a durable sandbox, so its
-            // alarm is delivered from now on.
-            storage.start_alarms();
-            (status, body)
-        }
-        Err(error) => {
-            let body = serde_json::json!({
-                "failure": error.category(),
-                "reason": error.report().to_string(),
-            });
-            (error.category().status(), Some(body))
-        }
-    };
-    if let Err(error) = respond(local, status, body.as_ref()) {
-        diagnostic::warning!("durable storage response: {}", error.report());
-    }
-}
-
-fn body(head: &Head, local: &mut impl Read) -> Result<Vec<u8>> {
-    if head.chunked {
-        return Err(Error::invalid(
-            "a request to the durable storage carries a content length",
-        ));
+    let answer = body(&head, local, MAX_BODY_BYTES).and_then(|body| handle(storage, &head, &body));
+    // Storage that answered belongs to a durable sandbox, so its alarm is
+    // delivered from now on.
+    if answer.is_ok() {
+        storage.start_alarms();
     }
 
-    let start = head.length.unwrap_or(head.bytes.len());
-    let mut body = head.bytes[start..].to_vec();
-    let length = head.content_length.unwrap_or_default();
-    if length > MAX_BODY_BYTES {
-        return Err(Error::invalid(format!(
-            "a request to the durable storage carries at most {MAX_BODY_BYTES} bytes"
-        )));
-    }
-
-    let mut chunk = [0; READ_CHUNK];
-    while body.len() < length {
-        let read = local.read(&mut chunk)?;
-        if read == 0 {
-            return Err(Error::invalid("the request ended before its body"));
-        }
-
-        body.extend_from_slice(&chunk[..read]);
-    }
-
-    body.truncate(length);
-    Ok(body)
-}
-
-fn respond(local: &mut impl Write, status: u16, body: Option<&Json>) -> Result<()> {
-    let body = match body {
-        Some(body) => serde_json::to_vec(body)?,
-        None => Vec::new(),
-    };
-    let mut response = format!(
-        "HTTP/1.1 {status} {}\r\nconnection: close\r\ncontent-length: {}\r\n",
-        reason(status),
-        body.len()
-    );
-    if !body.is_empty() {
-        response.push_str("content-type: application/json\r\n");
-    }
-
-    response.push_str("\r\n");
-    local.write_all(response.as_bytes())?;
-    local.write_all(&body)?;
-    local.flush()?;
-    Ok(())
-}
-
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        204 => "No Content",
-        400 => "Bad Request",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        503 => "Service Unavailable",
-        507 => "Insufficient Storage",
-        _ => "Status",
-    }
-}
-
-struct Answer {
-    status: u16,
-
-    body: Option<Json>,
-}
-
-impl Answer {
-    fn json(body: Json) -> Self {
-        Self {
-            status: 200,
-            body: Some(body),
-        }
-    }
-
-    fn empty() -> Self {
-        Self {
-            status: 204,
-            body: None,
-        }
-    }
+    reply(local, answer);
 }
 
 #[derive(Deserialize)]
@@ -282,7 +93,7 @@ struct Entry {
 fn handle(storage: &Storage, head: &Head, body: &[u8]) -> Result<Answer> {
     let (path, query) = head.route();
     let path = path.strip_prefix(PATH_PREFIX).unwrap_or(path);
-    let method = head.method.as_str();
+    let method = head.method();
     if path == STORAGE_SQL_PATH {
         return match method {
             "POST" => sql(storage, &serde_json::from_slice(body)?),

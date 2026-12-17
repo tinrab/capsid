@@ -16,3 +16,11 @@ pub fn random_hex(bytes: usize) -> Result<String> {
     }
     Ok(text)
 }
+
+// `length` random bytes from the system source.
+pub fn random_bytes(length: usize) -> Result<Vec<u8>> {
+    let mut random = vec![0_u8; length];
+    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
+    rand::fill(&mut random).map_err(|_| Error::internal("random source failed"))?;
+    Ok(random)
+}

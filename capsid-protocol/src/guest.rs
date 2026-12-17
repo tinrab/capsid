@@ -56,6 +56,12 @@ pub const STORAGE_KV_PATH: &str = "/storage/kv";
 
 pub const ALARM_PATH: &str = "/alarm";
 
+// The sandbox's own lifecycle, which the agent serves as well: the events of
+// its sleeps, wakes, and forks, and the hold that keeps it awake.
+pub const SELF_EVENTS_PATH: &str = "/self/events";
+
+pub const SELF_HOLD_PATH: &str = "/self/hold";
+
 // The environment of a durable sandbox names its class and key, which tells
 // its guest agent to open the key's storage as it starts.
 pub const DURABLE_CLASS_VARIABLE: &str = "CAPSID_DURABLE_CLASS";

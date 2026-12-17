@@ -34,7 +34,7 @@ pub use directory::{KeyDirectory, MEMORY};
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use private::{read_private, read_private_at};
-pub use random::random_hex;
+pub use random::{random_bytes, random_hex};
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
 pub use sealed_file::{
     FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, header_bytes, open_file, seal_file,

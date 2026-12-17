@@ -3,12 +3,15 @@
 
 The suite runs a sandbox with `--sleep-after 1m` against a disposable daemon:
 it sleeps after a minute with nothing attached, `ps` shows it sleeping, and
-`exec` wakes it with its files and processes as it left them. `capsid sleep`
-puts it to sleep at once; `start`, `capsid fs`, and a port forward wake it; a
-detached exec session keeps it awake; and `stop` discards the checkpoint it
-sleeps in, so the next start boots it afresh.
+`exec` wakes it with its files and processes as it left them, and a program
+in it reads `sleeping` and `woke` from the guest API. `capsid sleep` puts it to
+sleep at once; `start`, `capsid fs`, and a port forward wake it; a detached
+exec session and a hold keep it awake; a lifetime ends while a sandbox sleeps;
+and `stop` discards the checkpoint it sleeps in, so the next start boots it
+afresh.
 """
 
+import json
 import socket
 import subprocess
 import time
@@ -32,6 +35,31 @@ BACKGROUND = (
 )
 
 ALIVE = "kill -0 $(cat /root/pid) && cat /root/note"
+
+# A program in the guest that writes the sandbox's lifecycle events to a file.
+WATCH = """
+import json, time, urllib.request
+after = 0
+while True:
+    url = f"http://127.0.0.1:7377/v1/self/events?after={after}&wait_ms=30000"
+    try:
+        with urllib.request.urlopen(url, timeout=40) as response:
+            page = json.load(response)
+    except OSError:
+        time.sleep(0.2)
+        continue
+    with open("/root/events", "a") as out:
+        for event in page["events"]:
+            out.write(json.dumps(event) + "\\n")
+    after = page["next"]
+"""
+
+HOLD = (
+    "import json, sys, urllib.request; urllib.request.urlopen(urllib.request.Request("
+    "'http://127.0.0.1:7377/v1/self/hold', method='POST', "
+    "data=json.dumps({'seconds': int(sys.argv[1])}).encode(), "
+    "headers={'content-type': 'application/json'})).read()"
+)
 
 # An idle minute, the worker's two-second reports, and the capture.
 SLEEP_WAIT = 180
@@ -81,8 +109,19 @@ def main():
                 for instance in session.json("ps")
             )
 
+        # A sandbox that is still waking answers busy until the wake settles.
         def put_to_sleep():
-            session.command("sleep", NAME, timeout=WAKE_WAIT)
+            session.wait(
+                lambda: (
+                    session.execute(
+                        "sleep", NAME, expected=None, timeout=WAKE_WAIT
+                    ).returncode
+                    == 0
+                ),
+                60,
+                1,
+                description="a sleep request",
+            )
             return session.wait(asleep, SLEEP_WAIT, 0.5, description="a sleep")
 
         def remembers():
@@ -142,6 +181,15 @@ def main():
             "-c",
             f"echo left in memory > /root/note; {BACKGROUND}",
         )
+        session.command("fs", "write", NAME, "/root/watch.py", input=WATCH)
+        session.command(
+            "exec",
+            NAME,
+            "--",
+            "sh",
+            "-c",
+            "setsid python3 /root/watch.py </dev/null >/dev/null 2>&1 &",
+        )
         first = inspect()["attempt"]
         started = time.monotonic()
         session.wait(asleep, SLEEP_WAIT, 1, description="an idle sleep")
@@ -163,6 +211,34 @@ def main():
             "a woken sandbox runs a new attempt of the same instance",
             woke["attempt"] != first and woke["desired"] == "running",
         )
+
+        def events():
+            text = session.command("fs", "cat", NAME, "/root/events")
+            return [json.loads(line) for line in text.splitlines()]
+
+        heard = session.wait(
+            lambda: (
+                [event for event in events() if event["kind"] == "woke"] and events()
+            ),
+            30,
+            0.5,
+            description="the guest hearing it woke",
+        )
+        report["guest_events"] = heard
+        report.check(
+            "a program in the sandbox hears it is about to sleep, then that it woke",
+            [event["kind"] for event in heard] == ["sleeping", "woke"]
+            and heard[1]["slept_ms"] > 0,
+        )
+        report["vmgenid"] = session.execute(
+            "exec",
+            NAME,
+            "--",
+            "sh",
+            "-c",
+            "ls -d /sys/bus/*/drivers/vmgenid 2>/dev/null",
+            expected=None,
+        ).stdout.split()
 
         put_to_sleep()
         report.check(
@@ -219,6 +295,30 @@ def main():
             answer == "left in memory\n",
         )
 
+        # A lifetime that ends while its sandbox sleeps, checked after the
+        # waits below.
+        session.command(
+            "run",
+            "-d",
+            "--name",
+            "brief",
+            "--lifetime",
+            "2m",
+            args.image,
+            "--",
+            "sleep",
+            "infinity",
+            timeout=300,
+        )
+        brief_started = time.monotonic()
+        session.wait(
+            lambda: session.inspect("brief")["observed"]["kind"] == "running",
+            WAKE_WAIT,
+            0.5,
+            description="a sandbox with a lifetime starting",
+        )
+        session.command("sleep", "brief", timeout=WAKE_WAIT)
+
         held = session.command(
             "exec", "-d", NAME, "--", "sleep", "100", timeout=WAKE_WAIT
         ).strip()
@@ -229,6 +329,33 @@ def main():
             "a detached exec session keeps a sandbox awake past its sleep-after",
             awake.get("sleep") is None and awake["observed"]["kind"] == "running",
         )
+
+        # The session ends 20 seconds into the hold, which outlasts it by more
+        # than the sleep-after.
+        session.command("exec", NAME, "--", "python3", "-c", HOLD, "100")
+        time.sleep(85)
+        awake = inspect()
+        report.check(
+            "a hold keeps a sandbox awake past its sleep-after",
+            awake.get("sleep") is None and awake["observed"]["kind"] == "running",
+        )
+        session.command("exec", NAME, "--", "python3", "-c", HOLD, "0")
+
+        def ended():
+            brief = session.inspect("brief")
+            return (
+                brief.get("sleep") is None
+                and brief["desired"] == "stopped"
+                and brief["observed"]["kind"] == "stopped"
+            )
+
+        session.wait(ended, 120, 1, description="a lifetime ending in sleep")
+        report["brief_seconds"] = round(time.monotonic() - brief_started, 3)
+        report.check(
+            "a sandbox whose lifetime ends while it sleeps stays stopped, without its checkpoint",
+            time.monotonic() - brief_started >= 100,
+        )
+        session.command("rm", "brief", timeout=WAKE_WAIT)
 
         put_to_sleep()
         checkpoint = inspect()["sleep"]["checkpoint"]

@@ -11,7 +11,7 @@ use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    secret::{SealedFile, SealingKey},
+    secret::{SealedFile, SealingKey, random_bytes},
     userfault,
 };
 use capsid_model::{RuntimeMode, checkpoint::Manifest};
@@ -42,6 +42,9 @@ use crate::{
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+// What the host mixes into a restored guest's random pool.
+const BIND_ENTROPY_BYTES: usize = 64;
 
 pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()> {
     let vm = capsid_runtime::directory(root, &config.launch());
@@ -272,6 +275,7 @@ pub fn rebind(
                         attempt: config.attempt,
                         realtime_ns: realtime_ns()?,
                         fork,
+                        entropy: random_bytes(BIND_ENTROPY_BYTES)?,
                     },
                 )
                 .ok()

@@ -18,7 +18,7 @@ use capsid_guest::{Error, Result};
 use capsid_protocol::durable::{Commit, SandboxSeat};
 
 pub(crate) use self::{
-    api::{Head, read_head, serve, serves},
+    api::{serve, serves},
     host::Gateway,
 };
 

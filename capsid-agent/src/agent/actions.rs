@@ -590,6 +590,7 @@ impl Agent {
     pub(crate) fn activity(&self) -> Result<GuestResult> {
         let busy = self.execs.values().any(|exec| exec.process.is_running())
             || self.sessions.values().any(|exec| exec.session.active())
+            || self.wakefulness.held(Instant::now())
             || inbound::connected(LOOPBACK_PORT)?;
         Ok(GuestResult::Activity { busy })
     }

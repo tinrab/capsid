@@ -122,6 +122,7 @@ impl Fixture {
             operation: OperationId::new(),
             sleep: None,
             sleep_error: None,
+            lifetime_ends: None,
         };
         let attempts = vec![Attempt {
             id: instance.attempt,

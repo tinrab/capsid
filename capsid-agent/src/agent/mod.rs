@@ -43,7 +43,9 @@ use crate::{
     },
     sessions,
     storage::Storage,
-    volumes, workspaces,
+    volumes,
+    wakefulness::Wakefulness,
+    workspaces,
 };
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -176,6 +178,7 @@ pub(crate) struct Agent {
     transport: Transport,
     // The storage of the durable sandbox it may be.
     storage: Arc<Storage>,
+    wakefulness: Arc<Wakefulness>,
     credentials: Option<Renewal>,
     secrets: Option<Secrets>,
     issued: Option<Issued>,
@@ -198,6 +201,7 @@ impl Agent {
         root: ApplicationRoot,
         transport: Transport,
         storage: Arc<Storage>,
+        wakefulness: Arc<Wakefulness>,
     ) -> Result<Self> {
         Ok(Self {
             checkpoint: None,
@@ -221,6 +225,7 @@ impl Agent {
             root,
             transport,
             storage,
+            wakefulness,
             credentials: None,
             secrets: None,
             issued: None,

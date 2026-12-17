@@ -68,6 +68,10 @@ pub struct SupervisorConfig {
 
     pub spec: InstanceSpec,
 
+    // The attempt stops then, as `capsid stop` would stop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_ends: Option<UnixMillis>,
+
     pub mode: RuntimeMode,
 
     pub runtime: RuntimeConfig,
