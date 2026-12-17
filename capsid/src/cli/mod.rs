@@ -11,9 +11,10 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
     daemon, dataset, doctor, durable, egress, events, function, hook, identity, image, instance,
-    issuer, job_group, keyring, kms, ledger, limits, log_sink, mcp, node, output::Output, peer,
-    pending, pool, price, private_network, profile, project, proxy, recovery, registry, route,
-    script, secret, service, session, ssh, token, top, usage, volume, workload, workspace,
+    issuer, job_group, keyring, kms, ledger, limits, log_sink, mcp, node, oidc, output::Output,
+    peer, pending, pool, price, private_network, profile, project, proxy, recovery, registry,
+    route, script, secret, service, session, sign_in, ssh, token, top, usage, volume, workload,
+    workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -26,6 +27,7 @@ Commands are listed by concept:
                        keyring identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version
+  People               login whoami oidc token access role
   Agents               mcp api";
 
 #[derive(Parser)]
@@ -82,6 +84,11 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     Context(context::Command),
+
+    #[command(
+        about = "Sign in through a cluster's or project's OpenID Connect provider, with the code it shows at your provider"
+    )]
+    Login(sign_in::LoginArgs),
 
     Ssh(ssh::SshArgs),
 
@@ -243,6 +250,9 @@ pub(crate) enum DaemonCommands {
     #[command(subcommand)]
     Token(token::Command),
 
+    #[command(about = "OpenID Connect providers that people sign in through")]
+    Oidc(oidc::OidcArgs),
+
     #[command(
         subcommand,
         about = "Grant and revoke roles on objects, and list who holds them"
@@ -334,6 +344,7 @@ impl DaemonCommands {
             Self::Project(command) => project::run(*command, client, output).await,
             Self::Profile(args) => profile::run(*args, client, output).await,
             Self::Token(command) => token::run(command, client, output).await,
+            Self::Oidc(args) => oidc::run(args, client, output).await,
             Self::Access(command) => access::run(command, client, output).await,
             Self::Role(args) => access::run_role(args, client, output).await,
             Self::Whoami => {
@@ -365,14 +376,15 @@ pub(crate) enum Scope {
 
     LocalSocket,
 
-    Ssh,
+    // A context's endpoint, never a socket.
+    Context,
 
     Daemon,
 }
 
 impl Scope {
     fn accepts_context(self) -> bool {
-        matches!(self, Self::Ssh | Self::Daemon)
+        matches!(self, Self::Context | Self::Daemon)
     }
 
     fn accepts_socket(self) -> bool {
@@ -388,7 +400,7 @@ impl Commands {
             Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),
             Self::Up(_) | Self::Daemon(_) | Self::Transport(_) => Scope::LocalSocket,
-            Self::Ssh(_) => Scope::Ssh,
+            Self::Ssh(_) | Self::Login(_) => Scope::Context,
             Self::Context(_)
             | Self::Worker(_)
             | Self::Proxy(_)

@@ -54,7 +54,8 @@ impl Client {
     pub(crate) fn identify(&self, builder: request::Builder) -> request::Builder {
         let builder = builder.header(api::VERSION_HEADER, api::VERSION);
         let builder = match &self.endpoint {
-            Endpoint::Https(https) => {
+            // A sign-in file carries no bearer until its person signs in.
+            Endpoint::Https(https) if !https.token().is_empty() => {
                 builder.header(AUTHORIZATION, format!("Bearer {}", https.token()))
             }
             _ => builder,

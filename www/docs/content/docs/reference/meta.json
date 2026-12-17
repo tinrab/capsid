@@ -18,6 +18,7 @@
     "---Projects---",
     "profiles",
     "roles",
+    "oidc",
     "kms",
     "ca",
     "---Operations---",

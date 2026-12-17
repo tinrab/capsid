@@ -71,6 +71,7 @@ enum Purpose {
     CaKey = 14,
     FilePiece = 15,
     SshHostKey = 16,
+    OidcClientSecret = 17,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -188,6 +189,18 @@ impl Context {
     pub fn ssh_host_key(authority: Uuid, key: Uuid) -> Result<Self> {
         identity(key)?;
         Self::create(Purpose::SshHostKey, authority, Uuid::nil(), key, [0, 0])
+    }
+
+    // An OpenID Connect provider's client secret, sealed by the root key.
+    pub fn oidc_client_secret(authority: Uuid, provider: Uuid) -> Result<Self> {
+        identity(provider)?;
+        Self::create(
+            Purpose::OidcClientSecret,
+            authority,
+            Uuid::nil(),
+            provider,
+            [0, 0],
+        )
     }
 
     // One version of a project's KMS key, sealed by the project's data key of

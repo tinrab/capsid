@@ -27,7 +27,7 @@ pub(crate) fn granted(
     role: &str,
     now: UnixMillis,
 ) -> Result<()> {
-    if store.may_grant(caller.subject.as_ref(), role, resolved, now)? {
+    if store.may_grant(caller.holder(), role, resolved, now)? {
         return Ok(());
     }
 
@@ -47,7 +47,7 @@ pub(crate) fn resolve(
 ) -> Result<Resolved> {
     let resolved = store.resolve_object(target)?;
     if let Some(project) = resolved.project
-        && !store.reaches_project(caller.subject.as_ref(), project, now)?
+        && !store.reaches_project(caller.holder(), project, now)?
     {
         return Err(hidden(target.name.as_deref().unwrap_or_default()));
     }

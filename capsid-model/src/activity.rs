@@ -55,6 +55,7 @@ impl Entry {
             | Principal::Guest { .. }
             | Principal::Script { .. }
             | Principal::Ssh { .. }
+            | Principal::Person { .. }
             | Principal::ApiKey { .. }
             | Principal::Route { .. } => None,
         }

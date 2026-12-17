@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AuthorityId, ProjectId, RequestId, ScriptId, TokenId,
+    AuthorityId, OidcId, ProjectId, RequestId, ScriptId, TokenId,
     access::{
         Action, ActionPattern, MAX_ROLES, Object, ObjectKind, ObjectTarget, Relationship, Role,
         Subject, SubjectKind, SubjectTarget, Verb,
@@ -14,7 +17,7 @@ use rusqlite::{Connection, params, types::FromSql};
 
 use crate::{
     controller::{
-        ControllerStore, authorities,
+        ControllerStore, authorities, oidc,
         projects::{self, owner_column},
     },
     receipts::{self, RequestKind},
@@ -67,6 +70,12 @@ const DELETE_SUBJECT: &str =
 const DELETE_SSH_AUTHORITY: &str =
     "DELETE FROM relationships WHERE subject_kind = 'ssh' AND subject_id LIKE ?1 || '/%'";
 
+// The grants to the people and groups of one provider, whose subject IDs
+// are `PROVIDER/NAME`.
+const DELETE_OIDC_PROVIDER: &str = "
+    DELETE FROM relationships
+    WHERE subject_kind IN ('person', 'group') AND subject_id LIKE ?1 || '/%'";
+
 const DELETE_PROJECT: &str = "DELETE FROM relationships WHERE project = ?1";
 
 const PRUNE_EXPIRED: &str = "
@@ -108,6 +117,8 @@ const PRUNE_ORPHANS: &str = "
                 WHERE t.id = r.subject_id))
             OR (r.subject_kind = 'ssh' AND NOT EXISTS (SELECT 1 FROM authorities a
                 WHERE r.subject_id LIKE a.id || '/%'))
+            OR (r.subject_kind IN ('person', 'group') AND NOT EXISTS (
+                SELECT 1 FROM oidc_providers o WHERE r.subject_id LIKE o.id || '/%'))
         LIMIT ?1)";
 
 const ROLES: &str = "SELECT record FROM roles ORDER BY owner, name";
@@ -363,6 +374,16 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
                 ")"
             ),
         ),
+        ObjectKind::Oidc => (
+            Resource::OidcProvider,
+            concat!(
+                "SELECT id, project, name FROM oidc_providers
+            WHERE (id = ?1 OR name = ?1)
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
         // A secret is named, not numbered, within its project.
         ObjectKind::Secret => (
             Resource::Secret,
@@ -452,7 +473,37 @@ fn find_role(connection: &Connection, project: Option<ProjectId>, name: &str) ->
         .ok_or_else(|| StoreError::missing(Resource::Role, name))
 }
 
-fn held(connection: &Connection, subject: &Subject, now: UnixMillis) -> Result<Vec<Relationship>> {
+// Who a check is for: a subject, and the groups it acts with; a role any
+// of them holds counts.
+#[derive(Debug, Clone, Copy)]
+pub struct Holder<'a> {
+    pub subject: &'a Subject,
+
+    pub groups: &'a [Subject],
+}
+
+impl<'a> Holder<'a> {
+    pub fn of(subject: &'a Subject) -> Self {
+        Self {
+            subject,
+            groups: &[],
+        }
+    }
+}
+
+fn held(connection: &Connection, holder: Holder<'_>, now: UnixMillis) -> Result<Vec<Relationship>> {
+    let mut relationships = Vec::new();
+    for subject in iter::once(holder.subject).chain(holder.groups) {
+        relationships.extend(subject_held(connection, subject, now)?);
+    }
+    Ok(relationships)
+}
+
+fn subject_held(
+    connection: &Connection,
+    subject: &Subject,
+    now: UnixMillis,
+) -> Result<Vec<Relationship>> {
     records::list(
         connection,
         HELD,
@@ -476,14 +527,14 @@ fn reaches(relationship: &Relationship, object: &Object, path: &[ProjectId]) -> 
 // The patterns of every role the subject holds on `object`.
 fn patterns(
     connection: &Connection,
-    subject: &Subject,
+    holder: Holder<'_>,
     object: &Object,
     project: Option<ProjectId>,
     now: UnixMillis,
 ) -> Result<Vec<ActionPattern>> {
     let roles = Roles::load(connection)?;
     let path = path(connection, project)?;
-    Ok(held(connection, subject, now)?
+    Ok(held(connection, holder, now)?
         .iter()
         .filter(|relationship| reaches(relationship, object, &path))
         .filter_map(|relationship| roles.named(&relationship.role, granted_in(relationship, &path)))
@@ -493,13 +544,13 @@ fn patterns(
 
 fn holds(
     connection: &Connection,
-    subject: &Subject,
+    holder: Holder<'_>,
     action: Action,
     object: &Object,
     project: Option<ProjectId>,
     now: UnixMillis,
 ) -> Result<bool> {
-    Ok(patterns(connection, subject, object, project, now)?
+    Ok(patterns(connection, holder, object, project, now)?
         .into_iter()
         .any(|pattern| pattern.matches(action)))
 }
@@ -553,6 +604,11 @@ pub(crate) fn remove_ssh_authority(connection: &Connection, authority: Authority
     Ok(())
 }
 
+pub(crate) fn remove_oidc_provider(connection: &Connection, provider: OidcId) -> Result<()> {
+    records::execute(connection, DELETE_OIDC_PROVIDER, [provider])?;
+    Ok(())
+}
+
 pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Result<()> {
     records::execute(connection, DELETE_PROJECT, [project])?;
     records::execute(
@@ -568,13 +624,13 @@ impl ControllerStore {
     // across the cluster. Root, which has no subject, may do everything.
     pub fn reach(
         &self,
-        subject: Option<&Subject>,
+        holder: Option<Holder<'_>>,
         action: Action,
         project: Option<ProjectId>,
         now: UnixMillis,
     ) -> Result<Reach> {
         let tx = self.connection.snapshot()?;
-        let Some(subject) = subject else {
+        let Some(holder) = holder else {
             return Ok(Reach::Everything);
         };
 
@@ -586,7 +642,7 @@ impl ControllerStore {
                 .is_some_and(|role| role.allows(action))
         };
         let mut objects = BTreeSet::new();
-        for relationship in held(&tx, subject, now)? {
+        for relationship in held(&tx, holder, now)? {
             if !allows(&relationship) {
                 continue;
             }
@@ -618,26 +674,26 @@ impl ControllerStore {
 
     pub fn holds(
         &self,
-        subject: Option<&Subject>,
+        holder: Option<Holder<'_>>,
         action: Action,
         object: &Object,
         project: Option<ProjectId>,
         now: UnixMillis,
     ) -> Result<bool> {
-        match subject {
+        match holder {
             None => Ok(true),
-            Some(subject) => holds(&self.connection, subject, action, object, project, now),
+            Some(holder) => holds(&self.connection, holder, action, object, project, now),
         }
     }
 
     // Whether the subject holds any role in the project, or above it.
     pub fn reaches_project(
         &self,
-        subject: Option<&Subject>,
+        holder: Option<Holder<'_>>,
         project: ProjectId,
         now: UnixMillis,
     ) -> Result<bool> {
-        let Some(reached) = self.reached_projects(subject, now)? else {
+        let Some(reached) = self.reached_projects(holder, now)? else {
             return Ok(true);
         };
 
@@ -650,15 +706,15 @@ impl ControllerStore {
     // reaches every project below it too.
     pub fn reached_projects(
         &self,
-        subject: Option<&Subject>,
+        holder: Option<Holder<'_>>,
         now: UnixMillis,
     ) -> Result<Option<BTreeSet<ProjectId>>> {
-        let Some(subject) = subject else {
+        let Some(holder) = holder else {
             return Ok(None);
         };
 
         let mut projects = BTreeSet::new();
-        for relationship in held(&self.connection, subject, now)? {
+        for relationship in held(&self.connection, holder, now)? {
             match relationship.project {
                 None => return Ok(None),
                 Some(project) => {
@@ -814,6 +870,29 @@ impl ControllerStore {
                     name,
                 ))
             }
+            SubjectKind::Person | SubjectKind::Group => {
+                let (provider, name) = target.name.split_once('/').ok_or_else(|| {
+                    StoreError::invalid(format!(
+                        "a {} subject is {}/PROVIDER/NAME: {}",
+                        target.kind, target.kind, target.name
+                    ))
+                })?;
+                let provider = oidc::for_subject(&self.connection, self.scope.project(), provider)?;
+                let shown = format!("{}/{name}", provider.name);
+                let name = name.to_owned();
+                let subject = if target.kind == SubjectKind::Person {
+                    Subject::Person {
+                        provider: provider.id,
+                        name,
+                    }
+                } else {
+                    Subject::Group {
+                        provider: provider.id,
+                        name,
+                    }
+                };
+                Ok((subject, shown))
+            }
         }
     }
 
@@ -844,7 +923,7 @@ impl ControllerStore {
     // or holds `access.write` on the cluster.
     pub fn may_grant(
         &self,
-        granter: Option<&Subject>,
+        granter: Option<Holder<'_>>,
         role: &str,
         resolved: &Resolved,
         now: UnixMillis,
@@ -943,7 +1022,7 @@ impl ControllerStore {
         subject: &Subject,
         now: UnixMillis,
     ) -> Result<Vec<Relationship>> {
-        held(&self.connection, subject, now)
+        subject_held(&self.connection, subject, now)
     }
 
     // Relationships in the scope's projects, or in every project and on the

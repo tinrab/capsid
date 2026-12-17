@@ -43,6 +43,7 @@
     "verify-sandbox-identity",
     "connect-to-a-database",
     "---Clusters---",
+    "sign-in-with-your-identity-provider",
     "add-workers",
     "run-three-controllers",
     "drain-or-replace-a-host",

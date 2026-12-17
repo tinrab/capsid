@@ -1,10 +1,22 @@
 ---
 title: Access
-description: API tokens, roles, and hooks that can check or change every deploy.
+description: People who sign in, API tokens, roles, and hooks that can check or change every deploy.
 ---
 
 On the daemon's host, root can do everything.
-For everyone else, there are **tokens**.
+Everyone else signs in through an identity provider, or uses a **token**.
+
+## People
+
+```sh
+capsid login corp.json
+```
+
+A project or the cluster can trust an OpenID Connect provider, such as Okta or Keycloak.
+People sign in with the accounts they have there, and act as themselves until their session ends, 12 hours later by default.
+Roles go to a person, `person/corp/alice@acme.example`, or to a group the provider puts them in, `group/corp/devs`.
+
+[Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider) sets one up.
 
 ## Tokens
 
@@ -19,7 +31,7 @@ See [Use Capsid from another machine](/docs/installation#use-capsid-from-another
 
 ## Roles
 
-What a token can do depends on its **role**:
+What a person or a token can do depends on its **role**:
 
 | Role            | In short                                               |
 | --------------- | ------------------------------------------------------ |

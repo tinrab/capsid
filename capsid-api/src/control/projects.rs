@@ -349,18 +349,20 @@ impl Request for Identify {
         let Caller {
             principal,
             subject,
+            groups,
             project,
             expires_at,
             ..
         } = self.caller;
-        let roles = match &subject {
-            Some(subject) => context.store.relationships_of(subject, context.wall)?,
-            None => Vec::new(),
-        };
+        let mut roles = Vec::new();
+        for subject in subject.iter().chain(&groups) {
+            roles.extend(context.store.relationships_of(subject, context.wall)?);
+        }
         Ok(Whoami {
             principal,
             project: project.map(|project| project.path),
             roles,
+            groups,
             expires_at,
             controller: None,
             api_endpoints: Vec::new(),

@@ -38,12 +38,13 @@ fn issue(
     role: &str,
     expires_at: u64,
 ) -> Result<Bearer> {
-    let bearer = Bearer {
-        id: TokenId::new(),
+    let id = TokenId::new();
+    let bearer = Bearer::Token {
+        id,
         secret: "s3cret".into(),
     };
     let token = Token {
-        id: bearer.id,
+        id,
         name: "ci".into(),
         project,
         project_name: None,
@@ -57,7 +58,7 @@ fn issue(
         project,
         object_name: None,
         role: role.into(),
-        subject: Subject::Token { id: bearer.id },
+        subject: Subject::Token { id },
         subject_name: None,
         created_at: UnixMillis::from_ms(0),
         created_by: Principal::Root,
@@ -66,7 +67,7 @@ fn issue(
     store.create_token(
         RequestId::new(),
         &token,
-        &secret_digest(&bearer.secret),
+        &secret_digest(bearer.secret()),
         Some(&relationship),
     )?;
     Ok(bearer)
@@ -123,20 +124,23 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
     let bearer = issue(&mut store, None, CLUSTER_ADMIN, 5_000)?;
     let cluster = authenticate(&mut store, Some(&bearer), Some("*"), NOW)?;
     assert_eq!(cluster.acting(), None);
-    let wrong = Bearer {
-        secret: "other".into(),
-        ..bearer.clone()
+    let Bearer::Token { id, .. } = bearer else {
+        panic!("issued a session");
     };
-    let unknown = Bearer {
+    let wrong = Bearer::Token {
+        id,
+        secret: "other".into(),
+    };
+    let unknown = Bearer::Token {
         id: TokenId::new(),
-        ..bearer.clone()
+        secret: bearer.secret().into(),
     };
     let mut refusals = vec![
         authenticate(&mut store, Some(&wrong), None, NOW),
         authenticate(&mut store, Some(&unknown), None, NOW),
         authenticate(&mut store, Some(&bearer), None, UnixMillis::from_ms(5_000)),
     ];
-    store.revoke_token(bearer.id, Scope::All, NOW)?;
+    store.revoke_token(id, Scope::All, NOW)?;
     refusals.push(authenticate(&mut store, Some(&bearer), None, NOW));
     // Each failure is the same 401, whatever the reason.
     for refusal in refusals {

@@ -6,7 +6,6 @@ mod shell;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use capsid_authority::Leadership;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
 use capsid_identity::ssh as keys;
@@ -44,8 +43,6 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 // What every connection of one gateway shares.
 pub(crate) struct Gateway {
     state: ApiState,
-
-    leadership: Leadership,
 }
 
 // The caller a certificate acts as for one channel, and its sandbox's ID.
@@ -60,7 +57,7 @@ impl Gateway {
     // follower first catches up with the leader, so a revoked grant stops the
     // next channel on every controller.
     async fn authorize(&self, presented: &Presented, login: &str) -> Result<Authorized> {
-        self.leadership.read_index().await?;
+        self.state.leadership.read_index().await?;
         let session = self
             .state
             .controller
@@ -82,12 +79,7 @@ impl Gateway {
 }
 
 // Serves SSH at `address` once the cluster has a host key, until `stop`.
-pub(crate) async fn serve(
-    address: SocketAddr,
-    state: ApiState,
-    leadership: Leadership,
-    stop: CancellationToken,
-) {
+pub(crate) async fn serve(address: SocketAddr, state: ApiState, stop: CancellationToken) {
     let key = tokio::select! {
         key = host_key(&state) => key,
         () = stop.cancelled() => return,
@@ -113,7 +105,7 @@ pub(crate) async fn serve(
         }
     };
     diagnostic::info!("SSH gateway listening on {address}");
-    let gateway = Arc::new(Gateway { state, leadership });
+    let gateway = Arc::new(Gateway { state });
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,

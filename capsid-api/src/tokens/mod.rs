@@ -10,13 +10,14 @@ use capsid_model::{
         Verb,
     },
     api::ALL_PROJECTS,
+    oidc::Session,
     profile::Terms,
     project::Project,
     script::ScriptState,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, Reach, Requester, Scope};
+use capsid_store::{ControllerStore, Holder, Reach, Requester, Scope};
 
 use crate::access::{Check, Param, Rule};
 
@@ -29,6 +30,9 @@ pub(crate) struct Caller {
     // `None` for root, the owner of the daemon's Unix socket, which may do
     // everything.
     pub subject: Option<Subject>,
+
+    // The groups a person signed in with; a role any of them holds counts.
+    pub groups: Vec<Subject>,
 
     // The project of the caller's token: it sees that project and those below,
     // and nothing above. `None` for root and tokens of the cluster.
@@ -50,6 +54,13 @@ impl Caller {
         self.project.as_ref().map(|project| project.id)
     }
 
+    pub(crate) fn holder(&self) -> Option<Holder<'_>> {
+        self.subject.as_ref().map(|subject| Holder {
+            subject,
+            groups: &self.groups,
+        })
+    }
+
     pub(crate) fn requester(&self) -> Requester {
         Requester {
             scope: self.scope,
@@ -67,7 +78,7 @@ impl Caller {
         project: Option<ProjectId>,
         now: UnixMillis,
     ) -> Result<bool> {
-        Ok(store.holds(self.subject.as_ref(), action, object, project, now)?)
+        Ok(store.holds(self.holder(), action, object, project, now)?)
     }
 
     // Whether the caller holds `action` on its selected project, or on the
@@ -129,12 +140,13 @@ pub(crate) fn authenticate(
         None => Identity {
             principal: Principal::Root,
             subject: None,
+            groups: Vec::new(),
             home: None,
             expires_at: None,
         },
-        Some(bearer) => {
+        Some(Bearer::Token { id, secret }) => {
             let token = store
-                .authenticate_token(bearer.id, &secret_digest(&bearer.secret), now)?
+                .authenticate_token(*id, &secret_digest(secret), now)?
                 .ok_or_else(Error::invalid_token)?;
             Identity {
                 principal: Principal::Token {
@@ -142,9 +154,16 @@ pub(crate) fn authenticate(
                     name: token.name,
                 },
                 subject: Some(Subject::Token { id: token.id }),
+                groups: Vec::new(),
                 home: token.project,
                 expires_at: Some(token.expires_at),
             }
+        }
+        Some(Bearer::Session { id, secret }) => {
+            let session = store
+                .authenticate_session(*id, &secret_digest(secret), now)?
+                .ok_or_else(Error::invalid_token)?;
+            session_identity(session)
         }
     };
     select(store, identity, selected, now)
@@ -170,6 +189,7 @@ pub(crate) fn authenticate_script(
             name: script.name.to_string(),
         },
         subject: Some(Subject::Script { id: script.id }),
+        groups: Vec::new(),
         home: Some(script.project),
         expires_at: None,
     };
@@ -195,6 +215,8 @@ pub(crate) struct SshSession {
     pub instance: String,
 }
 
+const EXEC: Action = Action::new(ObjectKind::Instance, Verb::Exec);
+
 impl Request for AuthorizeSsh {
     type Reply = SshSession;
 
@@ -202,12 +224,12 @@ impl Request for AuthorizeSsh {
         let store = context.store;
         let now = context.wall;
         store.set_scope(Scope::All);
+
         let authority = store
             .find_ssh_authority(&self.signing_key, now)?
             .ok_or_else(|| {
                 Error::unauthenticated("no SSH authority of the cluster signed the certificate")
             })?;
-        let exec = Action::new(ObjectKind::Instance, Verb::Exec);
         for principal in &self.principals {
             let identity = Identity {
                 principal: Principal::Ssh {
@@ -219,36 +241,18 @@ impl Request for AuthorizeSsh {
                     authority: authority.id,
                     principal: principal.clone(),
                 }),
+                groups: Vec::new(),
                 home: Some(authority.project),
                 expires_at: None,
             };
             let caller = select(store, identity, None, now)?;
-            if let Some(project) = caller
-                .project
-                .as_ref()
-                .filter(|project| project.removal.is_some())
-            {
-                return Err(Error::conflict(format!(
-                    "project {} is being purged",
-                    project.name
-                )));
-            }
-
-            store.set_scope(caller.scope);
-            let resolved = store.resolve_object(&ObjectTarget {
-                kind: ObjectKind::Instance,
-                name: Some(self.login.clone()),
-            })?;
-            if caller.holds(store, exec, &resolved.object, resolved.project, now)? {
-                return Ok(SshSession {
-                    caller,
-                    instance: resolved.object.id,
-                });
+            if let Some(session) = admit(store, caller, &self.login, now)? {
+                return Ok(session);
             }
         }
 
         Err(Error::denied(format!(
-            "no principal of the certificate ({}) of {} may {exec} on instance {}",
+            "no principal of the certificate ({}) of {} may {EXEC} on instance {}",
             self.principals.join(", "),
             authority.name,
             self.login
@@ -256,10 +260,71 @@ impl Request for AuthorizeSsh {
     }
 }
 
+// The session of `caller` in `sandbox`, when it may run commands there.
+fn admit(
+    store: &mut ControllerStore,
+    caller: Caller,
+    sandbox: &str,
+    now: UnixMillis,
+) -> Result<Option<SshSession>> {
+    if let Some(project) = caller
+        .project
+        .as_ref()
+        .filter(|project| project.removal.is_some())
+    {
+        return Err(Error::conflict(format!(
+            "project {} is being purged",
+            project.name
+        )));
+    }
+
+    store.set_scope(caller.scope);
+    let resolved = store.resolve_object(&ObjectTarget {
+        kind: ObjectKind::Instance,
+        name: Some(sandbox.to_owned()),
+    })?;
+    if !caller.holds(store, EXEC, &resolved.object, resolved.project, now)? {
+        return Ok(None);
+    }
+
+    Ok(Some(SshSession {
+        caller,
+        instance: resolved.object.id,
+    }))
+}
+
+// A person signed in through a provider, at home in the provider's project.
+fn session_identity(session: Session) -> Identity {
+    let groups = session
+        .groups
+        .into_iter()
+        .map(|name| Subject::Group {
+            provider: session.provider,
+            name,
+        })
+        .collect();
+    Identity {
+        principal: Principal::Person {
+            provider: session.provider,
+            provider_name: session.provider_name,
+            name: session.person.clone(),
+            session: session.id,
+        },
+        subject: Some(Subject::Person {
+            provider: session.provider,
+            name: session.person,
+        }),
+        groups,
+        home: session.project,
+        expires_at: Some(session.expires_at),
+    }
+}
+
 // Who a request comes from, before it selects a project.
 struct Identity {
     principal: Principal,
     subject: Option<Subject>,
+    groups: Vec<Subject>,
     home: Option<ProjectId>,
     expires_at: Option<UnixMillis>,
 }
@@ -273,12 +338,17 @@ fn select(
     let Identity {
         principal,
         subject,
+        groups,
         home,
         expires_at,
     } = identity;
+    let holder = subject.as_ref().map(|subject| Holder {
+        subject,
+        groups: &groups,
+    });
     store.set_home(home);
     let reaches = |project: &Project| -> Result<()> {
-        if store.reaches_project(subject.as_ref(), project.id, now)? {
+        if store.reaches_project(holder, project.id, now)? {
             return Ok(());
         }
 
@@ -294,7 +364,7 @@ fn select(
             (Scope::Subtree(home), Some(project))
         }
         (Some(ALL_PROJECTS), None) => {
-            if store.reached_projects(subject.as_ref(), now)?.is_some() {
+            if store.reached_projects(holder, now)?.is_some() {
                 return Err(Error::denied(format!(
                     "{principal} holds no role on the cluster, so it cannot select every project"
                 )));
@@ -318,6 +388,7 @@ fn select(
     Ok(Caller {
         principal,
         subject,
+        groups,
         home,
         scope,
         project,
@@ -404,7 +475,7 @@ impl Request for Authorize {
                 }
                 _ => {
                     let project = if check.cluster { None } else { caller.acting() };
-                    match store.reach(caller.subject.as_ref(), check.action, project, now)? {
+                    match store.reach(caller.holder(), check.action, project, now)? {
                         Reach::Everything => {}
                         Reach::Objects(objects) if self.list && check.object.is_none() => {
                             visible = Some(objects);

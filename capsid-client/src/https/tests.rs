@@ -22,7 +22,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use super::{Credentials, Https, Server};
+use super::{Credentials, Https, Server, SignIn};
 use crate::Client;
 
 async fn controller() -> Result<(NodeId, SocketAddr, String)> {
@@ -214,5 +214,27 @@ async fn test_an_upload_finds_the_leader_before_it_streams() -> Result {
         .await?;
     assert_eq!(follower_requests.load(Ordering::SeqCst), 1);
     assert_eq!(leader_requests.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
+    let directory = tempfile::tempdir()?;
+    let servers = vec![Server {
+        node: NodeId::new(),
+        address: "192.0.2.10:7443".into(),
+    }];
+    let mut file = Credentials::new("ca".into(), servers, String::new(), None);
+    assert!(file.validate().is_err());
+
+    file.sign_in = Some(SignIn {
+        provider: "corp".into(),
+        project: Some("shop".into()),
+    });
+    let path = directory.path().join("corp.json");
+    file.write(&path)?;
+    let written = fs::read_to_string(&path)?;
+    assert!(!written.contains("\"token\""), "{written}");
+    assert_eq!(Credentials::read(&path)?, file);
     Ok(())
 }

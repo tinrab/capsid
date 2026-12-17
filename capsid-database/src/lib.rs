@@ -231,6 +231,8 @@ named_enum! {
         Route = "route",
         KmsKey = "KMS key",
         Authority = "certificate authority",
+        OidcProvider = "OIDC provider",
+        Session = "session",
         Certificate = "certificate",
         ApiKey = "API key",
         Role = "role",

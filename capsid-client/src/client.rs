@@ -49,7 +49,7 @@ const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
 
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 

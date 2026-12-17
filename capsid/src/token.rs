@@ -68,7 +68,7 @@ pub(crate) enum Command {
     },
 }
 
-fn parse_server(value: &str) -> Result<Server> {
+pub(crate) fn parse_server(value: &str) -> Result<Server> {
     let (node, address) = parse::pair(value, "--server", "NODE=HOST:PORT")?;
     Ok(Server {
         node: node.parse()?,
@@ -76,9 +76,18 @@ fn parse_server(value: &str) -> Result<Server> {
     })
 }
 
+// The certificate of the CA that signs the controllers' API certificates.
+pub(crate) async fn cluster_ca(client: &Client) -> Result<String> {
+    let info: serde_json::Value = client.get(route::CLUSTER).await?;
+    info.get("ca_certificate")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Error::invalid("this daemon belongs to no cluster"))
+}
+
 // The servers a credentials file names: the ones given, or the network API of
 // the controller that answered.
-async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
+pub(crate) async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
     if !given.is_empty() {
         return Ok(given);
     }
@@ -127,13 +136,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let created: Created = client.post(route::TOKENS, &request).await?;
             let project = created.token.project_name.clone();
             if let Some(path) = credentials {
-                let info: serde_json::Value = client.get(route::CLUSTER).await?;
-                let ca = info
-                    .get("ca_certificate")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| Error::invalid("this daemon belongs to no cluster"))?;
                 Credentials::new(
-                    ca.to_owned(),
+                    cluster_ca(client).await?,
                     servers(client, given).await?,
                     created.bearer.clone(),
                     project,
@@ -257,6 +261,7 @@ mod tests {
             principal: Principal::Root,
             project: None,
             roles: Vec::new(),
+            groups: Vec::new(),
             expires_at: None,
             controller: None,
             api_endpoints: endpoints.clone(),

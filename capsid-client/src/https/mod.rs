@@ -13,7 +13,7 @@ use std::{
 
 use capsid_core::io_category;
 use capsid_host::{secret::read_private, with_deadline};
-use capsid_model::NodeId;
+use capsid_model::{NodeId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio_rustls::{
@@ -38,8 +38,21 @@ pub struct Server {
     pub address: String,
 }
 
+// The provider a person signs in through, and the project that names it,
+// absent for a provider of the cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignIn {
+    pub provider: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
 // What a remote client needs to reach a cluster's network API: the CA that
 // signs controller certificates, the controllers' API addresses, and a token.
+// A sign-in file has no token, only the provider to sign in through; signing
+// in adds the session's bearer and when it expires.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Credentials {
@@ -49,10 +62,17 @@ pub struct Credentials {
 
     pub servers: Vec<Server>,
 
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<UnixMillis>,
 }
 
 impl fmt::Debug for Credentials {
@@ -61,6 +81,8 @@ impl fmt::Debug for Credentials {
             .debug_struct("Credentials")
             .field("servers", &self.servers)
             .field("project", &self.project)
+            .field("sign_in", &self.sign_in)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -78,6 +100,8 @@ impl Credentials {
             servers,
             token,
             project,
+            sign_in: None,
+            expires_at: None,
         }
     }
 
@@ -91,6 +115,12 @@ impl Credentials {
 
         if self.servers.is_empty() {
             return Err(Error::invalid("credentials name no API server"));
+        }
+
+        if self.token.is_empty() && self.sign_in.is_none() {
+            return Err(Error::invalid(
+                "credentials hold neither a token nor a provider to sign in through",
+            ));
         }
         Ok(())
     }

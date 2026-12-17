@@ -1,6 +1,7 @@
 use std::{path::Path, process::ExitCode};
 
-use capsid_client::Client;
+use capsid_client::{Client, Credentials};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 
 use crate::context::{self, Endpoint};
@@ -25,6 +26,12 @@ pub(crate) async fn run(
         selected.endpoint,
         Endpoint::Ssh { .. } | Endpoint::Https { .. }
     );
+    let signed_in = match &selected.endpoint {
+        Endpoint::Https { credentials } => {
+            Credentials::read(credentials).is_ok_and(|credentials| credentials.sign_in.is_some())
+        }
+        _ => false,
+    };
     // Named on stderr even under --json, so a remote call is never silent.
     if remote {
         eprintln!("using {label}");
@@ -57,6 +64,13 @@ pub(crate) async fn run(
         (result, _) => result,
     };
     if remote {
+        // A session that ended, or a context signed out, signs in again.
+        let label = match &result {
+            Err(error) if signed_in && error.category() == Category::Unauthenticated => {
+                format!("{label}; run capsid login")
+            }
+            _ => label,
+        };
         result.map_err(|error| Error::failure(error.category(), label).with_source(error))
     } else {
         result

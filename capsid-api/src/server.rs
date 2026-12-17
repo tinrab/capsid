@@ -34,9 +34,9 @@ use crate::{
     activity, authorities, buckets, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
-    images, instances, issuers, keyring, kms, ledgers, log_sinks, metrics, networks, pools,
-    profiles, projects, registry_logins, relocations, scratch, script_api, scripts, secrets, ssh,
-    tls, top, usage, volumes, workloads, workspaces,
+    images, instances, issuers, keyring, kms, ledgers, log_sinks, metrics, networks, oidc, pools,
+    profiles, projects, registry_logins, relocations, scratch, script_api, scripts, secrets,
+    sign_in, ssh, tls, top, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -93,14 +93,16 @@ pub async fn serve(
         delegations: Arc::default(),
         rates: Arc::default(),
         requests: Arc::default(),
+        leadership: config.leadership,
+        sign_ins: Arc::default(),
         caller: None,
     };
-    let forwarded = router(state.clone(), config.leadership.clone(), Transport::Script);
+    let forwarded = router(state.clone(), Transport::Script);
     state
         .cluster
         .attach_api(Arc::new(script_api::Forwarded::new(forwarded)));
     let network = {
-        let app = router(state.clone(), config.leadership.clone(), Transport::Network);
+        let app = router(state.clone(), Transport::Network);
         let (flag, state) = (config.api_listen, state.clone());
         ServiceTask::<Error>::spawn("network API", move |stop| async move {
             serve_network(flag, state, app, stop).await;
@@ -108,14 +110,14 @@ pub async fn serve(
         })
     };
     let gateway = config.ssh_listen.map(|address| {
-        let (state, leadership) = (state.clone(), config.leadership.clone());
+        let state = state.clone();
         ServiceTask::<Error>::spawn("SSH gateway", move |stop| async move {
-            ssh::serve(address, state, leadership, stop).await;
+            ssh::serve(address, state, stop).await;
             Ok(())
         })
     });
     let cluster = Arc::clone(&state.cluster);
-    let app = router(state, config.leadership, Transport::Unix);
+    let app = router(state, Transport::Unix);
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<PeerSocket>(),
@@ -203,6 +205,8 @@ pub(crate) fn routes() -> Routes {
         secrets::routes(),
         edge::routes(),
         issuers::routes(),
+        oidc::routes(),
+        sign_in::routes(),
         kms::routes(),
         authorities::routes(),
         hooks::routes(),
@@ -239,7 +243,8 @@ pub(crate) fn routes() -> Routes {
     .fold(Routes::new(), Routes::merge)
 }
 
-fn router(state: ApiState, leadership: Leadership, transport: Transport) -> Router {
+fn router(state: ApiState, transport: Transport) -> Router {
+    let leadership = state.leadership.clone();
     let authenticating = state.clone();
     let recording = state.clone();
     let following = state.clone();

@@ -33,6 +33,7 @@ mod log_sinks;
 mod management;
 mod measures;
 mod metering;
+mod oidc;
 mod placement;
 mod pools;
 mod private_network;
@@ -48,6 +49,7 @@ mod retention;
 mod runs;
 mod scripts;
 mod secrets;
+mod sessions;
 mod ssh_gateway;
 mod tokens;
 mod top;
@@ -63,7 +65,7 @@ use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnectio
 use capsid_database::{AuthorityEpoch, Result};
 use capsid_model::{ProjectId, access::Principal};
 
-pub use access::{Reach, Resolved};
+pub use access::{Holder, Reach, Resolved};
 pub use activity::Filter;
 pub use admission::PathHook;
 pub use autoscale::Scaled;

@@ -44,6 +44,7 @@ members = [
     "capsid-membership",
     "capsid-model",
     "capsid-network",
+    "capsid-oidc",
     "capsid-oci-spec",
     "capsid-p2p",
     "capsid-placement",
@@ -114,6 +115,7 @@ default-members = [
     "capsid-membership",
     "capsid-model",
     "capsid-network",
+    "capsid-oidc",
     "capsid-oci-spec",
     "capsid-p2p",
     "capsid-placement",
@@ -161,6 +163,7 @@ capsid-guest-gateway = { version = "0.1.0-alpha.3", path = "capsid-guest-gateway
 capsid-workload = { version = "0.1.0-alpha.3", path = "capsid-workload" }
 capsid-relocation = { version = "0.1.0-alpha.3", path = "capsid-relocation" }
 capsid-acme = { version = "0.1.0-alpha.3", path = "capsid-acme" }
+capsid-oidc = { version = "0.1.0-alpha.3", path = "capsid-oidc" }
 capsid-issuer = { version = "0.1.0-alpha.3", path = "capsid-issuer" }
 capsid-kms = { version = "0.1.0-alpha.3", path = "capsid-kms" }
 capsid-job = { version = "0.1.0-alpha.3", path = "capsid-job" }
@@ -290,7 +293,7 @@ vsock = "0.5.4"
 webpki-root-certs = "1"
 x509-parser = "0.18"
 yamux = "0.14.1"
-zeroize = "1.9.1"
+zeroize = { version = "1.9.1", features = ["serde"] }
 
 # Debug builds verify the digests of large guest images on every import.
 [profile.dev.package.sha2]

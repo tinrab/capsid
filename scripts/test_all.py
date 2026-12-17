@@ -34,6 +34,7 @@ HOST = [
     ("events", "core", "test_events.py", [UNJAILED]),
     ("agent-contract", "core", "test_agent_contract.py", [UNJAILED]),
     ("ssh-gateway", "core", "test_ssh_gateway.py", [UNJAILED]),
+    ("sign-in", "core", "test_sign_in.py", [UNJAILED]),
     ("cli", "core", "test_cli.py", [UNJAILED]),
     ("run-io", "core", "test_run_io.py", [UNJAILED]),
     ("sandboxes", "core", "test_sandboxes.py", [UNJAILED]),

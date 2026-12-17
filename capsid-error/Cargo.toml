@@ -15,6 +15,7 @@ include.workspace = true
 [dependencies]
 capsid-core.workspace = true
 capsid-acme.workspace = true
+capsid-oidc.workspace = true
 axum.workspace = true
 capsid-client.workspace = true
 capsid-database.workspace = true

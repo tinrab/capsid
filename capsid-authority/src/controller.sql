@@ -575,6 +575,24 @@ CREATE TABLE IF NOT EXISTS ssh_host_key (
     public_key TEXT NOT NULL,
     envelope BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS oidc_providers (
+    id TEXT PRIMARY KEY,
+    project TEXT,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    secret BLOB
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oidc_providers_name ON oidc_providers(IFNULL(project, ''), name);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    project TEXT,
+    person TEXT NOT NULL,
+    secret_sha256 TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_person ON sessions(provider, person);
 CREATE TABLE IF NOT EXISTS edge_certificates (
     host TEXT PRIMARY KEY,
     record TEXT NOT NULL,

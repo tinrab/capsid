@@ -56,7 +56,7 @@ The layers, from the bottom:
 
 1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, and `capsid-edge`.
@@ -110,6 +110,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-kms`: the operations of a project's KMS keys on `aws-lc-rs`: key generation for each type, AES-256-GCM with the project, key, version, and the caller's context as associated data, signatures and HMACs, data keys, and the `capsid:v<N>:` text of ciphertexts and signatures.
   The leader runs it; no key leaves the controller store.
 - `capsid-acme`: the ACME client the leader orders edge certificates with, over `instant-acme` and the workspace's `reqwest`: account registration, orders through TLS-ALPN-01, renewal information, and `Challenges`, the digests of the challenges waiting for an edge to answer.
+- `capsid-oidc`: the relying party the leader signs people in with: an OpenID Connect provider's discovery document and keys, the device authorization grant, and RS256 and ES256 ID tokens checked on `aws-lc-rs`, with the claims that name a person and their groups.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, configuration, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, or a network helper, and `spawn_helper`, which launches one.
@@ -135,6 +136,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `kms` module keeps the versions of KMS keys, each sealed by its project's key, rotates them on their period, and runs each operation for the API and the guest gateway.
   Its `certificates` module keeps the ACME account and the certificates of route hosts, with their keys sealed under the keyring's root, and plans what to order, renew, or check.
   Its `ssh_gateway` module keeps the SSH gateway's host key, sealed under the keyring's root, and finds the SSH authority whose key signed a certificate.
+  Its `oidc` module keeps the OIDC providers people sign in through, with their client secrets sealed under the keyring's root, and `sessions` the sessions of people who signed in, by the SHA-256 of their bearers.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
 - `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
@@ -189,6 +191,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `controllers::blobs` the copies of bucket blobs that a write waits for on a majority of controllers, in `script_api` the `ScriptApi` trait through which the leader serves scripts' requests to the project API, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, in `checkpoint_reads` the reads of a checkpoint from the worker that holds it by the workers that restore it, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization, and the same router for scripts' forwarded requests, which act as the script with the roles granted to it.
   Its `ssh` module is the SSH gateway a controller serves at `--ssh-listen`: certificates from projects' SSH authorities sign in as the `ssh/AUTHORITY/PRINCIPAL` subject, with the cluster's host key from the controller store, and the login names the sandbox; shells and commands run as exec sessions, the `sftp` subsystem as `capsid fs` operations, and `direct-tcpip` as TCP attachments to a declared port.
+  Its `sign_in` module runs a person's sign-in on the leader as one streamed request: the device code, then the session once the provider vouches for a person who holds a role.
+  A session's bearer acts as the person with the groups they signed in with.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 
 ### Binaries

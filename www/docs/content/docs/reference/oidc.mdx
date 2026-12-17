@@ -1,0 +1,78 @@
+---
+title: OIDC providers and sessions
+description: The settings of an OpenID Connect provider, how the controller checks an ID token, and the limits of sessions.
+---
+
+An OIDC provider lets people sign in with `capsid login`.
+[Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider) sets one up.
+
+## Providers
+
+`capsid oidc create|set|ls|inspect|rm|sign-in-file` manage providers.
+A provider belongs to the selected project, or with `--cluster` to the cluster.
+
+| Setting                 | Flag                   | Default               | Limit                                  |
+| ----------------------- | ---------------------- | --------------------- | -------------------------------------- |
+| Name                    | `NAME`                 |                       | A Capsid name, unique where it belongs |
+| Issuer                  | `--issuer`             |                       | An `https` URL of at most 2048 bytes   |
+| Client ID               | `--client-id`          |                       | 1 to 256 bytes, no spaces              |
+| Client secret           | `--client-secret-file` | None, a public client | 1 to 1024 bytes                        |
+| Extra scopes            | `--scope`, repeated    | None                  | 16; `openid email profile` always      |
+| Claim that names people | `--name-claim`         | `email`               | 1 to 256 bytes, no spaces              |
+| Claim that lists groups | `--groups-claim`       | None                  | 1 to 256 bytes, no spaces              |
+| Email domains           | `--domain`, repeated   | Any                   | 32                                     |
+| Roots for a private CA  | `--ca-file`            | The platform's        | PEM, 64 KiB                            |
+| Session lifetime        | `--session-ttl`        | 12h                   | 5m to 7d                               |
+
+A project or the cluster has at most 16 providers.
+The controller seals the client secret under the keyring's root, and no command shows it; a sealed keyring makes sign-in through a provider with a secret answer `busy`.
+
+`capsid oidc set` changes a provider: a list given replaces the old one, an empty `--groups-claim` removes the claim, and `--no-ca-file` goes back to the platform's roots.
+`capsid oidc rm` removes the provider, its sessions, and every grant to its people and groups.
+
+`capsid oidc sign-in-file NAME` writes the cluster's CA certificate, the controllers' API addresses, and the provider's name and project as JSON, for `capsid login FILE`.
+It holds no secret.
+
+## Discovery
+
+The controller reads `ISSUER/.well-known/openid-configuration` and refuses it unless:
+
+- its `issuer` is the configured issuer, character for character;
+- it names a `device_authorization_endpoint`.
+
+It reads the keys at `jwks_uri` when it first needs one, and again when a token names a key ID it lacks, at most once a minute.
+
+## ID tokens
+
+The controller accepts an ID token when:
+
+- it is signed with RS256 or ES256 by a key of the provider's key set; `none`, HMAC, and other algorithms are refused;
+- `iss` is the issuer;
+- `aud` contains the client ID, and `azp`, when present or when there are several audiences, is the client ID;
+- `exp` is in the future and `iat` is not in the future, each within 60 seconds of the controller's clock.
+
+The person's name is the name claim, a string of at most 256 bytes.
+With the default `email` claim, `email_verified` must be `true`.
+With domains, the name must end in `@` and one of them.
+Groups are the groups claim's strings, at most 256.
+
+## Sign-in
+
+`POST /v1/sign-in` takes `{"provider": NAME, "project": PATH}`, without the project for a cluster's provider, and needs no bearer.
+Its reply is newline-delimited JSON: a `code` line with `user_code`, `verification_uri`, `verification_uri_complete`, and `expires_at`, then a `session` line with the session and its bearer, or a `failed` line with `failure` and `reason`.
+Only the leader runs sign-ins, at most 32 at once; a follower answers `not_leader`.
+
+| Failure             | When                                                          |
+| ------------------- | ------------------------------------------------------------- |
+| `permission_denied` | The person declined, holds no role, or is outside the domains |
+| `timed_out`         | The code expired before anyone approved it                    |
+| `unauthenticated`   | The ID token or its claims failed a check above               |
+| `busy`              | The provider was unreachable, or 32 sign-ins are running      |
+
+## Sessions
+
+A session acts as `person/PROVIDER/NAME` with the groups it had at sign-in, at home in the provider's project.
+A change of groups at the provider shows at the next sign-in.
+Its bearer is `capsid_session_ID_SECRET`; the controller keeps only the secret's SHA-256.
+
+A person keeps at most 16 live sessions, and the next sign-in revokes the oldest.

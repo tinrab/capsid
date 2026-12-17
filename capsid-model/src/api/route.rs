@@ -119,6 +119,8 @@ routes! {
         PROJECTS = "/v1/projects";
         TOKENS = "/v1/tokens";
         WHOAMI = "/v1/whoami";
+        OIDC_PROVIDERS = "/v1/oidc-providers";
+        SIGN_IN = "/v1/sign-in";
         ACCESS = "/v1/access";
         ACCESS_REVOKE = "/v1/access/revoke";
         ROLES = "/v1/roles";
@@ -270,6 +272,9 @@ routes! {
 
         ISSUER, issuer = "/v1/issuers/{name}" (name);
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);
+
+        OIDC_PROVIDER, oidc_provider = "/v1/oidc-providers/{target}" (target);
+        OIDC_PROVIDER_REMOVE, oidc_provider_remove = "/v1/oidc-providers/{target}/remove" (target);
 
         KMS_KEY, kms_key = "/v1/kms/{target}" (target);
         KMS_KEY_ROTATE, kms_key_rotate = "/v1/kms/{target}/rotate" (target);

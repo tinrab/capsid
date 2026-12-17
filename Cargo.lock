@@ -784,6 +784,7 @@ dependencies = [
  "capsid-membership",
  "capsid-model",
  "capsid-network",
+ "capsid-oidc",
  "capsid-p2p",
  "capsid-placement",
  "capsid-preparation",
@@ -799,6 +800,7 @@ dependencies = [
  "capsid-worker-journal",
  "capsid-workload",
  "capsid-workspace-host",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -813,6 +815,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1347,6 +1350,7 @@ dependencies = [
  "capsid-identity",
  "capsid-image",
  "capsid-model",
+ "capsid-oidc",
  "capsid-p2p",
  "capsid-protocol",
  "capsid-raft",
@@ -1702,6 +1706,22 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "capsid-oidc"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "capsid-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -8314,6 +8334,9 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "zerotrie"

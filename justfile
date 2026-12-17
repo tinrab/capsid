@@ -456,6 +456,11 @@ test-agent-contract *args:
 test-ssh-gateway *args:
     {{ python }} scripts/test_ssh_gateway.py "$@"
 
+# Sign-in for people through a fake OpenID Connect provider: login, sessions, and SSH.
+[positional-arguments]
+test-sign-in *args:
+    {{ python }} scripts/test_sign_in.py "$@"
+
 # The project event stream: follow, list, resume, and project isolation.
 [positional-arguments]
 test-events *args:

@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    net::SocketAddr,
+    net::{SocketAddr, TcpStream},
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
     time::Duration,
@@ -14,7 +14,7 @@ use axum::{
     serve,
 };
 use capsid_artifact::ArtifactCache;
-use capsid_authority::Commits;
+use capsid_authority::{Commits, Leadership};
 use capsid_client::Stream;
 use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};
@@ -25,7 +25,7 @@ use hyper::upgrade;
 use hyper_util::rt;
 use tokio::{net::UnixListener, sync::Semaphore, time};
 
-use crate::{activity, delegations, metrics, rates, sessions, tokens::Caller, transfers};
+use crate::{activity, delegations, metrics, rates, sessions, sign_in, tokens::Caller, transfers};
 
 #[derive(Clone)]
 pub(crate) struct PeerSocket(pub(crate) Option<Arc<OwnedFd>>);
@@ -33,6 +33,12 @@ pub(crate) struct PeerSocket(pub(crate) Option<Arc<OwnedFd>>);
 impl PeerSocket {
     pub(crate) fn of(socket: impl AsFd) -> Self {
         Self(socket.as_fd().try_clone_to_owned().ok().map(Arc::new))
+    }
+
+    // The address of a TCP peer; a Unix socket's peer has none.
+    pub(crate) fn address(&self) -> Option<SocketAddr> {
+        let socket = self.0.as_ref()?.try_clone().ok()?;
+        TcpStream::from(socket).peer_addr().ok()
     }
 }
 
@@ -68,6 +74,10 @@ pub(crate) struct ApiState {
     pub(crate) rates: Arc<rates::Rates>,
 
     pub(crate) requests: Arc<metrics::Requests>,
+
+    pub(crate) leadership: Leadership,
+
+    pub(crate) sign_ins: Arc<sign_in::SignIns>,
 
     // Set for each request by its extractor; the router's own copy has none.
     pub(crate) caller: Option<Arc<Caller>>,

@@ -1,0 +1,82 @@
+---
+title: Sign in with your identity provider
+description: Let people sign in to Capsid with the accounts they already have at Okta, Entra ID, Google, Keycloak, or any OpenID Connect provider with the device grant, and give roles to their groups.
+---
+
+People sign in with `capsid login` through your OpenID Connect provider, and act as themselves: grants go to a person or to a group the provider puts them in, and the activity log names them.
+Nobody hands out tokens, and a person who leaves the provider can't sign in again.
+
+The controller signs people in with the OAuth device authorization grant: `capsid login` shows a URL and a code, the person approves it in any browser, and the controller verifies the ID token and opens a session.
+The provider never redirects to the person's machine, so it works over SSH and on hosts without a browser.
+
+## Register Capsid at the provider
+
+Make a client at the provider that may use the device authorization grant, and note its client ID and secret.
+The provider must publish a discovery document at `ISSUER/.well-known/openid-configuration` that names a `device_authorization_endpoint`.
+
+What the three most common providers' documentation says:
+
+- **Okta:** create an OIDC app of the type **Native Application** and select **Device Authorization** as a grant type; with a custom authorization server, its policy rule must allow the grant too. The app needs no client secret.
+- **Entra ID:** its discovery document names the device endpoint, and the grant takes no client secret. Its ID tokens carry no `email_verified`, so give the provider `--name-claim preferred_username`. Groups come from the app's optional claims.
+- **Google:** create an OAuth client of the type **TVs and Limited Input devices**, and give Capsid its secret with `--client-secret-file`. Google documents no groups claim, and its device grant page doesn't say whether the token reply carries an ID token; Capsid refuses a reply without one.
+
+## Add the provider
+
+A provider belongs to a project, whose people sign in at home there, or with `--cluster` to the whole cluster:
+
+```sh
+printf %s "$CLIENT_SECRET" > client-secret
+capsid --project shop oidc create corp \
+  --issuer https://acme.okta.example \
+  --client-id 0oa1capsid \
+  --client-secret-file client-secret \
+  --scope groups --groups-claim groups \
+  --domain acme.example
+```
+
+The controller seals the client secret under the keyring and never shows it again.
+`--domain` admits only names that end in `@acme.example`, and `--groups-claim` reads the person's groups from the ID token.
+A provider on a private CA takes `--ca-file roots.pem`.
+
+## Give people roles
+
+A person is `person/PROVIDER/NAME`, and a group is `group/PROVIDER/NAME`:
+
+```sh
+capsid --project shop access grant member --to group/corp/devs
+capsid --project shop access grant admin --to person/corp/alice@acme.example
+```
+
+A person who holds no role, alone or through a group, is refused at sign-in.
+
+## Hand out the sign-in file
+
+The sign-in file holds the cluster's CA certificate, the controllers' addresses, and the provider's name; it holds no secret:
+
+```sh
+capsid --project shop oidc sign-in-file corp --output corp.json
+```
+
+Put it where people can download it, such as a wiki page.
+
+## Sign in
+
+```sh
+capsid login corp.json
+```
+
+```txt
+To sign in, open https://acme.okta.example/activate?user_code=WDJB-MJHT
+and check that it shows the code WDJB-MJHT
+signed in as alice@acme.example of corp until 2026-12-18T06:00:00Z; context corp is active
+```
+
+The session becomes the context `corp`, named after the provider unless you give `--context`.
+It lasts 12 hours, or what the provider's `--session-ttl` sets.
+`capsid whoami` shows the person, their groups, and when the session ends.
+
+When the session ends, commands fail with `; run capsid login`, and `capsid login` alone signs in again through the active context.
+
+`capsid activity` records each sign-in as `POST /v1/sign-in` with the person and the address they came from, and every request after it under their name.
+
+The [OIDC reference](/docs/reference/oidc) lists every setting and limit.

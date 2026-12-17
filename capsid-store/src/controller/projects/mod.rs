@@ -18,7 +18,7 @@ pub(crate) use budgets::Notice;
 pub use quota::Spent;
 
 use crate::{
-    controller::{ControllerStore, access, edge, profiles, tokens},
+    controller::{ControllerStore, access, edge, oidc, profiles, tokens},
     receipts::{self, RequestKind},
     scope::{Scope, in_projects},
 };
@@ -756,6 +756,7 @@ pub(crate) fn save(connection: &Connection, project: &Project) -> Result<()> {
 // Deletes an empty project with its tokens, relationships, and leftovers.
 fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
     tokens::remove_project_tokens(connection, project)?;
+    oidc::remove_project_providers(connection, project)?;
     access::remove_project(connection, project)?;
     profiles::remove_owned(connection, project)?;
     for sql in LEFTOVERS {

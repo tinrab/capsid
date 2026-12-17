@@ -65,7 +65,7 @@ pub(crate) fn remove_project_tokens(connection: &Connection, project: ProjectId)
 
 // Digests have one length, so comparing every byte keeps the time independent
 // of where they differ.
-fn same_digest(left: &str, right: &str) -> bool {
+pub(crate) fn same_digest(left: &str, right: &str) -> bool {
     left.len() == right.len()
         && left
             .bytes()

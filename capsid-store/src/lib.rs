@@ -10,11 +10,11 @@ pub mod testing;
 pub use controller::{
     AcmePlan, ActionRun, Child, ChildDefinition, ClaimVolumes, ClassSource, ControllerStore,
     CredentialStep, CredentialWork, Due, DurableMeasures, Enforced, EventFilter, Filter, Followed,
-    FunctionMeasures, GrantReport, HostChange, HostKey, Interruption, LedgerMeasures, LogSource,
-    ManagementLease, Measures, Membership, NewInstance, NewSeal, Observation, OpenSink, Ordered,
-    Parent, PathHook, Placement, PoolAccess, ProjectMeasures, Reach, Readable, RecoveryOwnership,
-    Renewal, Resolved, RouteMeasures, Scaled, ShardMeasures, Spent, VolumeReferences,
-    WorkerContact, WorkerPresence,
+    FunctionMeasures, GrantReport, Holder, HostChange, HostKey, Interruption, LedgerMeasures,
+    LogSource, ManagementLease, Measures, Membership, NewInstance, NewSeal, Observation, OpenSink,
+    Ordered, Parent, PathHook, Placement, PoolAccess, ProjectMeasures, Reach, Readable,
+    RecoveryOwnership, Renewal, Resolved, RouteMeasures, Scaled, ShardMeasures, Spent,
+    VolumeReferences, WorkerContact, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};

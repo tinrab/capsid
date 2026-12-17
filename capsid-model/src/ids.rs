@@ -45,6 +45,8 @@ capsid_core::uuid_id!(
     ApiKeyId,
     KmsKeyId,
     AuthorityId,
+    OidcId,
+    SessionId,
 );
 
 #[cfg(feature = "sql")]
@@ -90,6 +92,8 @@ capsid_core::sql_text!(
     ApiKeyId,
     KmsKeyId,
     AuthorityId,
+    OidcId,
+    SessionId,
 );
 
 impl ProjectId {
@@ -98,6 +102,13 @@ impl ProjectId {
 }
 
 impl TokenId {
+    // The bearer form writes the ID without hyphens.
+    pub fn simple(&self) -> String {
+        self.0.simple().to_string()
+    }
+}
+
+impl SessionId {
     // The bearer form writes the ID without hyphens.
     pub fn simple(&self) -> String {
         self.0.simple().to_string()

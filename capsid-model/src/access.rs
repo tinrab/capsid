@@ -4,13 +4,15 @@ use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, AuthorityId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, ScriptId,
-    TokenId, Validate,
+    ApiKeyId, AuthorityId, InstanceId, NAME, NodeId, OidcId, ProjectId, RequestId, RouteId,
+    ScriptId, SessionId, TokenId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
 
 const TOKEN_PREFIX: &str = "capsid_";
+
+const SESSION_PREFIX: &str = "capsid_session_";
 
 pub const DEFAULT_TOKEN_TTL_MS: u64 = 90 * DAY_MS;
 
@@ -57,6 +59,10 @@ named_enum! {
         Ca = "ca",
         Egress = "egress",
         Token = "token",
+        // A project's or the cluster's OpenID Connect providers.
+        Oidc = "oidc",
+        // People's sessions from a provider.
+        Session = "session",
         Access = "access",
         Role = "role",
         Activity = "activity",
@@ -334,6 +340,8 @@ impl Role {
             .copied()
             .chain([
                 ActionPattern::of(ObjectKind::Token),
+                ActionPattern::of(ObjectKind::Oidc),
+                ActionPattern::of(ObjectKind::Session),
                 ActionPattern::of(ObjectKind::ApiKey),
                 ActionPattern::of(ObjectKind::Access),
                 ActionPattern::of(ObjectKind::Restriction),
@@ -348,6 +356,8 @@ impl Role {
         let operator = vec![
             ActionPattern::of(ObjectKind::Project),
             ActionPattern::of(ObjectKind::Token),
+            ActionPattern::of(ObjectKind::Oidc),
+            ActionPattern::of(ObjectKind::Session),
             ActionPattern::of(ObjectKind::Access),
             ActionPattern::exact(ObjectKind::Activity, Verb::Read),
             ActionPattern::exact(ObjectKind::Usage, Verb::Read),
@@ -520,13 +530,15 @@ named_enum! {
         Token = "token",
         Script = "script",
         Ssh = "ssh",
+        Person = "person",
+        Group = "group",
     }
 }
 
-// Who a relationship grants a role to. Capsid has no users: a provider maps
-// its own users to tokens. A script holds roles of its own, which it uses
-// through `env.CAPSID`. A principal of a project's SSH authority holds roles
-// for the SSH gateway, used by any certificate that names it.
+// Who a relationship grants a role to: a token, a script through
+// `env.CAPSID`, a principal of a project's SSH authority for the SSH
+// gateway, or a person or a group of an OpenID Connect provider, through the
+// sessions people sign in for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
@@ -542,6 +554,16 @@ pub enum Subject {
         authority: AuthorityId,
         principal: String,
     },
+
+    Person {
+        provider: OidcId,
+        name: String,
+    },
+
+    Group {
+        provider: OidcId,
+        name: String,
+    },
 }
 
 impl Subject {
@@ -550,6 +572,8 @@ impl Subject {
             Self::Token { .. } => SubjectKind::Token,
             Self::Script { .. } => SubjectKind::Script,
             Self::Ssh { .. } => SubjectKind::Ssh,
+            Self::Person { .. } => SubjectKind::Person,
+            Self::Group { .. } => SubjectKind::Group,
         }
     }
 
@@ -561,6 +585,9 @@ impl Subject {
                 authority,
                 principal,
             } => format!("{authority}/{principal}"),
+            Self::Person { provider, name } | Self::Group { provider, name } => {
+                format!("{provider}/{name}")
+            }
         }
     }
 }
@@ -608,7 +635,9 @@ impl Relationship {
 }
 
 // A subject as a caller names it: `token/NAME`, `token/ID`, `script/NAME`,
-// `script/ID`, or `ssh/AUTHORITY/PRINCIPAL`, with the authority by name or ID.
+// `script/ID`, `ssh/AUTHORITY/PRINCIPAL` with the authority by name or ID,
+// or `person/PROVIDER/NAME` and `group/PROVIDER/NAME` with the provider by
+// name or ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectTarget {
@@ -629,16 +658,16 @@ impl FromStr for SubjectTarget {
     fn from_str(value: &str) -> Result<Self> {
         let invalid = || {
             Error::invalid(format!(
-                "a subject is token/NAME, script/NAME, or ssh/AUTHORITY/PRINCIPAL: {value}"
+                "a subject is token/NAME, script/NAME, ssh/AUTHORITY/PRINCIPAL, person/PROVIDER/NAME, or group/PROVIDER/NAME: {value}"
             ))
         };
         let (kind, name) = value.split_once('/').ok_or_else(invalid)?;
         let kind = SubjectKind::from_name(kind).ok_or_else(invalid)?;
         let complete = match kind {
             SubjectKind::Token | SubjectKind::Script => !name.is_empty(),
-            SubjectKind::Ssh => name.split_once('/').is_some_and(|(authority, principal)| {
-                !authority.is_empty() && !principal.is_empty()
-            }),
+            SubjectKind::Ssh | SubjectKind::Person | SubjectKind::Group => name
+                .split_once('/')
+                .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty()),
         };
         if !complete {
             return Err(invalid());
@@ -712,46 +741,68 @@ pub struct AccessQuery {
     pub subject: Option<String>,
 }
 
-// The bearer form `capsid_<id>_<secret>` split into its parts.
+// A bearer split into its parts: a token's `capsid_<id>_<secret>`, or a
+// session's `capsid_session_<id>_<secret>`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Bearer {
-    pub id: TokenId,
+pub enum Bearer {
+    Token { id: TokenId, secret: String },
 
-    pub secret: String,
+    Session { id: SessionId, secret: String },
 }
 
 impl fmt::Debug for Bearer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Bearer")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
+        match self {
+            Self::Token { id, .. } => formatter
+                .debug_struct("Token")
+                .field("id", id)
+                .finish_non_exhaustive(),
+            Self::Session { id, .. } => formatter
+                .debug_struct("Session")
+                .field("id", id)
+                .finish_non_exhaustive(),
+        }
     }
 }
 
 impl Bearer {
     pub fn parse(value: &str) -> Result<Self> {
         let invalid = || Error::denied("invalid or expired token");
-        let rest = value.strip_prefix(TOKEN_PREFIX).ok_or_else(invalid)?;
-        let (id, secret) = rest.split_once('_').ok_or_else(invalid)?;
-        let id = id.parse::<TokenId>().map_err(|_| invalid())?;
-        if secret.is_empty()
-            || secret.len() > 128
-            || !secret
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
-            return Err(invalid());
+        if let Some(rest) = value.strip_prefix(SESSION_PREFIX) {
+            let (id, secret) = parts(rest).ok_or_else(invalid)?;
+            let id = id.parse::<SessionId>().map_err(|_| invalid())?;
+            return Ok(Self::Session { id, secret });
         }
-        Ok(Self {
-            id,
-            secret: secret.to_owned(),
-        })
+
+        let rest = value.strip_prefix(TOKEN_PREFIX).ok_or_else(invalid)?;
+        let (id, secret) = parts(rest).ok_or_else(invalid)?;
+        let id = id.parse::<TokenId>().map_err(|_| invalid())?;
+        Ok(Self::Token { id, secret })
     }
 
     pub fn encode(&self) -> String {
-        format!("{TOKEN_PREFIX}{}_{}", self.id.simple(), self.secret)
+        match self {
+            Self::Token { id, secret } => format!("{TOKEN_PREFIX}{}_{secret}", id.simple()),
+            Self::Session { id, secret } => format!("{SESSION_PREFIX}{}_{secret}", id.simple()),
+        }
     }
+
+    pub fn secret(&self) -> &str {
+        match self {
+            Self::Token { secret, .. } | Self::Session { secret, .. } => secret,
+        }
+    }
+}
+
+// The ID and secret after a bearer's prefix.
+fn parts(rest: &str) -> Option<(&str, String)> {
+    let (id, secret) = rest.split_once('_')?;
+    let valid = !secret.is_empty()
+        && secret.len() <= 128
+        && secret
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    valid.then(|| (id, secret.to_owned()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -851,6 +902,14 @@ pub enum Principal {
         principal: String,
     },
 
+    // A person signed in through an OpenID Connect provider.
+    Person {
+        provider: OidcId,
+        provider_name: String,
+        name: String,
+        session: SessionId,
+    },
+
     // Through a route.
     ApiKey {
         id: ApiKeyId,
@@ -873,6 +932,11 @@ impl fmt::Display for Principal {
             Self::Ssh {
                 name, principal, ..
             } => write!(formatter, "SSH user {principal} of {name}"),
+            Self::Person {
+                provider_name,
+                name,
+                ..
+            } => write!(formatter, "{name} of {provider_name}"),
             Self::ApiKey { id, name } => write!(formatter, "API key {name} ({id})"),
             Self::Route { id } => write!(formatter, "public route {id}"),
         }
@@ -890,6 +954,10 @@ pub struct Whoami {
     // The caller's roles; root holds every action and lists none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<Relationship>,
+
+    // The groups a person signed in with, as subjects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Subject>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<UnixMillis>,
@@ -1008,11 +1076,18 @@ mod tests {
 
     #[test]
     fn test_bearers_round_trip_and_reject_malformed_values() -> Result<()> {
-        let bearer = Bearer {
+        let bearer = Bearer::Token {
             id: TokenId::new(),
             secret: "abc-DEF_123".into(),
         };
         assert_eq!(Bearer::parse(&bearer.encode())?, bearer);
+        let session = Bearer::Session {
+            id: SessionId::new(),
+            secret: "abc".into(),
+        };
+        assert!(session.encode().starts_with("capsid_session_"));
+        assert_eq!(Bearer::parse(&session.encode())?, session);
+        assert!(Bearer::parse("capsid_session_nothex_secret").is_err());
         assert!(Bearer::parse("capsid_nothex_secret").is_err());
         assert!(Bearer::parse("token").is_err());
         assert!(Bearer::parse(&format!("capsid_{}_", TokenId::new().simple())).is_err());

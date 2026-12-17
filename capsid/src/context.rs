@@ -13,7 +13,7 @@ use capsid_attachment::direct::delegated::Delegator;
 use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
 use capsid_core::{IgnoreNotFound, files::atomic_write, len_u64, units::KIB};
 use capsid_error::{Error, Result};
-use capsid_host::lock_file;
+use capsid_host::{atomic_json, lock_file};
 use capsid_model::NAME;
 use capsid_protocol::read_bounded;
 use clap::Subcommand;
@@ -442,6 +442,72 @@ fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoi
     Ok(Endpoint::Https { credentials: path })
 }
 
+// Keeps the credentials of a sign-in as context `key` and makes it active;
+// signing in again replaces the session a context holds.
+pub(crate) fn keep_sign_in(key: &str, credentials: &Credentials) -> Result<()> {
+    keep_sign_in_at(&directory()?, key, credentials)
+}
+
+fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Result<()> {
+    name(key)?;
+    if key == LOCAL || key == CREDENTIALS_ENV {
+        return Err(Error::invalid(format!(
+            "'{key}' is not a context to sign in to; choose another with --context"
+        )));
+    }
+
+    let stored = directory.join("credentials");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&stored)?;
+    let path = stored.join(format!("{key}.json"));
+    change(directory, |config| {
+        match config.contexts.get(key) {
+            None => {
+                config.contexts.insert(
+                    key.to_owned(),
+                    Endpoint::Https {
+                        credentials: path.clone(),
+                    },
+                );
+            }
+            Some(Endpoint::Https { credentials }) if *credentials == path => {}
+            Some(_) => {
+                return Err(Error::conflict(format!(
+                    "context {key} has another endpoint; remove it, or sign in with another --context"
+                )));
+            }
+        }
+
+        // Replaced whole, readable only by its owner.
+        atomic_json(&path, credentials)?;
+        key.clone_into(&mut config.active);
+        Ok(())
+    })
+}
+
+// The credentials of a context made by `capsid login`, with where they are.
+pub(crate) fn sign_in_credentials(
+    explicit: Option<&str>,
+) -> Result<(String, PathBuf, Credentials)> {
+    let selected = select(explicit, None)?;
+    let Endpoint::Https { credentials: path } = selected.endpoint else {
+        return Err(Error::invalid(format!(
+            "context {} has no sign-in; sign in with capsid login FILE",
+            selected.name
+        )));
+    };
+    let credentials = Credentials::read(&path)?;
+    if credentials.sign_in.is_none() {
+        return Err(Error::invalid(format!(
+            "context {} holds a token, not a sign-in",
+            selected.name
+        )));
+    }
+    Ok((selected.name, path, credentials))
+}
+
 fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String>) -> Result<()> {
     name(&key)?;
     if key == LOCAL {
@@ -471,7 +537,9 @@ fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String
 mod tests {
     use std::thread;
 
+    use capsid_client::{Server, SignIn};
     use capsid_core::{testing::Result, thread::JoinExt as _};
+    use capsid_model::NodeId;
 
     use super::*;
 
@@ -504,6 +572,51 @@ mod tests {
     }
 
     #[test]
+    fn test_a_sign_in_is_kept_as_the_active_context_and_replaced_by_the_next() -> Result {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir()?;
+        let directory = root.path();
+        let mut credentials = Credentials::new(
+            "ca".into(),
+            vec![Server {
+                node: NodeId::new(),
+                address: "192.0.2.10:7443".into(),
+            }],
+            "capsid_session_first".into(),
+            None,
+        );
+        credentials.sign_in = Some(SignIn {
+            provider: "corp".into(),
+            project: Some("shop".into()),
+        });
+        keep_sign_in_at(directory, "corp", &credentials)?;
+        let config = read(directory)?;
+        assert_eq!(config.active, "corp");
+        let Some(Endpoint::Https { credentials: path }) = config.contexts.get("corp") else {
+            unreachable!("the sign-in is an HTTPS context");
+        };
+        assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(Credentials::read(path)?, credentials);
+
+        credentials.token = "capsid_session_second".into();
+        keep_sign_in_at(directory, "corp", &credentials)?;
+        assert_eq!(Credentials::read(path)?.token, "capsid_session_second");
+
+        add(
+            directory,
+            "laptop".into(),
+            Endpoint::Unix {
+                socket: "/run/capsid/api.sock".into(),
+            },
+            None,
+        )?;
+        assert!(keep_sign_in_at(directory, "laptop", &credentials).is_err());
+        assert!(keep_sign_in_at(directory, LOCAL, &credentials).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_malformed_configuration_never_becomes_an_empty_local_default() -> Result {
         let root = tempfile::tempdir()?;
         fs::write(root.path().join("contexts.json"), "{}")?;
@@ -528,8 +641,8 @@ mod tests {
         let source = root.path().join("team.json");
         let credentials = Credentials::new(
             "certificate".into(),
-            vec![capsid_client::Server {
-                node: capsid_model::NodeId::new(),
+            vec![Server {
+                node: NodeId::new(),
                 address: "192.0.2.10:7443".into(),
             }],
             "capsid_secret".into(),

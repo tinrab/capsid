@@ -36,6 +36,7 @@ mod log_sink;
 mod mcp;
 mod membership;
 mod node;
+mod oidc;
 mod output;
 mod peer;
 mod pending;
@@ -52,6 +53,7 @@ mod script;
 mod secret;
 mod service;
 mod session;
+mod sign_in;
 mod snapshot;
 mod ssh;
 mod token;
@@ -148,6 +150,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Commands::Context(command) => context::run(command, output),
         Commands::Ssh(args) => ssh::run(args, context),
+        Commands::Login(args) => block_on(sign_in::login(args, context, output)),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),
         Commands::Up(args) => block_on(service::up(args, socket, output)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),

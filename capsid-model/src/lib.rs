@@ -36,6 +36,7 @@ pub mod management;
 pub mod metrics;
 mod mounts;
 mod name;
+pub mod oidc;
 mod operation;
 pub mod placement;
 pub mod pool;
@@ -78,9 +79,10 @@ pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
     DatasetId, DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId,
-    JobRunId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OperationId, PoolId,
-    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
-    RouteId, ScriptId, ServiceId, TicketId, TokenId, TransferId, UploadId, VolumeId, WorkloadId,
+    JobRunId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId,
+    PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId,
+    RevisionId, RouteId, ScriptId, ServiceId, SessionId, TicketId, TokenId, TransferId, UploadId,
+    VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason,

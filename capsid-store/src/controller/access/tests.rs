@@ -7,7 +7,7 @@ use capsid_model::{
 };
 
 use super::*;
-use crate::{scope::Scope, testing};
+use crate::{Holder, scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
 
@@ -81,7 +81,7 @@ fn test_a_role_on_a_project_reaches_its_records_and_no_other_project() -> Result
     let b = team(&mut store, "team-b")?;
     let member = token(&mut store, "member", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), MEMBER, &member)?;
-    let subject = Some(&member);
+    let subject = Some(Holder::of(&member));
     assert_eq!(
         store.reach(subject, INSTANCE_WRITE, Some(a), NOW)?,
         Reach::Everything
@@ -110,10 +110,13 @@ fn test_a_role_on_a_project_reaches_its_records_and_no_other_project() -> Result
         &operator,
     )?;
     assert_eq!(
-        store.reach(Some(&operator), INSTANCE_WRITE, Some(b), NOW)?,
+        store.reach(Some(Holder::of(&operator)), INSTANCE_WRITE, Some(b), NOW)?,
         Reach::Everything
     );
-    assert_eq!(store.reached_projects(Some(&operator), NOW)?, None);
+    assert_eq!(
+        store.reached_projects(Some(Holder::of(&operator)), NOW)?,
+        None
+    );
     assert_eq!(
         store.reach(None, INSTANCE_WRITE, None, NOW)?,
         Reach::Everything
@@ -151,7 +154,7 @@ fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Resu
         VIEWER,
         &viewer,
     )?;
-    let subject = Some(&viewer);
+    let subject = Some(Holder::of(&viewer));
     let project = Some(ProjectId::DEFAULT);
     assert_eq!(
         store.reach(subject, NETWORK_READ, project, NOW)?,
@@ -197,17 +200,17 @@ fn test_granting_needs_access_write_and_every_action_of_the_role() -> Result {
         project: None,
         name: "cluster".into(),
     };
-    assert!(store.may_grant(Some(&admin), MEMBER, &project, NOW)?);
-    assert!(store.may_grant(Some(&admin), ADMIN, &project, NOW)?);
-    assert!(!store.may_grant(Some(&admin), OPERATOR, &project, NOW)?);
-    assert!(!store.may_grant(Some(&admin), VIEWER, &cluster, NOW)?);
-    assert!(!store.may_grant(Some(&member), VIEWER, &project, NOW)?);
+    assert!(store.may_grant(Some(Holder::of(&admin)), MEMBER, &project, NOW)?);
+    assert!(store.may_grant(Some(Holder::of(&admin)), ADMIN, &project, NOW)?);
+    assert!(!store.may_grant(Some(Holder::of(&admin)), OPERATOR, &project, NOW)?);
+    assert!(!store.may_grant(Some(Holder::of(&admin)), VIEWER, &cluster, NOW)?);
+    assert!(!store.may_grant(Some(Holder::of(&member)), VIEWER, &project, NOW)?);
     assert!(store.may_grant(None, CLUSTER_ADMIN, &cluster, NOW)?);
 
     let operator = token(&mut store, "operator", None)?;
     grant(&mut store, Object::cluster(), None, OPERATOR, &operator)?;
-    assert!(store.may_grant(Some(&operator), MEMBER, &project, NOW)?);
-    assert!(store.may_grant(Some(&operator), CLUSTER_ADMIN, &cluster, NOW)?);
+    assert!(store.may_grant(Some(Holder::of(&operator)), MEMBER, &project, NOW)?);
+    assert!(store.may_grant(Some(Holder::of(&operator)), CLUSTER_ADMIN, &cluster, NOW)?);
     Ok(())
 }
 
@@ -283,7 +286,7 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
     let y = team(&mut store, "y")?;
     let admin = token(&mut store, "admin", Some(x))?;
     grant(&mut store, Object::project(x), Some(x), MEMBER, &admin)?;
-    let subject = Some(&admin);
+    let subject = Some(Holder::of(&admin));
     assert_eq!(
         store.reach(subject, INSTANCE_WRITE, Some(acme), NOW)?,
         Reach::Everything
@@ -311,14 +314,14 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
         &viewer,
     )?;
     assert!(store.holds(
-        Some(&viewer),
+        Some(Holder::of(&viewer)),
         INSTANCE_READ,
         &Object::project(acme),
         Some(acme),
         NOW
     )?);
     assert!(!store.holds(
-        Some(&viewer),
+        Some(Holder::of(&viewer)),
         INSTANCE_WRITE,
         &Object::project(acme),
         Some(acme),

@@ -8,6 +8,7 @@ pub mod forward;
 mod https;
 mod ledger;
 mod peer_data;
+mod sign_in;
 pub mod ssh;
 
 use std::{future::Future, num::NonZeroU16, pin::Pin};
@@ -19,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use crate::{
     client::{Client, LeaderNotice},
     error::{Error, Result},
-    https::{Credentials, Server},
+    https::{Credentials, Server, SignIn},
     ledger::Snapshot as LedgerSnapshot,
 };
 

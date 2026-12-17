@@ -25,6 +25,7 @@ pub(crate) fn root() -> Caller {
     Caller {
         principal: Principal::Root,
         subject: None,
+        groups: Vec::new(),
         home: None,
         scope: Scope::Project(project.id),
         terms: Some(terms),
@@ -69,6 +70,7 @@ pub(crate) fn caller(
             name: name.into(),
         },
         subject: Some(Subject::Token { id }),
+        groups: Vec::new(),
         home: Some(project),
         scope: Scope::Project(project),
         project: Some(store.find_project(project)?),

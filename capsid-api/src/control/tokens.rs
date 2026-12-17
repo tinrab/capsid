@@ -75,7 +75,7 @@ impl Request for Create {
             &secret_digest(&secret),
             Some(&relationship),
         )?;
-        let bearer = Bearer { id, secret }.encode();
+        let bearer = Bearer::Token { id, secret }.encode();
         Ok(Created { token, bearer })
     }
 }
