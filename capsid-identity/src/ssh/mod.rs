@@ -1,4 +1,5 @@
 use aws_lc_rs::{
+    encoding::{AsBigEndian as _, Curve25519SeedBin},
     rand::{SecureRandom as _, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair as _},
 };
@@ -64,6 +65,22 @@ pub fn generate_root(comment: &str) -> Result<Root> {
         STANDARD.encode(public_blob(&pair)?)
     );
     Ok(Root { public_key, key })
+}
+
+// The 32-byte seed of an Ed25519 key in PKCS#8, the form other SSH libraries
+// load a key from.
+pub fn seed(key: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let seed = pair(key)?
+        .seed()
+        .map_err(|error| Error::internal("invalid SSH key").with_source(error))?;
+    let bytes: Curve25519SeedBin<'_> = seed
+        .as_be_bytes()
+        .map_err(|error| Error::internal("invalid SSH key").with_source(error))?;
+    let seed = bytes
+        .as_ref()
+        .try_into()
+        .map_err(|error| Error::internal("an Ed25519 seed is 32 bytes").with_source(error))?;
+    Ok(Zeroizing::new(seed))
 }
 
 fn pair(key: &[u8]) -> Result<Ed25519KeyPair> {

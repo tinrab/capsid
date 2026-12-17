@@ -5,7 +5,10 @@ use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
 use capsid_model::{
     ProjectId, ScriptId,
-    access::{Action, Bearer, Object, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES, Verb},
+    access::{
+        Action, Bearer, Object, ObjectKind, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES,
+        Verb,
+    },
     api::ALL_PROJECTS,
     profile::Terms,
     project::Project,
@@ -171,6 +174,86 @@ pub(crate) fn authenticate_script(
         expires_at: None,
     };
     select(store, identity, selected, now)
+}
+
+// A session of the SSH gateway: the caller that a principal of the
+// certificate acts as, in the project of the authority that signed it, and
+// the sandbox the login names.
+pub(crate) struct AuthorizeSsh {
+    // The certificate's signing key, as an OpenSSH public key line.
+    pub signing_key: String,
+
+    pub principals: Vec<String>,
+
+    pub login: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SshSession {
+    pub caller: Caller,
+
+    pub instance: String,
+}
+
+impl Request for AuthorizeSsh {
+    type Reply = SshSession;
+
+    fn run(self, context: Context<'_>) -> Result<SshSession> {
+        let store = context.store;
+        let now = context.wall;
+        store.set_scope(Scope::All);
+        let authority = store
+            .find_ssh_authority(&self.signing_key, now)?
+            .ok_or_else(|| {
+                Error::unauthenticated("no SSH authority of the cluster signed the certificate")
+            })?;
+        let exec = Action::new(ObjectKind::Instance, Verb::Exec);
+        for principal in &self.principals {
+            let identity = Identity {
+                principal: Principal::Ssh {
+                    authority: authority.id,
+                    name: authority.name.to_string(),
+                    principal: principal.clone(),
+                },
+                subject: Some(Subject::Ssh {
+                    authority: authority.id,
+                    principal: principal.clone(),
+                }),
+                home: Some(authority.project),
+                expires_at: None,
+            };
+            let caller = select(store, identity, None, now)?;
+            if let Some(project) = caller
+                .project
+                .as_ref()
+                .filter(|project| project.removal.is_some())
+            {
+                return Err(Error::conflict(format!(
+                    "project {} is being purged",
+                    project.name
+                )));
+            }
+
+            store.set_scope(caller.scope);
+            let resolved = store.resolve_object(&ObjectTarget {
+                kind: ObjectKind::Instance,
+                name: Some(self.login.clone()),
+            })?;
+            if caller.holds(store, exec, &resolved.object, resolved.project, now)? {
+                return Ok(SshSession {
+                    caller,
+                    instance: resolved.object.id,
+                });
+            }
+        }
+
+        Err(Error::denied(format!(
+            "no principal of the certificate ({}) of {} may {exec} on instance {}",
+            self.principals.join(", "),
+            authority.name,
+            self.login
+        )))
+    }
 }
 
 // Who a request comes from, before it selects a project.

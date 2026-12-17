@@ -82,6 +82,7 @@ fn entry(caller: &Caller, method: &Method, answered: Answered) -> Entry {
         request_id,
         status,
         category: (status >= 400).then(|| Category::from_status(status)),
+        peer: None,
     }
 }
 

@@ -20,7 +20,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
-    api::{Revocation, route},
+    api::{self, Revocation, route},
     cluster::{Endpoint, Labels, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::LostWorker,
@@ -35,7 +35,6 @@ use tokio::time;
 use crate::{
     cli::{RequestArgs, Scope, parse},
     conversion::to_u32,
-    exit,
     output::{JsonFile, Output},
     peer, snapshot,
 };
@@ -332,7 +331,7 @@ async fn resume(
     output.describe(&drain)?;
     // Another request replaced this one, which is a conflict.
     Ok(if superseded(&drain, request_id, output) {
-        ExitCode::from(exit::failure(Category::Conflict))
+        ExitCode::from(api::exit_code(Category::Conflict))
     } else {
         ExitCode::SUCCESS
     })
@@ -422,7 +421,7 @@ async fn drain(client: &Client, args: DrainArgs, output: Output) -> Result<ExitC
             output.show(&drain, |out| blockers(out, node, &drain))?;
             let failed = superseded || !args.detach && drain.phase != Phase::Drained;
             return Ok(if failed {
-                ExitCode::from(exit::failure(Category::Conflict))
+                ExitCode::from(api::exit_code(Category::Conflict))
             } else {
                 ExitCode::SUCCESS
             });

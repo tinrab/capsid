@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
     JobRunId, ObservedState, WorkloadId,
-    api::route,
+    api::{self, route},
     job::{Outcome, Run, State as JobState},
     workload::{Inspection, Lifecycle, State, UpdatePhase, UpdateState, Workload},
 };
@@ -98,7 +98,7 @@ pub(crate) fn job_exit(run: &Run) -> ExitCode {
         } => exit::outcome(*outcome),
         JobState::Finished {
             result: Outcome::TimedOut { .. },
-        } => ExitCode::from(exit::TIMED_OUT),
+        } => ExitCode::from(api::EXIT_TIMED_OUT),
         JobState::Finished {
             result: Outcome::Cancelled { .. },
         } => ExitCode::from(exit::INTERRUPTED),

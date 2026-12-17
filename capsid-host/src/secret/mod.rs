@@ -70,6 +70,7 @@ enum Purpose {
     KmsKey = 13,
     CaKey = 14,
     FilePiece = 15,
+    SshHostKey = 16,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -180,6 +181,13 @@ impl Context {
     pub fn tls_key(authority: Uuid, key: Uuid) -> Result<Self> {
         identity(key)?;
         Self::create(Purpose::TlsKey, authority, Uuid::nil(), key, [0, 0])
+    }
+
+    // The SSH gateway's host key, which every controller presents, sealed by
+    // the root key.
+    pub fn ssh_host_key(authority: Uuid, key: Uuid) -> Result<Self> {
+        identity(key)?;
+        Self::create(Purpose::SshHostKey, authority, Uuid::nil(), key, [0, 0])
     }
 
     // One version of a project's KMS key, sealed by the project's data key of

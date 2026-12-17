@@ -4,7 +4,8 @@ use capsid_core::{is_default, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, ScriptId, TokenId, Validate,
+    ApiKeyId, AuthorityId, InstanceId, NAME, NodeId, ProjectId, RequestId, RouteId, ScriptId,
+    TokenId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -518,18 +519,29 @@ named_enum! {
     pub enum SubjectKind {
         Token = "token",
         Script = "script",
+        Ssh = "ssh",
     }
 }
 
 // Who a relationship grants a role to. Capsid has no users: a provider maps
 // its own users to tokens. A script holds roles of its own, which it uses
-// through `env.CAPSID`.
+// through `env.CAPSID`. A principal of a project's SSH authority holds roles
+// for the SSH gateway, used by any certificate that names it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
-    Token { id: TokenId },
+    Token {
+        id: TokenId,
+    },
 
-    Script { id: ScriptId },
+    Script {
+        id: ScriptId,
+    },
+
+    Ssh {
+        authority: AuthorityId,
+        principal: String,
+    },
 }
 
 impl Subject {
@@ -537,6 +549,7 @@ impl Subject {
         match self {
             Self::Token { .. } => SubjectKind::Token,
             Self::Script { .. } => SubjectKind::Script,
+            Self::Ssh { .. } => SubjectKind::Ssh,
         }
     }
 
@@ -544,6 +557,10 @@ impl Subject {
         match self {
             Self::Token { id } => id.to_string(),
             Self::Script { id } => id.to_string(),
+            Self::Ssh {
+                authority,
+                principal,
+            } => format!("{authority}/{principal}"),
         }
     }
 }
@@ -590,8 +607,8 @@ impl Relationship {
     }
 }
 
-// A subject as a caller names it: `token/NAME`, `token/ID`, `script/NAME`, or
-// `script/ID`.
+// A subject as a caller names it: `token/NAME`, `token/ID`, `script/NAME`,
+// `script/ID`, or `ssh/AUTHORITY/PRINCIPAL`, with the authority by name or ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectTarget {
@@ -610,10 +627,20 @@ impl FromStr for SubjectTarget {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let invalid = || Error::invalid(format!("a subject is token/NAME or script/NAME: {value}"));
+        let invalid = || {
+            Error::invalid(format!(
+                "a subject is token/NAME, script/NAME, or ssh/AUTHORITY/PRINCIPAL: {value}"
+            ))
+        };
         let (kind, name) = value.split_once('/').ok_or_else(invalid)?;
         let kind = SubjectKind::from_name(kind).ok_or_else(invalid)?;
-        if name.is_empty() {
+        let complete = match kind {
+            SubjectKind::Token | SubjectKind::Script => !name.is_empty(),
+            SubjectKind::Ssh => name.split_once('/').is_some_and(|(authority, principal)| {
+                !authority.is_empty() && !principal.is_empty()
+            }),
+        };
+        if !complete {
             return Err(invalid());
         }
 
@@ -802,18 +829,38 @@ pub struct Created {
 pub enum Principal {
     Root,
 
-    Token { id: TokenId, name: String },
+    Token {
+        id: TokenId,
+        name: String,
+    },
 
-    Guest { instance: InstanceId },
+    Guest {
+        instance: InstanceId,
+    },
 
     // A script through `env.CAPSID`.
-    Script { id: ScriptId, name: String },
+    Script {
+        id: ScriptId,
+        name: String,
+    },
+
+    // A principal of an SSH certificate, through the SSH gateway.
+    Ssh {
+        authority: AuthorityId,
+        name: String,
+        principal: String,
+    },
 
     // Through a route.
-    ApiKey { id: ApiKeyId, name: String },
+    ApiKey {
+        id: ApiKeyId,
+        name: String,
+    },
 
     // Anyone, through a public route.
-    Route { id: RouteId },
+    Route {
+        id: RouteId,
+    },
 }
 
 impl fmt::Display for Principal {
@@ -823,6 +870,9 @@ impl fmt::Display for Principal {
             Self::Token { id, name } => write!(formatter, "token {name} ({id})"),
             Self::Guest { instance } => write!(formatter, "instance {instance}"),
             Self::Script { id, name } => write!(formatter, "script {name} ({id})"),
+            Self::Ssh {
+                name, principal, ..
+            } => write!(formatter, "SSH user {principal} of {name}"),
             Self::ApiKey { id, name } => write!(formatter, "API key {name} ({id})"),
             Self::Route { id } => write!(formatter, "public route {id}"),
         }
@@ -915,6 +965,28 @@ mod tests {
         assert!("instance".parse::<ActionPattern>().is_err());
         assert!("instance.fly".parse::<ActionPattern>().is_err());
         assert!("instance.*".parse::<Action>().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_subject_targets_name_tokens_scripts_and_ssh_principals() -> Result<()> {
+        let ssh: SubjectTarget = "ssh/ops/alice".parse()?;
+        assert_eq!(ssh.kind, SubjectKind::Ssh);
+        assert_eq!(ssh.name, "ops/alice");
+        assert_eq!(ssh.to_string(), "ssh/ops/alice");
+        assert_eq!(
+            "token/ci".parse::<SubjectTarget>()?.kind,
+            SubjectKind::Token
+        );
+        for invalid in ["ssh/ops", "ssh/ops/", "ssh//alice", "token/", "user/alice"] {
+            assert!(invalid.parse::<SubjectTarget>().is_err(), "{invalid}");
+        }
+        let principal = Principal::Ssh {
+            authority: AuthorityId::new(),
+            name: "ops".to_owned(),
+            principal: "alice".to_owned(),
+        };
+        assert_eq!(principal.to_string(), "SSH user alice of ops");
         Ok(())
     }
 

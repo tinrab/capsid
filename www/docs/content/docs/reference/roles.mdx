@@ -4,7 +4,7 @@ description: The actions that Capsid checks, the roles that come with it, and ho
 ---
 
 A role is a list of actions.
-You grant it to a token or a script, on the cluster, a project, or a single object.
+You grant it to a token, a script, or a principal of an SSH authority, on the cluster, a project, or a single object.
 
 ## Built-in roles
 
@@ -97,3 +97,15 @@ capsid access revoke operator --from script/backend
 
 Name a script as `script/NAME` or `script/ID`.
 It sees its own project and the ones below, and removing it removes its grants.
+
+## SSH principals
+
+A principal of a project's [SSH authority](/docs/reference/ca#ssh) holds roles for the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), named `ssh/AUTHORITY/PRINCIPAL`, with the authority by name or ID:
+
+```sh
+capsid access grant member --on instance/box --to ssh/ops/alice
+```
+
+The principal has to be in the authority's `--principal` list.
+A certificate that names several principals acts as the first of them that holds `instance.exec` on the sandbox.
+The principal sees only the authority's project, and removing the authority removes its principals' grants.

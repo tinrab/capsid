@@ -83,6 +83,7 @@ mod tests {
             request_id: None,
             status: 200,
             category: None,
+            peer: None,
         }
     }
 

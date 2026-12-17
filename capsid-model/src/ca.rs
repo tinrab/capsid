@@ -339,11 +339,13 @@ impl Authority {
     // The roots that verify what the authority may still have issued, in
     // PEM, the newest first.
     pub fn bundle(&self, now: UnixMillis) -> String {
-        self.roots
-            .iter()
-            .filter(|root| root.trusted(now))
+        self.trusted_roots(now)
             .map(|root| root.certificate.as_str())
             .collect()
+    }
+
+    pub fn trusted_roots(&self, now: UnixMillis) -> impl Iterator<Item = &Root> {
+        self.roots.iter().filter(move |root| root.trusted(now))
     }
 
     // The roots no longer trusted at `now`, which a rotation may drop.

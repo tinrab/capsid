@@ -451,6 +451,11 @@ test-plan *args:
 test-agent-contract *args:
     {{ python }} scripts/test_agent_contract.py "$@"
 
+# The SSH gateway, driven with OpenSSH: certificates, grants, and shells.
+[positional-arguments]
+test-ssh-gateway *args:
+    {{ python }} scripts/test_ssh_gateway.py "$@"
+
 # The project event stream: follow, list, resume, and project isolation.
 [positional-arguments]
 test-events *args:

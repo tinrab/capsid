@@ -32,6 +32,7 @@ pub(crate) mod registry_logins;
 pub(crate) mod relocations;
 pub(crate) mod scripts;
 pub(crate) mod secrets;
+pub(crate) mod ssh;
 pub(crate) mod tokens;
 pub(crate) mod top;
 pub(crate) mod usage;

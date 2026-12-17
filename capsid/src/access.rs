@@ -29,7 +29,7 @@ pub(crate) enum Command {
         #[arg(long, default_value = "project")]
         on: ObjectTarget,
 
-        #[arg(long, help = "The subject, such as `token/ci`")]
+        #[arg(long, help = "The subject, such as `token/ci` or `ssh/ops/alice`")]
         to: SubjectTarget,
 
         #[arg(

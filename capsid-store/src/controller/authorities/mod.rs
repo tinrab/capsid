@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, access,
         keyring::{current_project_key, project_key},
     },
     scope::in_scope,
@@ -309,6 +309,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let authority = by_target(&tx, project, target)?;
+        access::remove_ssh_authority(&tx, authority.id)?;
         records::execute(&tx, REMOVE_KEY, [authority.id])?;
         records::execute(&tx, REMOVE, [authority.id])?;
         tx.commit()?;

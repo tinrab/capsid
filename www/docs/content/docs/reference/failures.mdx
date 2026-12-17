@@ -46,6 +46,7 @@ A command line that `capsid` can't parse is `invalid_input` and exits with 2.
 
 Commands that run a program pass its status through: `capsid run`, `capsid exec`, and `capsid logs --follow` exit with the program's own code, or 128 plus the signal that ended it.
 When Capsid itself fails before the program has a status, the command exits with the category's code instead.
+The [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh) does the same: `ssh` exits with the command's status, or with the category's code and the reason on stderr when the command never started.
 The two ranges overlap, so a script that has to tell a program's 4 from a `conflict` runs the command with `--json` and reads stderr: a failure of Capsid is a JSON line there.
 
 A few commands answer a question with their exit code, as `test` does: `capsid doctor` exits with 1 when a check fails, `capsid kms verify` when a signature is invalid, and `capsid recovery inspect` when the state directory isn't quiescent.

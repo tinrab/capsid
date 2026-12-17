@@ -569,6 +569,12 @@ CREATE TABLE IF NOT EXISTS authority_keys (
     generation INTEGER NOT NULL,
     envelope BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ssh_host_key (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    key TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS edge_certificates (
     host TEXT PRIMARY KEY,
     record TEXT NOT NULL,

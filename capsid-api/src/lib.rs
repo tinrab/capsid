@@ -46,6 +46,7 @@ mod scripts;
 mod secrets;
 mod server;
 mod sessions;
+mod ssh;
 mod state;
 mod tcp;
 mod tls;

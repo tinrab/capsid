@@ -35,8 +35,8 @@ use crate::{
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
     images, instances, issuers, keyring, kms, ledgers, log_sinks, metrics, networks, pools,
-    profiles, projects, registry_logins, relocations, scratch, script_api, scripts, secrets, tls,
-    top, usage, volumes, workloads, workspaces,
+    profiles, projects, registry_logins, relocations, scratch, script_api, scripts, secrets, ssh,
+    tls, top, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -65,6 +65,8 @@ pub struct Config {
     pub leadership: Leadership,
 
     pub api_listen: Option<SocketAddr>,
+
+    pub ssh_listen: Option<SocketAddr>,
 }
 
 pub async fn serve(
@@ -105,6 +107,13 @@ pub async fn serve(
             Ok(())
         })
     };
+    let gateway = config.ssh_listen.map(|address| {
+        let (state, leadership) = (state.clone(), config.leadership.clone());
+        ServiceTask::<Error>::spawn("SSH gateway", move |stop| async move {
+            ssh::serve(address, state, leadership, stop).await;
+            Ok(())
+        })
+    });
     let cluster = Arc::clone(&state.cluster);
     let app = router(state, config.leadership, Transport::Unix);
     let result = axum::serve(
@@ -117,6 +126,9 @@ pub async fn serve(
     // actor's channel, which must close for the daemon to stop.
     cluster.detach_api();
     network.shutdown().await?;
+    if let Some(gateway) = gateway {
+        gateway.shutdown().await?;
+    }
     Ok(result?)
 }
 

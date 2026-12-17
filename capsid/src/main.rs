@@ -68,7 +68,7 @@ use std::{env, process::ExitCode};
 use capsid_core::{Category, ErrorReport};
 use capsid_daemon::internal;
 use capsid_error::Result;
-use capsid_model::api::{ALL_PROJECTS, FailureBody};
+use capsid_model::api::{ALL_PROJECTS, FailureBody, exit_code};
 use clap::Parser;
 use tokio::runtime;
 
@@ -107,7 +107,7 @@ fn fail(category: Category, reason: &str, json: bool) -> ExitCode {
     } else {
         eprintln!("capsid: {reason}");
     }
-    ExitCode::from(exit::failure(category))
+    ExitCode::from(exit_code(category))
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {

@@ -245,6 +245,12 @@ pub(crate) struct DaemonArgs {
 
     #[arg(
         long,
+        help = "Serve SSH to sandboxes for certificates of the projects' SSH authorities"
+    )]
+    ssh_listen: Option<SocketAddr>,
+
+    #[arg(
+        long,
         conflicts_with_all = ["labels", "taints", "edge"],
         help = "Run only a controller; instances go to the cluster's workers"
     )]
@@ -290,6 +296,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         registry_http_loopback: args.registry_http_loopback,
         registry_ca: args.registry_ca,
         api_listen: args.api_listen,
+        ssh_listen: args.ssh_listen,
         worker: (!args.no_worker).then_some(settings),
     })
     .await?;

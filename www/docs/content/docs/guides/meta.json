@@ -16,6 +16,7 @@
     "keep-sandboxes-warm",
     "start-sandboxes-from-an-agent",
     "connect-an-agent-over-mcp",
+    "connect-to-a-sandbox-over-ssh",
     "keep-state-per-key",
     "build-a-replicated-store-on-a-ledger",
     "share-files-with-a-bucket",

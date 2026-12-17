@@ -94,6 +94,7 @@ A sandbox that runs its own `sshd` asks for a host certificate for its own host 
 It needs the authority bound with `issue` access.
 Capsid's agent writes no SSH files; the sandbox's start script makes its key and asks for the certificate.
 
+A controller started with `--ssh-listen` lets the authority's user certificates into sandboxes, with no `sshd` in them; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) sets it up, and principals get access as `ssh/AUTHORITY/PRINCIPAL` in [grants](/docs/reference/roles#ssh-principals).
 `capsid exec` doesn't use SSH, and needs none of this.
 
 ## Access

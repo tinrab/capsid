@@ -65,6 +65,8 @@ pub struct Config {
 
     pub api_listen: Option<SocketAddr>,
 
+    pub ssh_listen: Option<SocketAddr>,
+
     // The worker this host runs beside its controller; `None` for a host that
     // only controls.
     pub worker: Option<agent::Settings>,
@@ -80,6 +82,7 @@ pub async fn serve(config: Config) -> Result<()> {
         registry_http_loopback,
         registry_ca,
         api_listen,
+        ssh_listen,
         worker,
     } = config;
     let Runtime {
@@ -162,6 +165,7 @@ pub async fn serve(config: Config) -> Result<()> {
             keyring,
             leadership,
             api_listen,
+            ssh_listen,
         },
         async move {
             tokio::select! {

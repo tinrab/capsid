@@ -41,6 +41,10 @@ pub struct Entry {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<Category>,
+
+    // The client's address, for a connection to the SSH gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
 }
 
 impl Entry {
@@ -50,6 +54,7 @@ impl Entry {
             Principal::Root
             | Principal::Guest { .. }
             | Principal::Script { .. }
+            | Principal::Ssh { .. }
             | Principal::ApiKey { .. }
             | Principal::Route { .. } => None,
         }

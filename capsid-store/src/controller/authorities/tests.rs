@@ -4,7 +4,11 @@ use capsid_core::{
     units::{DAY_MS, HOUR_MS},
 };
 use capsid_identity::project_ca::test_request;
-use capsid_model::ca::{CertificateKind, Kind};
+use capsid_model::{
+    RequestId,
+    access::{MEMBER, Object, Principal, Relationship, Subject, SubjectKind, SubjectTarget},
+    ca::{CertificateKind, Kind},
+};
 
 use super::*;
 use crate::testing;
@@ -211,5 +215,65 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
             )
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_grants_to_an_ssh_principal_resolve_and_leave_with_the_authority() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    let authority = store.create_ca(
+        &keyring,
+        Valid::create(AuthoritySpec {
+            name: "ops".parse()?,
+            kind: Kind::Ssh,
+            domains: Vec::new(),
+            principals: vec!["alice".to_owned()],
+            default_lifetime_ms: None,
+            max_lifetime_ms: None,
+        })?,
+        NOW,
+    )?;
+    let target = |name: &str| SubjectTarget {
+        kind: SubjectKind::Ssh,
+        name: name.to_owned(),
+    };
+    let (subject, name) = store.resolve_subject(&target("ops/alice"))?;
+    assert_eq!(
+        subject,
+        Subject::Ssh {
+            authority: authority.id,
+            principal: "alice".to_owned(),
+        }
+    );
+    assert_eq!(name, "ops/alice");
+    assert_eq!(subject.to_string(), format!("ssh/{}/alice", authority.id));
+    create(&mut store, &keyring)?;
+    let refused = |name: &str| {
+        store
+            .resolve_subject(&target(name))
+            .map_err(|error| error.category())
+            .err()
+    };
+    assert_eq!(refused("ops/root"), Some(Category::PermissionDenied));
+    assert_eq!(refused("nobody/alice"), Some(Category::NotFound));
+    assert_eq!(refused("internal/alice"), Some(Category::InvalidInput));
+
+    store.grant(
+        RequestId::new(),
+        &Relationship {
+            object: Object::project(project),
+            project: Some(project),
+            object_name: None,
+            role: MEMBER.into(),
+            subject: subject.clone(),
+            subject_name: Some(name),
+            created_at: NOW,
+            created_by: Principal::Root,
+            expires_at: None,
+        },
+    )?;
+    assert_eq!(store.relationships_of(&subject, NOW)?.len(), 1);
+    store.remove_ca("ops")?;
+    assert_eq!(store.relationships_of(&subject, NOW)?, []);
     Ok(())
 }

@@ -71,6 +71,31 @@ pub struct FailureBody<'a> {
     pub reason: Cow<'a, str>,
 }
 
+// The shell convention for a timeout that timeout(1) and container runtimes
+// use.
+pub const EXIT_TIMED_OUT: u8 = 124;
+
+// The status a failure of Capsid itself exits with, by category, so a program
+// tells them apart without reading the reason: the CLI's, and a command's
+// over the SSH gateway that never started. A bad command line is invalid
+// input, which is clap's own 2.
+pub fn exit_code(category: Category) -> u8 {
+    match category {
+        Category::Internal => 1,
+        Category::InvalidInput => 2,
+        Category::NotFound => 3,
+        Category::Conflict => 4,
+        Category::PreconditionFailed => 5,
+        Category::Busy => 6,
+        Category::QuotaExceeded => 7,
+        Category::StorageFull => 8,
+        Category::PermissionDenied => 9,
+        Category::Unauthenticated => 10,
+        Category::Unsupported => 11,
+        Category::TimedOut => EXIT_TIMED_OUT,
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
@@ -497,4 +522,23 @@ impl Limits {
         connections_per_replica: forwarding::MAX_CONNECTIONS,
         attempt_history: execution::HISTORY_CAPACITY,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn test_each_category_exits_with_its_own_code() {
+        let codes: BTreeSet<u8> = Category::ALL
+            .iter()
+            .map(|category| exit_code(*category))
+            .collect();
+        assert_eq!(codes.len(), Category::ALL.len());
+        assert!(!codes.contains(&0));
+        assert_eq!(exit_code(Category::TimedOut), EXIT_TIMED_OUT);
+        assert_eq!(exit_code(Category::InvalidInput), 2);
+    }
 }

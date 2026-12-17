@@ -22,6 +22,7 @@ fn entry(at: u64, principal: Principal, project: Option<ProjectId>) -> Entry {
         request_id: None,
         status: 200,
         category: None,
+        peer: None,
     }
 }
 

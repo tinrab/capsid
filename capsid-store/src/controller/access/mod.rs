@@ -2,18 +2,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ProjectId, RequestId, ScriptId, TokenId,
+    AuthorityId, ProjectId, RequestId, ScriptId, TokenId,
     access::{
         Action, ActionPattern, MAX_ROLES, Object, ObjectKind, ObjectTarget, Relationship, Role,
         Subject, SubjectKind, SubjectTarget, Verb,
     },
+    ca::Kind,
     time::UnixMillis,
 };
 use rusqlite::{Connection, params, types::FromSql};
 
 use crate::{
     controller::{
-        ControllerStore,
+        ControllerStore, authorities,
         projects::{self, owner_column},
     },
     receipts::{self, RequestKind},
@@ -61,6 +62,11 @@ const DELETE_RELATIONSHIP: &str = "
 const DELETE_SUBJECT: &str =
     "DELETE FROM relationships WHERE subject_kind = ?1 AND subject_id = ?2";
 
+// The grants to every principal of one SSH authority, whose subject IDs are
+// `AUTHORITY/PRINCIPAL`; an authority's ID is a UUID, with no `%` or `_`.
+const DELETE_SSH_AUTHORITY: &str =
+    "DELETE FROM relationships WHERE subject_kind = 'ssh' AND subject_id LIKE ?1 || '/%'";
+
 const DELETE_PROJECT: &str = "DELETE FROM relationships WHERE project = ?1";
 
 const PRUNE_EXPIRED: &str = "
@@ -100,6 +106,8 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.name = r.object_id AND o.project = r.project))
             OR (r.subject_kind = 'token' AND NOT EXISTS (SELECT 1 FROM api_tokens t
                 WHERE t.id = r.subject_id))
+            OR (r.subject_kind = 'ssh' AND NOT EXISTS (SELECT 1 FROM authorities a
+                WHERE r.subject_id LIKE a.id || '/%'))
         LIMIT ?1)";
 
 const ROLES: &str = "SELECT record FROM roles ORDER BY owner, name";
@@ -540,6 +548,11 @@ pub(crate) fn remove_subject(connection: &Connection, subject: &Subject) -> Resu
     Ok(())
 }
 
+pub(crate) fn remove_ssh_authority(connection: &Connection, authority: AuthorityId) -> Result<()> {
+    records::execute(connection, DELETE_SSH_AUTHORITY, [authority])?;
+    Ok(())
+}
+
 pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Result<()> {
     records::execute(connection, DELETE_PROJECT, [project])?;
     records::execute(
@@ -773,6 +786,33 @@ impl ControllerStore {
                 let (id, name) =
                     self.resolve_named(query, Resource::Script, "script", &target.name)?;
                 Ok((Subject::Script { id }, name))
+            }
+            SubjectKind::Ssh => {
+                let invalid = || {
+                    StoreError::invalid(format!(
+                        "an SSH subject is ssh/AUTHORITY/PRINCIPAL: {}",
+                        target.name
+                    ))
+                };
+                let (authority, principal) = target.name.split_once('/').ok_or_else(invalid)?;
+                let authority =
+                    authorities::by_target(&self.connection, self.project(), authority)?;
+                if authority.kind != Kind::Ssh {
+                    return Err(StoreError::invalid(format!(
+                        "{} is a TLS authority; only an SSH authority's principals hold roles",
+                        authority.name
+                    )));
+                }
+
+                authority.check_principals(&[principal.to_owned()])?;
+                let name = format!("{}/{principal}", authority.name);
+                Ok((
+                    Subject::Ssh {
+                        authority: authority.id,
+                        principal: principal.to_owned(),
+                    },
+                    name,
+                ))
             }
         }
     }
