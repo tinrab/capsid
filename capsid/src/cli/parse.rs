@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
 use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::cluster::Labels;
+use capsid_protocol::fs::MAX_MODE;
 
 const MILLISECOND_MS: u64 = 1;
 
@@ -42,6 +43,18 @@ pub(crate) fn duration(value: &str) -> Result<Duration> {
 
 // Whole seconds of a duration flag whose wire field counts seconds, within
 // `range`.
+// Permission bits in octal, as chmod(1) takes them: `640` or `0640`.
+pub(crate) fn mode(value: &str) -> Result<u32> {
+    u32::from_str_radix(value, 8)
+        .ok()
+        .filter(|mode| *mode <= MAX_MODE && !value.is_empty())
+        .ok_or_else(|| {
+            Error::invalid(format!(
+                "invalid mode {value:?}: a mode is octal permission bits, such as 640 or 4755"
+            ))
+        })
+}
+
 pub(crate) fn seconds(duration: Duration, flag: &str, range: RangeInclusive<u64>) -> Result<u64> {
     let seconds = duration.as_secs();
     if duration.subsec_nanos() != 0 || !range.contains(&seconds) {

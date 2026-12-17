@@ -27,6 +27,7 @@ use tokio::{runtime::Handle, task};
 
 use crate::{
     checkpoint,
+    cli::parse,
     instance::{self, Change, create::RunArgs, files::Files},
     output::Output,
 };
@@ -134,9 +135,9 @@ impl Tools {
     }
 
     #[tool(
-        description = "Describe a file, directory, or symlink in a running sandbox without following it: kind, size, mode, owner, and modification time."
+        description = "Describe a file, directory, or symlink in a running sandbox: kind, size, mode, owner, and modification time. A final symlink is described itself unless follow is set."
     )]
-    async fn fs_stat(&self, Parameters(input): Parameters<input::Path>) -> CallToolResult {
+    async fn fs_stat(&self, Parameters(input): Parameters<input::Stat>) -> CallToolResult {
         self.answer(move |tools| async move { tools.stat(input).await })
             .await
     }
@@ -160,6 +161,14 @@ impl Tools {
     )]
     async fn fs_write(&self, Parameters(input): Parameters<input::Write>) -> CallToolResult {
         self.answer(move |tools| async move { tools.write(input).await })
+            .await
+    }
+
+    #[tool(
+        description = "Set the permission bits of a file or directory in a running sandbox, following a final symlink."
+    )]
+    async fn fs_chmod(&self, Parameters(input): Parameters<input::Chmod>) -> CallToolResult {
+        self.answer(move |tools| async move { tools.chmod(input).await })
             .await
     }
 
@@ -411,8 +420,20 @@ impl Tools {
         self.sandbox_files(sandbox)?.call(operation).await
     }
 
-    async fn stat(&self, input: input::Path) -> Result<Entry> {
-        self.sandbox_files(&input.sandbox)?.stat(&input.path).await
+    async fn stat(&self, input: input::Stat) -> Result<Entry> {
+        self.sandbox_files(&input.sandbox)?
+            .stat(&input.path, input.follow)
+            .await
+    }
+
+    async fn chmod(&self, input: input::Chmod) -> Result<FsReply> {
+        let operation = FsOperation::Set {
+            path: input.path,
+            mode: Some(parse::mode(&input.mode)?),
+            size: None,
+            times: None,
+        };
+        self.files(&input.sandbox, operation).await
     }
 
     async fn list(&self, input: input::Path) -> Result<Vec<Entry>> {

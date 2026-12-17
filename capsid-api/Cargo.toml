@@ -58,6 +58,7 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 russh.workspace = true
+russh-sftp.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
 ssh-key.workspace = true

@@ -8,7 +8,11 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, IgnoreNotFound, diagnostic, files, len_u64, sync::lock};
-use capsid_file::{Durability, Owner, Root, Snapshot, operations, send_failure};
+use capsid_file::{
+    Durability, Owner, Root, Snapshot,
+    operations::{self, Opening},
+    send_failure,
+};
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
@@ -394,7 +398,9 @@ fn serve_files(
 
     let mut data = Vec::new();
     let result = match operation {
-        Operation::Stat { path } => operations::stat(root, path).map(|entry| Reply::Stat { entry }),
+        Operation::Stat { path, follow } => {
+            operations::stat(root, path, *follow).map(|entry| Reply::Stat { entry })
+        }
         Operation::List { path, after } => operations::list(root, path, after.as_deref())
             .map(|(entries, next)| Reply::Listed { entries, next }),
         Operation::Read {
@@ -413,9 +419,22 @@ fn serve_files(
             offset,
             create,
             truncate,
+            mode,
             ..
-        } => operations::write(root, path, *offset, &sent, *create, *truncate, owner)
-            .map(|()| Reply::Done),
+        } => {
+            let opening = Opening {
+                create: *create,
+                truncate: *truncate,
+                mode: *mode,
+            };
+            operations::write(root, path, *offset, &sent, opening, owner).map(|()| Reply::Done)
+        }
+        Operation::Set {
+            path,
+            mode,
+            size,
+            times,
+        } => operations::set(root, path, *mode, *size, *times).map(|()| Reply::Done),
         Operation::Mkdir { path, parents } => {
             operations::mkdir(root, path, *parents, owner).map(|()| Reply::Done)
         }

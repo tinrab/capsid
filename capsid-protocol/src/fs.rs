@@ -8,6 +8,9 @@ use crate::{
     path::{self, is_absolute},
 };
 
+// The permission bits a mode may set.
+pub const MAX_MODE: u32 = 0o7777;
+
 // The most a read returns or a write takes in one operation.
 pub const MAX_DATA_BYTES: u64 = MIB;
 
@@ -24,8 +27,12 @@ pub const MAX_PAGE_BYTES: usize = 48 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    // With `follow`, a final symlink is followed inside the sandbox.
     Stat {
         path: String,
+
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow: bool,
     },
 
     // The entries of a directory in name order, a page at a time, from the
@@ -55,6 +62,25 @@ pub enum Operation {
         create: bool,
 
         truncate: bool,
+
+        // The permission bits of a file the write creates.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
+    },
+
+    // Changes what is given of a file's permission bits, its size, and its
+    // times, following a final symlink inside the sandbox.
+    Set {
+        path: String,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        times: Option<Times>,
     },
 
     Mkdir {
@@ -81,8 +107,9 @@ pub enum Operation {
 impl Operation {
     pub fn validate(&self) -> Result<()> {
         let paths: &[&String] = match self {
-            Self::Stat { path }
+            Self::Stat { path, .. }
             | Self::List { path, .. }
+            | Self::Set { path, .. }
             | Self::Read { path, .. }
             | Self::Write { path, .. }
             | Self::Mkdir { path, .. }
@@ -106,6 +133,22 @@ impl Operation {
         }
 
         match self {
+            Self::Write {
+                mode: Some(mode), ..
+            }
+            | Self::Set {
+                mode: Some(mode), ..
+            } if *mode > MAX_MODE => Err(Error::invalid(format!(
+                "a mode sets permission bits, at most {MAX_MODE:o}"
+            ))),
+            Self::Set {
+                mode: None,
+                size: None,
+                times: None,
+                ..
+            } => Err(Error::invalid(
+                "a set changes a file's mode, size, or times",
+            )),
             Self::Read { length, .. } | Self::Write { length, .. } if *length > MAX_DATA_BYTES => {
                 Err(Error::invalid(format!(
                     "a read or write moves at most {MAX_DATA_BYTES} bytes"
@@ -132,6 +175,16 @@ impl Operation {
             _ => 0,
         }
     }
+}
+
+// A file's access and modification times, in milliseconds since the Unix
+// epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Times {
+    pub accessed_ms: i64,
+
+    pub modified_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +262,10 @@ mod tests {
     use super::*;
 
     fn stat(path: &str) -> Operation {
-        Operation::Stat { path: path.into() }
+        Operation::Stat {
+            path: path.into(),
+            follow: false,
+        }
     }
 
     #[test]
@@ -246,5 +302,15 @@ mod tests {
             after: Some("a/b".into()),
         };
         assert!(list.validate().is_err());
+        let set = |mode, size| Operation::Set {
+            path: "/tmp/x".into(),
+            mode,
+            size,
+            times: None,
+        };
+        assert!(set(Some(0o4755), None).validate().is_ok());
+        assert!(set(Some(0o10000), None).validate().is_err());
+        assert!(set(None, Some(0)).validate().is_ok());
+        assert!(set(None, None).validate().is_err());
     }
 }

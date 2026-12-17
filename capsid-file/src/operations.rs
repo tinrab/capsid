@@ -12,7 +12,7 @@ use capsid_core::{
     Category, len_u64,
     units::{SECOND_MS, SECOND_NANOS},
 };
-use capsid_protocol::fs::{Entry, Kind, MAX_PAGE_BYTES};
+use capsid_protocol::fs::{Entry, Kind, MAX_PAGE_BYTES, Times};
 use rustix::{
     fs::{self, AtFlags, FileType, Mode, OFlags},
     io::Errno,
@@ -33,13 +33,25 @@ const MAX_LISTED: usize = 1 << 20;
 
 // Each operation takes a path that `fs::Operation::validate` accepted, and
 // resolves it inside `root`: symlinks are followed only within it, as if it
-// were `/`. The final name of a stat, a remove, or a rename is never followed.
+// were `/`. The final name of a remove or a rename is never followed, nor
+// that of a stat without `follow`.
 
-pub fn stat(root: &Root, path: &str) -> Result<Entry> {
+pub fn stat(root: &Root, path: &str, follow: bool) -> Result<Entry> {
+    if follow {
+        let file = locate(root, path)?;
+        let stat = fs::fstat(&file)?;
+        let name = path
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or("/");
+        return Ok(entry(&cstring(name.as_bytes())?, &stat, None));
+    }
+
     let (parent, name) = parent(root, path)?;
     let stat = fs::statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|error| failed(error, path))?;
-    entry(&parent, &name, &stat)
+    let target = link_target(&parent, &name, &stat)?;
+    Ok(entry(&name, &stat, target))
 }
 
 // One page of the directory's entries in name order, after `after`, and the
@@ -77,7 +89,7 @@ pub fn list(root: &Root, path: &str, after: Option<&str>) -> Result<(Vec<Entry>,
             Err(Errno::NOENT) => continue,
             result => result?,
         };
-        let entry = entry(&directory, &name, &stat)?;
+        let entry = entry(&name, &stat, link_target(&directory, &name, &stat)?);
         bytes += serde_json::to_vec(&entry)?.len() + 1;
         if bytes > MAX_PAGE_BYTES {
             let next = entries.last().map(|last: &Entry| last.name.clone());
@@ -110,22 +122,38 @@ pub fn read(root: &Root, path: &str, offset: u64, length: u64) -> Result<(Vec<u8
     Ok((data, offset + len_u64(done) >= size))
 }
 
-// Writes `data` at `offset`, making the file as `owner` when `create` allows
-// it, and cutting it to nothing first when `truncate` says so.
+// How a write opens its file.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Opening {
+    // Makes the file when it is missing, with `mode` or 0644.
+    pub create: bool,
+
+    // Cuts the file to nothing first.
+    pub truncate: bool,
+
+    pub mode: Option<u32>,
+}
+
+// Writes `data` at `offset`, making the file as `owner` when `opening`
+// allows it.
 pub fn write(
     root: &Root,
     path: &str,
     offset: u64,
     data: &[u8],
-    create: bool,
-    truncate: bool,
+    opening: Opening,
     owner: Option<Owner>,
 ) -> Result<()> {
+    let Opening {
+        create,
+        truncate,
+        mode,
+    } = opening;
     let mut flags = OFlags::WRONLY;
     // openat2 takes a mode only with `O_CREAT`.
     let mode = if create {
         flags |= OFlags::CREATE;
-        FILE_MODE
+        mode.unwrap_or(FILE_MODE)
     } else {
         0
     };
@@ -134,7 +162,7 @@ pub fn write(
         flags |= OFlags::TRUNC;
     }
 
-    let existed = create && stat(root, path).is_ok();
+    let existed = create && stat(root, path, false).is_ok();
     let file = File::from(open(root, path, flags, mode)?);
     if create
         && !existed
@@ -145,6 +173,48 @@ pub fn write(
 
     file.write_all_at(data, offset)?;
     Ok(())
+}
+
+// Changes what is given of the file's permission bits, size, and times.
+pub fn set(
+    root: &Root,
+    path: &str,
+    mode: Option<u32>,
+    size: Option<u64>,
+    times: Option<Times>,
+) -> Result<()> {
+    if let Some(size) = size {
+        let file = open(root, path, OFlags::WRONLY | OFlags::NONBLOCK, 0)?;
+        fs::ftruncate(&file, size).map_err(|error| failed(error, path))?;
+    }
+
+    if mode.is_none() && times.is_none() {
+        return Ok(());
+    }
+
+    // A directory opens only for reading; the owner of a file may change it
+    // through a descriptor of either kind.
+    let file = open(root, path, OFlags::RDONLY | OFlags::NONBLOCK, 0)?;
+    if let Some(mode) = mode {
+        fs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(|error| failed(error, path))?;
+    }
+
+    if let Some(times) = times {
+        let timestamps = fs::Timestamps {
+            last_access: timespec(times.accessed_ms),
+            last_modification: timespec(times.modified_ms),
+        };
+        fs::futimens(&file, &timestamps).map_err(|error| failed(error, path))?;
+    }
+    Ok(())
+}
+
+fn timespec(ms: i64) -> fs::Timespec {
+    let second = SECOND_MS.cast_signed();
+    fs::Timespec {
+        tv_sec: ms.div_euclid(second),
+        tv_nsec: ms.rem_euclid(second) * (SECOND_NANOS / SECOND_MS).cast_signed(),
+    }
 }
 
 // Makes the directory as `owner`, and with `parents` every missing one above
@@ -255,6 +325,16 @@ fn parent(root: &Root, path: &str) -> Result<(Root, CString)> {
 }
 
 fn open(root: &Root, path: &str, flags: OFlags, mode: u32) -> Result<OwnedFd> {
+    open_flags(root, path, flags | OFlags::CLOEXEC | OFlags::NOCTTY, mode)
+}
+
+// A descriptor that only names the file, for a stat; openat2 takes no other
+// flag beside `O_PATH`.
+fn locate(root: &Root, path: &str) -> Result<OwnedFd> {
+    open_flags(root, path, OFlags::PATH | OFlags::CLOEXEC, 0)
+}
+
+fn open_flags(root: &Root, path: &str, flags: OFlags, mode: u32) -> Result<OwnedFd> {
     let relative = selection(path.as_bytes())?;
     let relative = if relative.is_empty() {
         b".".to_vec()
@@ -264,27 +344,33 @@ fn open(root: &Root, path: &str, flags: OFlags, mode: u32) -> Result<OwnedFd> {
     open_in_root(
         &root.fd,
         &cstring(&relative)?,
-        flags | OFlags::CLOEXEC | OFlags::NOCTTY,
+        flags,
         Mode::from_raw_mode(mode),
     )
     .map_err(|error| located(error, path))
 }
 
-fn entry(parent: impl AsFd, name: &CStr, stat: &fs::Stat) -> Result<Entry> {
+// Where `name` points when it is a symlink.
+fn link_target(parent: impl AsFd, name: &CStr, stat: &fs::Stat) -> Result<Option<String>> {
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Symlink {
+        return Ok(None);
+    }
+
+    let target = fs::readlinkat(parent, name, Vec::new())?;
+    Ok(Some(
+        String::from_utf8_lossy(target.to_bytes()).into_owned(),
+    ))
+}
+
+fn entry(name: &CStr, stat: &fs::Stat, target: Option<String>) -> Entry {
     let kind = match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => Kind::File,
         FileType::Directory => Kind::Directory,
         FileType::Symlink => Kind::Symlink,
         _ => Kind::Other,
     };
-    let target = if kind == Kind::Symlink {
-        let target = fs::readlinkat(parent, name, Vec::new())?;
-        Some(String::from_utf8_lossy(target.to_bytes()).into_owned())
-    } else {
-        None
-    };
     let text = String::from_utf8_lossy(name.to_bytes());
-    Ok(Entry {
+    Entry {
         lossy: matches!(text, Cow::Owned(_)),
         name: text.into_owned(),
         kind,
@@ -294,7 +380,7 @@ fn entry(parent: impl AsFd, name: &CStr, stat: &fs::Stat) -> Result<Entry> {
         gid: stat.st_gid,
         modified_ms: modified_ms(stat),
         target,
-    })
+    }
 }
 
 fn modified_ms(stat: &fs::Stat) -> i64 {
@@ -340,6 +426,18 @@ mod tests {
 
     use super::*;
 
+    const CREATE: Opening = Opening {
+        create: true,
+        truncate: false,
+        mode: None,
+    };
+
+    const TRUNCATE: Opening = Opening {
+        create: false,
+        truncate: true,
+        mode: None,
+    };
+
     fn category<T: Debug>(result: Result<T>) -> Category {
         match result {
             Ok(value) => panic!("the operation should fail, and gave {value:?}"),
@@ -351,23 +449,23 @@ mod tests {
     fn test_files_are_written_read_and_listed_inside_the_root() -> testing::Result {
         let directory = tempfile::tempdir()?;
         let root = Root::open(directory.path())?;
-        write(&root, "/notes.txt", 0, b"hello", true, false, None)?;
-        write(&root, "/notes.txt", 5, b" world", false, false, None)?;
+        write(&root, "/notes.txt", 0, b"hello", CREATE, None)?;
+        write(&root, "/notes.txt", 5, b" world", Opening::default(), None)?;
         // A retried write lands the same bytes again.
-        write(&root, "/notes.txt", 5, b" world", false, false, None)?;
+        write(&root, "/notes.txt", 5, b" world", Opening::default(), None)?;
         assert_eq!(
             read(&root, "/notes.txt", 0, 64)?,
             (b"hello world".to_vec(), true)
         );
         assert_eq!(read(&root, "/notes.txt", 6, 3)?, (b"wor".to_vec(), false));
-        write(&root, "/notes.txt", 0, b"new", false, true, None)?;
+        write(&root, "/notes.txt", 0, b"new", TRUNCATE, None)?;
         assert_eq!(read(&root, "/notes.txt", 0, 64)?.0, b"new");
         assert_eq!(
-            category(write(&root, "/absent", 0, b"x", false, false, None)),
+            category(write(&root, "/absent", 0, b"x", Opening::default(), None)),
             Category::NotFound
         );
 
-        let stat = stat(&root, "/notes.txt")?;
+        let stat = stat(&root, "/notes.txt", false)?;
         assert_eq!(
             (stat.name.as_str(), stat.kind, stat.size),
             ("notes.txt", Kind::File, 3)
@@ -391,7 +489,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let root = Root::open(directory.path())?;
         mkdir(&root, "/tree/deep", true, None)?;
-        write(&root, "/tree/deep/file", 0, b"x", true, false, None)?;
+        write(&root, "/tree/deep/file", 0, b"x", CREATE, None)?;
         assert_eq!(
             category(remove(&root, "/tree", false, false)),
             Category::Conflict
@@ -399,7 +497,7 @@ mod tests {
         rename(&root, "/tree/deep/file", "/moved")?;
         assert_eq!(read(&root, "/moved", 0, 8)?.0, b"x");
         remove(&root, "/tree", true, false)?;
-        assert_eq!(category(stat(&root, "/tree")), Category::NotFound);
+        assert_eq!(category(stat(&root, "/tree", false)), Category::NotFound);
         assert_eq!(
             category(remove(&root, "/tree", false, false)),
             Category::NotFound
@@ -421,14 +519,49 @@ mod tests {
         symlink(outside.path(), directory.path().join("away"))?;
         // The link's target names a path that doesn't exist inside the root.
         assert_eq!(category(read(&root, "/escape", 0, 64)), Category::NotFound);
-        assert_eq!(stat(&root, "/escape")?.kind, Kind::Symlink);
+        assert_eq!(stat(&root, "/escape", false)?.kind, Kind::Symlink);
         assert_ne!(
-            category(write(&root, "/away/secret", 0, b"x", true, false, None)),
+            category(write(&root, "/away/secret", 0, b"x", CREATE, None)),
             Category::Internal
         );
         // A recursive remove takes the link, never what it points to.
         remove(&root, "/away", true, false)?;
         assert_eq!(std_fs::read(outside.path().join("secret"))?, b"outside");
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_set_changes_mode_size_and_times_through_links_inside_the_root() -> testing::Result {
+        let directory = tempfile::tempdir()?;
+        let root = Root::open(directory.path())?;
+        let private = Opening {
+            mode: Some(0o600),
+            ..CREATE
+        };
+        write(&root, "/data", 0, b"0123456789", private, None)?;
+        assert_eq!(stat(&root, "/data", false)?.mode & 0o777, 0o600);
+        symlink("data", directory.path().join("link"))?;
+        assert_eq!(stat(&root, "/link", false)?.kind, Kind::Symlink);
+        let followed = stat(&root, "/link", true)?;
+        assert_eq!(
+            (followed.name.as_str(), followed.kind, followed.size),
+            ("link", Kind::File, 10)
+        );
+
+        let times = Times {
+            accessed_ms: 1_000,
+            modified_ms: 1_700_000_000_500,
+        };
+        set(&root, "/link", Some(0o640), Some(4), Some(times))?;
+        let changed = stat(&root, "/data", false)?;
+        assert_eq!((changed.mode, changed.size), (0o640, 4));
+        assert_eq!(changed.modified_ms, 1_700_000_000_500);
+        set(&root, "/data", None, Some(8), None)?;
+        assert_eq!(read(&root, "/data", 0, 64)?.0, b"0123\0\0\0\0");
+        assert_eq!(
+            category(set(&root, "/absent", Some(0o600), None, None)),
+            Category::NotFound
+        );
         Ok(())
     }
 }

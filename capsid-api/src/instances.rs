@@ -22,7 +22,7 @@ use capsid_model::{
     admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, FsReply, FsRequest, InstanceRequest, RunRequest, route,
+        FILES_PROTOCOL, FsOperation, FsReply, FsRequest, InstanceRequest, RunRequest, route,
     },
     logs::LogStream,
     placement::Pending,
@@ -289,50 +289,63 @@ async fn copy_files(
     attachments::open_copy(state, target, request, client, permit).await
 }
 
-// Runs one operation on a running sandbox's files through its guest's copy
-// service: a write's data follows the request on the channel, and a read's
-// follows the reply.
 async fn files(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<FsRequest>,
 ) -> Result<Json<FsReply>> {
-    let (operation, sent) = request.operation.into_guest();
-    operation.validate()?;
-    let Selection::Worker { target } = state
-        .attachment_target(target, request.expected_attempt, Purpose::Files)
-        .await?
-    else {
-        return Err(Error::internal("a file operation selected no worker"));
-    };
-    let action = copy::Action::Fs { operation };
-    let mut channel = state
-        .cluster
-        .attachments
-        .open(
-            target,
-            AttachmentOperation::Copy {
-                request_id: RequestId::new(),
-                action,
-            },
-        )
-        .await?;
-    let reply = capsid_host::with_deadline(fs::DEADLINE, "file operation", async {
-        channel.write_all(&sent).await?;
-        channel.flush().await?;
-        let reply: fs::Reply = channel.read_frame().await?;
-        let fs::Reply::Read { length, end } = reply else {
-            return reply_of(reply);
+    state
+        .file_operation(target, request.expected_attempt, request.operation)
+        .await
+        .map(Json)
+}
+
+impl ApiState {
+    // Runs one operation on a running sandbox's files through its guest's
+    // copy service: a write's data follows the request on the channel, and a
+    // read's follows the reply.
+    pub(crate) async fn file_operation(
+        &self,
+        target: String,
+        expected_attempt: Option<AttemptId>,
+        operation: FsOperation,
+    ) -> Result<FsReply> {
+        let (operation, sent) = operation.into_guest();
+        operation.validate()?;
+        let Selection::Worker { target } = self
+            .attachment_target(target, expected_attempt, Purpose::Files)
+            .await?
+        else {
+            return Err(Error::internal("a file operation selected no worker"));
         };
-        let mut data = Vec::new();
-        (&mut channel).take(length).read_to_end(&mut data).await?;
-        if len_u64(data.len()) != length {
-            return Err(Error::internal("a file read ended before its data"));
-        }
-        Ok(FsReply::Read { data, end })
-    })
-    .await??;
-    Ok(Json(reply))
+        let action = copy::Action::Fs { operation };
+        let mut channel = self
+            .cluster
+            .attachments
+            .open(
+                target,
+                AttachmentOperation::Copy {
+                    request_id: RequestId::new(),
+                    action,
+                },
+            )
+            .await?;
+        capsid_host::with_deadline(fs::DEADLINE, "file operation", async {
+            channel.write_all(&sent).await?;
+            channel.flush().await?;
+            let reply: fs::Reply = channel.read_frame().await?;
+            let fs::Reply::Read { length, end } = reply else {
+                return reply_of(reply);
+            };
+            let mut data = Vec::new();
+            (&mut channel).take(length).read_to_end(&mut data).await?;
+            if len_u64(data.len()) != length {
+                return Err(Error::internal("a file read ended before its data"));
+            }
+            Ok(FsReply::Read { data, end })
+        })
+        .await?
+    }
 }
 
 fn reply_of(reply: fs::Reply) -> Result<FsReply> {

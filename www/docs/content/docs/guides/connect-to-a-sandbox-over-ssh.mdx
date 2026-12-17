@@ -1,11 +1,12 @@
 ---
 title: Connect to a sandbox over SSH
-description: Open a shell or run a command in a sandbox with plain `ssh`, using a certificate from the project's SSH authority, with no `sshd` in the sandbox.
+description: Open a shell, run a command, copy files, or forward a port in a sandbox with plain `ssh`, `scp`, and `sftp`, using a certificate from the project's SSH authority, with no `sshd` in the sandbox.
 ---
 
 A controller started with `--ssh-listen` serves SSH for its sandboxes.
 `ssh box@ssh.acme.example` opens a shell in the sandbox `box`, and `ssh box@ssh.acme.example 'make test'` runs a command there, with its output, input, and exit status.
-The sandbox runs no `sshd`: the gateway runs the shell through the same exec sessions as `capsid exec -it`.
+`scp` and `sftp` copy files in and out, and `ssh -L` reaches a port the sandbox declares.
+The sandbox runs no `sshd`: the gateway runs the shell through the same exec sessions as `capsid exec -it`, and files through the same operations as `capsid fs`.
 
 People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and the project's grants decide which sandboxes a certificate reaches.
 Nobody needs a Capsid token or the `capsid` command on their machine.
@@ -41,7 +42,7 @@ A certificate lives 8 hours unless you ask for another lifetime, and a day at mo
 ## Let a principal in
 
 A principal holds roles as a token does, named `ssh/AUTHORITY/PRINCIPAL`.
-Running a shell or a command takes `instance.exec`, which `member` has:
+Running a shell or a command, copying files, and forwarding a port all take `instance.exec`, which `member` has:
 
 ```sh
 capsid access grant member --on instance/box --to ssh/ops/alice
@@ -74,6 +75,32 @@ The command runs as the sandbox's user, in its working directory.
 `ssh` exits with the command's status, or reports the signal that ended it.
 When the client disconnects first, the command gets `SIGHUP`.
 
+## Copy files
+
+The gateway serves SFTP, so `sftp`, `scp`, and tools built on them work with the same login:
+
+```sh
+scp -P 2222 report.csv box@203.0.113.10:/work/
+scp -P 2222 -r box@203.0.113.10:/work/out ./out
+sftp -P 2222 box@203.0.113.10
+```
+
+Each operation is a [`capsid fs`](/docs/reference/files) operation, so paths resolve inside the sandbox's root filesystem and new files belong to the sandbox's user.
+A file or directory it makes gets the mode the client asks for, less `022`, and `scp -p` keeps the mode and the modification time.
+A rename onto an existing path fails unless the client uses OpenSSH's `posix-rename` extension, which `sftp`'s `rename` does.
+Changing a file's owner, and making symlinks or hard links, are refused.
+
+## Forward a port
+
+`ssh -L` reaches a port on the sandbox's own loopback that the sandbox declares, in `exposed_ports` or with `capsid run --expose`, as [`capsid forward`](/docs/concepts/networking#in) does:
+
+```sh
+ssh -p 2222 -N -L 8080:localhost:8080 box@203.0.113.10
+```
+
+The destination host has to be `localhost`, `127.0.0.1`, or `::1`.
+Any other host, and a port the sandbox doesn't declare, is refused, and `ssh` reports `channel open failed`.
+
 ## When it fails
 
 A certificate that no authority of the cluster signed, an expired one, a host certificate, and a plain key are refused at sign-in, so `ssh` exits 255 with `Permission denied (publickey)`.
@@ -95,7 +122,7 @@ $ echo $?
 
 The [failures reference](/docs/reference/failures) lists every code.
 
-Grants are checked again for each shell and command, so a revoked grant stops the next one; a shell that's already running keeps going until it ends, as with `capsid exec`.
+Grants are checked again for each shell, command, file transfer, and forward, so a revoked grant stops the next one; one that's already running keeps going until it ends, as with `capsid exec`.
 Removing the authority removes every grant to its principals.
 
 ## What's refused

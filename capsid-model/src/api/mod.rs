@@ -192,6 +192,9 @@ pub struct FsRequest {
 pub enum FsOperation {
     Stat {
         path: String,
+
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow: bool,
     },
 
     List {
@@ -220,6 +223,22 @@ pub enum FsOperation {
         create: bool,
 
         truncate: bool,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
+    },
+
+    Set {
+        path: String,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        times: Option<fs::Times>,
     },
 
     Mkdir {
@@ -247,7 +266,7 @@ impl FsOperation {
     // The guest's form of the operation, and the bytes that follow it.
     pub fn into_guest(self) -> (fs::Operation, Vec<u8>) {
         match self {
-            Self::Stat { path } => (fs::Operation::Stat { path }, Vec::new()),
+            Self::Stat { path, follow } => (fs::Operation::Stat { path, follow }, Vec::new()),
             Self::List { path, after } => (fs::Operation::List { path, after }, Vec::new()),
             Self::Read {
                 path,
@@ -267,6 +286,7 @@ impl FsOperation {
                 data,
                 create,
                 truncate,
+                mode,
             } => (
                 fs::Operation::Write {
                     path,
@@ -274,8 +294,23 @@ impl FsOperation {
                     length: len_u64(data.len()),
                     create,
                     truncate,
+                    mode,
                 },
                 data,
+            ),
+            Self::Set {
+                path,
+                mode,
+                size,
+                times,
+            } => (
+                fs::Operation::Set {
+                    path,
+                    mode,
+                    size,
+                    times,
+                },
+                Vec::new(),
             ),
             Self::Mkdir { path, parents } => (fs::Operation::Mkdir { path, parents }, Vec::new()),
             Self::Remove {

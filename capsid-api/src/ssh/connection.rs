@@ -1,9 +1,9 @@
-use std::{future, net::SocketAddr, sync::Arc};
+use std::{collections::HashSet, future, net::SocketAddr, sync::Arc};
 
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_model::{activity::Entry, time::UnixMillis};
 use russh::{
-    Channel, ChannelId, Pty,
+    Channel, ChannelId, ChannelOpenFailure, Pty,
     keys::Certificate,
     server::{Auth, ChannelOpenHandle, Handler, Msg, Session},
 };
@@ -11,9 +11,9 @@ use russh::{
 use crate::{
     control::activity::Record,
     ssh::{
-        Authorized, Gateway,
+        Authorized, Gateway, SFTP,
         certificate::{self, Presented},
-        shell,
+        forward, shell,
     },
 };
 
@@ -32,6 +32,9 @@ pub(crate) struct Connection {
     peer: SocketAddr,
 
     signed_in: Option<SignedIn>,
+
+    // The channels that serve SFTP, which end when the client's input does.
+    sftp: HashSet<ChannelId>,
 }
 
 impl Connection {
@@ -40,6 +43,7 @@ impl Connection {
             gateway,
             peer,
             signed_in: None,
+            sftp: HashSet::new(),
         }
     }
 
@@ -116,6 +120,32 @@ impl Handler for Connection {
         Ok(())
     }
 
+    // `ssh -L` to a port on the sandbox's loopback; any other host is
+    // refused.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let (Some(signed_in), Some(port)) = (self.signed_in.clone(), forward::port(host, port))
+        else {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        let gateway = Arc::clone(&self.gateway);
+        tokio::spawn(async move {
+            forward::forward(channel, reply, &gateway, &signed_in, port).await;
+        });
+        Ok(())
+    }
+
     // The channel's task reads the request too; these only answer it.
     fn pty_request(
         &mut self,
@@ -161,10 +191,32 @@ impl Handler for Connection {
     fn subsystem_request(
         &mut self,
         channel: ChannelId,
-        _name: &str,
+        name: &str,
         session: &mut Session,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        future::ready(session.channel_failure(channel))
+        future::ready(if name == SFTP {
+            self.sftp.insert(channel);
+            session.channel_success(channel)
+        } else {
+            session.channel_failure(channel)
+        })
+    }
+
+    // An SFTP client waits for the status, as from a command, before it
+    // exits; `scp` without one exits 1 after a copy that worked.
+    fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        future::ready(if self.sftp.remove(&channel) {
+            session
+                .exit_status_request(channel, 0)
+                .and_then(|()| session.eof(channel))
+                .and_then(|()| session.close(channel))
+        } else {
+            Ok(())
+        })
     }
 
     fn x11_request(

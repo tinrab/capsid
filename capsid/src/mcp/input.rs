@@ -138,6 +138,33 @@ pub(crate) struct Write {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Stat {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = PATH)]
+    pub(crate) path: String,
+
+    #[serde(default)]
+    #[schemars(description = "Describe what a final symlink points to instead of the link itself")]
+    pub(crate) follow: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Chmod {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = PATH)]
+    pub(crate) path: String,
+
+    #[schemars(description = "Octal permission bits as text, such as \"640\" or \"755\"")]
+    pub(crate) mode: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Mkdir {
     #[schemars(description = SANDBOX)]
     pub(crate) sandbox: String,

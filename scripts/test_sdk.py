@@ -448,6 +448,7 @@ class Daemon:
         self.durable_port = None
         # The files of sandboxes, by path, for the `fs` route.
         self.files = {}
+        self.modes = {}
         self.changed = threading.Condition()
         self.server = Server(state / "api.sock", self.answer, self.forward)
 
@@ -484,7 +485,13 @@ class Daemon:
 
         def entry(path):
             name = path.rsplit("/", 1)[1]
-            return {"name": name, "kind": "file", "size": len(files[path])}
+            mode = self.modes.get(path, 0o644)
+            return {
+                "name": name,
+                "kind": "file",
+                "size": len(files[path]),
+                "mode": mode,
+            }
 
         if op == "write":
             if path not in files and not operation["create"]:
@@ -496,7 +503,7 @@ class Daemon:
             return done
         if op == "remove" and path not in files and operation["missing_ok"]:
             return done
-        if op in ("read", "stat", "remove") and path not in files:
+        if op in ("read", "stat", "set", "remove") and path not in files:
             return missing("file")
         if op == "read":
             start, whole = operation["offset"], files[path]
@@ -524,6 +531,8 @@ class Daemon:
             if len(names) > 1:
                 reply["next"] = names[0]
             return 200, reply
+        if op == "set":
+            self.modes[path] = operation["mode"]
         if op == "remove":
             del files[path]
         if op == "rename":
@@ -922,6 +931,8 @@ class Sdk(unittest.TestCase):
         self.assertEqual(box.fs.read("blob", offset=256, length=3), bytes([0, 1, 2]))
         box.fs.write("blob", "tail", append=True)
         self.assertEqual(box.fs.stat("blob")["size"], len(data) + 4)
+        box.fs.chmod("blob", 0o600)
+        self.assertEqual(box.fs.stat("blob")["mode"], 0o600)
         box.fs.write("notes", "one")
         box.fs.write("notes", "x")
         self.assertEqual(box.fs.read("notes"), b"x")

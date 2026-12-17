@@ -402,15 +402,16 @@ finally:
 `sandbox.fs` works with the files of a running sandbox one at a time, through the API, without copying trees.
 Relative paths start at the sandbox's `workdir`.
 
-| Method                                            | Does                                                                                     |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `stat(path)`                                      | Returns the entry, without following a symlink: `name`, `kind`, `size`, `mode`, and more |
-| `list(path=".")`                                  | Returns a directory's entries in name order                                              |
-| `read(path, offset=0, length=None)`               | Returns the file's bytes, or a range of them                                             |
-| `write(path, data, append=False)`                 | Writes bytes or text, making the file or replacing what it held                          |
-| `mkdir(path, parents=False)`                      | Makes a directory, and with `parents` the missing ones above it                          |
-| `remove(path, recursive=False, missing_ok=False)` | Removes a file, a symlink, or a directory                                                |
-| `rename(source, target)`                          | Renames a file or directory                                                              |
+| Method                                            | Does                                                                                    |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `stat(path, follow=False)`                        | Returns the entry: `name`, `kind`, `size`, `mode`, and more; `follow` follows a symlink |
+| `chmod(path, mode)`                               | Sets the permission bits, such as `0o640`, following a symlink                          |
+| `list(path=".")`                                  | Returns a directory's entries in name order                                             |
+| `read(path, offset=0, length=None)`               | Returns the file's bytes, or a range of them                                            |
+| `write(path, data, append=False)`                 | Writes bytes or text, making the file or replacing what it held                         |
+| `mkdir(path, parents=False)`                      | Makes a directory, and with `parents` the missing ones above it                         |
+| `remove(path, recursive=False, missing_ok=False)` | Removes a file, a symlink, or a directory                                               |
+| `rename(source, target)`                          | Renames a file or directory                                                             |
 
 Each call is safe to send again, except a `rename` whose first try worked.
 A failure raises its category's exception, such as `capsid.NotFound`.

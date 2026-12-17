@@ -16,15 +16,16 @@ capsid fs ls box /work
 
 ## Commands
 
-| Command                        | Does                                                                                            |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `capsid fs stat SANDBOX PATH`  | Describes a file, directory, or symlink, without following it                                   |
-| `capsid fs ls SANDBOX PATH`    | Lists a directory's entries in name order                                                       |
-| `capsid fs cat SANDBOX PATH`   | Prints the file's bytes; `--offset` and `--length` print a range                                |
-| `capsid fs write SANDBOX PATH` | Writes standard input to the file, making it or replacing it; `--append` adds to its end        |
-| `capsid fs mkdir SANDBOX PATH` | Makes a directory; `-p` makes missing parents and accepts a directory that is there             |
-| `capsid fs rm SANDBOX PATH`    | Removes a file, a symlink, or an empty directory; `-r` removes a tree, `-f` accepts a gone path |
-| `capsid fs mv SANDBOX FROM TO` | Renames a file or directory, replacing a file at `TO`                                           |
+| Command                             | Does                                                                                            |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `capsid fs stat SANDBOX PATH`       | Describes a file, directory, or symlink; `-L` follows a final symlink                           |
+| `capsid fs chmod SANDBOX MODE PATH` | Sets the permission bits, in octal such as `640`, following a final symlink                     |
+| `capsid fs ls SANDBOX PATH`         | Lists a directory's entries in name order                                                       |
+| `capsid fs cat SANDBOX PATH`        | Prints the file's bytes; `--offset` and `--length` print a range                                |
+| `capsid fs write SANDBOX PATH`      | Writes standard input to the file, making it or replacing it; `--append` adds to its end        |
+| `capsid fs mkdir SANDBOX PATH`      | Makes a directory; `-p` makes missing parents and accepts a directory that is there             |
+| `capsid fs rm SANDBOX PATH`         | Removes a file, a symlink, or an empty directory; `-r` removes a tree, `-f` accepts a gone path |
+| `capsid fs mv SANDBOX FROM TO`      | Renames a file or directory, replacing a file at `TO`                                           |
 
 `--attempt ID` makes a command act only while that attempt of the sandbox runs, so a restart in between fails it with `conflict` instead of touching the new attempt.
 
@@ -75,18 +76,20 @@ Each command is one request to `POST /v1/instances/SANDBOX/fs`, which callers wh
 { "operation": { "op": "read", "path": "/work/main.py", "offset": 0, "length": 1048576 } }
 ```
 
-| `op`     | Fields                                                   | Reply                                                |
-| -------- | -------------------------------------------------------- | ---------------------------------------------------- |
-| `stat`   | `path`                                                   | `{"kind": "stat", "entry": ENTRY}`                   |
-| `list`   | `path`, and `after`, the `next` of the page before       | `{"kind": "listed", "entries": [...], "next": NAME}` |
-| `read`   | `path`, `offset`, `length`                               | `{"kind": "read", "data": BASE64, "end": BOOL}`      |
-| `write`  | `path`, `offset`, `data` in base64, `create`, `truncate` | `{"kind": "done"}`                                   |
-| `mkdir`  | `path`, `parents`                                        | `{"kind": "done"}`                                   |
-| `remove` | `path`, `recursive`, `missing_ok`                        | `{"kind": "done"}`                                   |
-| `rename` | `from`, `to`                                             | `{"kind": "done"}`                                   |
+| `op`     | Fields                                                                                     | Reply                                                |
+| -------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `stat`   | `path`, and `follow` to follow a final symlink                                             | `{"kind": "stat", "entry": ENTRY}`                   |
+| `list`   | `path`, and `after`, the `next` of the page before                                         | `{"kind": "listed", "entries": [...], "next": NAME}` |
+| `read`   | `path`, `offset`, `length`                                                                 | `{"kind": "read", "data": BASE64, "end": BOOL}`      |
+| `write`  | `path`, `offset`, `data` in base64, `create`, `truncate`, and `mode` for a file it creates | `{"kind": "done"}`                                   |
+| `set`    | `path`, and any of `mode`, `size`, and `times` as `{"accessed_ms": MS, "modified_ms": MS}` | `{"kind": "done"}`                                   |
+| `mkdir`  | `path`, `parents`                                                                          | `{"kind": "done"}`                                   |
+| `remove` | `path`, `recursive`, `missing_ok`                                                          | `{"kind": "done"}`                                   |
+| `rename` | `from`, `to`                                                                               | `{"kind": "done"}`                                   |
 
 `expected_attempt` beside `operation` does what `--attempt` does.
 A listing has no `next` on its last page, and a read's `end` says the file ends with `data`.
+`set` follows a final symlink, cuts or extends the file to `size`, and needs one of its fields; a `mode` is at most `0o7777`.
 The body of a request may be at most 2 MiB.
 
 The Python SDK's [`sandbox.fs`](/docs/reference/python-sdk#files) makes the same requests.

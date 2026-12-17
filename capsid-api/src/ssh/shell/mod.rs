@@ -16,11 +16,12 @@ use russh::{
     Channel, ChannelId, ChannelMsg, Sig,
     server::{Handle, Msg},
 };
+use russh_sftp::server;
 use tokio::io::{ReadHalf, WriteHalf, split};
 
 use crate::{
     sessions::Permit,
-    ssh::{Authorized, Gateway, connection::SignedIn},
+    ssh::{Authorized, Gateway, SFTP, connection::SignedIn, sftp::Sftp},
 };
 
 // The sandbox user's login shell, or `/bin/sh` when the image's passwd names
@@ -165,6 +166,9 @@ pub(crate) async fn run(
                 break Command::Exec(String::from_utf8_lossy(&command).into_owned());
             }
             Some(ChannelMsg::RequestShell { .. }) => break Command::Shell,
+            Some(ChannelMsg::RequestSubsystem { name, .. }) if name == SFTP => {
+                return serve_sftp(channel, &gateway, &signed_in, &handle).await;
+            }
             None | Some(ChannelMsg::Close) => return,
             Some(_) => {}
         }
@@ -180,6 +184,29 @@ pub(crate) async fn run(
     };
     if let Some(exit) = exit {
         finish(&handle, id, exit).await;
+    }
+}
+
+// Serves the channel's files, or answers as a command that never started.
+async fn serve_sftp(
+    channel: Channel<Msg>,
+    gateway: &Gateway,
+    signed_in: &SignedIn,
+    handle: &Handle,
+) {
+    match gateway
+        .authorize(&signed_in.presented, &signed_in.login)
+        .await
+    {
+        Ok(authorized) => {
+            server::run(channel.into_stream(), Sftp::new(authorized)).await;
+        }
+        Err(error) => {
+            let id = channel.id();
+            let line = failure_line(&error.report().to_string(), false);
+            let _ = handle.extended_data(id, STDERR, line).await;
+            finish(handle, id, Exit::Status(exit_code(error.category()).into())).await;
+        }
     }
 }
 

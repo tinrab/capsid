@@ -63,7 +63,7 @@ A [profile](/docs/reference/profiles) on the project caps how many sandboxes, CP
 | `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                         |
 | `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                |
 | `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running |
-| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_mkdir`, `fs_remove`, `fs_rename`                    | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
+| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
 | `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
 
 The server tells the client to start a sandbox with a command that stays up, such as `["sleep", "infinity"]`, and to work in it with `sandbox_exec` and the `fs_` tools.

@@ -1,5 +1,7 @@
 mod certificate;
 mod connection;
+mod forward;
+mod sftp;
 mod shell;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -23,6 +25,9 @@ use crate::{
     ssh::{certificate::Presented, connection::Connection},
     tokens::AuthorizeSsh,
 };
+
+// The subsystem that serves a sandbox's files.
+const SFTP: &str = "sftp";
 
 // How often a gateway asks again for the host key the leader makes once the
 // keyring is open.

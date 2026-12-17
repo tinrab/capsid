@@ -13,7 +13,10 @@ use capsid_model::{
 use capsid_protocol::fs::{Entry, Kind, MAX_DATA_BYTES};
 use clap::{Args, Subcommand};
 
-use crate::output::{Output, Table};
+use crate::{
+    cli::parse,
+    output::{Output, Table},
+};
 
 #[derive(Args)]
 pub(crate) struct FsArgs {
@@ -26,8 +29,15 @@ pub(crate) struct FsArgs {
 
 #[derive(Subcommand)]
 enum FsCommand {
-    #[command(about = "Describe a file, directory, or symlink, without following it")]
-    Stat { target: Selector, path: String },
+    #[command(about = "Describe a file, directory, or symlink")]
+    Stat {
+        target: Selector,
+
+        path: String,
+
+        #[arg(short = 'L', long, help = "Follow a final symlink inside the sandbox")]
+        follow: bool,
+    },
 
     #[command(about = "List a directory's entries in name order")]
     Ls { target: Selector, path: String },
@@ -56,6 +66,16 @@ enum FsCommand {
 
         #[arg(long)]
         append: bool,
+    },
+
+    #[command(about = "Set a file's permission bits, following a final symlink")]
+    Chmod {
+        target: Selector,
+
+        #[arg(value_parser = parse::mode, help = "Octal permission bits, such as 640")]
+        mode: u32,
+
+        path: String,
     },
 
     #[command(about = "Make a directory")]
@@ -117,8 +137,12 @@ impl Files<'_> {
             .await?)
     }
 
-    pub(crate) async fn stat(&self, path: &str) -> Result<Entry> {
-        match self.call(FsOperation::Stat { path: path.into() }).await? {
+    pub(crate) async fn stat(&self, path: &str, follow: bool) -> Result<Entry> {
+        let operation = FsOperation::Stat {
+            path: path.into(),
+            follow,
+        };
+        match self.call(operation).await? {
             FsReply::Stat { entry } => Ok(entry),
             reply => Err(unexpected(&reply)),
         }
@@ -157,6 +181,7 @@ impl Files<'_> {
             data,
             create: true,
             truncate,
+            mode: None,
         };
         self.call(operation).await?;
         Ok(())
@@ -164,7 +189,7 @@ impl Files<'_> {
 
     // Where an append starts: the file's size, or 0 when it's missing.
     pub(crate) async fn append_offset(&self, path: &str) -> Result<u64> {
-        match self.stat(path).await {
+        match self.stat(path, false).await {
             Ok(entry) => Ok(entry.size),
             Err(error) if error.category() == Category::NotFound => Ok(0),
             Err(error) => Err(error),
@@ -199,8 +224,12 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
         attempt: args.attempt,
     };
     match args.command {
-        FsCommand::Stat { target, path } => {
-            let entry = files(target).stat(&path).await?;
+        FsCommand::Stat {
+            target,
+            path,
+            follow,
+        } => {
+            let entry = files(target).stat(&path, follow).await?;
             output.describe(&entry)?;
         }
         FsCommand::Ls { target, path } => {
@@ -231,6 +260,15 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
             path,
             append,
         } => write(&files(target), &path, append).await?,
+        FsCommand::Chmod { target, mode, path } => {
+            let operation = FsOperation::Set {
+                path,
+                mode: Some(mode),
+                size: None,
+                times: None,
+            };
+            done(&files(target).call(operation).await?, output)?;
+        }
         FsCommand::Mkdir {
             target,
             path,

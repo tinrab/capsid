@@ -7,11 +7,16 @@ names; a principal of it with `instance.exec` there runs commands, with their
 output, input, and exit status, and a shell on a terminal. A plain key and a
 certificate of another authority are refused, and a failure before the
 command starts reaches the client as a reason and its category's exit code.
+`sftp` and `scp` move files both ways, keeping a mode and a time with
+`scp -p`, and `ssh -L` reaches a port the sandbox declares.
 """
 
+import filecmp
+import os
 import shutil
 import socket
 import subprocess
+import urllib.request
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
@@ -30,7 +35,7 @@ def keygen(*argv):
 
 
 class Client:
-    """OpenSSH's `ssh` against the gateway, with one key and its certificate."""
+    """OpenSSH's `ssh`, `sftp`, and `scp` against the gateway, with one certificate."""
 
     def __init__(self, port, key):
         self.port = port
@@ -39,7 +44,7 @@ class Client:
     def options(self, key=None):
         key = key or self.key
         return [
-            *("-F", "/dev/null", "-p", str(self.port)),
+            *("-F", "/dev/null", "-o", f"Port={self.port}"),
             *("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"),
             *("-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"),
             *("-o", "LogLevel=ERROR", "-o", "ConnectTimeout=30"),
@@ -56,6 +61,31 @@ class Client:
             capture_output=True,
             text=True,
             timeout=timeout,
+        )
+
+    def sftp(self, login, batch):
+        return subprocess.run(
+            ["sftp", *self.options(), "-b", str(batch), f"{login}@127.0.0.1"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def copy(self, *argv):
+        return subprocess.run(
+            ["scp", *self.options(), *map(str, argv)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+
+    def forward(self, login, local, remote):
+        """`ssh -N -L` from `local` to `remote` on the sandbox's loopback."""
+        return subprocess.Popen(
+            ["ssh", *self.options(), "-N", "-L", f"{local}:localhost:{remote}"]
+            + [f"{login}@127.0.0.1"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
 
 
@@ -100,7 +130,12 @@ def main():
         session.command(
             *("run", "-d", "--name", "box", "--memory-mib", "128"),
             *("--writable-mib", "64", "--user", "0:0", "--entrypoint", "/bin/sh"),
-            *("base", "--", "-c", "exec sleep 3600"),
+            *("--expose", "8080"),
+            "base",
+            "--",
+            "-c",
+            "mkdir -p /srv && echo forwarded > /srv/index.html"
+            " && /bin/busybox httpd -p 8080 -h /srv && exec sleep 3600",
             timeout=300,
         )
         session.wait(
@@ -173,6 +208,76 @@ def main():
         refused = ssh.run("box", "true", key=stranger)
         assert refused.returncode == 255, refused
         report.check("a_plain_key_and_another_authoritys_certificate_are_refused")
+
+        files = root / "files"
+        files.mkdir()
+        (files / "up.txt").write_text("uploaded\n")
+        batch = files / "batch"
+        batch.write_text(
+            "\n".join(
+                [
+                    "mkdir /work",
+                    f"put {files / 'up.txt'} /work/a.txt",
+                    "rename /work/a.txt /work/b.txt",
+                    "chmod 600 /work/b.txt",
+                    "ls -l /work",
+                    f"get /work/b.txt {files / 'down.txt'}",
+                    "rm /work/b.txt",
+                    "rmdir /work",
+                ]
+            )
+            + "\n"
+        )
+        moved = ssh.sftp("box", batch)
+        assert moved.returncode == 0, moved
+        assert "-rw-------" in moved.stdout and "b.txt" in moved.stdout, moved.stdout
+        assert (files / "down.txt").read_text() == "uploaded\n"
+        gone = ssh.run("box", "test -e /work; echo $?")
+        assert gone.stdout == "1\n", gone
+        report.check("sftp_makes_puts_renames_chmods_lists_gets_and_removes")
+
+        big = files / "big.bin"
+        big.write_bytes(os.urandom(3 * 1024 * 1024 + 17))
+        assert ssh.copy(big, "box@127.0.0.1:/big.bin").returncode == 0
+        assert ssh.copy("box@127.0.0.1:/big.bin", files / "back.bin").returncode == 0
+        assert filecmp.cmp(big, files / "back.bin", shallow=False)
+        tree = files / "tree"
+        (tree / "nested").mkdir(parents=True)
+        (tree / "top.txt").write_text("top\n")
+        (tree / "nested" / "deep.txt").write_text("deep\n")
+        assert ssh.copy("-r", tree, "box@127.0.0.1:/tree").returncode == 0
+        copied = ssh.copy("-r", "box@127.0.0.1:/tree", files / "tree-back")
+        assert copied.returncode == 0, copied
+        compared = filecmp.dircmp(tree, files / "tree-back")
+        assert not (compared.diff_files or compared.left_only), compared.report()
+        assert (files / "tree-back" / "nested" / "deep.txt").read_text() == "deep\n"
+        kept = files / "kept.txt"
+        kept.write_text("kept\n")
+        kept.chmod(0o640)
+        os.utime(kept, (1_700_000_000, 1_700_000_000))
+        assert ssh.copy("-p", kept, "box@127.0.0.1:/kept.txt").returncode == 0
+        stat = session.json("fs", "stat", "box", "/kept.txt")
+        assert stat["mode"] & 0o7777 == 0o640, stat
+        assert stat["modified_ms"] == 1_700_000_000_000, stat
+        report.check("scp_copies_files_and_trees_both_ways_and_keeps_mode_and_time")
+
+        local = unused_port()
+        tunnel = ssh.forward("box", local, 8080)
+        try:
+            session.wait(lambda: listening(local), 30)
+            with urllib.request.urlopen(f"http://127.0.0.1:{local}/", timeout=30) as r:
+                assert r.read() == b"forwarded\n"
+        finally:
+            tunnel.terminate()
+            tunnel.wait(timeout=10)
+        for refused in ("192.0.2.1:8080", "localhost:9090"):
+            stdio = subprocess.run(
+                ["ssh", *ssh.options(), "-W", refused, "box@127.0.0.1"],
+                capture_output=True,
+                timeout=60,
+            )
+            assert stdio.returncode == 255, (refused, stdio)
+        report.check("ssh_forwards_only_to_a_declared_port_on_the_sandboxs_loopback")
 
         missing = ssh.run("nowhere", "true")
         assert missing.returncode == EXIT_CODES["not_found"], missing

@@ -66,10 +66,16 @@ class Files:
             "POST", f"/instances/{name}/fs", body={"operation": operation}
         )
 
-    def stat(self, path: str) -> dict[str, Any]:
-        """The entry at `path`, without following a symlink there: `name`,
-        `kind`, `size`, `mode`, `uid`, `gid`, `modified_ms`, and a symlink's `target`."""
-        return self._call({"op": "stat", "path": self.sandbox._path(path)})["entry"]
+    def stat(self, path: str, follow: bool = False) -> dict[str, Any]:
+        """The entry at `path`: `name`, `kind`, `size`, `mode`, `uid`, `gid`,
+        `modified_ms`, and a symlink's `target`. A symlink there is described
+        itself unless `follow`."""
+        operation = {"op": "stat", "path": self.sandbox._path(path), "follow": follow}
+        return self._call(operation)["entry"]
+
+    def chmod(self, path: str, mode: int) -> None:
+        """Set the file's permission bits, such as `0o640`, following a symlink."""
+        self._call({"op": "set", "path": self.sandbox._path(path), "mode": mode})
 
     def list(self, path: str = ".") -> list[dict[str, Any]]:
         """The entries of a directory in name order, as `stat` describes them."""
