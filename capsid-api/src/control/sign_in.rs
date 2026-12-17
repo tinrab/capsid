@@ -8,7 +8,7 @@ use capsid_model::{
     activity::Entry,
     api::route,
     ca::Signed,
-    oidc::{CURRENT_SESSION, Provider, Revoked, Session, SignInRequest, SshCertificateRequest},
+    oidc::{CURRENT_SESSION, Provider, Session, SignInRequest, SshCertificateRequest},
     time::UnixMillis,
 };
 use capsid_oidc::Person;
@@ -16,6 +16,10 @@ use capsid_store::ControllerStore;
 use zeroize::Zeroizing;
 
 use crate::tokens::{Caller, new_secret, secret_digest};
+
+const READ: Action = Action::new(ObjectKind::Session, Verb::Read);
+
+const WRITE: Action = Action::new(ObjectKind::Session, Verb::Write);
 
 // The provider a sign-in names, with its client secret.
 pub(crate) struct Find {
@@ -159,10 +163,6 @@ fn entry(session: &Session) -> Entry {
     }
 }
 
-const READ: Action = Action::new(ObjectKind::Session, Verb::Read);
-
-const WRITE: Action = Action::new(ObjectKind::Session, Verb::Write);
-
 // Everyone's sessions where the caller holds `session.read`; otherwise a
 // person's own.
 pub(crate) struct List {
@@ -191,17 +191,17 @@ impl Request for List {
 pub(crate) struct Revoke {
     pub caller: Caller,
 
-    pub id: String,
+    pub target: String,
 }
 
 impl Request for Revoke {
-    type Reply = Revoked;
+    type Reply = Session;
 
-    fn run(self, context: Context<'_>) -> Result<Revoked> {
-        let Self { caller, id } = self;
+    fn run(self, context: Context<'_>) -> Result<Session> {
+        let Self { caller, target } = self;
         let store = context.store;
         let now = context.wall;
-        let id = match (id.as_str(), &caller.principal) {
+        let id = match (target.as_str(), &caller.principal) {
             (CURRENT_SESSION, Principal::Person { session, .. }) => *session,
             (CURRENT_SESSION, _) => {
                 return Err(Error::invalid(format!(
@@ -227,8 +227,7 @@ impl Request for Revoke {
             )?;
         }
 
-        let session = store.revoke_session(id, now)?;
-        Ok(Revoked { session })
+        Ok(store.revoke_session(id, now)?)
     }
 }
 

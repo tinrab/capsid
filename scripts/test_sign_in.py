@@ -28,7 +28,7 @@ from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
 from cli_session import EXIT_CODES, CliSession
 from cluster_fixture import free_endpoint
-from oidc_provider import OidcProvider
+from oidc_fixture import OidcProvider
 
 CLIENT_ID = "capsid-suite"
 
@@ -191,7 +191,9 @@ def main():
         assert CLIENT_SECRET not in json.dumps(created), created
         assert CLIENT_SECRET not in session.command(*shop, "oidc", "inspect", "corp")
         sign_in_file = root / "corp.json"
-        session.command(*shop, "oidc", "sign-in-file", "corp", "--output", sign_in_file)
+        # Printed for a wiki page, the file is readable by anyone.
+        sign_in_file.write_text(session.command(*shop, "oidc", "sign-in-file", "corp"))
+        sign_in_file.chmod(0o644)
         written = json.loads(sign_in_file.read_text())
         assert "token" not in written, written
         assert written["sign_in"] == {"provider": "corp", "project": "shop"}, written

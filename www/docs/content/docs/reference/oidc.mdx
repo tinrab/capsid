@@ -53,21 +53,22 @@ The controller accepts an ID token when:
 
 The person's name is the name claim, a string of at most 256 bytes.
 With the default `email` claim, `email_verified` must be `true`.
-With domains, the name must end in `@` and one of them.
+With domains, the name must end in `@` and one of them; with another name claim, that claim is checked, verified or not.
 Groups are the groups claim's strings, at most 256.
 
 ## Sign-in
 
 `POST /v1/sign-in` takes `{"provider": NAME, "project": PATH}`, without the project for a cluster's provider, and needs no bearer.
 Its reply is newline-delimited JSON: a `code` line with `user_code`, `verification_uri`, `verification_uri_complete`, and `expires_at`, then a `session` line with the session and its bearer, or a `failed` line with `failure` and `reason`.
-Only the leader runs sign-ins, at most 32 at once; a follower answers `not_leader`.
+Only the leader runs sign-ins, at most 32 at once and 4 from one address; a follower answers `not_leader`.
+The controller waits at most 30 minutes for a code to be approved, and polls the provider at least once a minute, whatever the provider asks for.
 
-| Failure             | When                                                          |
-| ------------------- | ------------------------------------------------------------- |
-| `permission_denied` | The person declined, holds no role, or is outside the domains |
-| `timed_out`         | The code expired before anyone approved it                    |
-| `unauthenticated`   | The ID token or its claims failed a check above               |
-| `busy`              | The provider was unreachable, or 32 sign-ins are running      |
+| Failure             | When                                                           |
+| ------------------- | -------------------------------------------------------------- |
+| `permission_denied` | The person declined, holds no role, or is outside the domains  |
+| `timed_out`         | The code expired before anyone approved it                     |
+| `unauthenticated`   | The ID token or its claims failed a check above                |
+| `busy`              | The provider was unreachable, or too many sign-ins are running |
 
 ## Sessions
 

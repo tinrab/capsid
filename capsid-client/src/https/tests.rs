@@ -1,6 +1,7 @@
 use std::{
     fs,
     net::SocketAddr,
+    os::unix::fs::PermissionsExt,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -44,7 +45,12 @@ async fn controller() -> Result<(NodeId, SocketAddr, String)> {
 }
 
 fn credentials(ca: String, servers: Vec<Server>) -> Credentials {
-    Credentials::new(ca, servers, "capsid_token".into(), Some("team-a".into()))
+    Credentials::new(
+        ca,
+        servers,
+        Some("capsid_token".into()),
+        Some("team-a".into()),
+    )
 }
 
 #[tokio::test]
@@ -224,7 +230,7 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
         node: NodeId::new(),
         address: "192.0.2.10:7443".into(),
     }];
-    let mut file = Credentials::new("ca".into(), servers, String::new(), None);
+    let mut file = Credentials::new("ca".into(), servers, None, None);
     assert!(file.validate().is_err());
 
     file.sign_in = Some(SignIn {
@@ -236,5 +242,11 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     let written = fs::read_to_string(&path)?;
     assert!(!written.contains("\"token\""), "{written}");
     assert_eq!(Credentials::read(&path)?, file);
+
+    // Shared on a wiki, the file is readable by anyone, which a token's
+    // credentials may never be.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    assert!(Credentials::read(&path).is_err());
+    assert_eq!(Credentials::read_sign_in(&path)?, file);
     Ok(())
 }

@@ -1,6 +1,7 @@
 pub mod children;
 pub mod egress;
 pub mod management;
+pub mod oidc;
 pub mod scripts;
 pub mod workspace;
 

@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    OidcId, Validate,
+    OidcId, Valid,
     oidc::{DEFAULT_NAME_CLAIM, DEFAULT_SESSION_TTL_MS, Provider, ProviderSpec, ProviderUpdate},
 };
 
@@ -20,7 +20,7 @@ impl Request for Create {
 
     fn run(self, context: Context<'_>) -> Result<Provider> {
         let Self { caller, spec } = self;
-        spec.validate()?;
+        let spec = Valid::create(spec)?.into_inner();
         let provider = Provider {
             id: OidcId::new(),
             name: spec.name,

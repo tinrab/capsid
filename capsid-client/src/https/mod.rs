@@ -1,7 +1,7 @@
 use std::{
     fmt,
-    fs::OpenOptions,
-    io::Write,
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{
@@ -11,9 +11,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::io_category;
+use capsid_core::{io_category, len_u64};
 use capsid_host::{secret::read_private, with_deadline};
-use capsid_model::{NodeId, time::UnixMillis};
+use capsid_model::NodeId;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio_rustls::{
@@ -52,7 +52,7 @@ pub struct SignIn {
 // What a remote client needs to reach a cluster's network API: the CA that
 // signs controller certificates, the controllers' API addresses, and a token.
 // A sign-in file has no token, only the provider to sign in through; signing
-// in adds the session's bearer and when it expires.
+// in adds the session's bearer.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Credentials {
@@ -62,17 +62,14 @@ pub struct Credentials {
 
     pub servers: Vec<Server>,
 
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<UnixMillis>,
 }
 
 impl fmt::Debug for Credentials {
@@ -82,7 +79,6 @@ impl fmt::Debug for Credentials {
             .field("servers", &self.servers)
             .field("project", &self.project)
             .field("sign_in", &self.sign_in)
-            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -91,7 +87,7 @@ impl Credentials {
     pub fn new(
         ca_certificate: String,
         servers: Vec<Server>,
-        token: String,
+        token: Option<String>,
         project: Option<String>,
     ) -> Self {
         Self {
@@ -101,7 +97,6 @@ impl Credentials {
             token,
             project,
             sign_in: None,
-            expires_at: None,
         }
     }
 
@@ -117,7 +112,7 @@ impl Credentials {
             return Err(Error::invalid("credentials name no API server"));
         }
 
-        if self.token.is_empty() && self.sign_in.is_none() {
+        if self.token.is_none() && self.sign_in.is_none() {
             return Err(Error::invalid(
                 "credentials hold neither a token nor a provider to sign in through",
             ));
@@ -131,6 +126,35 @@ impl Credentials {
         })?;
         let credentials: Self = serde_json::from_slice(&bytes)?;
         credentials.validate()?;
+        Ok(credentials)
+    }
+
+    // A sign-in file, which holds no secret and so may be readable by anyone,
+    // as a download from a wiki page is.
+    pub fn read_sign_in(path: &Path) -> Result<Self> {
+        let read = || -> io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(MAX_CREDENTIALS_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        let bytes = read().map_err(|error| {
+            Error::failure(io_category(&error), format!("read {}", path.display()))
+                .with_source(error)
+        })?;
+        if len_u64(bytes.len()) > MAX_CREDENTIALS_BYTES {
+            return Err(Error::invalid(format!("{} is too large", path.display())));
+        }
+
+        let credentials: Self = serde_json::from_slice(&bytes)?;
+        credentials.validate()?;
+        if credentials.token.is_some() || credentials.sign_in.is_none() {
+            return Err(Error::invalid(format!(
+                "{} is not a sign-in file: it holds a token, or no provider",
+                path.display()
+            )));
+        }
         Ok(credentials)
     }
 
@@ -156,7 +180,7 @@ impl Credentials {
 pub(crate) struct Https {
     servers: Vec<Server>,
     config: Arc<ClientConfig>,
-    token: Zeroizing<String>,
+    token: Option<Zeroizing<String>>,
     current: AtomicUsize,
 }
 
@@ -169,13 +193,13 @@ impl Https {
         Ok(Self {
             servers: credentials.servers.clone(),
             config: Arc::new(config),
-            token: Zeroizing::new(credentials.token.clone()),
+            token: credentials.token.clone().map(Zeroizing::new),
             current: AtomicUsize::new(0),
         })
     }
 
-    pub(crate) fn token(&self) -> &str {
-        &self.token
+    pub(crate) fn token(&self) -> Option<&str> {
+        self.token.as_deref().map(String::as_str)
     }
 
     pub(crate) fn servers(&self) -> usize {

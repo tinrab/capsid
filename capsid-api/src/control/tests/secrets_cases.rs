@@ -28,6 +28,29 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::AUTHORITIES],
         dispatch(authorities::List, &mut world.core),
     )?;
+    cases.empty(
+        &[route::OIDC_PROVIDERS],
+        dispatch(oidc_providers::List, &mut world.core),
+    )?;
+    let okta = || "okta".to_owned();
+    cases.hidden(
+        &[route::OIDC_PROVIDER],
+        dispatch(oidc_providers::Inspect { target: okta() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::OIDC_PROVIDER],
+        dispatch(
+            oidc_providers::Update {
+                target: okta(),
+                update: ProviderUpdate::default(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::OIDC_PROVIDER_REMOVE],
+        dispatch(oidc_providers::Remove { target: okta() }, &mut world.core),
+    );
     let internal = || "internal".to_owned();
     cases.hidden(
         &[route::AUTHORITY],

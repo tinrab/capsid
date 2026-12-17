@@ -58,6 +58,7 @@ use capsid_model::{
     kms::{self, KeySpec, KeyType},
     ledger,
     logs::{LogStream, Sink, SinkStatus},
+    oidc::ProviderUpdate,
     pool::{self, ChangeRequest, ClaimRequest},
     private_network::{Network, NetworkSpec},
     profile::{PolicyUpdate, ProfileUpdate},
@@ -80,7 +81,7 @@ use capsid_protocol::{ContentDigest, copy, identity::IssueRequest};
 use capsid_runtime::testing::drivers;
 use capsid_store::{
     ClassSource, Scope,
-    testing::{keyring, new_instance, node, spec, valid_name},
+    testing::{keyring, new_instance, node, oidc, spec, valid_name},
 };
 use serde_json::json;
 
@@ -89,8 +90,8 @@ use crate::{
     control::{
         access, authorities, buckets, bundles, checkpoints, commits, datasets, durables, egress,
         events, functions, groups, hooks, images, instances, issuers, kms as kms_keys, ledgers,
-        log_sinks, networks, pools, profiles, projects, registry_logins, relocations, scripts,
-        secrets, tokens, top, usage, volumes, workloads, workspaces,
+        log_sinks, networks, oidc as oidc_providers, pools, profiles, projects, registry_logins,
+        relocations, scripts, secrets, tokens, top, usage, volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},
@@ -136,6 +137,22 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         route::BUNDLE_PULLS,
         "names no record; it pulls into the caller's own project with that project's login",
+    ),
+    (
+        route::CLUSTER_SSH_HOST_KEY,
+        "the cluster's SSH host key, the same public key for every project",
+    ),
+    (
+        route::SESSIONS,
+        "lists a person's own sessions, or the scope's with session.read; capsid-store session tests",
+    ),
+    (
+        route::SESSION_REVOKE,
+        "ends the caller's own session, or one whose project grants the caller session.write",
+    ),
+    (
+        route::CURRENT_SESSION_SSH_CERTIFICATE,
+        "certifies only the caller's own session",
     ),
 ];
 
@@ -610,6 +627,8 @@ impl World {
             })?,
             UnixMillis::from_ms(1),
         )?;
+        core.store
+            .create_oidc(&core.keyring, &oidc::provider(Some(a.id))?, None)?;
         let bundle = Bundle {
             id: ContentDigest::of(b"code"),
             size_bytes: 4,
@@ -743,6 +762,7 @@ impl World {
         assert!(self.core.store.inspect_issuer("orders").is_ok());
         assert_eq!(self.core.store.kms_key("orders")?.version, 1);
         assert_eq!(self.core.store.find_ca("internal")?.roots.len(), 1);
+        assert!(self.core.store.find_oidc("okta").is_ok());
         assert_eq!(self.core.store.list_registry_logins()?.len(), 1);
         assert_eq!(self.core.store.list_bundles()?, vec![self.bundle.clone()]);
         assert!(

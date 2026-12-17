@@ -1,10 +1,10 @@
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use capsid_core::{len_u64, units::KIB};
 use capsid_host::with_deadline;
 use capsid_model::{
     api::route,
-    oidc::{SignInLine, SignInRequest},
+    oidc::{Session, SignInLine, SignInRequest},
     time::UnixMillis,
 };
 use http_body_util::{BodyExt, Full};
@@ -17,14 +17,14 @@ const MAX_LINE_BYTES: u64 = 256 * KIB;
 
 impl Client {
     // Signs in through a provider. `shown` gets the line with the code the
-    // person approves; the reply is the session, or why the sign-in failed.
-    // The controller holds the request open until then, so it goes to the
-    // leader first.
+    // person approves; the reply is the session with its bearer. The
+    // controller holds the request open until then, so it goes to the leader
+    // first.
     pub async fn sign_in(
         &self,
         request: &SignInRequest,
-        mut shown: impl FnMut(&SignInLine),
-    ) -> Result<SignInLine> {
+        mut shown: impl FnMut(&SignInLine) -> io::Result<()>,
+    ) -> Result<(Session, String)> {
         self.seek_leader().await?;
         let request = exchange::build(
             self.request(Method::POST, route::SIGN_IN)
@@ -52,12 +52,17 @@ impl Client {
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: SignInLine = serde_json::from_slice(&pending[..end])?;
                 pending.drain(..=end);
-                let SignInLine::Code { expires_at, .. } = &line else {
-                    return Ok(line);
-                };
-                let left = expires_at.as_ms().saturating_sub(UnixMillis::now().as_ms());
-                deadline = Duration::from_millis(left) + CONTROL_TIMEOUT;
-                shown(&line);
+                match line {
+                    SignInLine::Code { expires_at, .. } => {
+                        let left = expires_at.as_ms().saturating_sub(UnixMillis::now().as_ms());
+                        deadline = Duration::from_millis(left) + CONTROL_TIMEOUT;
+                        shown(&line)?;
+                    }
+                    SignInLine::Session { session, bearer } => return Ok((session, bearer)),
+                    SignInLine::Failed { failure, reason } => {
+                        return Err(Error::failure(failure, reason));
+                    }
+                }
             }
 
             if len_u64(pending.len()) > MAX_LINE_BYTES {

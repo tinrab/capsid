@@ -1,27 +1,14 @@
 use std::slice;
 
 use capsid_core::{testing::Result, units::SECOND_MS};
-use capsid_model::{ProjectId, oidc::DEFAULT_SESSION_TTL_MS};
 
 use super::*;
-use crate::{controller::oidc::tests::provider, testing};
+use crate::{
+    testing,
+    testing::oidc::{provider, session},
+};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
-
-fn session(provider: OidcId, project: ProjectId, at: UnixMillis) -> Session {
-    Session {
-        id: SessionId::new(),
-        provider,
-        provider_name: "okta".to_owned(),
-        project: Some(project),
-        person: "alice@acme.example".to_owned(),
-        groups: Vec::new(),
-        created_at: at,
-        expires_at: at.after(DEFAULT_SESSION_TTL_MS),
-        revoked_at: None,
-        peer: None,
-    }
-}
 
 #[test]
 fn test_sessions_authenticate_by_digest_until_revoked_or_expired() -> Result {

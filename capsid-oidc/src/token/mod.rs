@@ -27,37 +27,37 @@ const COORDINATE_BYTES: usize = 32;
 
 // The provider's published keys.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct Jwks {
-    pub keys: Vec<Jwk>,
+pub(crate) struct Jwks {
+    pub(crate) keys: Vec<Jwk>,
 }
 
 // One published key; members of key types other than RSA and P-256 are
 // ignored.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Jwk {
-    pub kty: String,
+pub(crate) struct Jwk {
+    pub(crate) kty: String,
 
     #[serde(default)]
-    pub kid: Option<String>,
+    pub(crate) kid: Option<String>,
 
     #[serde(default)]
-    pub crv: Option<String>,
+    pub(crate) crv: Option<String>,
 
     #[serde(default)]
-    pub n: Option<String>,
+    pub(crate) n: Option<String>,
 
     #[serde(default)]
-    pub e: Option<String>,
+    pub(crate) e: Option<String>,
 
     #[serde(default)]
-    pub x: Option<String>,
+    pub(crate) x: Option<String>,
 
     #[serde(default)]
-    pub y: Option<String>,
+    pub(crate) y: Option<String>,
 }
 
 impl Jwks {
-    pub fn has(&self, kid: Option<&str>) -> bool {
+    pub(crate) fn has(&self, kid: Option<&str>) -> bool {
         kid.is_none_or(|kid| self.keys.iter().any(|key| key.kid.as_deref() == Some(kid)))
     }
 }
@@ -73,10 +73,10 @@ struct Header {
 // What an ID token must name: the provider that issued it and the client it
 // was issued to.
 #[derive(Debug, Clone, Copy)]
-pub struct Expected<'a> {
-    pub issuer: &'a str,
+pub(crate) struct Expected<'a> {
+    pub(crate) issuer: &'a str,
 
-    pub client_id: &'a str,
+    pub(crate) client_id: &'a str,
 }
 
 // The claims of a verified ID token.
@@ -99,9 +99,18 @@ pub(crate) fn verify(token: &str, keys: &Jwks, expected: Expected<'_>, now: u64)
         .decode(signature)
         .map_err(|error| refused("the ID token's signature is not base64url").with_source(error))?;
     let signed = &token.as_bytes()[..header.len() + 1 + body.len()];
-    let key = key(keys, decoded.kid.as_deref(), &decoded.alg)?;
-    let verified = match decoded.alg.as_str() {
-        "RS256" => {
+    let kty = match decoded.alg.as_str() {
+        "RS256" => "RSA",
+        "ES256" => "EC",
+        other => {
+            return Err(refused(format!(
+                "the ID token is signed with {other}; only RS256 and ES256 are accepted"
+            )));
+        }
+    };
+    let key = key(keys, decoded.kid.as_deref(), kty)?;
+    let verified = match kty {
+        "RSA" => {
             let components = RsaPublicKeyComponents {
                 n: bytes(key.n.as_deref())?,
                 e: bytes(key.e.as_deref())?,
@@ -110,14 +119,9 @@ pub(crate) fn verify(token: &str, keys: &Jwks, expected: Expected<'_>, now: u64)
                 .verify(&RSA_PKCS1_2048_8192_SHA256, signed, &signature)
                 .is_ok()
         }
-        "ES256" => UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point(key)?)
+        _ => UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point(key)?)
             .verify(signed, &signature)
             .is_ok(),
-        other => {
-            return Err(refused(format!(
-                "the ID token is signed with {other}; only RS256 and ES256 are accepted"
-            )));
-        }
     };
     if !verified {
         return Err(refused("the ID token's signature does not verify"));
@@ -149,13 +153,8 @@ fn decode<T: DeserializeOwned>(part: &str) -> Result<T> {
 }
 
 // The key that signed a token: the one its `kid` names, or the only key of
-// the algorithm's type when it names none.
-fn key<'a>(keys: &'a Jwks, kid: Option<&str>, alg: &str) -> Result<&'a Jwk> {
-    let kty = match alg {
-        "RS256" => "RSA",
-        "ES256" => "EC",
-        _ => "",
-    };
+// the type when it names none.
+fn key<'a>(keys: &'a Jwks, kid: Option<&str>, kty: &str) -> Result<&'a Jwk> {
     let mut candidates = keys
         .keys
         .iter()

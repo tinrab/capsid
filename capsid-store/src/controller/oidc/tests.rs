@@ -2,39 +2,21 @@ use std::slice;
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    Name, RequestId, SessionId,
+    RequestId,
     access::{
         Action, MEMBER, Object, ObjectKind, Principal, Relationship, Subject, SubjectKind,
         SubjectTarget, Verb,
     },
-    oidc::{DEFAULT_SESSION_TTL_MS, Session},
     time::UnixMillis,
 };
 
 use super::*;
-use crate::{Holder, testing};
+use crate::{
+    Holder, testing,
+    testing::oidc::{provider, session},
+};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
-
-pub(crate) fn provider(project: Option<ProjectId>) -> Result<Provider> {
-    Ok(Provider {
-        id: OidcId::new(),
-        name: Name::create("okta")?,
-        project,
-        project_name: None,
-        issuer: "https://acme.okta.example".to_owned(),
-        client_id: "0oa1".to_owned(),
-        has_secret: true,
-        scopes: Vec::new(),
-        name_claim: "email".to_owned(),
-        groups_claim: Some("groups".to_owned()),
-        domains: Vec::new(),
-        roots: None,
-        session_ttl_ms: DEFAULT_SESSION_TTL_MS,
-        created_at: NOW,
-        created_by: Principal::Root,
-    })
-}
 
 fn target(kind: SubjectKind, name: &str) -> SubjectTarget {
     SubjectTarget {
@@ -107,18 +89,7 @@ fn test_a_provider_keeps_its_secret_sealed_and_names_people_and_groups() -> Resu
     assert!(store.holds(Some(with_group), exec, &object, Some(project), NOW)?);
     assert!(store.reaches_project(Some(with_group), project, NOW)?);
 
-    let session = Session {
-        id: SessionId::new(),
-        provider: okta.id,
-        provider_name: "okta".to_owned(),
-        project: Some(project),
-        person: "alice@acme.example".to_owned(),
-        groups: vec!["platform".to_owned()],
-        created_at: NOW,
-        expires_at: NOW.after(DEFAULT_SESSION_TTL_MS),
-        revoked_at: None,
-        peer: None,
-    };
+    let session = session(okta.id, project, NOW);
     store.open_session(&session, "digest")?;
     store.remove_oidc("okta")?;
     assert_eq!(store.relationships_of(&platform, NOW)?, []);

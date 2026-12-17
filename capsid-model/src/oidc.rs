@@ -183,41 +183,40 @@ impl fmt::Debug for ProviderUpdate {
     }
 }
 
-impl Provider {
-    // The provider with `update` applied, checked as a whole.
-    pub fn updated(&self, update: &ProviderUpdate) -> Result<Self> {
-        let mut provider = self.clone();
-        if let Some(client_id) = &update.client_id {
+impl ProviderUpdate {
+    // Applies the update to `provider`, which is then checked as a whole.
+    pub fn apply(&self, provider: &mut Provider) -> Result<()> {
+        if let Some(client_id) = &self.client_id {
             validate_field("client ID", client_id)?;
             provider.client_id.clone_from(client_id);
         }
 
-        validate_secret(update.client_secret.as_deref())?;
-        if update.client_secret.is_some() {
+        validate_secret(self.client_secret.as_deref())?;
+        if self.client_secret.is_some() {
             provider.has_secret = true;
         }
 
-        if let Some(scopes) = &update.scopes {
+        if let Some(scopes) = &self.scopes {
             provider.scopes.clone_from(scopes);
         }
 
-        if let Some(claim) = &update.name_claim {
+        if let Some(claim) = &self.name_claim {
             provider.name_claim.clone_from(claim);
         }
 
-        if let Some(claim) = &update.groups_claim {
+        if let Some(claim) = &self.groups_claim {
             provider.groups_claim = (!claim.is_empty()).then(|| claim.clone());
         }
 
-        if let Some(domains) = &update.domains {
+        if let Some(domains) = &self.domains {
             provider.domains.clone_from(domains);
         }
 
-        if let Some(roots) = &update.roots {
+        if let Some(roots) = &self.roots {
             provider.roots = (!roots.is_empty()).then(|| roots.clone());
         }
 
-        if let Some(ttl) = update.session_ttl_ms {
+        if let Some(ttl) = self.session_ttl_ms {
             provider.session_ttl_ms = ttl;
         }
 
@@ -228,8 +227,7 @@ impl Provider {
             &provider.domains,
             provider.roots.as_deref(),
             Some(provider.session_ttl_ms),
-        )?;
-        Ok(provider)
+        )
     }
 }
 
@@ -312,9 +310,11 @@ fn validate_settings(
     }
 
     if session_ttl_ms.is_some_and(|ttl| !(MIN_SESSION_TTL_MS..=MAX_SESSION_TTL_MS).contains(&ttl)) {
-        return Err(Error::invalid(
-            "a session lives between 5 minutes and 7 days",
-        ));
+        return Err(Error::invalid(format!(
+            "a session lives between {} minutes and {} days",
+            MIN_SESSION_TTL_MS / MINUTE_MS,
+            MAX_SESSION_TTL_MS / DAY_MS
+        )));
     }
     Ok(())
 }
@@ -356,8 +356,8 @@ impl Session {
     }
 }
 
-// A sign-in through the provider named in the project given by path, or
-// among the cluster's providers when the project is absent.
+// A sign-in through the provider of that name in `project`, or among the
+// cluster's providers when the project is absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignInRequest {
@@ -404,20 +404,14 @@ pub struct SshCertificateRequest {
     pub public_key: String,
 }
 
-// Who `capsid session revoke` and `capsid logout` end.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Revoked {
-    pub session: Session,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::valid_name;
 
     fn spec() -> ProviderSpec {
         ProviderSpec {
-            name: Name::create("okta").unwrap_or_else(|_| unreachable!("a valid name")),
+            name: valid_name("okta"),
             issuer: "https://acme.okta.example".to_owned(),
             client_id: "0oa1".to_owned(),
             client_secret: None,

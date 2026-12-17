@@ -10,7 +10,9 @@ use url::{Url, form_urlencoded};
 use zeroize::Zeroizing;
 
 pub use error::{Error, Result};
-pub use token::{Claims, Expected, Jwk, Jwks, Mapping, Person};
+pub use token::{Claims, Mapping, Person};
+
+use token::{Expected, Jwks};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -27,6 +29,12 @@ const KEYS_REFRESH: Duration = Duration::from_secs(60);
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 
 const SLOW_DOWN: Duration = Duration::from_secs(5);
+
+// A provider's code lifetime and polling interval are capped, so a reply
+// with absurd numbers can't hold a sign-in open or overflow its deadline.
+const MAX_CODE_LIFETIME: Duration = Duration::from_mins(30);
+
+const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -52,7 +60,7 @@ pub struct Settings {
     pub roots: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct Discovery {
     issuer: String,
 
@@ -86,7 +94,7 @@ pub struct Provider {
 
 // A device code the provider issued: the person enters `user_code` at
 // `verification_uri`, and the controller polls with `device_code`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 pub struct DeviceCode {
     pub device_code: Zeroizing<String>,
 
@@ -107,16 +115,17 @@ pub struct DeviceCode {
 
 impl DeviceCode {
     pub fn interval(&self) -> Duration {
-        self.interval.map_or(DEFAULT_INTERVAL, Duration::from_secs)
+        self.interval
+            .map_or(DEFAULT_INTERVAL, Duration::from_secs)
+            .min(MAX_INTERVAL)
     }
 
     pub fn lifetime(&self) -> Duration {
-        Duration::from_secs(self.expires_in)
+        Duration::from_secs(self.expires_in).min(MAX_CODE_LIFETIME)
     }
 }
 
 // What a poll of the token endpoint found.
-#[derive(Debug)]
 pub enum Poll {
     // The person hasn't approved yet; poll again after the interval, longer
     // by `slow_down` when the provider asked.
@@ -159,7 +168,7 @@ impl Provider {
 
         let http = builder.build().map_err(Error::Client)?;
         let location = format!("{}/{DISCOVERY}", settings.issuer.trim_end_matches('/'));
-        let discovery: Discovery = read(http.get(location).send().await).await?;
+        let mut discovery: Discovery = read(http.get(location).send().await).await?;
         if discovery.issuer != settings.issuer {
             return Err(Error::invalid(format!(
                 "the provider names its issuer {}, not {}",
@@ -169,7 +178,7 @@ impl Provider {
 
         let device_endpoint = discovery
             .device_authorization_endpoint
-            .clone()
+            .take()
             .ok_or_else(|| {
                 Error::unsupported("the provider offers no device authorization grant")
             })?;
@@ -258,10 +267,11 @@ impl Provider {
     pub async fn verify(&self, id_token: &str, now: u64) -> Result<Claims> {
         let kid = token::key_id(id_token)?;
         let mut keys = self.keys.lock().await;
-        let stale = keys
-            .fetched
-            .is_none_or(|fetched| fetched.elapsed() >= KEYS_REFRESH);
-        if stale && !keys.jwks.has(kid.as_deref()) {
+        let fetch = match keys.fetched {
+            None => true,
+            Some(fetched) => fetched.elapsed() >= KEYS_REFRESH && !keys.jwks.has(kid.as_deref()),
+        };
+        if fetch {
             keys.jwks = read(self.http.get(&self.discovery.jwks_uri).send().await).await?;
             keys.fetched = Some(Instant::now());
         }

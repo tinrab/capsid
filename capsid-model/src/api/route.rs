@@ -279,7 +279,7 @@ routes! {
         OIDC_PROVIDER_REMOVE, oidc_provider_remove = "/v1/oidc-providers/{target}/remove" (target);
 
         // `current` names the caller's own session.
-        SESSION_REVOKE, session_revoke = "/v1/sessions/{id}/revoke" (id);
+        SESSION_REVOKE, session_revoke = "/v1/sessions/{target}/revoke" (target);
 
         KMS_KEY, kms_key = "/v1/kms/{target}" (target);
         KMS_KEY_ROTATE, kms_key_rotate = "/v1/kms/{target}/rotate" (target);

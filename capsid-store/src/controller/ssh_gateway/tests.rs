@@ -1,6 +1,6 @@
-use capsid_core::{testing::Result, units::HOUR_MS};
+use capsid_core::testing::Result;
 use capsid_model::{
-    OidcId, SessionId, Valid,
+    OidcId, Valid,
     ca::{AuthoritySpec, Kind},
 };
 
@@ -76,18 +76,7 @@ fn test_a_session_certificate_names_the_session_and_ends_with_it() -> Result {
     let host = store.ssh_host_public_key()?.unwrap_or_default();
     assert!(!store.is_sign_in_ssh_key(&host)?);
 
-    let session = Session {
-        id: SessionId::new(),
-        provider: OidcId::new(),
-        provider_name: "corp".to_owned(),
-        project: Some(project),
-        person: "alice@acme.example".to_owned(),
-        groups: Vec::new(),
-        created_at: NOW,
-        expires_at: NOW.after(HOUR_MS),
-        revoked_at: None,
-        peer: None,
-    };
+    let session = testing::oidc::session(OidcId::new(), project, NOW);
     let user = ssh::generate_root("alice@laptop")?;
     let signed =
         store.sign_session_ssh_certificate(&keyring, &session, user.public_key.trim(), NOW)?;

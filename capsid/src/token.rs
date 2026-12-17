@@ -139,7 +139,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 Credentials::new(
                     cluster_ca(client).await?,
                     servers(client, given).await?,
-                    created.bearer.clone(),
+                    Some(created.bearer.clone()),
                     project,
                 )
                 .write(&path)?;
@@ -243,7 +243,7 @@ mod tests {
         Credentials::new(
             "certificate".into(),
             vec![old],
-            "capsid_secret".into(),
+            Some("capsid_secret".into()),
             None,
         )
         .write(&path)?;
@@ -268,7 +268,7 @@ mod tests {
         };
         assert!(refresh_servers(&path, &whoami)?);
         let kept = Credentials::read(&path)?;
-        assert_eq!(kept.token, "capsid_secret");
+        assert_eq!(kept.token.as_deref(), Some("capsid_secret"));
         assert_eq!(
             kept.servers
                 .iter()

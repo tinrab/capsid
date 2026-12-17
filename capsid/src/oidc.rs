@@ -1,6 +1,5 @@
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -15,7 +14,6 @@ use capsid_model::{
     oidc::{Provider, ProviderSpec, ProviderUpdate},
 };
 use clap::{Args, Subcommand};
-use zeroize::Zeroizing;
 
 use crate::{
     cli::parse,
@@ -146,12 +144,9 @@ enum Command {
 }
 
 fn read_secret(path: &Path) -> Result<String> {
-    let secret = Zeroizing::new(fs::read_to_string(path)?);
-    Ok(secret.trim_end_matches(['\r', '\n']).to_owned())
-}
-
-fn read_roots(path: &Path) -> Result<String> {
-    Ok(fs::read_to_string(path)?)
+    let mut secret = fs::read_to_string(path)?;
+    secret.truncate(secret.trim_end_matches(['\r', '\n']).len());
+    Ok(secret)
 }
 
 pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Result<ExitCode> {
@@ -180,7 +175,11 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 name_claim: settings.name_claim,
                 groups_claim: settings.groups_claim,
                 domains: settings.domains,
-                roots: settings.ca_file.as_deref().map(read_roots).transpose()?,
+                roots: settings
+                    .ca_file
+                    .as_deref()
+                    .map(fs::read_to_string)
+                    .transpose()?,
                 session_ttl_ms: settings.session_ttl.map(millis),
             };
             let provider: Provider = client.post(route::OIDC_PROVIDERS, &spec).await?;
@@ -195,7 +194,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
         } => {
             let roots = match (no_ca_file, settings.ca_file) {
                 (true, _) => Some(String::new()),
-                (false, path) => path.as_deref().map(read_roots).transpose()?,
+                (false, path) => path.as_deref().map(fs::read_to_string).transpose()?,
             };
             let update = ProviderUpdate {
                 client_id,
@@ -245,7 +244,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             let mut file = Credentials::new(
                 token::cluster_ca(client).await?,
                 token::servers(client, servers).await?,
-                String::new(),
+                None,
                 None,
             );
             file.sign_in = Some(SignIn {
@@ -256,9 +255,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 file.write(&path)?;
                 output.progress(format_args!("sign-in file written to {}", path.display()));
             } else {
-                let mut stdout = output::stdout();
-                serde_json::to_writer_pretty(&mut stdout, &file)?;
-                writeln!(stdout)?;
+                output::print_json(&file)?;
             }
         }
     }

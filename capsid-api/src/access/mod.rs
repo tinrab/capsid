@@ -12,7 +12,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::MethodRouter,
 };
-use capsid_authority::Leadership;
 use capsid_cluster::script_api::ScriptCaller;
 use capsid_error::{Error, Result};
 use capsid_host::net;
@@ -314,13 +313,8 @@ fn target(params: &RawPathParams) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one part of the request that admission reads"
-)]
 async fn authorize(
     state: &ApiState,
-    leadership: &Leadership,
     transport: Transport,
     headers: &HeaderMap,
     script: Option<ScriptId>,
@@ -347,7 +341,7 @@ async fn authorize(
     // A follower may not have applied a revocation the leader committed yet;
     // the token is checked only once it has.
     if bearer.is_some() {
-        leadership.read_index().await?;
+        state.leadership.read_index().await?;
     }
 
     state
@@ -366,8 +360,6 @@ async fn authorize(
 // What the authentication middleware of one listener checks against.
 #[derive(Clone)]
 pub(crate) struct Gate {
-    pub leadership: Leadership,
-
     pub transport: Transport,
 
     pub rules: Arc<Rules>,
@@ -381,11 +373,7 @@ pub(crate) async fn authenticate(
     request: Request,
     next: Next,
 ) -> Response {
-    let Gate {
-        leadership,
-        transport,
-        rules,
-    } = gate;
+    let Gate { transport, rules } = gate;
     let (mut parts, body) = request.into_parts();
     let matched = parts
         .extensions
@@ -425,20 +413,10 @@ pub(crate) async fn authenticate(
             return Ok(None);
         }
 
-        let authorized = authorize(
-            &state,
-            &leadership,
-            transport,
-            &headers,
-            script,
-            rule,
-            target,
-            list,
-        )
-        .await?;
+        let authorized = authorize(&state, transport, &headers, script, rule, target, list).await?;
         state.rates.admit(&authorized.caller)?;
-        if matches!(rule, Rule::Act(check) if check.leader) && leadership.follows() {
-            return Err(Error::not_leader(leadership.leader_address()));
+        if matches!(rule, Rule::Act(check) if check.leader) && state.leadership.follows() {
+            return Err(Error::not_leader(state.leadership.leader_address()));
         }
 
         Ok(Some(authorized))

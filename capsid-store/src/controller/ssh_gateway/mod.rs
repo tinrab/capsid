@@ -1,6 +1,6 @@
 use std::slice;
 
-use capsid_core::millis;
+use capsid_core::{millis, named_enum};
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_identity::ssh;
@@ -9,7 +9,8 @@ use capsid_model::{
     oidc::Session,
     time::UnixMillis,
 };
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::controller::ControllerStore;
@@ -18,6 +19,8 @@ const KEY: &str = "SELECT key, public_key, envelope FROM ssh_gateway_keys WHERE 
 
 const PUBLIC_KEY: &str = "SELECT public_key FROM ssh_gateway_keys WHERE role = ?1";
 
+const HAS_KEY: &str = "SELECT EXISTS(SELECT 1 FROM ssh_gateway_keys WHERE role = ?1)";
+
 const PUT_KEY: &str =
     "INSERT INTO ssh_gateway_keys (role, key, public_key, envelope) VALUES (?1, ?2, ?3, ?4)";
 
@@ -25,22 +28,15 @@ const AUTHORITIES: &str = "SELECT record FROM authorities ORDER BY id";
 
 // The keys of the SSH gateway: the host key every controller presents, and
 // the authority key that certifies people's sessions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Host,
-    SignIn,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    enum Role {
+        Host = "host",
+        SignIn = "sign_in",
+    }
 }
 
 impl Role {
-    const ALL: [Self; 2] = [Self::Host, Self::SignIn];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Host => "host",
-            Self::SignIn => "sign_in",
-        }
-    }
-
     fn comment(self) -> &'static str {
         match self {
             Self::Host => "capsid-ssh-gateway",
@@ -76,12 +72,8 @@ impl ControllerStore {
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
         let mut made = false;
-        for role in Role::ALL {
-            if records::exists(
-                &tx,
-                "SELECT EXISTS(SELECT 1 FROM ssh_gateway_keys WHERE role = ?1)",
-                [role.name()],
-            )? {
+        for &role in Role::ALL {
+            if records::exists(&tx, HAS_KEY, [role.as_str()])? {
                 continue;
             }
 
@@ -92,7 +84,7 @@ impl ControllerStore {
                 &tx,
                 PUT_KEY,
                 params![
-                    role.name(),
+                    role.as_str(),
                     id.to_string(),
                     key.public_key.trim_end(),
                     envelope
@@ -125,7 +117,8 @@ impl ControllerStore {
     pub fn is_sign_in_ssh_key(&self, signing_key: &str) -> Result<bool> {
         let authority = self.gateway_public_key(Role::SignIn)?;
         Ok(authority.is_some_and(|authority| {
-            key_of(&authority).is_some() && key_of(&authority) == key_of(signing_key)
+            let authority = key_of(&authority);
+            authority.is_some() && authority == key_of(signing_key)
         }))
     }
 
@@ -159,25 +152,17 @@ impl ControllerStore {
     }
 
     fn gateway_public_key(&self, role: Role) -> Result<Option<String>> {
-        Ok(self
-            .connection
-            .prepare_cached(PUBLIC_KEY)?
-            .query_row([role.name()], |row| row.get::<_, String>(0))
-            .optional()?)
+        records::value(&self.connection, PUBLIC_KEY, [role.as_str()])
     }
 
     fn gateway_key(&self, keyring: &Keyring, role: Role) -> Result<Option<GatewayKey>> {
-        let stored = self
-            .connection
-            .prepare_cached(KEY)?
-            .query_row([role.name()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            })
-            .optional()?;
+        let stored = records::row(&self.connection, KEY, [role.as_str()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
         let Some((id, public_key, envelope)) = stored else {
             return Ok(None);
         };

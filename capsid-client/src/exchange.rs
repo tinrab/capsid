@@ -55,9 +55,10 @@ impl Client {
         let builder = builder.header(api::VERSION_HEADER, api::VERSION);
         let builder = match &self.endpoint {
             // A sign-in file carries no bearer until its person signs in.
-            Endpoint::Https(https) if !https.token().is_empty() => {
-                builder.header(AUTHORIZATION, format!("Bearer {}", https.token()))
-            }
+            Endpoint::Https(https) => match https.token() {
+                Some(token) => builder.header(AUTHORIZATION, format!("Bearer {token}")),
+                None => builder,
+            },
             _ => builder,
         };
         match &self.project {

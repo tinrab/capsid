@@ -77,7 +77,7 @@ impl ControllerStore {
         let live: Vec<Session> =
             records::list(&tx, OF_PERSON, params![session.provider, session.person])?
                 .into_iter()
-                .filter(|session: &Session| session.usable(now))
+                .filter(|old: &Session| old.usable(now))
                 .collect();
         let mut revoked = Vec::new();
         for mut old in live.into_iter().rev().skip(MAX_SESSIONS_PER_PERSON) {

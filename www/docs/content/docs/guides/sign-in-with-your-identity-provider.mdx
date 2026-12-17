@@ -14,11 +14,24 @@ The provider never redirects to the person's machine, so it works over SSH and o
 Make a client at the provider that may use the device authorization grant, and note its client ID and secret.
 The provider must publish a discovery document at `ISSUER/.well-known/openid-configuration` that names a `device_authorization_endpoint`.
 
-What the three most common providers' documentation says:
+### Okta
 
-- **Okta:** create an OIDC app of the type **Native Application** and select **Device Authorization** as a grant type; with a custom authorization server, its policy rule must allow the grant too. The app needs no client secret.
-- **Entra ID:** its discovery document names the device endpoint, and the grant takes no client secret. Its ID tokens carry no `email_verified`, so give the provider `--name-claim preferred_username`. Groups come from the app's optional claims.
-- **Google:** create an OAuth client of the type **TVs and Limited Input devices**, and give Capsid its secret with `--client-secret-file`. Google documents no groups claim, and its device grant page doesn't say whether the token reply carries an ID token; Capsid refuses a reply without one.
+Create an OIDC app of the type Native Application and select Device Authorization as a grant type.
+With a custom authorization server, its policy rule must allow the grant too.
+The app needs no client secret.
+
+### Entra ID
+
+The discovery document names the device endpoint, and the grant takes no client secret.
+Entra ID's ID tokens carry no `email_verified`, so give the provider `--name-claim preferred_username`.
+With `--domain`, Capsid then checks the domain of `preferred_username`, which the tenant assigns.
+Groups come from the app's optional claims.
+
+### Google
+
+Create an OAuth client of the type TVs and Limited Input devices, and give Capsid its secret with `--client-secret-file`.
+Google documents no groups claim.
+Its device grant page doesn't say whether the token reply carries an ID token, and Capsid refuses a reply without one.
 
 ## Add the provider
 
@@ -54,10 +67,11 @@ A person who holds no role, alone or through a group, is refused at sign-in.
 The sign-in file holds the cluster's CA certificate, the controllers' addresses, and the provider's name; it holds no secret:
 
 ```sh
-capsid --project shop oidc sign-in-file corp --output corp.json
+capsid --project shop oidc sign-in-file corp > corp.json
 ```
 
 Put it where people can download it, such as a wiki page.
+`capsid login` reads a sign-in file whatever its permissions, and refuses one that holds a token.
 
 ## Sign in
 

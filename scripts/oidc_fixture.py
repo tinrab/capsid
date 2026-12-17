@@ -20,7 +20,6 @@ from urllib.parse import parse_qs
 
 KEY_ID = "fixture-key"
 
-# The device codes the controller polls, every second.
 CODE_LIFETIME = 120
 
 TOKEN_LIFETIME = 300
@@ -182,19 +181,18 @@ class OidcProvider:
                 if not self.client(form):
                     self.reply(401, {"error": "invalid_client"})
                 elif self.path == "/device":
-                    self.device(form)
+                    self.device()
                 elif self.path == "/token":
                     self.token(form)
                 else:
                     self.reply(404, {"error": "not_found"})
 
-            def device(self, form):
+            def device(self):
                 user_code = secrets.token_hex(4).upper()
                 device_code = secrets.token_urlsafe(24)
                 with provider.lock:
                     provider.codes[user_code] = {
                         "device_code": device_code,
-                        "scope": form.get("scope", ""),
                         "expires": time.monotonic() + CODE_LIFETIME,
                     }
                 verification = f"{provider.issuer}/activate"
@@ -206,6 +204,7 @@ class OidcProvider:
                         "verification_uri": verification,
                         "verification_uri_complete": f"{verification}?code={user_code}",
                         "expires_in": CODE_LIFETIME,
+                        # The controller polls every second.
                         "interval": 1,
                     },
                 )

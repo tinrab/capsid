@@ -10,7 +10,7 @@ use std::{
 };
 
 use capsid_attachment::direct::delegated::Delegator;
-use capsid_client::{Client, Credentials, DEFAULT_SOCKET, ssh};
+use capsid_client::{Client, Credentials, DEFAULT_SOCKET, SignIn, ssh};
 use capsid_core::{IgnoreNotFound, files::atomic_write, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::{atomic_json, lock_file};
@@ -423,12 +423,7 @@ fn parse_endpoint(
 // its owner.
 fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoint> {
     let credentials = Credentials::read(source)?;
-    let stored = directory.join("credentials");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&stored)?;
-    let path = stored.join(format!("{key}.json"));
+    let path = credentials_path(directory, key)?;
     match Credentials::read(&path) {
         Ok(existing) if existing == credentials => {}
         Ok(_) => {
@@ -442,13 +437,27 @@ fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoi
     Ok(Endpoint::Https { credentials: path })
 }
 
-// Keeps the credentials of a sign-in as context `key` and makes it active;
-// signing in again replaces the session a context holds.
-pub(crate) fn keep_sign_in(key: &str, credentials: &Credentials) -> Result<()> {
-    keep_sign_in_at(&directory()?, key, credentials)
+// Where context `key` keeps its credentials, in a directory only its owner
+// can read.
+fn credentials_path(directory: &Path, key: &str) -> Result<PathBuf> {
+    let stored = directory.join("credentials");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&stored)?;
+    Ok(stored.join(format!("{key}.json")))
 }
 
-fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Result<()> {
+// Refuses a context a sign-in can't be kept as, before the person signs in.
+pub(crate) fn check_sign_in(key: &str) -> Result<()> {
+    let directory = directory()?;
+    let path = credentials_path(&directory, key)?;
+    sign_in_endpoint(&read(&directory)?, key, &path).map(drop)
+}
+
+// Whether context `key` is new, once it is one a sign-in can be kept as: not
+// a reserved name, and new or already kept at `path`.
+fn sign_in_endpoint(config: &Config, key: &str, path: &Path) -> Result<bool> {
     name(key)?;
     if key == LOCAL || key == CREDENTIALS_ENV {
         return Err(Error::invalid(format!(
@@ -456,28 +465,31 @@ fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Re
         )));
     }
 
-    let stored = directory.join("credentials");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&stored)?;
-    let path = stored.join(format!("{key}.json"));
+    match config.contexts.get(key) {
+        None => Ok(true),
+        Some(Endpoint::Https { credentials }) if credentials == path => Ok(false),
+        Some(_) => Err(Error::conflict(format!(
+            "context {key} has another endpoint; remove it, or sign in with another --context"
+        ))),
+    }
+}
+
+// Keeps the credentials of a sign-in as context `key` and makes it active;
+// signing in again replaces the session a context holds.
+pub(crate) fn keep_sign_in(key: &str, credentials: &Credentials) -> Result<()> {
+    keep_sign_in_at(&directory()?, key, credentials)
+}
+
+fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Result<()> {
+    let path = credentials_path(directory, key)?;
     change(directory, |config| {
-        match config.contexts.get(key) {
-            None => {
-                config.contexts.insert(
-                    key.to_owned(),
-                    Endpoint::Https {
-                        credentials: path.clone(),
-                    },
-                );
-            }
-            Some(Endpoint::Https { credentials }) if *credentials == path => {}
-            Some(_) => {
-                return Err(Error::conflict(format!(
-                    "context {key} has another endpoint; remove it, or sign in with another --context"
-                )));
-            }
+        if sign_in_endpoint(config, key, &path)? {
+            config.contexts.insert(
+                key.to_owned(),
+                Endpoint::Https {
+                    credentials: path.clone(),
+                },
+            );
         }
 
         // Replaced whole, readable only by its owner.
@@ -490,18 +502,14 @@ fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Re
 // Where `capsid ssh setup` keeps the SSH key of context `key`; its
 // certificate sits beside it as `KEY-cert.pub`.
 pub(crate) fn ssh_key(key: &str) -> Result<PathBuf> {
-    let keys = directory()?.join("ssh");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&keys)?;
-    Ok(keys.join(key))
+    Ok(directory()?.join("ssh").join(key))
 }
 
-// The credentials of a context made by `capsid login`, with where they are.
+// The credentials of a context made by `capsid login`, with where they are
+// and the provider they sign in through.
 pub(crate) fn sign_in_credentials(
     explicit: Option<&str>,
-) -> Result<(String, PathBuf, Credentials)> {
+) -> Result<(String, PathBuf, Credentials, SignIn)> {
     let selected = select(explicit, None)?;
     let Endpoint::Https { credentials: path } = selected.endpoint else {
         return Err(Error::invalid(format!(
@@ -510,13 +518,13 @@ pub(crate) fn sign_in_credentials(
         )));
     };
     let credentials = Credentials::read(&path)?;
-    if credentials.sign_in.is_none() {
+    let Some(sign_in) = credentials.sign_in.clone() else {
         return Err(Error::invalid(format!(
             "context {} holds a token, not a sign-in",
             selected.name
         )));
-    }
-    Ok((selected.name, path, credentials))
+    };
+    Ok((selected.name, path, credentials, sign_in))
 }
 
 fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String>) -> Result<()> {
@@ -548,7 +556,7 @@ fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String
 mod tests {
     use std::thread;
 
-    use capsid_client::{Server, SignIn};
+    use capsid_client::Server;
     use capsid_core::{testing::Result, thread::JoinExt as _};
     use capsid_model::NodeId;
 
@@ -594,7 +602,7 @@ mod tests {
                 node: NodeId::new(),
                 address: "192.0.2.10:7443".into(),
             }],
-            "capsid_session_first".into(),
+            Some("capsid_session_first".into()),
             None,
         );
         credentials.sign_in = Some(SignIn {
@@ -610,9 +618,12 @@ mod tests {
         assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
         assert_eq!(Credentials::read(path)?, credentials);
 
-        credentials.token = "capsid_session_second".into();
+        credentials.token = Some("capsid_session_second".into());
         keep_sign_in_at(directory, "corp", &credentials)?;
-        assert_eq!(Credentials::read(path)?.token, "capsid_session_second");
+        assert_eq!(
+            Credentials::read(path)?.token.as_deref(),
+            Some("capsid_session_second")
+        );
 
         add(
             directory,
@@ -656,7 +667,7 @@ mod tests {
                 node: NodeId::new(),
                 address: "192.0.2.10:7443".into(),
             }],
-            "capsid_secret".into(),
+            Some("capsid_secret".into()),
             Some("team-a".into()),
         );
         credentials.write(&source)?;
@@ -675,7 +686,7 @@ mod tests {
         Credentials::new(
             "certificate".into(),
             credentials.servers.clone(),
-            "capsid_other".into(),
+            Some("capsid_other".into()),
             None,
         )
         .write(&other)?;

@@ -1,20 +1,20 @@
 use std::{
     env,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command as Process, ExitCode},
 };
 
 use capsid_client::{Client, Credentials};
-use capsid_core::{Category, IgnoreNotFound, files};
+use capsid_core::{Category, ErrorReport, IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
     api::{SshHostKey, route},
     ca::Signed,
-    oidc::{CURRENT_SESSION, Revoked, Session, SignInLine, SignInRequest, SshCertificateRequest},
+    oidc::{CURRENT_SESSION, Session, SignInLine, SignInRequest, SshCertificateRequest},
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
@@ -50,53 +50,46 @@ pub(crate) async fn login(
     context: Option<&str>,
     output: Output,
 ) -> Result<ExitCode> {
-    let (name, mut credentials) = if let Some(file) = args.file {
-        let credentials = Credentials::read(&file)?;
-        let Some(sign_in) = &credentials.sign_in else {
-            return Err(Error::invalid(format!(
-                "{} names no provider to sign in through",
-                file.display()
-            )));
+    let (name, mut credentials, sign_in) = if let Some(file) = args.file {
+        let credentials = Credentials::read_sign_in(&file)?;
+        let Some(sign_in) = credentials.sign_in.clone() else {
+            unreachable!("a sign-in file names its provider");
         };
         let name = context.map_or_else(|| sign_in.provider.clone(), str::to_owned);
-        (name, credentials)
+        (name, credentials, sign_in)
     } else {
-        let (name, _, credentials) = context::sign_in_credentials(context)?;
-        (name, credentials)
+        let (name, _, credentials, sign_in) = context::sign_in_credentials(context)?;
+        (name, credentials, sign_in)
     };
-    let sign_in = credentials
-        .sign_in
-        .clone()
-        .ok_or_else(|| Error::invalid("the credentials name no provider to sign in through"))?;
-    credentials.token.clear();
-    credentials.expires_at = None;
+    context::check_sign_in(&name)?;
+    credentials.token = None;
     let client = Client::https(&credentials)?;
     let request = SignInRequest {
         provider: sign_in.provider,
         project: sign_in.project,
     };
-    let finished = client.sign_in(&request, |line| show(line, output)).await?;
-    let (session, bearer) = match finished {
-        SignInLine::Session { session, bearer } => (session, bearer),
-        SignInLine::Failed { failure, reason } => return Err(Error::failure(failure, reason)),
-        SignInLine::Code { .. } => {
-            return Err(Error::internal("the sign-in ended on a second code"));
-        }
-    };
-    credentials.token = bearer;
-    credentials.expires_at = Some(session.expires_at);
+    let (session, bearer) = client.sign_in(&request, |line| show(line, output)).await?;
+    credentials.token = Some(bearer);
     context::keep_sign_in(&name, &credentials)?;
     let key = context::ssh_key(&name)?;
     if key.exists() {
-        certify(&Client::https(&credentials)?, &key).await?;
-        output.progress(format_args!(
-            "renewed the SSH certificate of {}",
-            key.display()
-        ));
+        // The session is kept already; a certificate that failed to renew
+        // only needs `capsid ssh setup` again.
+        match certify(&Client::https(&credentials)?, &key).await {
+            Ok(_) => output.progress(format_args!(
+                "renewed the SSH certificate of {}",
+                key.display()
+            )),
+            Err(error) => eprintln!(
+                "warning: the SSH certificate of {} was not renewed: {}",
+                key.display(),
+                error.report()
+            ),
+        }
     }
 
     if output.json {
-        output.describe(&session)?;
+        output::json(&mut output::stdout(), &session, false)?;
     } else {
         eprintln!(
             "signed in as {} of {} until {}; context {name} is active",
@@ -108,8 +101,9 @@ pub(crate) async fn login(
     Ok(ExitCode::SUCCESS)
 }
 
-// The code to approve, on stderr so the person sees it under --json too.
-fn show(line: &SignInLine, output: Output) {
+// The code to approve: for a reader on stderr, and under --json as the first
+// line on stdout, which the session follows.
+fn show(line: &SignInLine, output: Output) -> io::Result<()> {
     let SignInLine::Code {
         user_code,
         verification_uri,
@@ -117,13 +111,10 @@ fn show(line: &SignInLine, output: Output) {
         ..
     } = line
     else {
-        return;
+        return Ok(());
     };
     if output.json {
-        if let Ok(text) = serde_json::to_string(line) {
-            let _ = writeln!(output::stdout(), "{text}");
-        }
-        return;
+        return output::json(&mut output::stdout(), line, false);
     }
 
     if let Some(complete) = verification_uri_complete {
@@ -131,25 +122,25 @@ fn show(line: &SignInLine, output: Output) {
     } else {
         eprintln!("To sign in, open {verification_uri}\nand enter the code {user_code}");
     }
+    Ok(())
 }
 
 // Revokes the context's session, unless it has ended already, and forgets
 // its bearer; the context stays, for the next `capsid login`.
 pub(crate) async fn logout(context: Option<&str>, output: Output) -> Result<ExitCode> {
-    let (name, path, mut credentials) = context::sign_in_credentials(context)?;
-    if !credentials.token.is_empty() {
+    let (name, path, mut credentials, _) = context::sign_in_credentials(context)?;
+    if credentials.token.is_some() {
         let client = Client::https(&credentials)?;
         let revoked = client
-            .post_empty::<Revoked>(&route::session_revoke(CURRENT_SESSION))
+            .post_empty::<Session>(&route::session_revoke(CURRENT_SESSION))
             .await;
         match revoked {
-            Ok(revoked) => output.describe(&revoked.session)?,
+            Ok(session) => output.describe(&session)?,
             Err(error) if error.category() == Category::Unauthenticated => {}
             Err(error) => return Err(error.into()),
         }
 
-        credentials.token.clear();
-        credentials.expires_at = None;
+        credentials.token = None;
         atomic_json(&path, &credentials)?;
     }
 
@@ -176,8 +167,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.table(&sessions, table)?;
         }
         Command::Revoke { id } => {
-            let revoked: Revoked = client.post_empty(&route::session_revoke(&id)).await?;
-            output.describe(&revoked.session)?;
+            let session: Session = client.post_empty(&route::session_revoke(&id)).await?;
+            output.describe(&session)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -204,10 +195,17 @@ pub(crate) async fn setup(
     context: Option<&str>,
     output: Output,
 ) -> Result<ExitCode> {
-    let (name, _, credentials) = context::sign_in_credentials(context)?;
+    let (name, _, credentials, _) = context::sign_in_credentials(context)?;
     let client = Client::https(&credentials)?;
     let key = context::ssh_key(&name)?;
     if !key.exists() {
+        if let Some(keys) = key.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(keys)?;
+        }
+
         let status = Process::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C"])
             .arg(format!("capsid-{name}"))

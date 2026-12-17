@@ -4,7 +4,7 @@ use capsid_model::{
     OidcId, ProjectId,
     oidc::{MAX_PROVIDERS, Provider, ProviderUpdate},
 };
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use crate::{
@@ -28,6 +28,9 @@ const LIST: &str = concat!(
 
 const COUNT: &str = "SELECT COUNT(*) FROM oidc_providers WHERE project IS ?1";
 
+const NAME_TAKEN: &str =
+    "SELECT EXISTS(SELECT 1 FROM oidc_providers WHERE project IS ?1 AND name = ?2)";
+
 const PUT: &str = "
     INSERT INTO oidc_providers (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
@@ -38,7 +41,7 @@ const SECRET: &str = "SELECT secret FROM oidc_providers WHERE id = ?1";
 
 const REMOVE: &str = "DELETE FROM oidc_providers WHERE id = ?1";
 
-const REMOVE_PROJECT: &str = "SELECT id FROM oidc_providers WHERE project = ?1";
+const OF_PROJECT: &str = "SELECT id FROM oidc_providers WHERE project = ?1";
 
 pub(crate) fn by_target(
     connection: &Connection,
@@ -100,7 +103,7 @@ fn remove(connection: &Connection, provider: OidcId) -> Result<()> {
 }
 
 pub(crate) fn remove_project_providers(connection: &Connection, project: ProjectId) -> Result<()> {
-    let providers: Vec<OidcId> = records::values(connection, REMOVE_PROJECT, [project])?;
+    let providers: Vec<OidcId> = records::values(connection, OF_PROJECT, [project])?;
     for provider in providers {
         remove(connection, provider)?;
     }
@@ -118,9 +121,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let epoch = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
-        if records::get::<Provider>(&tx, BY_TARGET, params![provider.project, provider.name])?
-            .is_some()
-        {
+        if records::exists(&tx, NAME_TAKEN, params![provider.project, provider.name])? {
             return Err(StoreError::conflict(format!(
                 "OIDC provider {} exists already",
                 provider.name
@@ -158,7 +159,8 @@ impl ControllerStore {
     ) -> Result<Provider> {
         let epoch = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
-        let provider = by_target(&tx, self.scope.project(), target)?.updated(update)?;
+        let mut provider = by_target(&tx, self.scope.project(), target)?;
+        update.apply(&mut provider)?;
         put(&tx, &provider)?;
         if let Some(secret) = &update.client_secret {
             seal(&tx, keyring, epoch, provider.id, secret)?;
@@ -187,13 +189,8 @@ impl ControllerStore {
         name: &str,
     ) -> Result<(Provider, Option<Value>)> {
         let provider = by_target(&self.connection, project, name)?;
-        let envelope: Option<Vec<u8>> = self
-            .connection
-            .prepare_cached(SECRET)?
-            .query_row([provider.id], |row| row.get(0))
-            .optional()?
-            .flatten();
-        let Some(envelope) = envelope else {
+        let envelope = records::value::<Option<Vec<u8>>>(&self.connection, SECRET, [provider.id])?;
+        let Some(envelope) = envelope.flatten() else {
             return Ok((provider, None));
         };
         let epoch = self.authority_epoch()?.uuid();
@@ -207,4 +204,4 @@ impl ControllerStore {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

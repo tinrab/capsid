@@ -244,13 +244,11 @@ pub(crate) fn routes() -> Routes {
 }
 
 fn router(state: ApiState, transport: Transport) -> Router {
-    let leadership = state.leadership.clone();
     let authenticating = state.clone();
     let recording = state.clone();
     let following = state.clone();
     let (router, rules) = routes().into_parts();
     let gate = Gate {
-        leadership: leadership.clone(),
         transport,
         rules: Arc::new(rules),
     };
@@ -267,13 +265,7 @@ fn router(state: ApiState, transport: Transport) -> Router {
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))
         .layer(middleware::from_fn(move |request, next| {
-            mark_follower(
-                following.clone(),
-                leadership.clone(),
-                Arc::clone(&leaders),
-                request,
-                next,
-            )
+            mark_follower(following.clone(), Arc::clone(&leaders), request, next)
         }))
         .with_state(state)
 }
@@ -302,12 +294,12 @@ impl Leaders {
 
 async fn mark_follower(
     state: ApiState,
-    leadership: Leadership,
     leaders: Arc<Leaders>,
     request: Request,
     next: Next,
 ) -> Response {
     let mut response = next.run(request).await;
+    let leadership = &state.leadership;
     if !leadership.follows() {
         return response;
     }
