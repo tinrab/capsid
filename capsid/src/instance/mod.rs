@@ -200,10 +200,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Sleep { target, request } => {
             let request_id = request.announce("sleep", output);
-            let operation =
-                change(client, &target, Change::Sleep, request_id, None, output).await?;
-            let instance: Instance = client.get(&route::instance(operation.instance)).await?;
-            output.show(&instance, |out| writeln!(out, "{}", instance.spec.name))?;
+            change(client, &target, Change::Sleep, request_id, None, output).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Rm { target, request } => {
@@ -431,11 +428,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
             format_args!(
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 instance.spec.name,
-                if instance.asleep() {
-                    "sleeping"
-                } else {
-                    state_name(&instance.observed)
-                },
+                instance_state_name(instance),
                 instance.spec.runtime,
                 ports(instance),
                 instance.id,
@@ -664,6 +657,14 @@ fn ports(instance: &Instance) -> String {
 }
 
 // A listing tells a starting instance and a ready one from the rest.
+fn instance_state_name(instance: &Instance) -> &'static str {
+    if instance.asleep() {
+        "sleeping"
+    } else {
+        state_name(&instance.observed)
+    }
+}
+
 fn state_name(state: &ObservedState) -> &'static str {
     match state {
         ObservedState::Pending { .. } => "starting",

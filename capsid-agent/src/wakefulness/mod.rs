@@ -167,13 +167,19 @@ impl Wakefulness {
 
 // Whether the request is one the agent answers from here.
 pub(crate) fn serves(head: &Head) -> bool {
+    if !head.whole() {
+        return false;
+    }
+
     let (path, _) = head.route();
-    head.whole()
-        && path
-            .strip_prefix(PATH_PREFIX)
-            .is_some_and(|path| path == SELF_EVENTS_PATH || path == SELF_HOLD_PATH)
+    let Some(path) = path.strip_prefix(PATH_PREFIX) else {
+        return false;
+    };
+    path == SELF_EVENTS_PATH || path == SELF_HOLD_PATH
 }
 
+// Answers one request about the sandbox's lifecycle, then closes the
+// connection.
 pub(crate) fn serve(wakefulness: &Wakefulness, head: &Head, local: &mut (impl Read + Write)) {
     let answer =
         body(head, local, MAX_BODY_BYTES).and_then(|body| handle(wakefulness, head, &body));

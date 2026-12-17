@@ -44,8 +44,8 @@ pub(crate) fn serves(head: &Head) -> bool {
 }
 
 // Answers one request to the storage, then closes the connection.
-pub(crate) fn serve(storage: &Arc<Storage>, head: Head, local: &mut (impl Read + Write)) {
-    let answer = body(&head, local, MAX_BODY_BYTES).and_then(|body| handle(storage, &head, &body));
+pub(crate) fn serve(storage: &Arc<Storage>, head: &Head, local: &mut (impl Read + Write)) {
+    let answer = body(head, local, MAX_BODY_BYTES).and_then(|body| handle(storage, head, &body));
     // Storage that answered belongs to a durable sandbox, so its alarm is
     // delivered from now on.
     if answer.is_ok() {

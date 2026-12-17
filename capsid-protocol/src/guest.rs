@@ -1,14 +1,8 @@
+use std::net::{Ipv4Addr, SocketAddrV4};
+
 pub const SOCKET: &str = "/run/capsid/capsid.sock";
 
-macro_rules! loopback_port {
-    () => {
-        7377
-    };
-}
-
-pub const LOOPBACK: &str = concat!("127.0.0.1:", loopback_port!());
-
-pub const LOOPBACK_PORT: u16 = loopback_port!();
+pub const LOOPBACK: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7377);
 
 pub const PATH_PREFIX: &str = "/v1";
 

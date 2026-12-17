@@ -48,6 +48,8 @@ fn inbound(text: &str, ignored: u16) -> bool {
 mod tests {
     use std::iter;
 
+    use capsid_protocol::guest::LOOPBACK;
+
     use super::*;
 
     const HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
@@ -64,9 +66,12 @@ mod tests {
         // A server on 8080 and an outgoing connection from port 40000.
         let listening = "   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1";
         let outgoing = "   1: 02001EAC:9C40 0100A8C0:01BB 01 00000000:00000000 00:00000000 00000000     0        0 2";
-        assert!(!inbound(&table(&[listening, outgoing]), 7377));
+        assert!(!inbound(&table(&[listening, outgoing]), LOOPBACK.port()));
         let accepted = "   2: 02001EAC:1F90 0100007F:D431 01 00000000:00000000 00:00000000 00000000     0        0 3";
-        assert!(inbound(&table(&[listening, outgoing, accepted]), 7377));
+        assert!(inbound(
+            &table(&[listening, outgoing, accepted]),
+            LOOPBACK.port()
+        ));
         assert!(!inbound(&table(&[listening, accepted]), 8080));
     }
 }

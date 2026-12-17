@@ -176,7 +176,7 @@ impl Fixture {
         };
         let head = read_head(&mut connection)?;
         assert!(serves(&head), "{path} is the agent's");
-        serve(&self.storage, head, &mut connection);
+        serve(&self.storage, &head, &mut connection);
 
         let mut headers = [httparse::EMPTY_HEADER; 16];
         let mut response = httparse::Response::new(&mut headers);

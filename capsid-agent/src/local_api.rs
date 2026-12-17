@@ -88,6 +88,13 @@ impl Head {
         &self.method
     }
 
+    pub(crate) fn route(&self) -> (&str, Option<&str>) {
+        match self.path.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (self.path.as_str(), None),
+        }
+    }
+
     fn unread(bytes: Vec<u8>) -> Self {
         Self {
             bytes,
@@ -96,13 +103,6 @@ impl Head {
             path: String::new(),
             content_length: None,
             chunked: false,
-        }
-    }
-
-    pub(crate) fn route(&self) -> (&str, Option<&str>) {
-        match self.path.split_once('?') {
-            Some((path, query)) => (path, Some(query)),
-            None => (self.path.as_str(), None),
         }
     }
 }

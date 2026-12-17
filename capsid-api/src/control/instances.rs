@@ -295,7 +295,7 @@ impl Request for Wake {
 
     fn run(self, context: Context<'_>) -> Result<Instance> {
         let instance = context.store.find_instance(&self.target)?;
-        if instance.sleep.is_none() || instance.serves_traffic() {
+        if instance.awake() {
             return Ok(instance);
         }
 
@@ -603,7 +603,6 @@ fn stopped_copy_target(
     instance: &Instance,
     request: &CopyRequest,
 ) -> Result<CopyTarget> {
-    let node = instance.worker;
     // Its disk belongs to the memory in its checkpoint.
     if instance.sleep.is_some() {
         return Err(Error::busy(format!(
@@ -612,6 +611,7 @@ fn stopped_copy_target(
         )));
     }
 
+    let node = instance.worker;
     if instance.desired != DesiredState::Stopped
         || !matches!(
             instance.observed,

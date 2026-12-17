@@ -74,7 +74,7 @@ impl ApiState {
                     target: target.clone(),
                 })
                 .await?;
-            if instance.sleep.is_none() || instance.serves_traffic() {
+            if instance.awake() {
                 return Ok(instance);
             }
 

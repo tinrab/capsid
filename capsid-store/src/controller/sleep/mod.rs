@@ -241,7 +241,7 @@ impl ControllerStore {
     // A capture that failed, or a wake that finished, ends the sleep; the
     // checkpoint of a finished wake has no more use, nor has that of a
     // sandbox whose lifetime ended while it slept.
-    fn settle_sleep(&mut self, instance: &Instance, sleep: &Sleep, wall: UnixMillis) -> Result<()> {
+    fn settle_sleep(&mut self, instance: &Instance, sleep: &Sleep, now: UnixMillis) -> Result<()> {
         let record = match self.find_checkpoint(sleep.checkpoint) {
             Ok(record) => record,
             Err(error) if error.category() == Category::NotFound => {
@@ -255,7 +255,7 @@ impl ControllerStore {
             State::Ready if instance.attempt != record.source_attempt => {
                 self.forget_sleep(instance, &record, record.last_error.clone())
             }
-            State::Ready if instance.asleep() && lifetime_ended(instance, wall) => {
+            State::Ready if instance.asleep() && lifetime_ended(instance, now) => {
                 self.forget_sleep(instance, &record, None)
             }
             _ => Ok(()),

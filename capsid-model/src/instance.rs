@@ -363,6 +363,12 @@ impl Instance {
         self.sleep.is_some() && self.desired == DesiredState::Stopped
     }
 
+    // Never slept, or running again after a wake, though the restore may
+    // not have settled yet.
+    pub fn awake(&self) -> bool {
+        self.sleep.is_none() || self.serves_traffic()
+    }
+
     pub fn serves_traffic(&self) -> bool {
         self.desired == DesiredState::Running && self.observed_ready()
     }

@@ -7,7 +7,7 @@ use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
-    guest::{DURABLE_KEY_VARIABLE, LOOPBACK_PORT},
+    guest::{DURABLE_KEY_VARIABLE, LOOPBACK},
     identity::Delivery,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     path, reason, secrets,
@@ -591,7 +591,7 @@ impl Agent {
         let busy = self.execs.values().any(|exec| exec.process.is_running())
             || self.sessions.values().any(|exec| exec.session.active())
             || self.wakefulness.held(Instant::now())
-            || inbound::connected(LOOPBACK_PORT)?;
+            || inbound::connected(LOOPBACK.port())?;
         Ok(GuestResult::Activity { busy })
     }
 

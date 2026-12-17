@@ -114,7 +114,7 @@ fn serve<S: Local>(
 fn answer<S: Local>(mut local: S, transport: &Transport, answerers: &Answerers) -> Result<()> {
     let head = local_api::read_head(&mut local)?;
     if storage::serves(&head) {
-        storage::serve(&answerers.storage, head, &mut local);
+        storage::serve(&answerers.storage, &head, &mut local);
         let _ = Local::shutdown(&local, Shutdown::Both);
         return Ok(());
     }
