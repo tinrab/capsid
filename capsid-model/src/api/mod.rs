@@ -452,6 +452,13 @@ pub struct Revocation {
     pub revoked: NodeId,
 }
 
+// The SSH gateway's host key, in OpenSSH's `ssh-ed25519 KEY` form.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshHostKey {
+    pub public_key: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimRelease {

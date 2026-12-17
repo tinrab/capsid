@@ -8,7 +8,9 @@ output, input, and exit status, and a shell on a terminal. A plain key and a
 certificate of another authority are refused, and a failure before the
 command starts reaches the client as a reason and its category's exit code.
 `sftp` and `scp` move files both ways, keeping a mode and a time with
-`scp -p`, and `ssh -L` reaches a port the sandbox declares.
+`scp -p`, and `ssh -L` reaches a port the sandbox declares. Clients check the
+host key against the line `capsid cluster ssh-host-key` prints, each sign-in
+is recorded as activity, and a revoked grant stops the next channel.
 """
 
 import filecmp
@@ -37,16 +39,18 @@ def keygen(*argv):
 class Client:
     """OpenSSH's `ssh`, `sftp`, and `scp` against the gateway, with one certificate."""
 
-    def __init__(self, port, key):
+    def __init__(self, port, key, known_hosts):
         self.port = port
         self.key = key
+        self.known_hosts = known_hosts
 
     def options(self, key=None):
         key = key or self.key
         return [
             *("-F", "/dev/null", "-o", f"Port={self.port}"),
             *("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"),
-            *("-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"),
+            *("-o", "StrictHostKeyChecking=yes"),
+            *("-o", f"UserKnownHostsFile={self.known_hosts}"),
             *("-o", "LogLevel=ERROR", "-o", "ConnectTimeout=30"),
             *("-i", str(key)),
         ]
@@ -163,7 +167,15 @@ def main():
                 "alice",
             )  # fmt: skip
         )
-        ssh = Client(port, user)
+        known_hosts = keys / "known_hosts"
+        known_hosts.write_text(
+            session.command(
+                *("cluster", "ssh-host-key", "--host", "127.0.0.1"),
+                *("--port", port),
+            )
+        )
+        assert known_hosts.read_text().startswith(f"[127.0.0.1]:{port} ssh-ed25519 ")
+        ssh = Client(port, user, known_hosts)
 
         denied = ssh.run("box", "true")
         assert denied.returncode == EXIT_CODES["permission_denied"], denied
@@ -278,6 +290,37 @@ def main():
             )
             assert stdio.returncode == 255, (refused, stdio)
         report.check("ssh_forwards_only_to_a_declared_port_on_the_sandboxs_loopback")
+
+        def connects():
+            return [
+                entry
+                for entry in session.json("activity", "--limit", 1000)
+                if entry["route"] == "ssh.connect"
+            ]
+
+        session.wait(lambda: connects(), 30)
+        entry = connects()[0]
+        assert entry["method"] == "SSH" and entry["path"] == "box", entry
+        assert entry["principal"]["kind"] == "ssh", entry
+        assert entry["principal"]["principal"] == "alice", entry
+        assert entry["peer"].startswith("127.0.0.1:"), entry
+        report.check("each_sign_in_is_recorded_as_activity_with_the_principal_and_peer")
+
+        session.command(
+            "access",
+            "revoke",
+            "member",
+            "--on",
+            "instance/box",
+            "--from",
+            "ssh/ops/alice",
+        )
+        revoked = ssh.run("box", "true")
+        assert revoked.returncode == EXIT_CODES["permission_denied"], revoked
+        session.command(
+            "access", "grant", "member", "--on", "instance/box", "--to", "ssh/ops/alice"
+        )
+        report.check("a_revoked_grant_stops_the_next_channel")
 
         missing = ssh.run("nowhere", "true")
         assert missing.returncode == EXIT_CODES["not_found"], missing

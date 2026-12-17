@@ -14,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
     ClusterId, IdempotentRequest, NodeId, Validate,
-    api::{Revocation, route},
+    api::{Revocation, SshHostKey, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
     edge::AllowEdge,
@@ -29,7 +29,7 @@ use tokio::task;
 use crate::{
     ApiState,
     access::{Access, CLUSTER_WIDE, Routes},
-    control::cluster as control,
+    control::{cluster as control, ssh::HostPublicKey},
     octet_stream, peer,
 };
 
@@ -228,6 +228,10 @@ async fn relays(state: ApiState) -> Result<Json<Vec<relay::Inspection>>> {
     state.cluster.relays().await.map(Json)
 }
 
+async fn ssh_host_key(state: ApiState) -> Result<Json<SshHostKey>> {
+    state.reply(HostPublicKey).await
+}
+
 async fn revoke(state: ApiState, Path(node): Path<NodeId>) -> Result<Json<Revocation>> {
     state.cluster.revoke(node).await?;
     Ok(Json(Revocation { revoked: node }))
@@ -288,6 +292,11 @@ pub(crate) fn routes() -> Routes {
         .route(route::CLUSTER_NODES, CLUSTER_WIDE, get(nodes))
         .route(route::CLUSTER_SNAPSHOTS, CLUSTER_WIDE, post(snapshot))
         .route(route::CLUSTER_RELAYS, CLUSTER_WIDE, get(relays))
+        .route(
+            route::CLUSTER_SSH_HOST_KEY,
+            Access::Authenticated,
+            get(ssh_host_key),
+        )
         .route(route::CLUSTER_PEERS, CLUSTER_WIDE, get(peers))
         .route(route::CLUSTER_NETWORKING, CLUSTER_WIDE, get(networking))
         .route(route::CLUSTER_CONTROLLERS, CLUSTER_WIDE, get(controllers))

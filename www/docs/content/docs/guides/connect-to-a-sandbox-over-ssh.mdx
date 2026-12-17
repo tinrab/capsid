@@ -54,6 +54,34 @@ Grant it on the project instead to reach every sandbox there:
 capsid access grant member --to ssh/ops/alice
 ```
 
+## Trust the host key
+
+`capsid cluster ssh-host-key` prints the gateway's host key as a `known_hosts` line, for the name clients connect to.
+Give `--port` when the gateway doesn't listen on 22:
+
+```sh
+capsid cluster ssh-host-key --host ssh.acme.example --port 2222 >> ~/.ssh/known_hosts
+```
+
+```txt
+[ssh.acme.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
+```
+
+Every controller presents the same key, so one line covers whichever controller the name reaches.
+Any caller with a Capsid credential can read it; share the line with people who sign in with a certificate only.
+
+An entry in `~/.ssh/config` saves the port and the key on every command:
+
+```txt
+Host acme
+  HostName ssh.acme.example
+  Port 2222
+  IdentityFile ~/.ssh/id_ed25519
+  CertificateFile ~/.ssh/id_ed25519-cert.pub
+```
+
+`ssh box@acme` then reaches `box`, `scp report.csv box@acme:/work/` copies to it, and `sftp box@acme` browses it.
+
 ## Connect
 
 The login name is the sandbox, by name or ID, in the project of the authority that signed the certificate:

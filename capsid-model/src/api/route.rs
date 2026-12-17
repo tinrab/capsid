@@ -97,6 +97,7 @@ routes! {
         CLUSTER_PEERS = "/v1/cluster/peers";
         CLUSTER_PEER_REPLACE = "/v1/cluster/peers/replace";
         CLUSTER_RELAYS = "/v1/cluster/relays";
+        CLUSTER_SSH_HOST_KEY = "/v1/cluster/ssh-host-key";
         CLUSTER_NODES = "/v1/cluster/nodes";
         CLUSTER_GPUS = "/v1/cluster/gpus";
         CLUSTER_EDGES = "/v1/cluster/edges";

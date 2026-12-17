@@ -20,7 +20,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
-    api::{self, Revocation, route},
+    api::{self, Revocation, SshHostKey, route},
     cluster::{Endpoint, Labels, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::LostWorker,
@@ -44,6 +44,8 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_TOKEN_TTL_SECONDS: u64 = 3600;
 
 const MAX_DRAIN_TIMEOUT_SECONDS: u64 = 86_400;
+
+const SSH_PORT: u16 = 22;
 
 #[derive(Serialize)]
 struct Written<'a> {
@@ -71,6 +73,9 @@ pub(crate) enum Command {
     },
 
     Relays,
+
+    #[command(about = "The SSH gateway's host key as a line of OpenSSH's known_hosts")]
+    SshHostKey(SshHostKeyArgs),
 
     Peers,
 
@@ -120,6 +125,15 @@ pub(crate) enum Command {
     },
 
     Recover(RecoverArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct SshHostKeyArgs {
+    #[arg(long, help = "The name clients connect to, such as ssh.acme.example")]
+    host: String,
+
+    #[arg(long, help = "The gateway's port, when it isn't 22")]
+    port: Option<u16>,
 }
 
 #[derive(Args)]
@@ -235,6 +249,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Relays => {
             describe::<Vec<relay::Inspection>>(client, route::CLUSTER_RELAYS, output).await
         }
+        Command::SshHostKey(args) => ssh_host_key(client, args, output).await,
         Command::Peers => describe::<Vec<Binding>>(client, route::CLUSTER_PEERS, output).await,
         Command::ReplacePeer { expected, proof } => {
             replace_peer(client, expected, &proof, output).await
@@ -273,6 +288,17 @@ async fn describe<T: DeserializeOwned + Serialize>(
 ) -> Result<ExitCode> {
     let value: T = client.get(path).await?;
     output.describe(&value)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn ssh_host_key(client: &Client, args: SshHostKeyArgs, output: Output) -> Result<ExitCode> {
+    let key: SshHostKey = client.get(route::CLUSTER_SSH_HOST_KEY).await?;
+    // OpenSSH looks a host on another port up as `[host]:port`.
+    let host = match args.port {
+        Some(port) if port != SSH_PORT => format!("[{}]:{port}", args.host),
+        _ => args.host,
+    };
+    output.show(&key, |out| writeln!(out, "{host} {}", key.public_key))?;
     Ok(ExitCode::SUCCESS)
 }
 
