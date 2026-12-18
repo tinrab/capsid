@@ -48,6 +48,16 @@ pub(crate) struct Outlet {
 
     // Set once the script ended the body, when its reader may go.
     ending: bool,
+
+    // Cancelled with the outlet, which frees a write that waits for a slow
+    // reader.
+    dropped: CancellationToken,
+}
+
+impl Drop for Outlet {
+    fn drop(&mut self) {
+        self.dropped.cancel();
+    }
 }
 
 impl Outlet {
@@ -257,6 +267,7 @@ fn open(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::
             writer,
             reader: Some(reader),
             ending: false,
+            dropped: CancellationToken::new(),
         },
     );
     returns(scope, &mut rv, number);
@@ -270,23 +281,23 @@ fn write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         Ok(data) => Bytes::from(data.unwrap_or_default()),
         Err(error) => return throw(scope, &error.to_string()),
     };
-    let writer = state(scope)
+    let outlet = state(scope)
         .and_then(|state| state.outlets.get(&number))
-        .map(|outlet| outlet.writer.clone());
+        .map(|outlet| (outlet.writer.clone(), outlet.dropped.clone()));
     let gate = durable_ops::gate(scope);
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
     task::spawn_local(async move {
+        let Some((writer, dropped)) = outlet else {
+            return reporter.complete(Err(body::Left.into()));
+        };
         let written = async {
             durable_ops::opened(gate).await?;
-            writer
-                .ok_or(body::Left)?
-                .write(data)
-                .await
-                .map_err(FetchError::from)
+            writer.write(data).await?;
+            Ok(Settled::Written)
         };
-        reporter.complete(written.await.map(|()| Settled::Written));
+        reporter.complete(until(Some(dropped), written).await);
     });
     rv.set(promise.into());
 }
@@ -295,26 +306,26 @@ fn write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 // before it.
 fn close(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
     let number = number(scope, &args);
-    let writer = state(scope)
+    let outlet = state(scope)
         .and_then(|state| state.outlets.get_mut(&number))
         .map(|outlet| {
             outlet.ending = true;
-            outlet.writer.clone()
+            (outlet.writer.clone(), outlet.dropped.clone())
         });
     let gate = durable_ops::gate(scope);
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
     task::spawn_local(async move {
+        let Some((writer, dropped)) = outlet else {
+            return reporter.complete(Err(body::Left.into()));
+        };
         let ended = async {
             durable_ops::opened(gate).await?;
-            writer
-                .ok_or(body::Left)?
-                .end()
-                .await
-                .map_err(FetchError::from)
+            writer.end().await?;
+            Ok(Settled::Closed { number })
         };
-        reporter.complete(ended.await.map(|()| Settled::Closed { number }));
+        reporter.complete(until(Some(dropped), ended).await);
     });
     rv.set(promise.into());
 }

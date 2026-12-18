@@ -12,7 +12,7 @@ mod ops;
 mod state;
 
 use std::{
-    collections::{HashMap, VecDeque, hash_map::Entry},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
     mem,
     path::PathBuf,
@@ -23,7 +23,7 @@ use std::{
 
 use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
 use capsid_model::script::LoadedVersion;
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, DurableClassId};
 pub(crate) use failure::LoadError;
 pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
@@ -48,9 +48,8 @@ use crate::{
         objects::{Object, Objects, Queued},
         state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
-    invocation::{
-        Address, Answer, Call, Event, ObjectEvent, ObjectName, Outcome, Record, left_event,
-    },
+    guest::Api,
+    invocation::{Address, Answer, Call, Event, Leaving, ObjectEvent, ObjectName, Outcome, Record},
     meters::Meters,
     sockets::Sockets,
     storage::Committer,
@@ -128,6 +127,19 @@ pub(crate) struct Durables {
     pub(crate) sockets: Arc<Sockets>,
 
     pub(crate) alarms: mpsc::UnboundedSender<Note>,
+
+    pub(crate) api: Api,
+}
+
+// A shard of a durable class.
+pub(crate) type Shard = (DurableClassId, u16);
+
+// What an executor gets from the host.
+enum Order {
+    Run(Box<Job>),
+
+    // The shards this host owns now, with any others gone.
+    Keep(Arc<HashSet<Shard>>),
 }
 
 // The executor threads. Every version of a script runs on the same one,
@@ -135,7 +147,7 @@ pub(crate) struct Durables {
 // move between threads, and an object moves between versions only within
 // its thread.
 pub(crate) struct Pool {
-    senders: Vec<mpsc::UnboundedSender<Job>>,
+    senders: Vec<mpsc::UnboundedSender<Order>>,
 
     pub(crate) meters: Arc<Meters>,
 }
@@ -154,7 +166,7 @@ impl Pool {
         let meters = Arc::new(Meters::new());
         let mut senders = Vec::with_capacity(executors);
         for slot in 0..executors {
-            let (sender, jobs) = mpsc::unbounded_channel();
+            let (sender, orders) = mpsc::unbounded_channel();
             let shared = Shared {
                 watchdog: Arc::clone(&watchdog),
                 heap: Arc::clone(&heap),
@@ -164,10 +176,11 @@ impl Pool {
                 calls: durables.calls.clone(),
                 sockets: Arc::clone(&durables.sockets),
                 alarms: durables.alarms.clone(),
+                api: durables.api.clone(),
             };
             thread::Builder::new()
                 .name(format!("isolate executor {slot}"))
-                .spawn(move || run(slot, jobs, shared))?;
+                .spawn(move || run(slot, orders, shared))?;
             senders.push(sender);
         }
         Ok(Self { senders, meters })
@@ -180,7 +193,17 @@ impl Pool {
             hasher.finish() % len_u64(self.senders.len()),
             "executor slot",
         )?;
-        self.senders[slot].send(job).map_err(|_| stopped())
+        self.senders[slot]
+            .send(Order::Run(Box::new(job)))
+            .map_err(|_| stopped())
+    }
+
+    // Has objects of every other shard than `owned` let go of their clients.
+    pub(crate) fn keep(&self, owned: HashSet<Shard>) {
+        let owned = Arc::new(owned);
+        for sender in &self.senders {
+            let _ = sender.send(Order::Keep(Arc::clone(&owned)));
+        }
     }
 }
 
@@ -205,15 +228,28 @@ struct Shared {
     sockets: Arc<Sockets>,
 
     alarms: mpsc::UnboundedSender<Note>,
+
+    api: Api,
 }
 
-fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
+fn run(slot: usize, orders: mpsc::UnboundedReceiver<Order>, shared: Shared) {
+    let Shared {
+        watchdog,
+        heap,
+        meters,
+        root,
+        committer,
+        calls,
+        sockets,
+        alarms,
+        api,
+    } = shared;
     // no-slop-allow: no-runtime-builder -- each executor thread owns the runtime its V8 isolates run on
     let started = runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(Error::from)
-        .and_then(|runtime| Ok((runtime, Clients::create()?)));
+        .and_then(|runtime| Ok((runtime, Clients::create(api)?)));
     let (runtime, clients) = match started {
         Ok(started) => started,
         Err(error) => {
@@ -225,16 +261,6 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         }
     };
     let (wakes, woken) = mpsc::unbounded_channel();
-    let Shared {
-        watchdog,
-        heap,
-        meters,
-        root,
-        committer,
-        calls,
-        sockets,
-        alarms,
-    } = shared;
     let executor = Executor {
         slot,
         watchdog,
@@ -249,7 +275,7 @@ fn run(slot: usize, jobs: mpsc::UnboundedReceiver<Job>, shared: Shared) {
         forgotten: Vec::new(),
         attending: false,
     };
-    LocalSet::new().block_on(&runtime, executor.serve(jobs, woken));
+    LocalSet::new().block_on(&runtime, executor.serve(orders, woken));
 }
 
 // An object's instance that its version's runtime layer drops, unless a
@@ -295,14 +321,15 @@ struct Executor {
 impl Executor {
     async fn serve(
         mut self,
-        mut jobs: mpsc::UnboundedReceiver<Job>,
+        mut orders: mpsc::UnboundedReceiver<Order>,
         mut woken: mpsc::UnboundedReceiver<Wake>,
     ) {
         let mut sweep = time::interval(SWEEP_INTERVAL);
         loop {
             tokio::select! {
-                job = jobs.recv() => match job {
-                    Some(job) => self.job(job),
+                order = orders.recv() => match order {
+                    Some(Order::Run(job)) => self.job(*job),
+                    Some(Order::Keep(owned)) => lock(&self.objects).keep(&owned),
                     None => break,
                 },
                 Some(wake) = woken.recv() => self.wake(wake),
@@ -491,8 +518,6 @@ impl Executor {
         reply: oneshot::Sender<Answer>,
         object: Option<(ObjectName, Option<AlarmMark>)>,
     ) {
-        let watchdog = Arc::clone(&self.watchdog);
-        let slot = self.slot;
         let isolate = match self.prepare(version) {
             Ok(isolate) => isolate,
             Err(error) => {
@@ -523,12 +548,9 @@ impl Executor {
         let Some((id, input)) = registered else {
             return;
         };
-        let budget = Duration::from_millis(version.limits.cpu_ms);
-        let handle = isolate.handle();
-        let turn = watchdog.enter(slot, handle, budget);
-        isolate.dispatch(Some(id), kind, meta, input);
-        let (used, breach) = turn.finish();
-        self.settle(&version.id, Some(id), used, breach);
+        self.turn(&version.id, Some(id), |isolate| {
+            isolate.dispatch(Some(id), kind, meta, input);
+        });
     }
 
     fn complete(&mut self, completion: Completion) {
@@ -570,7 +592,16 @@ impl Executor {
         let turn = self.watchdog.enter(self.slot, handle, remaining);
         run(isolate);
         let (used, breach) = turn.finish();
+        let breach = breach.or_else(|| isolate.outgrown().then_some(Breach::Memory));
         self.settle(version, invocation, used, breach);
+    }
+
+    // Tells invocation `id` that nobody waits for its answer any more.
+    fn leave(&mut self, version: &ContentDigest, id: u32, leaving: Leaving) {
+        let (kind, meta) = leaving.encode();
+        self.turn(version, Some(id), |isolate| {
+            isolate.dispatch(Some(id), kind, &meta, Input::None);
+        });
     }
 
     // Ends a turn of `version`'s isolate: commits or rolls back the
@@ -619,10 +650,11 @@ impl Executor {
         }
 
         for (version, (id, outcome)) in left {
-            let (kind, meta) = left_event(outcome);
-            self.turn(&version, Some(id), |isolate| {
-                isolate.dispatch(Some(id), kind, &meta, Input::None);
-            });
+            let leaving = match outcome {
+                Outcome::Timeout => Leaving::TIMED_OUT,
+                _ => Leaving::CLIENT,
+            };
+            self.leave(&version, id, leaving);
         }
 
         for ended in ended {

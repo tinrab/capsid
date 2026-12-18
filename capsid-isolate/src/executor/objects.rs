@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     alarms::Note,
+    executor::Shard,
     invocation::{Address, Answer, ObjectEvent, ObjectName},
     sockets::{Outgoing, Sockets},
     storage::{Committer, Database, StorageError},
@@ -30,6 +31,9 @@ use crate::{
 // How long `ctx.exclusive` may hold an object's events back before the
 // object is reset, as workerd limits `blockConcurrencyWhile`.
 pub(crate) const EXCLUSIVE_LIMIT: Duration = Duration::from_secs(30);
+
+// How long an object's open answers go on once it has to move.
+pub(crate) const MOVE_GRACE: Duration = Duration::from_secs(10);
 
 // Why an object's output gate will not open for what waits on it.
 #[derive(Debug, thiserror::Error)]
@@ -168,6 +172,10 @@ pub(crate) struct Object {
     pub(crate) storage_full: bool,
 
     pub(crate) used: Instant,
+
+    // Since when a newer version, a deletion, or another host waits for the
+    // answers that the object still gives.
+    pub(crate) moving: Option<Instant>,
 }
 
 impl Objects {
@@ -234,6 +242,16 @@ impl Objects {
             self.attention.insert(name.clone());
         }
         result
+    }
+
+    // Marks the objects of shards that are not in `owned` as moving.
+    pub(crate) fn keep(&mut self, owned: &HashSet<Shard>) {
+        for object in self.table.values_mut() {
+            let Address { class, shard, .. } = object.address;
+            if !owned.contains(&(class, shard)) {
+                object.moving.get_or_insert_with(Instant::now);
+            }
+        }
     }
 
     // A wait for the object's output gate, released after the current turn
@@ -347,6 +365,7 @@ impl Object {
             failure: None,
             storage_full: false,
             used: Instant::now(),
+            moving: None,
         }
     }
 

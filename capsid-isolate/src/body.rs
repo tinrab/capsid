@@ -12,7 +12,11 @@ use std::{
 use capsid_core::len_u64;
 use http_body_util::BodyExt as _;
 use hyper::body::{Body as HttpBody, Bytes, Frame, Incoming, SizeHint};
-use tokio::{runtime::Handle, sync::mpsc, time};
+use tokio::{
+    runtime::Handle,
+    sync::{OwnedSemaphorePermit, mpsc},
+    time,
+};
 
 // How long a request's body that its handler left unread is still read, so
 // that closing the connection doesn't reset it before the client has the
@@ -78,6 +82,17 @@ impl Body {
         Self::stream(reqwest::Body::from(response).map_err(BodyError::transport))
     }
 
+    // Keeps `permit` until the body was read to its end or dropped.
+    pub(crate) fn holding(self, permit: Option<OwnedSemaphorePermit>) -> Self {
+        match self {
+            Self::Stream(stream) => Self::Stream(Box::pin(Holding {
+                stream,
+                _permit: permit,
+            })),
+            whole @ Self::Whole(_) => whole,
+        }
+    }
+
     pub(crate) async fn collect(self) -> Result<Bytes, BodyError> {
         match self {
             Self::Whole(bytes) => Ok(bytes),
@@ -116,6 +131,33 @@ impl HttpBody for Body {
             Self::Whole(bytes) => SizeHint::with_exact(len_u64(bytes.len())),
             Self::Stream(stream) => stream.size_hint(),
         }
+    }
+}
+
+struct Holding {
+    stream: Stream,
+
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl HttpBody for Holding {
+    type Data = Bytes;
+
+    type Error = BodyError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        self.stream.as_mut().poll_frame(context)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.stream.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.stream.size_hint()
     }
 }
 

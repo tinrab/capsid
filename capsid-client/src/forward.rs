@@ -2,43 +2,41 @@ use std::sync::Mutex;
 
 use capsid_core::sync::lock;
 use capsid_model::{NodeId, api, durable::METHOD_HEADER};
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::Full;
 use hyper::{
     Request, Response,
-    body::Bytes,
+    body::{Bytes, Incoming},
     client::conn::http1::{self, SendRequest},
     header::{CONTENT_TYPE, HOST, HeaderName, HeaderValue},
 };
 use hyper_util::rt::TokioIo;
 
-use crate::{
-    Client, Error, Result,
-    client::Endpoint,
-    exchange::{self, MAX_REPLY_BYTES},
-};
+use crate::{Client, Error, Result, client::Endpoint, exchange};
 
-const MAX_IDLE: usize = 16;
+const MAX_KEPT: usize = 16;
 
 // The headers of a request that reach the daemon; the client adds its own.
 // The method header names the method of a durable that a fetch calls.
 const FORWARDED: [HeaderName; 2] = [CONTENT_TYPE, HeaderName::from_static(METHOD_HEADER)];
 
 // Passes requests on to the daemon with the client's credentials and project,
-// on connections that it uses again.
+// on connections that it uses again, and gives each response as it arrives.
 pub struct Forwarder {
     client: Client,
-    idle: Mutex<Vec<SendRequest<Full<Bytes>>>>,
+    // Connections that are ready for another request, or will be once the
+    // response they carry was read.
+    kept: Mutex<Vec<SendRequest<Full<Bytes>>>>,
 }
 
 impl Forwarder {
     pub fn new(client: Client) -> Self {
         Self {
             client,
-            idle: Mutex::default(),
+            kept: Mutex::default(),
         }
     }
 
-    pub async fn forward(&self, request: Request<Bytes>) -> Result<Response<Full<Bytes>>> {
+    pub async fn forward(&self, request: Request<Bytes>) -> Result<Response<Incoming>> {
         let attempts = match &self.client.endpoint {
             Endpoint::Https(https) => https.servers(),
             _ => 1,
@@ -62,12 +60,12 @@ impl Forwarder {
                 .and_then(|value| value.parse::<NodeId>().ok());
             https.follow(leader);
             // They lead to the controller that refused.
-            lock(&self.idle).clear();
+            lock(&self.kept).clear();
             attempt += 1;
         }
     }
 
-    async fn send(&self, request: &Request<Bytes>) -> Result<Response<Full<Bytes>>> {
+    async fn send(&self, request: &Request<Bytes>) -> Result<Response<Incoming>> {
         loop {
             let reused = self.take();
             let fresh = reused.is_none();
@@ -90,28 +88,19 @@ impl Forwarder {
                         .with_source(error.into_error()));
                 }
             };
-            let (parts, body) = response.into_parts();
-            let bytes = Limited::new(body, MAX_REPLY_BYTES)
-                .collect()
-                .await
-                .map_err(|error| Error::internal("daemon reply body failed").with_source(error))?
-                .to_bytes();
-            let mut idle = lock(&self.idle);
-            if !sender.is_closed() && idle.len() < MAX_IDLE {
-                idle.push(sender);
+            let mut kept = lock(&self.kept);
+            if kept.len() < MAX_KEPT {
+                kept.push(sender);
             }
-            return Ok(Response::from_parts(parts, Full::new(bytes)));
+            return Ok(response);
         }
     }
 
     fn take(&self) -> Option<SendRequest<Full<Bytes>>> {
-        let mut idle = lock(&self.idle);
-        while let Some(sender) = idle.pop() {
-            if sender.is_ready() {
-                return Some(sender);
-            }
-        }
-        None
+        let mut kept = lock(&self.kept);
+        kept.retain(|sender| !sender.is_closed());
+        let ready = kept.iter().position(SendRequest::is_ready)?;
+        Some(kept.swap_remove(ready))
     }
 
     async fn open(&self) -> Result<SendRequest<Full<Bytes>>> {

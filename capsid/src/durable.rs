@@ -1,5 +1,5 @@
 use std::{
-    io::Write,
+    io::{Write, stdout},
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     path::PathBuf,
@@ -20,7 +20,6 @@ use capsid_model::{
 };
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use http_body_util::BodyExt as _;
 use hyper::{Method, body::Bytes};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
@@ -342,10 +341,5 @@ async fn fetch(
         .body(Bytes::from(data.unwrap_or_default().to_owned()))
         .map_err(|error| Error::invalid("invalid durable request").with_source(error))?;
     let response = Forwarder::new(client.clone()).forward(request).await?;
-    let status = response.status();
-    let body = match response.into_body().collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(never) => match never {},
-    };
-    http::print_response(status.as_u16(), &body)
+    http::print_response(response, &mut stdout()).await
 }

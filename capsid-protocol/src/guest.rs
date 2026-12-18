@@ -13,7 +13,14 @@ pub const SNAPSHOT_INDEX_HEADER: &str = "x-capsid-snapshot-index";
 
 pub const SNAPSHOT_DIGEST_HEADER: &str = "x-capsid-snapshot-digest";
 
-pub const MAX_CONNECTIONS: usize = 64;
+// The connections to the guest API that the agent serves at once, as many as
+// the gateway takes from a script host.
+pub const MAX_CONNECTIONS: usize = 256;
+
+// Says that a client which closes its side of the connection left, rather than
+// having sent its whole request, so the agent closes the host's side too. A
+// script host sends it: it cancels requests that a silent upstream holds.
+pub const HANGUP_HEADER: &str = "x-capsid-hangup";
 
 // A script host sends each commit of a durable's database here, and the
 // worker answers once the commit is durable.

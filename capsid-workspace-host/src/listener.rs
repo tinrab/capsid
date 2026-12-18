@@ -43,11 +43,11 @@ pub trait AttemptGateway: Send + Sync + 'static {
     // Attempts served at once.
     const MAX_ATTEMPTS: usize;
 
-    // Connections one attempt holds at once.
-    const ATTEMPT_CONNECTIONS: usize;
-
     // Whether an instance that was told to stop is served until it ends.
     const SERVES_STOPPING: bool;
+
+    // Connections an instance's attempt holds at once.
+    fn connections(&self, instance: &Instance) -> usize;
 
     // Whether a connecting peer is the attempt's VMM; each gateway decides
     // which runtimes it serves and how strictly it matches the process.
@@ -161,9 +161,10 @@ async fn accept<G: AttemptGateway>(
     stop: CancellationToken,
 ) {
     let id = attempt.instance.attempt;
+    let connections = gateway.connections(&attempt.instance);
     let result = net::serve_with_permits(
         listener,
-        Arc::new(Semaphore::new(G::ATTEMPT_CONNECTIONS)),
+        Arc::new(Semaphore::new(connections)),
         stop,
         G::NAME,
         || {

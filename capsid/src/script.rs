@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fmt::Write as _,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -25,6 +24,8 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};
 use clap::{Args, Subcommand};
+use http_body_util::Full;
+use hyper::{Request, body::Bytes, header::HOST};
 use serde::Deserialize;
 use tokio::time::sleep;
 
@@ -645,30 +646,30 @@ async fn fetch(
     headers: &[String],
 ) -> Result<ExitCode> {
     http::check_request(method, path)?;
-    let mut lines = format!("Host: {name}\r\n{SCRIPT_HEADER}: {name}\r\n");
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(HOST, name)
+        .header(SCRIPT_HEADER, name);
     for header in headers {
         let (field, value) = header
             .split_once(':')
             .ok_or_else(|| Error::invalid("a header is written NAME: VALUE"))?;
-        if field.is_empty()
-            || !field
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            || value.contains(['\r', '\n'])
-        {
-            return Err(Error::invalid(format!("invalid header {header:?}")));
-        }
-
-        let _ = write!(lines, "{field}: {}\r\n", value.trim());
+        request = request.header(field, value.trim());
     }
+
+    let body = Bytes::from(data.unwrap_or_default().to_owned());
+    let request = request
+        .body(Full::new(body))
+        .map_err(|error| Error::invalid("invalid request").with_source(error))?;
 
     let host = script_hosts(client)
         .await?
         .into_iter()
         .next()
         .ok_or_else(|| Error::conflict(NO_SCRIPT_HOST))?;
-    let mut remote = client.attach_tcp(host.id, CONTROL_PORT).await?;
-    http::exchange(&mut remote, method, path, &lines, data.unwrap_or_default()).await
+    let remote = client.attach_tcp(host.id, CONTROL_PORT).await?;
+    http::exchange(remote, request).await
 }
 
 // Prints the invocation records the script hosts logged for `name`, or only

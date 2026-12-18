@@ -1,9 +1,10 @@
-use std::env;
+use std::{env, sync::Arc};
 
 use capsid_protocol::network::BROKER_URL;
 use reqwest::redirect;
+use tokio::sync::Semaphore;
 
-use crate::error::Result;
+use crate::{error::Result, guest::Api};
 
 // The HTTP clients of one executor, so their connections live on its event
 // loop: one follows redirects, one returns them to the script, and one
@@ -16,10 +17,19 @@ pub(crate) struct Clients {
     manual: reqwest::Client,
 
     guest: reqwest::Client,
+
+    pub(crate) api: Api,
+}
+
+// A client with the places its requests take, if they share any.
+pub(crate) struct Client {
+    pub(crate) http: reqwest::Client,
+
+    pub(crate) places: Option<Arc<Semaphore>>,
 }
 
 impl Clients {
-    pub(crate) fn create() -> Result<Self> {
+    pub(crate) fn create(api: Api) -> Result<Self> {
         let roots = roots();
         Ok(Self {
             follow: builder(&roots)?.build()?,
@@ -31,19 +41,27 @@ impl Clients {
                 .tls_certs_only([])
                 .redirect(redirect::Policy::none())
                 .build()?,
+            api,
         })
     }
 
-    pub(crate) fn client(&self, follow_redirects: bool) -> reqwest::Client {
-        if follow_redirects {
-            self.follow.clone()
+    pub(crate) fn client(&self, follow_redirects: bool) -> Client {
+        let http = if follow_redirects {
+            &self.follow
         } else {
-            self.manual.clone()
+            &self.manual
+        };
+        Client {
+            http: http.clone(),
+            places: None,
         }
     }
 
-    pub(crate) fn guest(&self) -> reqwest::Client {
-        self.guest.clone()
+    pub(crate) fn guest(&self) -> Client {
+        Client {
+            http: self.guest.clone(),
+            places: Some(Arc::clone(&self.api.places)),
+        }
     }
 }
 

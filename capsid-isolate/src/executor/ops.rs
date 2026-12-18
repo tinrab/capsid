@@ -4,7 +4,7 @@ use capsid_core::units::DAY_MS;
 use capsid_model::script::SCRIPT_HEADER;
 use capsid_protocol::{
     ContentDigest,
-    guest::{LOOPBACK, PATH_PREFIX},
+    guest::{HANGUP_HEADER, PATH_PREFIX},
 };
 use reqwest::StatusCode;
 use rustix::rand::{self, GetRandomFlags};
@@ -18,10 +18,12 @@ use crate::{
     conversion::{to_u16, to_usize},
     executor::{
         body_ops::{self, Argument, until},
+        clients::Client,
         durable_ops,
         failure::{FetchError, NotBytes},
         state::{Completion, MAX_TIMERS, Settled, Signal, State, Wake},
     },
+    guest,
     invocation::HttpResponse,
 };
 
@@ -110,7 +112,7 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "done", done)?;
     set(scope, ops, "fetch", fetch)?;
     set(scope, ops, "bucket", bucket)?;
-    set(scope, ops, "guest", guest)?;
+    set(scope, ops, "guest", guest_api)?;
     set(scope, ops, "sleep", sleep)?;
     set(scope, ops, "encode", encode)?;
     set(scope, ops, "decode", decode)?;
@@ -363,8 +365,8 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     // segments that would leave the bucket.
     let under = format!("{PATH_PREFIX}/buckets/{name}/");
     let url = format!(
-        "http://{LOOPBACK}{PATH_PREFIX}/buckets/{name}{}",
-        outbound.url
+        "http://{}{PATH_PREFIX}/buckets/{name}{}",
+        state.clients.api.address, outbound.url
     );
     let inside = outbound.url.starts_with('/')
         && reqwest::Url::parse(&url).is_ok_and(|parsed| parsed.path().starts_with(&under));
@@ -392,7 +394,11 @@ const GUEST_PATHS: [&str; 5] = ["/api/", "/children", "/functions/", "/kms/", "/
 // A request through the guest API on behalf of the calling script; `url` is
 // the path under `/v1`, such as `/api/projects`, and the arguments are those
 // of `fetch`.
-fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn guest_api(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let number = args.get(0).uint32_value(scope).unwrap_or_default();
     let meta = text(scope, args.get(1));
     let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
@@ -406,7 +412,10 @@ fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
         return;
     };
     // The parsed path is checked, since parsing resolves `..` segments.
-    let url = format!("http://{LOOPBACK}{PATH_PREFIX}{}", outbound.url);
+    let url = format!(
+        "http://{}{PATH_PREFIX}{}",
+        state.clients.api.address, outbound.url
+    );
     let allowed = outbound.url.starts_with('/')
         && reqwest::Url::parse(&url).is_ok_and(|parsed| {
             GUEST_PATHS
@@ -429,7 +438,8 @@ fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 }
 
 // Names the calling script on a request to the gateway, in place of any
-// header of that name the script set.
+// header of that name the script set, and has the request end when the script
+// cancels it.
 fn signed(outbound: &mut Outbound, script: &str) {
     outbound
         .headers
@@ -437,6 +447,9 @@ fn signed(outbound: &mut Outbound, script: &str) {
     outbound
         .headers
         .push((SCRIPT_HEADER.to_owned(), script.to_owned()));
+    outbound
+        .headers
+        .push((HANGUP_HEADER.to_owned(), "1".to_owned()));
 }
 
 // Sends a subrequest of the current invocation once the durable output gate
@@ -445,7 +458,7 @@ fn signed(outbound: &mut Outbound, script: &str) {
 fn send<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     number: u32,
-    client: reqwest::Client,
+    client: Client,
     outbound: Outbound,
     body: Option<Argument>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
@@ -476,7 +489,7 @@ fn send<'s>(
 }
 
 async fn perform(
-    client: reqwest::Client,
+    client: Client,
     outbound: Outbound,
     body: Option<Body>,
 ) -> Result<(String, Body), FetchError> {
@@ -491,8 +504,13 @@ async fn perform(
         return Err(FetchError::Scheme(url.scheme().to_owned()));
     }
 
+    let Client { http, places } = client;
+    let place = match places {
+        Some(places) => guest::place(places).await,
+        None => None,
+    };
     let streamed = matches!(body, Some(Body::Stream(_)));
-    let mut request = client.request(method, url.clone());
+    let mut request = http.request(method, url.clone());
     for (name, value) in &outbound.headers {
         // Only a script knows how long the body is that it streams.
         let length = streamed && name == "content-length";
@@ -536,7 +554,8 @@ async fn perform(
         redirected: *response.url() != url,
         url: response.url().to_string(),
     };
-    Ok((serde_json::to_string(&inbound)?, Body::fetched(response)))
+    let meta = serde_json::to_string(&inbound)?;
+    Ok((meta, Body::fetched(response).holding(place)))
 }
 
 fn encode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {

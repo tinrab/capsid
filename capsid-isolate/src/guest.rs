@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_core::Category;
 use capsid_model::{
@@ -8,14 +8,18 @@ use capsid_model::{
 use capsid_protocol::{
     DurableClassId,
     durable::{Acknowledged, Commit, ObjectQuery, SEQUENCE_HEADER, object_path},
-    guest::{DURABLES_PATH, LOOPBACK, PATH_PREFIX, STORAGE_COMMITS_PATH},
+    guest::{DURABLES_PATH, HANGUP_HEADER, MAX_CONNECTIONS, PATH_PREFIX, STORAGE_COMMITS_PATH},
 };
 use reqwest::{
     Method, StatusCode,
     header::{CONTENT_TYPE, HOST},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{runtime::Handle, time};
+use tokio::{
+    runtime::Handle,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time,
+};
 use url::Url;
 
 use crate::{
@@ -25,11 +29,39 @@ use crate::{
     storage::{CommitError, Committer, Pending, Stored},
 };
 
+// The connections to the guest API that scripts' requests share, out of those
+// the gateway gives a script host; the rest are left for the host's own, such
+// as commits, whose failure resets a durable.
+const SCRIPT_CONNECTIONS: usize = MAX_CONNECTIONS - 32;
+
 const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A call to an object on another host takes as long as the longest request
 // may, after waiting for a shard that moves.
 const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS).saturating_add(SHARD_WAIT);
+
+// Where the guest API is, and the places of scripts' requests to it.
+#[derive(Clone)]
+pub(crate) struct Api {
+    pub(crate) address: SocketAddr,
+
+    pub(crate) places: Arc<Semaphore>,
+}
+
+impl Api {
+    pub(crate) fn new(address: SocketAddr) -> Self {
+        Self {
+            address,
+            places: Arc::new(Semaphore::new(SCRIPT_CONNECTIONS)),
+        }
+    }
+}
+
+// Waits for one of `places`, which a request keeps until its response's body
+// is gone. They are never closed.
+pub(crate) async fn place(places: Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    places.acquire_owned().await.ok()
+}
 
 // The guest API on the agent's loopback listener.
 pub(crate) struct Guest {
@@ -39,6 +71,8 @@ pub(crate) struct Guest {
     // callers read them.
     calls: reqwest::Client,
 
+    places: Arc<Semaphore>,
+
     base: String,
 
     // The runtime whose event loop the client's connections live on; the
@@ -47,14 +81,15 @@ pub(crate) struct Guest {
 }
 
 impl Guest {
-    pub(crate) fn create(runtime: Handle) -> Result<Self> {
+    pub(crate) fn create(api: Api, runtime: Handle) -> Result<Self> {
         // Plain HTTP on loopback; no roots, so a bare image without a CA
         // bundle still builds the client.
         let builder = || reqwest::Client::builder().no_proxy().tls_certs_only([]);
         Ok(Self {
             client: builder().timeout(GUEST_TIMEOUT).build()?,
             calls: builder().build()?,
-            base: format!("http://{LOOPBACK}{PATH_PREFIX}"),
+            places: api.places,
+            base: format!("http://{}{PATH_PREFIX}", api.address),
             runtime,
         })
     }
@@ -128,12 +163,14 @@ impl Guest {
             .collect()
             .await
             .map_err(|error| failure(StatusCode::BAD_REQUEST, error.to_string()))?;
+        let place = place(Arc::clone(&self.places)).await;
         let mut builder = self
             .calls
             .request(
                 method,
                 format!("{}{DURABLES_PATH}/{class}/{key}{path}", self.base),
             )
+            .header(HANGUP_HEADER, "1")
             .body(body);
         for (name, value) in &request.headers {
             if !name.eq_ignore_ascii_case(HOST.as_str()) {
@@ -187,7 +224,7 @@ impl Guest {
         Ok(HttpResponse {
             status,
             headers,
-            body: Body::fetched(response),
+            body: Body::fetched(response).holding(place),
         })
     }
 }

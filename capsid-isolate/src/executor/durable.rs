@@ -21,12 +21,12 @@ use crate::{
     executor::{
         Breach, Executor, Forgotten, Job,
         isolate::Input,
-        objects::{EXCLUSIVE_LIMIT, Object, Phase, Queued, RunningAlarm},
+        objects::{EXCLUSIVE_LIMIT, MOVE_GRACE, Object, Phase, Queued, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
     },
     invocation::{
-        Answer, Dispatch, HttpResponse, ObjectEvent, ObjectName, Outcome, Record, durable_event,
-        evict_event,
+        Answer, Dispatch, HttpResponse, Leaving, ObjectEvent, ObjectName, Outcome, Record,
+        durable_event, evict_event,
     },
     sockets::{CLOSE_ERROR, CLOSE_NORMAL},
     storage::{CommitError, Database, Meta, StorageError, Stored, discard, files},
@@ -531,6 +531,9 @@ impl Executor {
                 (object.version.clone(), moving.then(|| !object.quiet()))
             };
             if busy == Some(true) || (busy == Some(false) && self.running_on(&version, name)) {
+                if let Some(object) = lock(&self.objects).table.get_mut(name) {
+                    object.moving.get_or_insert_with(Instant::now);
+                }
                 return;
             }
 
@@ -550,6 +553,7 @@ impl Executor {
                 {
                     let version = mem::replace(&mut object.version, front.version.id.clone());
                     let old = mem::replace(&mut object.incarnation, incarnation);
+                    object.moving = None;
                     self.forgotten.push(Forgotten {
                         version,
                         name: name.clone(),
@@ -931,14 +935,23 @@ impl Executor {
         });
     }
 
-    // Resets objects whose exclusive section ran too long, and evicts those
-    // with nothing to do for their class's idle time.
+    // Resets objects whose exclusive section ran too long, breaks off the
+    // answers of those that have to move, and evicts those with nothing to do
+    // for their class's idle time.
     pub(crate) fn sweep_objects(&mut self, now: Instant) {
-        let (overdue, idle) = {
+        let (overdue, moving, idle) = {
             let objects = lock(&self.objects);
             let mut overdue = Vec::new();
+            let mut moving = Vec::new();
             let mut idle = Vec::new();
             for (name, object) in &objects.table {
+                if object
+                    .moving
+                    .is_some_and(|since| now.duration_since(since) >= MOVE_GRACE)
+                {
+                    moving.push((name.clone(), object.version.clone()));
+                }
+
                 if object
                     .exclusive
                     .as_ref()
@@ -955,8 +968,18 @@ impl Executor {
                     idle.push((name.clone(), object.version.clone()));
                 }
             }
-            (overdue, idle)
+            (overdue, moving, idle)
         };
+        for (name, version) in moving {
+            let reason = Leaving::MOVED;
+            let broken = self.isolates.get(&version).and_then(|isolate| {
+                isolate.with_state(|state| state.break_answers(&name, reason.message))
+            });
+            for id in broken.unwrap_or_default() {
+                self.leave(&version, id, reason);
+            }
+        }
+
         for name in overdue {
             let reason = format!(
                 "its exclusive section ran longer than {} seconds",

@@ -15,8 +15,8 @@ use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_membership::MemberLink;
-use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession};
-use capsid_protocol::ports;
+use capsid_model::{Instance, Runtime, RuntimeMode, cluster::WorkerSession};
+use capsid_protocol::{guest, ports};
 use capsid_worker::InstanceFeed;
 use capsid_workspace_host::{Attempt, AttemptGateway, Peer, listen};
 use hyper::server::conn::http1;
@@ -47,11 +47,15 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 // One append plus room for the request line and headers around it.
 const MAX_BUFFER_BYTES: usize = MAX_APPEND_BODY + 16 * 1024;
 
-const HOST_CONNECTIONS: usize = 256;
+const HOST_CONNECTIONS: usize = 4096;
 
 // A ledger read can hold its connection for 30 seconds, so each guest gets its
 // own share of the host's connections and cannot hold all of them.
 const GUEST_CONNECTIONS: usize = 16;
+
+// A script host serves many requests at once, and each body that a script
+// streams through the gateway holds a connection for as long as it takes.
+const SCRIPT_HOST_CONNECTIONS: usize = guest::MAX_CONNECTIONS;
 
 const MAX_LISTENERS: usize = 256;
 
@@ -142,10 +146,16 @@ impl AttemptGateway for Gateway {
 
     const MAX_ATTEMPTS: usize = MAX_LISTENERS;
 
-    const ATTEMPT_CONNECTIONS: usize = GUEST_CONNECTIONS;
-
     // A function's sandbox reports its calls before it ends.
     const SERVES_STOPPING: bool = true;
+
+    fn connections(&self, instance: &Instance) -> usize {
+        if instance.script_host {
+            SCRIPT_HOST_CONNECTIONS
+        } else {
+            GUEST_CONNECTIONS
+        }
+    }
 
     // The host runtime's root is the socket's owner, as Firecracker's VMM
     // is; a container's process runs as the container's user, and gVisor's as
@@ -164,8 +174,8 @@ impl AttemptGateway for Gateway {
             attempt,
             script: OnceLock::new(),
         });
-        // One request per connection. A guest's close does not reach this
-        // side through the VMM's vsock, so a kept-alive connection would never
+        // One request per connection. A guest's close of only its own side
+        // does not reach this one through the VMM's vsock, so a kept-alive connection would never
         // end and would hold its guest and host connection slots forever.
         http1::Builder::new()
             .keep_alive(false)

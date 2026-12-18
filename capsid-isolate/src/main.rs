@@ -19,6 +19,7 @@ use std::{
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_model::script::CONTROL_PORT;
+use capsid_protocol::guest::LOOPBACK;
 use clap::{Parser, Subcommand};
 use rustls::crypto::ring;
 use tokio::{
@@ -33,7 +34,7 @@ use crate::{
     catalog::Catalog,
     error::Result,
     executor::{Durables, Heap, Pool, host_budget_mib},
-    guest::Guest,
+    guest::{Api, Guest},
     sockets::Sockets,
 };
 
@@ -111,7 +112,8 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let guest = Arc::new(Guest::create(Handle::current())?);
+        let api = Api::new(LOOPBACK.into());
+        let guest = Arc::new(Guest::create(api.clone(), Handle::current())?);
         let (calls, receiver) = mpsc::unbounded_channel();
         let (alarms, notes) = mpsc::unbounded_channel();
         let sockets = Arc::new(Sockets::default());
@@ -124,6 +126,7 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
                 calls,
                 sockets: Arc::clone(&sockets),
                 alarms: alarms.clone(),
+                api,
             },
         )?;
         let catalog = Arc::new(Catalog::create(pool, guest, sockets, alarms));

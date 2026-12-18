@@ -6,6 +6,7 @@ use capsid_model::{
     durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, INSPECT_HEADER, KEY_HEADER},
     script::SCRIPT_HEADER,
 };
+use capsid_protocol::guest::HANGUP_HEADER;
 use hyper::{
     Request, Response, StatusCode,
     body::Incoming,
@@ -29,12 +30,13 @@ use crate::{
 };
 
 // Headers that route a request on this host and never reach a script.
-const ROUTING: [&str; 5] = [
+const ROUTING: [&str; 6] = [
     SCRIPT_HEADER,
     CLASS_HEADER,
     KEY_HEADER,
     DELETE_HEADER,
     INSPECT_HEADER,
+    HANGUP_HEADER,
 ];
 
 // The one WebSocket version (RFC 6455).

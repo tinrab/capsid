@@ -25,8 +25,10 @@ const DURABLE_ALARM: &str = "durable-alarm";
 
 const DURABLE_SOCKET: &str = "durable-socket";
 
-// The client of a running request left.
+// Nobody waits for the answer of a running request any more.
 const LEFT: &str = "left";
+
+const ABORT_ERROR: &str = "AbortError";
 
 pub(crate) struct HttpRequest {
     pub(crate) method: String,
@@ -410,19 +412,34 @@ pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> (&'static str,
     ("durable-evict", meta)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LeftMeta {
-    timed_out: bool,
+// Why nobody waits for a request's answer any more, as the name and the
+// message of the DOMException that its signal aborts with.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct Leaving {
+    name: &'static str,
+
+    pub(crate) message: &'static str,
 }
 
-// The event that tells a request's handler why nobody waits for its answer.
-pub(crate) fn left_event(outcome: Outcome) -> (&'static str, String) {
-    let meta = serde_json::to_string(&LeftMeta {
-        timed_out: matches!(outcome, Outcome::Timeout),
-    })
-    .unwrap_or_default();
-    (LEFT, meta)
+impl Leaving {
+    pub(crate) const CLIENT: Self = Self {
+        name: ABORT_ERROR,
+        message: "the client left",
+    };
+
+    pub(crate) const TIMED_OUT: Self = Self {
+        name: "TimeoutError",
+        message: "the response took longer than wall_ms",
+    };
+
+    pub(crate) const MOVED: Self = Self {
+        name: ABORT_ERROR,
+        message: "the durable moved to another version or host, or was deleted",
+    };
+
+    pub(crate) fn encode(self) -> (&'static str, String) {
+        (LEFT, serde_json::to_string(&self).unwrap_or_default())
+    }
 }
 
 // How an invocation ended, for whoever waits on it.

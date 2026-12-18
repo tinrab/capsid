@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_guest::{Error, Result};
+use capsid_protocol::guest::HANGUP_HEADER;
 use serde_json::Value as Json;
 
 // As much of a request's head as the agent reads to see where it goes.
@@ -27,6 +28,9 @@ pub(crate) struct Head {
     content_length: Option<usize>,
 
     chunked: bool,
+
+    // From `HANGUP_HEADER`: an end of what the client sends means it left.
+    hangup: bool,
 }
 
 // Reads the head of a request; a head that doesn't parse, or is too long,
@@ -52,6 +56,7 @@ pub(crate) fn read_head(local: &mut impl Read) -> Result<Head> {
                     .map_err(|error| Error::invalid("invalid content length").with_source(error))?;
                 let chunked = header("transfer-encoding")
                     .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
+                let hangup = header(HANGUP_HEADER).is_some();
                 let (method, path) = (
                     request.method.unwrap_or_default().to_owned(),
                     request.path.unwrap_or_default().to_owned(),
@@ -63,6 +68,7 @@ pub(crate) fn read_head(local: &mut impl Read) -> Result<Head> {
                     path,
                     content_length,
                     chunked,
+                    hangup,
                 });
             }
             Ok(httparse::Status::Partial) if bytes.len() < MAX_HEAD_BYTES => {}
@@ -84,6 +90,10 @@ impl Head {
         self.length.is_some()
     }
 
+    pub(crate) fn hangup(&self) -> bool {
+        self.hangup
+    }
+
     pub(crate) fn method(&self) -> &str {
         &self.method
     }
@@ -103,6 +113,7 @@ impl Head {
             path: String::new(),
             content_length: None,
             chunked: false,
+            hangup: false,
         }
     }
 }

@@ -200,6 +200,24 @@ impl ScriptIsolate {
         locker.get_slot_mut::<State>().map(f)
     }
 
+    // Whether the script's buffers hold more than its memory limit, garbage
+    // aside. They live outside V8's heap, whose own limit doesn't count them.
+    pub(crate) fn outgrown(&self) -> bool {
+        let mut locker = self.isolate.lock();
+        let Some(limit) = locker
+            .get_slot::<State>()
+            .and_then(|state| to_usize(mib(u64::from(state.limits.memory_mib)), "limit").ok())
+        else {
+            return false;
+        };
+        if locker.get_heap_statistics().external_memory() <= limit {
+            return false;
+        }
+
+        locker.low_memory_notification();
+        locker.get_heap_statistics().external_memory() > limit
+    }
+
     // Runs one event of invocation `id`, or one that belongs to no
     // invocation.
     pub(crate) fn dispatch(&self, id: Option<u32>, kind: &str, meta: &str, body: Input) {

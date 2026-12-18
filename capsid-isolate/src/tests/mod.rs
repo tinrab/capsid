@@ -1,12 +1,14 @@
 mod bodies;
 mod durables;
 mod gates;
+mod guest_api;
 mod sockets;
 mod streams;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
+    net::SocketAddr,
     sync::Arc,
     time::Duration,
 };
@@ -17,7 +19,7 @@ use capsid_model::{
     script::{Limits, LoadedVersion, Module, ModuleKind},
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, guest::LOOPBACK};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
@@ -28,6 +30,7 @@ use tokio::{
 use crate::{
     body::Body,
     executor::{Breach, Durables, Heap, Job, LoadError, Pool},
+    guest::Api,
     invocation::{Answer, Event, HttpRequest, HttpResponse},
     tests::durables::Memory,
 };
@@ -120,6 +123,11 @@ fn body(response: &HttpResponse) -> String {
 
 // A pool whose scripts use no durables.
 fn start(executors: usize, heap: Heap) -> Result<Pool> {
+    start_on(executors, heap, LOOPBACK.into())
+}
+
+// The same with the guest API at `api`.
+fn start_on(executors: usize, heap: Heap, api: SocketAddr) -> Result<Pool> {
     crate::install_tls();
     let (calls, _) = mpsc::unbounded_channel();
     let (alarms, _) = mpsc::unbounded_channel();
@@ -132,6 +140,7 @@ fn start(executors: usize, heap: Heap) -> Result<Pool> {
             calls,
             sockets: Arc::default(),
             alarms,
+            api: Api::new(api),
         },
     )?)
 }

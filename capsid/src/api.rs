@@ -2,7 +2,7 @@ use std::{io::Write as _, process::ExitCode, sync::Arc, time::Duration};
 
 use capsid_client::{Client, forward::Forwarder};
 use capsid_error::{Error, Result};
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::{BodyExt as _, Either, Full, Limited};
 use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
@@ -68,19 +68,22 @@ async fn connection(stream: UnixStream, forwarder: Arc<Forwarder>) {
         .await;
 }
 
-async fn answer(request: Request<Incoming>, forwarder: &Forwarder) -> Response<Full<Bytes>> {
+async fn answer(
+    request: Request<Incoming>,
+    forwarder: &Forwarder,
+) -> Response<Either<Incoming, Full<Bytes>>> {
     match pass(request, forwarder).await {
-        Ok(response) => response,
+        Ok(response) => response.map(Either::Left),
         Err(error) => {
             let body = serde_json::to_vec(&error).unwrap_or_default();
-            let mut response = Response::new(Full::new(Bytes::from(body)));
+            let mut response = Response::new(Either::Right(Full::new(Bytes::from(body))));
             *response.status_mut() = error.status();
             response
         }
     }
 }
 
-async fn pass(request: Request<Incoming>, forwarder: &Forwarder) -> Result<Response<Full<Bytes>>> {
+async fn pass(request: Request<Incoming>, forwarder: &Forwarder) -> Result<Response<Incoming>> {
     let (parts, body) = request.into_parts();
     let bytes = Limited::new(body, MAX_REQUEST_BYTES)
         .collect()

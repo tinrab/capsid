@@ -1,14 +1,14 @@
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-    str,
-};
+use std::{error, io, process::ExitCode};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+use http_body_util::{BodyExt as _, Full};
+use hyper::{
+    Request, Response,
+    body::{Body, Bytes},
+    client::conn::http1,
+};
+use hyper_util::rt::TokioIo;
 
 pub(crate) fn check_request(method: &str, path: &str) -> Result<()> {
     if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
@@ -25,70 +25,82 @@ pub(crate) fn check_request(method: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
-// Sends one request and prints the response body. HTTP/1.0 with
-// `Connection: close`, so the response ends with the stream and needs no
-// chunked decoding. `headers` are whole header lines, each ending in CRLF.
+// Sends one request and prints the body of its response as it arrives.
 pub(crate) async fn exchange(
-    remote: &mut Attachment,
-    method: &str,
-    path: &str,
-    headers: &str,
-    body: &str,
+    remote: Attachment,
+    request: Request<Full<Bytes>>,
 ) -> Result<ExitCode> {
-    let request = format!(
-        "{method} {path} HTTP/1.0\r\n{headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    remote.write_all(request.as_bytes()).await?;
-    remote.flush().await?;
-    let mut response = Vec::new();
-    remote
-        .take(MAX_RESPONSE_BYTES)
-        .read_to_end(&mut response)
-        .await?;
-    let (status, body) = parse_response(&response)?;
-    print_response(status, body)
+    let unanswered = |error| Error::busy("the guest did not answer").with_source(error);
+    let (mut sender, connection) = http1::handshake(TokioIo::new(remote))
+        .await
+        .map_err(unanswered)?;
+    // It ends with the response.
+    tokio::spawn(connection);
+    let response = sender.send_request(request).await.map_err(unanswered)?;
+    print_response(response, &mut io::stdout()).await
 }
 
-// Prints the body of a response, and its status when it is no success.
-pub(crate) fn print_response(status: u16, body: &[u8]) -> Result<ExitCode> {
-    io::stdout().write_all(body)?;
-    if (200..400).contains(&status) {
+// Prints the body of a response as it arrives, and its status when it is no
+// success.
+pub(crate) async fn print_response<B>(
+    response: Response<B>,
+    out: &mut impl io::Write,
+) -> Result<ExitCode>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: error::Error + Send + Sync + 'static,
+{
+    let status = response.status();
+    let mut body = response.into_body();
+    while let Some(frame) = body.frame().await {
+        let frame =
+            frame.map_err(|error| Error::busy("the response broke off").with_source(error))?;
+        if let Some(data) = frame.data_ref() {
+            out.write_all(data)?;
+            out.flush()?;
+        }
+    }
+
+    if (200..400).contains(&status.as_u16()) {
         Ok(ExitCode::SUCCESS)
     } else {
-        eprintln!("HTTP status {status}");
+        eprintln!("HTTP status {}", status.as_u16());
         Ok(ExitCode::FAILURE)
     }
-}
-
-fn parse_response(response: &[u8]) -> Result<(u16, &[u8])> {
-    let malformed = || Error::invalid("the guest sent a malformed HTTP response");
-    let end = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(malformed)?;
-    let head = str::from_utf8(&response[..end]).map_err(|_| malformed())?;
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse().ok())
-        .ok_or_else(malformed)?;
-    Ok((status, &response[end + 4..]))
 }
 
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, duplex};
 
     use super::*;
 
-    #[test]
-    fn test_a_response_splits_into_status_and_body() -> Result {
-        let (status, body) = parse_response(b"HTTP/1.0 404 Not Found\r\nA: b\r\n\r\nmissing")?;
-        assert_eq!((status, body), (404, &b"missing"[..]));
-        assert!(parse_response(b"HTTP/1.0 200 OK\r\n").is_err());
-        assert!(parse_response(b"garbage\r\n\r\n").is_err());
+    // What printing the response that `bytes` hold gives, when the server
+    // then closes the connection.
+    async fn printed(bytes: &[u8]) -> Result<(bool, Vec<u8>)> {
+        let (near, mut far) = duplex(1024);
+        let (mut sender, connection) = http1::handshake(TokioIo::new(near)).await?;
+        tokio::spawn(connection);
+        let request = Request::get("/").body(Full::new(Bytes::new()))?;
+        let response = sender.send_request(request);
+        // The client takes no answer before its request is out.
+        far.read_buf(&mut Vec::new()).await?;
+        far.write_all(bytes).await?;
+        let response = response.await?;
+        drop(far);
+        let mut out = Vec::new();
+        let whole = print_response(response, &mut out).await.is_ok();
+        Ok((whole, out))
+    }
+
+    #[tokio::test]
+    async fn test_a_response_that_breaks_off_fails_after_what_arrived() -> Result {
+        let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+        let whole = format!("{head}3\r\none\r\n0\r\n\r\n");
+        assert_eq!(printed(whole.as_bytes()).await?, (true, b"one".to_vec()));
+        let broken = format!("{head}3\r\none\r\n");
+        assert_eq!(printed(broken.as_bytes()).await?, (false, b"one".to_vec()));
         Ok(())
     }
 }

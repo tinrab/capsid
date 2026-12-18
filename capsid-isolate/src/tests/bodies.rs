@@ -23,6 +23,7 @@ use tokio::{
 
 use crate::{
     body::{self, Body},
+    executor::Breach,
     invocation::Answer,
     server,
     tests::{
@@ -515,5 +516,46 @@ async fn test_a_body_that_was_read_is_not_sent() -> Result {
     if !matches!(answer, Answer::Failed) {
         return Err(Unexpected("a used body was sent").into());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_script_that_keeps_its_pieces_breaks_its_memory_limit() -> Result {
+    let pool = pool()?;
+    let limits = Limits {
+        memory_mib: 32,
+        ..Limits::default()
+    };
+    let version = version(
+        vec![esm(
+            "index.js",
+            r#"const pieces = (count) => new ReadableStream({
+                async pull(controller) {
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                    controller.enqueue(new Uint8Array(1 << 20).fill(1));
+                    if (--count === 0) controller.close();
+                },
+            });
+            export default {
+                async fetch(request) {
+                    const { pathname } = new URL(request.url);
+                    const kept = [];
+                    let bytes = 0;
+                    for await (const piece of pieces(400)) {
+                        bytes += piece.length;
+                        if (pathname === "/keep") kept.push(piece);
+                    }
+                    return new Response(`${bytes >> 20}`);
+                },
+            };"#,
+        )],
+        limits,
+    )?;
+    let passed = response(invoke(&pool, &version, get("/")).await?)?;
+    assert_eq!(passed.body.collect().await?, "400");
+    assert!(matches!(
+        invoke(&pool, &version, get("/keep")).await?,
+        Answer::Exceeded(Breach::Memory)
+    ));
     Ok(())
 }

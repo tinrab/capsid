@@ -132,6 +132,26 @@ impl State {
         Some(invocation)
     }
 
+    // Breaks off the answers that the invocations of object `name` still
+    // write, and returns those invocations.
+    pub(crate) fn break_answers(&mut self, name: &ObjectName, reason: &str) -> Vec<u32> {
+        let Self {
+            invocations,
+            outlets,
+            ..
+        } = self;
+        invocations
+            .iter_mut()
+            .filter(|(_, invocation)| invocation.object.as_ref() == Some(name))
+            .filter_map(|(id, invocation)| {
+                outlets.remove(&invocation.answer?);
+                invocation.error = Some(reason.to_owned());
+                invocation.leave(Outcome::Cancelled);
+                Some(*id)
+            })
+            .collect()
+    }
+
     // The invocations whose client left since this was last asked: each is
     // cut short, as `Cancelled`, or as `Timeout` when the client waited for
     // the whole of `wall_ms`.

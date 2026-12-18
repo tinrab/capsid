@@ -16,7 +16,10 @@ use capsid_model::{
 use capsid_protocol::{
     DurableClassId,
     durable::{Commit, ObjectQuery},
+    guest::LOOPBACK,
 };
+use futures_util::FutureExt as _;
+use http_body_util::BodyExt as _;
 use hyper::StatusCode;
 use tokio::{
     runtime::Handle,
@@ -25,12 +28,12 @@ use tokio::{
 };
 
 use crate::{
-    body::Body,
+    body::{Body, Stream},
     catalog::Catalog,
     conversion::to_usize,
     error::Error,
     executor::{Durables, Heap, Pool},
-    guest::Guest,
+    guest::{Api, Guest},
     invocation::{AlarmRun, Answer, HttpRequest, HttpResponse, ObjectEvent},
     sockets::Sockets,
     storage::{CommitError, Committer, Pending, Stored},
@@ -207,6 +210,7 @@ pub(crate) fn host_on(source: &str, memory: Memory, id: DurableClassId) -> Resul
     let (calls, receiver) = mpsc::unbounded_channel();
     let (alarms, notes) = mpsc::unbounded_channel();
     let sockets = Arc::new(Sockets::default());
+    let api = Api::new(LOOPBACK.into());
     let pool = Pool::start(
         1,
         Heap::new(HEAP_MIB),
@@ -216,11 +220,12 @@ pub(crate) fn host_on(source: &str, memory: Memory, id: DurableClassId) -> Resul
             calls,
             sockets: Arc::clone(&sockets),
             alarms: alarms.clone(),
+            api: api.clone(),
         },
     )?;
     let catalog = Arc::new(Catalog::create(
         pool,
-        Arc::new(Guest::create(Handle::current())?),
+        Arc::new(Guest::create(api, Handle::current())?),
         sockets,
         alarms,
     ));
@@ -914,5 +919,166 @@ async fn test_a_failed_exclusive_section_resets_its_object() -> Result {
     );
     // The next request meets a new instance.
     assert_eq!(host.text(&room, "/").await?, "2");
+    Ok(())
+}
+
+// Answers with streams: `/count` writes before each of its three pieces,
+// `/ticks` goes on until its client leaves, and `/relay` passes on the ticks
+// of another object.
+const STREAMS: &str = r#"
+    const bytes = (value) => new TextEncoder().encode(`${value}`);
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    let constructed = 0;
+    export class Room {
+        constructor(ctx, env) {
+            this.ctx = ctx;
+            this.env = env;
+            constructed++;
+        }
+
+        fetch(request) {
+            const { pathname, searchParams } = new URL(request.url);
+            const storage = this.ctx.storage;
+            if (pathname === "/count") {
+                return new Response(new ReadableStream({
+                    pull(controller) {
+                        const count = (storage.get("count") ?? 0) + 1;
+                        storage.put("count", count);
+                        controller.enqueue(bytes(count));
+                        if (count === 3) controller.close();
+                    },
+                }, { highWaterMark: 0 }));
+            }
+            if (pathname === "/relay") {
+                return this.env.ROOMS.get(searchParams.get("to")).fetch("/ticks");
+            }
+            if (pathname === "/ticks") {
+                return new Response(new ReadableStream({
+                    async pull(controller) {
+                        await sleep(50);
+                        controller.enqueue(bytes("t"));
+                    },
+                    cancel: () => storage.put("left", (storage.get("left") ?? 0) + 1),
+                }));
+            }
+            return new Response(`${storage.get("count") ?? 0} ${constructed} ${storage.get("left") ?? 0}`);
+        }
+    }
+"#;
+
+impl Host {
+    // The body of an answer that the object streams.
+    async fn stream(&self, key: &str, path: &str) -> Result<Stream> {
+        let answered = response(self.send(key, get(path)).await?)?;
+        match answered.body {
+            Body::Stream(stream) => Ok(stream),
+            Body::Whole(_) => Err(Unexpected("the answer is not a stream").into()),
+        }
+    }
+}
+
+async fn piece(stream: &mut Stream) -> Result<Option<String>> {
+    let frame = time::timeout(ANSWER_TIMEOUT, stream.frame()).await?;
+    let data = frame.transpose()?.and_then(|frame| frame.into_data().ok());
+    Ok(data.map(|data| String::from_utf8_lossy(&data).into_owned()))
+}
+
+#[tokio::test]
+async fn test_each_piece_waits_for_the_commits_before_it() -> Result {
+    let host = host(STREAMS)?;
+    let room = key("room", true)?;
+    let mut stream = host.stream(&room, "/count").await?;
+    assert_eq!(piece(&mut stream).await?.as_deref(), Some("1"));
+    host.memory.hold(true);
+    // The second piece may have left before the hold.
+    let mut next = piece(&mut stream).now_or_never();
+    if next.is_some() {
+        next = piece(&mut stream).now_or_never();
+    }
+    assert!(next.is_none(), "a piece left before its commit");
+    let held = time::timeout(Duration::from_millis(300), stream.frame()).await;
+    assert!(held.is_err(), "a piece left before its commit");
+    host.memory.hold(false);
+    while piece(&mut stream).await?.is_some() {}
+    assert!(host.text(&room, "/").await?.starts_with("3 "));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_refused_commit_breaks_the_answer_off_before_its_piece() -> Result {
+    let host = host(STREAMS)?;
+    let room = key("room", true)?;
+    host.text(&room, "/").await?;
+    host.memory.refuse(true);
+    let mut stream = match host.send(&room, get("/count")).await? {
+        // The first piece is written after the answer, so either may meet
+        // the refusal.
+        Answer::Reset(_) => return Ok(()),
+        answer => match response(answer)?.body {
+            Body::Stream(stream) => stream,
+            Body::Whole(_) => return Err(Unexpected("the answer is not a stream").into()),
+        },
+    };
+    assert!(piece(&mut stream).await.is_err());
+    host.memory.refuse(false);
+    assert!(host.text(&room, "/").await?.starts_with("0 "));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_object_that_streams_serves_others_and_stays_awake() -> Result {
+    let host = host(STREAMS)?;
+    let room = key("room", true)?;
+    let mut stream = host.stream(&room, "/ticks").await?;
+    assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
+    assert_eq!(host.text(&room, "/").await?, "0 1 0");
+    let until = time::Instant::now() + EVICTED;
+    while time::Instant::now() < until {
+        assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
+    }
+    assert_eq!(host.text(&room, "/").await?, "0 1 0");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_answer_streams_from_one_object_through_another() -> Result {
+    let host = host(STREAMS)?;
+    let near = key("near", true)?;
+    let far = key("other", true)?;
+    let mut stream = host.stream(&near, &format!("/relay?to={far}")).await?;
+    for _ in 0..3 {
+        assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
+    }
+    assert_eq!(host.text(&far, "/").await?, "0 2 0");
+    drop(stream);
+    time::sleep(Duration::from_millis(300)).await;
+    assert!(host.text(&far, "/").await?.ends_with(" 1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_endless_answer_gives_way_to_a_move() -> Result {
+    let host = host(STREAMS)?;
+    let mut waits = Vec::new();
+    let rooms = [key("a", true)?, key("b", true)?];
+    for room in &rooms {
+        waits.push(host.stream(room, "/ticks").await?);
+    }
+    host.deploy(&STREAMS.replace("${constructed}", "new ${constructed}"))?;
+    let started = time::Instant::now();
+    let (moved, deleted) = tokio::join!(
+        host.text(&rooms[0], "/"),
+        host.event(&rooms[1], ObjectEvent::Delete)
+    );
+    assert_eq!(moved?, "0 new 1 1");
+    assert!(matches!(deleted?, Answer::Response(_)));
+    assert!(started.elapsed() > Duration::from_secs(5));
+    for mut stream in waits {
+        let mut read = piece(&mut stream).await;
+        while matches!(read, Ok(Some(_))) {
+            read = piece(&mut stream).await;
+        }
+        assert!(read.is_err(), "an answer that was cut short looks whole");
+    }
     Ok(())
 }

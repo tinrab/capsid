@@ -159,9 +159,15 @@ fn splice<S: Local>(local: S, head: &Head, transport: &Transport) -> Result<()> 
     host.write_all(&head.bytes)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
+    // The VMM passes on that both directions closed, but not that one did.
+    let end = if head.hangup() {
+        Shutdown::Both
+    } else {
+        Shutdown::Write
+    };
     let upload = thread::spawn(move || {
         let result = copy(&mut upload_from, &mut upload_to);
-        let _ = upload_to.shutdown(Shutdown::Write);
+        let _ = upload_to.shutdown(end);
         result
     });
     let mut download_from = host;

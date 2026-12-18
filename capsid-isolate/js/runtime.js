@@ -1160,7 +1160,8 @@
   const ignored = () => {};
 
   // The stream of a body the host reads, by its number, until `signal` aborts.
-  const sourceStream = (number, signal) => {
+  // `broken` begins the message when it breaks off.
+  const sourceStream = (number, signal, broken) => {
     let abort;
     const ended = () => signal?.removeEventListener("abort", abort);
     return new ReadableStream(
@@ -1178,7 +1179,7 @@
             piece = await ops.read(number);
           } catch (error) {
             ended();
-            throw error;
+            throw broken === undefined ? error : new Error(`${broken}: ${error.message}`);
           }
           if (piece !== null) return controller.enqueue(piece);
           ended();
@@ -1194,8 +1195,9 @@
   };
 
   // Writes what `reader` gives into an outlet, each piece once the one before
-  // it was taken, and returns whether it was read to its end. Throws what the
-  // stream fails with, after breaking the outlet's body off.
+  // it was taken, and returns whether it was read to its end: nobody may read
+  // the body any more. Throws what the stream fails with, after breaking the
+  // outlet's body off.
   const pour = async (reader, number) => {
     try {
       for (;;) {
@@ -1207,8 +1209,9 @@
       await ops.close(number);
       return true;
     } catch (error) {
-      reader.cancel(error).catch(ignored);
-      if (ops.abandon(number)) return false;
+      const left = ops.abandon(number);
+      await reader.cancel(error).catch(ignored);
+      if (left) return false;
       throw error;
     }
   };
@@ -1231,8 +1234,9 @@
   };
 
   // Makes a request of the host through `op`, which takes the request's
-  // number and its body, until `signal` aborts.
-  const exchange = async (content, signal, op) => {
+  // number and its body, until `signal` aborts. `broken` is that of
+  // `sourceStream`.
+  const exchange = async (content, { signal, broken }, op) => {
     signal?.throwIfAborted();
     const number = ops.task();
     const abort = () => ops.cancel(number);
@@ -1240,7 +1244,7 @@
     try {
       const [answer, body] = await sending(content, (sent) => op(number, sent));
       signal?.throwIfAborted();
-      return received(answer, body === true ? sourceStream(number, signal) : body);
+      return received(answer, body === true ? sourceStream(number, signal, broken) : body);
     } catch (error) {
       signal?.throwIfAborted();
       throw error;
@@ -1270,9 +1274,7 @@
       headers: [...request.headers],
       redirect: request.redirect,
     });
-    return exchange(request[TAKE](), request.signal, (number, body) =>
-      ops.fetch(number, meta, body),
-    );
+    return exchange(request[TAKE](), request, (number, body) => ops.fetch(number, meta, body));
   };
 
   const start = Date.now();
@@ -1336,9 +1338,7 @@
     });
     const content = request[TAKE]();
     const bytes = content instanceof ReadableStream ? await wholeBytes(content) : content;
-    return exchange(bytes, request.signal, (number, body) =>
-      ops.call(number, cls, key, meta, body),
-    );
+    return exchange(bytes, request, (number, body) => ops.call(number, cls, key, meta, body));
   };
 
   // A handle on one object: `fetch` sends a request, and any other name
@@ -1448,7 +1448,7 @@
       this.#response = response;
     }
     get body() {
-      return null;
+      return this.#response.body;
     }
     get bodyUsed() {
       return this.#response.bodyUsed;
@@ -1472,9 +1472,7 @@
       const headers = new Headers(init.headers);
       const content = contentOf(init.body, headers);
       const meta = JSON.stringify({ method, url: path, headers: [...headers] });
-      return exchange(content, undefined, (number, body) =>
-        ops.bucket(binding, number, meta, body),
-      );
+      return exchange(content, init, (number, body) => ops.bucket(binding, number, meta, body));
     };
     const keyPath = (route, key) => `/${route}?key=${encodeURIComponent(String(key))}`;
 
@@ -1492,7 +1490,10 @@
       conditionHeaders(options.onlyIf, headers);
       const range = rangeHeader(options.range);
       if (range) headers.set("range", range);
-      const response = await send("GET", keyPath("objects", key), { headers });
+      const response = await send("GET", keyPath("objects", key), {
+        headers,
+        broken: `reading ${key} of bucket ${binding} broke off; it may have been replaced or deleted`,
+      });
       if (response.status === 404) return null;
       // A condition that fails gives the object without its body, as R2 does.
       if (response.status === 304 || response.status === 412) return head(key);
@@ -1532,11 +1533,11 @@
         headers.set(`${METADATA_PREFIX}${name}`, String(text));
       }
       headers.set(REQUEST_HEADER, randomUUID());
-      const body =
-        value instanceof Response || value instanceof Request
-          ? await value.arrayBuffer()
-          : (value ?? new Uint8Array());
-      const response = await send("PUT", keyPath("objects", key), { headers, body });
+      const body = value instanceof Response || value instanceof Request ? value[TAKE]() : value;
+      const response = await send("PUT", keyPath("objects", key), {
+        headers,
+        body: body ?? new Uint8Array(),
+      });
       if (response.status === 412) return null;
       if (!response.ok) throw await failed(response);
       return new BucketObject(await response.json());
@@ -1581,11 +1582,12 @@
     const headers = new Headers(init.headers);
     const content = contentOf(init.body, headers);
     const meta = JSON.stringify({ method, url: path, headers: [...headers] });
-    return exchange(content, init.signal, (number, body) => ops.guest(number, meta, body));
+    return exchange(content, init, (number, body) => ops.guest(number, meta, body));
   };
 
-  const guestJson = async (method, path, value, what, headers = {}) => {
+  const guestJson = async (method, path, value, what, { headers, signal } = {}) => {
     const response = await guestCall(method, path, {
+      signal,
       headers: { "content-type": "application/json", ...headers },
       body: value === undefined ? undefined : JSON.stringify(value),
     });
@@ -1600,6 +1602,17 @@
     }
     const text = search.toString();
     return text ? `?${text}` : "";
+  };
+
+  // Each running invocation by ID: its `waitUntil` work, the controller of its
+  // request's signal, the reader of the stream it answers with, and whether
+  // its client left.
+  const running = new Map();
+
+  // Work of the running invocation that it ends after.
+  const keep = (promise) => {
+    const settled = Promise.resolve(promise).catch(report);
+    running.get(ops.current())?.waits.push(settled);
   };
 
   // The project API, with the roles granted to this script.
@@ -1629,7 +1642,9 @@
     const read = (target) => guestJson("GET", target, undefined, binding);
     // A change carries a request ID, so the gateway answers a retry once.
     const change = (method, target, value) =>
-      guestJson(method, target, value, binding, { [REQUEST_HEADER]: randomUUID() });
+      guestJson(method, target, value, binding, {
+        headers: { [REQUEST_HEADER]: randomUUID() },
+      });
     return Object.freeze({
       create: (name, manifest) => change("POST", "/children", { ...manifest, name: String(name) }),
       get: (name, { waitMs } = {}) => read(`${path(name)}${query({ wait_ms: waitMs })}`),
@@ -1742,24 +1757,43 @@
   const functionBinding = (binding, name) => {
     const what = `function ${binding}`;
     const path = (target, route) => `/functions/${encodeURIComponent(target)}/${route}`;
-    const submit = async (args, kwargs) => {
+    const parse = (handle) => {
+      const [fn, call] = String(handle).split("/");
+      if (!fn || !call) throw new TypeError(`${handle} is not a call of ${what}`);
+      return [fn, call];
+    };
+    const submit = async (args, stream) => {
       const call = randomUUID();
-      const data = toBase64(encodeText(JSON.stringify({ args, kwargs })));
+      const data = toBase64(encodeText(JSON.stringify({ args, kwargs: {} })));
       const submitted = await guestJson(
         "POST",
         path(name, "calls"),
-        { calls: [{ id: call, input: { format: "json", data } }] },
+        { calls: [{ id: call, input: { format: "json", data }, stream }] },
         what,
       );
       return `${submitted.function}/${call}`;
     };
-    const settle = (answer) => {
-      const outcome = answer.outcome;
+    // The bytes of what a call returned, whose parts come one by one when it
+    // is large.
+    const payload = async (fn, call, { data, parts = [] }) => {
+      if (parts.length === 0) return fromBase64(data);
+      const pieces = [];
+      let total = 0;
+      for (const index of parts.keys()) {
+        const part = await guestJson("POST", path(fn, "result"), { call, index }, what);
+        const bytes = fromBase64(part.data);
+        total += bytes.length;
+        if (total > MAX_WHOLE_BYTES)
+          throw new Error(`the result of ${what} is larger than ${MAX_WHOLE_BYTES} bytes`);
+        pieces.push(bytes);
+      }
+      return joined(pieces);
+    };
+    const settle = async (fn, { call, outcome }) => {
       if (outcome == null) throw new Error(`the result of ${what} expired`);
       const value = outcome.value ?? outcome.error;
-      if (value?.parts?.length) throw new Error(`the result of ${what} is too large for a script`);
-      const parsed = () => {
-        const text = ops.decode(fromBase64(value.data), false);
+      const parsed = async () => {
+        const text = ops.decode(await payload(fn, call, value), false);
         return value.format === "json" ? JSON.parse(text || "null") : text;
       };
       switch (outcome.kind) {
@@ -1767,7 +1801,7 @@
           if (value.format !== "json") throw new Error(`${what} returned a value that isn't JSON`);
           return parsed();
         case "raised": {
-          const error = parsed();
+          const error = await parsed();
           throw new Error(typeof error === "string" ? error : JSON.stringify(error));
         }
         case "timed_out":
@@ -1780,8 +1814,7 @@
     };
     // The answer of a call, waiting up to `waitMs`, or undefined while it runs.
     const result = async (handle, { waitMs = 0 } = {}) => {
-      const [fn, call] = String(handle).split("/");
-      if (!fn || !call) throw new TypeError(`${handle} is not a call of ${what}`);
+      const [fn, call] = parse(handle);
       const answers = await guestJson(
         "POST",
         path(fn, "answers"),
@@ -1789,14 +1822,79 @@
         what,
       );
       const answer = answers.find((item) => item.call === call);
-      return answer === undefined ? undefined : { value: settle(answer) };
+      return answer === undefined ? undefined : { value: await settle(fn, answer) };
+    };
+    // The values a call yields, as lines of JSON that pages may split. The
+    // call is made when the stream is first read, and cancelled with it.
+    const stream = (args) => {
+      const aborter = new AbortController();
+      const decoder = new TextDecoder();
+      let submitted;
+      let position = { offset: 0 };
+      let rest = "";
+      let ended = false;
+      const next = async (controller) => {
+        submitted ??= submit(args, true);
+        const [fn, call] = parse(await submitted);
+        for (let yielded = false; !yielded;) {
+          const page = await guestJson(
+            "POST",
+            path(fn, "stream"),
+            { call, ...position, wait_ms: CALL_WAIT_MS },
+            what,
+            { signal: aborter.signal },
+          );
+          position = { offset: page.offset, attempt: page.attempt };
+          const lines = (rest + decoder.decode(fromBase64(page.data), { stream: true })).split(
+            "\n",
+          );
+          rest = lines.pop();
+          for (const line of lines) {
+            const { value, pickle } = JSON.parse(line);
+            if (pickle !== undefined) throw new Error(`${what} yielded a value that isn't JSON`);
+            controller.enqueue(value);
+            yielded = true;
+          }
+          if (page.ended != null) {
+            ended = true;
+            // The worker keeps a result until its caller says it has it.
+            keep(guestJson("POST", path(fn, "answers"), { calls: [], received: [call] }, what));
+            await settle(fn, page.ended);
+            return controller.close();
+          }
+        }
+      };
+      const stop = async () => {
+        aborter.abort();
+        if (submitted === undefined || ended) return;
+        ended = true;
+        const [fn, call] = parse(await submitted);
+        await guestJson("POST", path(fn, "cancel"), { calls: [call] }, what);
+      };
+      return new ReadableStream(
+        {
+          async pull(controller) {
+            try {
+              await next(controller);
+            } catch (error) {
+              keep(stop());
+              throw error;
+            }
+          },
+          cancel() {
+            keep(stop());
+          },
+        },
+        { highWaterMark: 0 },
+      );
     };
     return Object.freeze({
-      spawn: (...args) => submit(args, {}),
+      spawn: (...args) => submit(args, false),
+      stream: (...args) => stream(args),
       result: async (handle, options) => (await result(handle, options))?.value,
       done: async (handle) => (await result(handle)) !== undefined,
       call: async (...args) => {
-        const handle = await submit(args, {});
+        const handle = await submit(args, false);
         for (;;) {
           const answer = await result(handle, { waitMs: CALL_WAIT_MS });
           if (answer !== undefined) return answer.value;
@@ -1822,11 +1920,6 @@
     [guest.api]: api,
     ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes(guest.sandboxes) } : {}),
   });
-
-  // Each running invocation by ID: its `waitUntil` work, the controller of its
-  // request's signal, the reader of the stream it answers with, and whether
-  // its client left.
-  const running = new Map();
 
   // The instance of each object in this isolate, by class and key.
   const instances = new Map();
@@ -1970,10 +2063,7 @@
             socketOf(record, described),
           ),
       }),
-      waitUntil(promise) {
-        const settled = Promise.resolve(promise).catch(report);
-        running.get(ops.current())?.waits.push(settled);
-      },
+      waitUntil: keep,
       // Holds new events for the object until `callback` settles; one that
       // fails resets the object.
       exclusive(callback) {
@@ -2117,7 +2207,14 @@
     const number = ops.open();
     run.answer = content.getReader();
     answer(number);
-    await pour(run.answer, number);
+    let whole = false;
+    try {
+      whole = await pour(run.answer, number);
+    } finally {
+      // What is behind a pipe is cancelled later in this turn, and may start
+      // work that the invocation then waits for.
+      if (!whole) await ops.sleep(0);
+    }
   };
 
   const durableFetch = async (id, event, body, namespace) => {
@@ -2145,12 +2242,10 @@
     await respond(id, event, response);
   };
 
-  // Tells an invocation that its client left: its request's signal aborts, and
-  // the stream it answers with is cancelled.
-  const leave = (run, timedOut) => {
-    const reason = timedOut
-      ? new DOMException("the response took longer than wall_ms", "TimeoutError")
-      : new DOMException("the client left", "AbortError");
+  // Tells an invocation that nobody waits for its answer any more: its
+  // request's signal aborts, and the stream it answers with is cancelled.
+  const leave = (run, { name, message }) => {
+    const reason = new DOMException(message, name);
     run.left = true;
     run.controller.abort(reason);
     run.answer?.cancel(reason).catch(ignored);
@@ -2169,7 +2264,7 @@
     }
     if (kind === "left") {
       const run = running.get(id);
-      if (run !== undefined) leave(run, event.timedOut);
+      if (run !== undefined) leave(run, event);
       return;
     }
     const handler = namespace.default;

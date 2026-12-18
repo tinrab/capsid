@@ -30,7 +30,7 @@ use tokio::{
 use crate::{
     alarms::{AlarmSchedule, Due, Note, Ran, now_ms},
     error::{Error, Result},
-    executor::{Job, Pool, stopped},
+    executor::{Job, Pool, Shard, stopped},
     guest::Guest,
     invocation::{
         Address, AlarmRun, Answer, Call, Event, Failure, HttpRequest, HttpResponse, ObjectEvent,
@@ -235,19 +235,19 @@ impl Catalog {
     }
 
     // Lets go of what belongs to shards this host no longer owns: their
-    // sockets close, telling clients to connect again, and their alarms
-    // become the new owner's.
+    // sockets close, telling clients to connect again, their open answers end
+    // a little later, and their alarms become the new owner's.
     fn release(&self, classes: &[HostClass]) {
-        let owns = |class: DurableClassId, shard: u16| {
-            classes.iter().any(|served| {
-                served.id == class && served.owned.iter().any(|owned| owned.index == shard)
-            })
-        };
+        let owned: HashSet<Shard> = classes
+            .iter()
+            .flat_map(|served| served.owned.iter().map(|owned| (served.id, owned.index)))
+            .collect();
         self.sockets.close_shards(
-            owns,
+            |class, shard| owned.contains(&(class, shard)),
             CLOSE_RESTART,
             "the durable moved to another script host",
         );
+        self.pool.keep(owned);
         lock(&self.schedule).retain(|(class, key)| {
             classes.iter().any(|served| {
                 served.id == *class && {

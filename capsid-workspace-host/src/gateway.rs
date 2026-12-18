@@ -5,7 +5,7 @@ use capsid_client::Attachment;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net, with_deadline};
-use capsid_model::{RuntimeMode, cluster::WorkerSession};
+use capsid_model::{Instance, RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::{
     VERSION,
     ports::WORKSPACE_CLIENT,
@@ -87,7 +87,9 @@ impl AttemptGateway for Gateway {
 
     const SERVES_STOPPING: bool = false;
 
-    const ATTEMPT_CONNECTIONS: usize = workspace::MAX_MOUNTS;
+    fn connections(&self, _: &Instance) -> usize {
+        workspace::MAX_MOUNTS
+    }
 
     // Workspaces mount only in Firecracker, so the peer is always the VMM
     // itself, running as the socket's owner.
