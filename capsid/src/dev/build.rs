@@ -25,7 +25,14 @@ pub(crate) async fn build(
     runtime: Runtime,
     output: Output,
 ) -> Result<String> {
-    let base = pinned(&lock.image.reference, &lock.image.manifest);
+    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+    // An image the project sees under the file's name is used as it is when
+    // it is still the one the lock pins; otherwise the base is pulled by the
+    // pinned digest, so a tag that moved since the lock pulls nothing new.
+    let base = match ready(&catalog, &lock.image.reference, runtime) {
+        Some(manifest) if manifest == lock.image.manifest => lock.image.reference.clone(),
+        _ => pinned(&lock.image.reference, &lock.image.manifest),
+    };
     let manifest = base_manifest(client, &base, runtime, output).await?;
     if manifest != lock.image.manifest {
         return Err(Error::precondition_failed(format!(
@@ -85,8 +92,8 @@ pub(crate) async fn build(
     Ok(built.image)
 }
 
-// The base by its manifest, so a tag that moved since the lock pulls nothing
-// new; a name the project gave the image stays a name.
+// The base by its manifest; a name that is no registry reference stays a
+// name.
 fn pinned(reference: &str, manifest: &ContentDigest) -> String {
     match reference.parse::<RegistryReference>() {
         Ok(parsed) => format!("{}/{}@{manifest}", parsed.registry(), parsed.repository()),

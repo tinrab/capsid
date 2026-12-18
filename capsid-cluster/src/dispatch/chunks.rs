@@ -9,6 +9,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     BackupId, CheckpointId, DesiredState, InstanceId, NodeId, RequestId, VolumeId,
+    access::Principal,
     checkpoint::{Checkpoint, Export, State},
     time::UnixMillis,
     volume::{self, Volume, backup::Backup},
@@ -240,7 +241,14 @@ pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Resu
                     RequestId::from_uuid(output.attempt.as_uuid()),
                     &format!("dataset/{}", output.dataset),
                 );
-                store.publish_dataset(id, dataset.id, manifest, now.wall)?;
+                // The version records the instance that wrote it, which is
+                // how `capsid dev run --out` finds its runs' versions.
+                store.set_actor(Some(Principal::Guest {
+                    instance: instance.id,
+                }));
+                let published = store.publish_dataset(id, dataset.id, manifest, now.wall);
+                store.set_actor(None);
+                published?;
                 Ok(None)
             }
         }
