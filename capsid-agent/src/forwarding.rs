@@ -12,7 +12,7 @@ use capsid_guest::{Error, Result, Server, transport::Transport};
 use capsid_protocol::{
     AttemptId,
     forwarding::{self, Request, Response},
-    ports, read_frame, write_frame,
+    guest, ports, read_frame, write_frame,
 };
 
 // The connections from outside the guest that are open now: through a
@@ -44,7 +44,14 @@ impl Drop for Entered {
 pub(crate) struct Forwarding {
     enabled: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
-    server: Option<Server>,
+    server: Server,
+}
+
+// The guest API answers on its port as the sandbox itself, so nobody outside
+// reaches it.
+fn admits(declared: &BTreeSet<NonZeroU16>, request: &Request) -> bool {
+    let attached = request.attached && request.port.get() != guest::LOOPBACK.port();
+    attached || declared.contains(&request.port)
 }
 
 impl Forwarding {
@@ -54,38 +61,29 @@ impl Forwarding {
         attempt: AttemptId,
         carried: Carried,
     ) -> Result<Self> {
-        let ports: BTreeSet<NonZeroU16> = ports
+        let declared: BTreeSet<NonZeroU16> = ports
             .iter()
             .map(|&port| NonZeroU16::new(port).ok_or_else(|| Error::invalid("invalid TCP port")))
             .collect::<Result<_>>()?;
-        if ports.len() > forwarding::MAX_PORTS {
+        if declared.len() > forwarding::MAX_PORTS {
             return Err(Error::invalid("too many declared TCP ports"));
         }
 
         let enabled = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
-        let mut service = Self {
-            enabled: Arc::clone(&enabled),
-            ready: Arc::clone(&ready),
-            server: None,
-        };
-        if ports.is_empty() {
-            return Ok(service);
-        }
-
-        let listener = transport.listen(ports::FORWARDING)?;
-        service.server = Some(Server::start(
-            listener,
+        let (opened, reached) = (Arc::clone(&enabled), Arc::clone(&ready));
+        let server = Server::start(
+            transport.listen(ports::FORWARDING)?,
             "tcp-forwarding",
             move |mut stream, stop| {
                 let open = || {
-                    enabled.load(Ordering::Acquire)
-                        && ready.load(Ordering::Acquire)
+                    opened.load(Ordering::Acquire)
+                        && reached.load(Ordering::Acquire)
                         && !stop.is_stopped()
                 };
                 let request: Request = read_frame(&mut stream)?;
                 let _entered = carried.enter();
-                let target = if request.is_for(attempt) && ports.contains(&request.port) && open() {
+                let target = if request.is_for(attempt) && admits(&declared, &request) && open() {
                     TcpStream::connect_timeout(
                         &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
                         stream.remaining()?,
@@ -102,16 +100,17 @@ impl Forwarding {
                 }
                 Ok(())
             },
-        )?);
-        Ok(service)
+        )?;
+        Ok(Self {
+            enabled,
+            ready,
+            server,
+        })
     }
 
     pub(crate) fn set_active(&self, active: bool) {
-        if self.enabled.swap(active, Ordering::AcqRel)
-            && !active
-            && let Some(server) = &self.server
-        {
-            server.stop();
+        if self.enabled.swap(active, Ordering::AcqRel) && !active {
+            self.server.stop();
         }
     }
 
@@ -122,16 +121,39 @@ impl Forwarding {
     }
 
     pub(crate) fn check(&mut self) -> Result<()> {
-        match &mut self.server {
-            Some(server) => server.check(),
-            None => Ok(()),
-        }
+        self.server.check()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_only_an_attachment_reaches_an_undeclared_port() -> Result<()> {
+        let port = |port: u16| NonZeroU16::new(port).ok_or_else(|| Error::invalid("zero port"));
+        let declared = BTreeSet::from([port(8080)?]);
+        let attempt = AttemptId::new();
+        let cases = [
+            (8080, true, true),
+            (9090, false, true),
+            (7377, false, false),
+        ];
+        for (number, routed, attached) in cases {
+            let number = port(number)?;
+            assert_eq!(
+                admits(&declared, &Request::new(attempt, number)),
+                routed,
+                "{number}"
+            );
+            assert_eq!(
+                admits(&declared, &Request::attached(attempt, number)),
+                attached,
+                "{number}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_only_open_connections_count() {

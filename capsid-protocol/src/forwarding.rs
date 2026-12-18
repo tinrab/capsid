@@ -58,6 +58,11 @@ pub struct Request {
     pub attempt: AttemptId,
 
     pub port: NonZeroU16,
+
+    // From a TCP attachment, whose caller may run commands in the sandbox and
+    // so may reach the ports that it doesn't declare too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
 }
 
 impl Request {
@@ -66,6 +71,14 @@ impl Request {
             version: VERSION,
             attempt,
             port,
+            attached: false,
+        }
+    }
+
+    pub fn attached(attempt: AttemptId, port: NonZeroU16) -> Self {
+        Self {
+            attached: true,
+            ..Self::new(attempt, port)
         }
     }
 

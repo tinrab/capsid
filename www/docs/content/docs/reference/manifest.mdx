@@ -161,7 +161,7 @@ A workload has at most 8 of each.
 | ----------------- | ------- | ----------------------------------------------------------------------------------- |
 | `egress`          | `none`  | `none`, `public`, or an [egress policy](/docs/reference/egress-policy#use-a-policy) |
 | `published_ports` | none    | A list of `[ADDRESS:]HOST_PORT:GUEST_PORT`. The address is `127.0.0.1` if left out  |
-| `exposed_ports`   | none    | Guest ports that `capsid forward` can reach without publishing them                 |
+| `exposed_ports`   | none    | Guest ports that [routes](/docs/reference/route) can lead to                        |
 
 ### `[private_network]`
 

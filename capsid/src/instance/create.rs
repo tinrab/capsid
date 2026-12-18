@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    num::NonZeroU16,
     path::PathBuf,
     process::ExitCode,
     time::Duration,
@@ -152,12 +151,6 @@ pub(crate) struct RunArgs {
     published_ports: Vec<PublishedPort>,
 
     #[arg(
-        long = "expose",
-        help = "A guest port that `capsid forward` reaches without a host listener"
-    )]
-    exposed_ports: Vec<NonZeroU16>,
-
-    #[arg(
         long,
         value_delimiter = ',',
         help = "The kinds of the project's events the guest may read, separated by commas"
@@ -248,7 +241,7 @@ pub(crate) struct RunArgs {
         long,
         value_parser = parse::duration,
         conflicts_with = "auto_remove",
-        help = "Sleep after this long with nothing attached and no command running, such as 10m; the next exec, attach, file operation, SSH session, or port forward wakes the sandbox"
+        help = "Sleep after this long with nothing attached and no command running, such as 10m; the next exec, attach, file operation, SSH session, or connection to one of its ports wakes the sandbox"
     )]
     sleep_after: Option<Duration>,
 
@@ -380,7 +373,6 @@ struct Settings {
     bundles: Vec<bundle::Mount>,
     datasets: Vec<dataset::Mount>,
     published_ports: Vec<PublishedPort>,
-    exposed_ports: Vec<NonZeroU16>,
     events: BTreeSet<event::Kind>,
     functions: BTreeSet<Name>,
     durables: BTreeSet<Name>,
@@ -507,7 +499,6 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         bundles: args.bundles,
         datasets: args.datasets,
         published_ports: args.published_ports,
-        exposed_ports: args.exposed_ports,
         events: args.events.into_iter().collect(),
         functions: args.functions.into_iter().collect(),
         durables: args.durables.into_iter().collect(),
@@ -578,7 +569,7 @@ fn run_spec(
             bundles: settings.bundles,
             datasets: settings.datasets,
             published_ports: settings.published_ports,
-            exposed_ports: settings.exposed_ports,
+            exposed_ports: Vec::new(),
             events: settings.events,
             functions: settings.functions,
             durables: settings.durables,

@@ -118,12 +118,8 @@ pub(crate) fn check_execution(
         workspace::check_instance(&instance)?;
     }
 
-    if let Access::Tcp(port) = access
-        && (!instance.spec.declares_port(port) || !instance.observed_ready())
-    {
-        return Err(Error::denied(
-            "TCP attachment requires a declared port and ready application",
-        ));
+    if access == Access::Tcp && !instance.observed_ready() {
+        return Err(Error::denied("TCP attachment requires a ready application"));
     }
 
     // Logs stay readable after the attempt stops or is replaced.

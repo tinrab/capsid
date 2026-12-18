@@ -175,8 +175,6 @@ def main():
             NAME,
             "--sleep-after",
             "1m",
-            "--expose",
-            str(GUEST_PORT),
             "-w",
             "/root",
             args.image,

@@ -1,5 +1,3 @@
-use std::num::NonZeroU16;
-
 use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
@@ -60,8 +58,6 @@ impl Request for ReserveUpload {
 
 pub(crate) struct TcpAttach {
     pub target: String,
-
-    pub port: NonZeroU16,
 }
 
 impl Request for TcpAttach {
@@ -72,7 +68,13 @@ impl Request for TcpAttach {
     }
 
     fn run(self, context: Context<'_>) -> Result<Target> {
-        tcp_attach(&context, &self.target, self.port)
+        let instance = context.store.find_instance(&self.target)?;
+        if !instance.serves_traffic() {
+            return Err(Error::conflict(
+                "TCP attachment requires a running, ready instance",
+            ));
+        }
+        Ok(Target::of(&instance))
     }
 }
 
@@ -382,22 +384,6 @@ impl Request for Select {
             context.wall,
         )
     }
-}
-
-fn tcp_attach(context: &Context<'_>, target: &str, port: NonZeroU16) -> Result<Target> {
-    let instance = context.store.find_instance(target)?;
-    if !instance.serves_traffic() {
-        return Err(Error::conflict(
-            "TCP attachment requires a running, ready instance",
-        ));
-    }
-
-    if !instance.spec.declares_port(port) {
-        return Err(Error::denied(
-            "guest port is not declared for this instance; publish or expose it when creating it",
-        ));
-    }
-    Ok(Target::of(&instance))
 }
 
 fn run(mut context: Context<'_>, request: RunRequest) -> Result<RunResponse> {

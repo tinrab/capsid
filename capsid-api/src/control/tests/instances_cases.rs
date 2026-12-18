@@ -216,13 +216,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::INSTANCE_TCP],
-        dispatch(
-            instances::TcpAttach {
-                target: target(),
-                port: NonZeroU16::MIN,
-            },
-            &mut world.core,
-        ),
+        dispatch(instances::TcpAttach { target: target() }, &mut world.core),
     );
     cases.hidden(
         &[route::INSTANCE_EGRESS],

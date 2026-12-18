@@ -59,7 +59,6 @@ async fn connect(
     let target = state
         .call(TcpAttach {
             target: instance.id.to_string(),
-            port,
         })
         .await?;
     let guest = state

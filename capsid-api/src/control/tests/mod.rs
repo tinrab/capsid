@@ -17,7 +17,7 @@ mod volumes_cases;
 mod workloads_cases;
 mod workspaces_cases;
 
-use std::{collections::BTreeSet, fs, num::NonZeroU16};
+use std::{collections::BTreeSet, fs};
 
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;

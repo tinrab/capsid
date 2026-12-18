@@ -155,7 +155,7 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
     assert_eq!(first.durable.active_until, UnixMillis::from_ms(IDLE_MS));
     assert!(!first.ready());
     let instance = fixture.launch(&first)?;
-    assert!(instance.spec.declares_port(PORT.try_into()?));
+    assert!(instance.spec.exposed_ports.contains(&PORT.try_into()?));
     assert!(instance.spec.name.as_str().starts_with("chat-"));
 
     let running = fixture.advance(10)?;

@@ -5,7 +5,7 @@ description: Open a shell, run a command, copy files, or forward a port in a san
 
 A controller started with `--ssh-listen` serves SSH for its sandboxes.
 `ssh box@ssh.acme.example` opens a shell in the sandbox `box`, and `ssh box@ssh.acme.example 'make test'` runs a command there, with its output, input, and exit status.
-`scp` and `sftp` copy files in and out, and `ssh -L` reaches a port the sandbox declares.
+`scp` and `sftp` copy files in and out, and `ssh -L` reaches a port on the sandbox's loopback.
 The sandbox runs no `sshd`: the gateway runs the shell through the same exec sessions as `capsid exec -it`, and files through the same operations as `capsid fs`.
 
 People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and the project's grants decide which sandboxes a certificate reaches.
@@ -121,14 +121,14 @@ Changing a file's owner, and making symlinks or hard links, are refused.
 
 ## Forward a port
 
-`ssh -L` reaches a port on the sandbox's own loopback that the sandbox declares, in `exposed_ports` or with `capsid run --expose`, as [`capsid forward`](/docs/concepts/networking#in) does:
+`ssh -L` reaches any port on the sandbox's own loopback, as [`capsid forward`](/docs/concepts/networking#in) does, whether or not the sandbox declares it:
 
 ```sh
 ssh -p 2222 -N -L 8080:localhost:8080 box@203.0.113.10
 ```
 
 The destination host has to be `localhost`, `127.0.0.1`, or `::1`.
-Any other host, and a port the sandbox doesn't declare, is refused, and `ssh` reports `channel open failed`.
+Any other host is refused, and so is port 7377, where the [guest API](/docs/reference/guest-api) answers the sandbox's own programs; `ssh` then reports `channel open failed`.
 
 ## When it fails
 

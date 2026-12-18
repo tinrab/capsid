@@ -133,7 +133,6 @@ def main():
         session.command(
             *("run", "-d", "--name", "box", "--memory-mib", "128"),
             *("--writable-mib", "64", "--user", "0:0", "--entrypoint", "/bin/sh"),
-            *("--expose", "8080"),
             "base",
             "--",
             "-c",
@@ -281,14 +280,17 @@ def main():
         finally:
             tunnel.terminate()
             tunnel.wait(timeout=10)
-        for refused in ("192.0.2.1:8080", "localhost:9090"):
+        # Nothing listens on 9090, and 7377 is the guest API's.
+        for refused in ("192.0.2.1:8080", "localhost:9090", "localhost:7377"):
             stdio = subprocess.run(
                 ["ssh", *ssh.options(), "-W", refused, "box@127.0.0.1"],
                 capture_output=True,
                 timeout=60,
             )
             assert stdio.returncode == 255, (refused, stdio)
-        report.check("ssh_forwards_only_to_a_declared_port_on_the_sandboxs_loopback")
+        report.check(
+            "ssh_forwards_to_an_undeclared_loopback_port_but_not_to_the_guest_api"
+        )
 
         def connects():
             return [

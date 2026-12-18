@@ -54,21 +54,15 @@ pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<ExitCode> 
 
 // Forwards one port of a running instance until Ctrl-C.
 pub(crate) async fn forward(client: &Client, target: &Selector, ports: Ports) -> Result<()> {
-    let instance = resolve(client, target, ports.guest).await?;
+    let instance = resolve(client, target).await?;
     listen(client, instance, ports).await
 }
 
-async fn resolve(client: &Client, target: &Selector, guest: NonZeroU16) -> Result<Instance> {
+async fn resolve(client: &Client, target: &Selector) -> Result<Instance> {
     let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
     if !instance.serves_traffic() {
         return Err(Error::conflict(
             "forward requires a running, ready instance",
-        ));
-    }
-
-    if !instance.spec.declares_port(guest) {
-        return Err(Error::invalid(
-            "guest port is not declared for this instance; publish or expose it when creating it",
         ));
     }
     Ok(instance)

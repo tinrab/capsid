@@ -485,24 +485,23 @@ impl Running<'_> {
     fn tcp(&self, port: NonZeroU16) -> Result<Prepared> {
         let attempt = self.target.attempt;
         let instance = self.instance;
-        if !instance.spec.declares_port(port)
-            || !self
-                .snapshot
-                .observed
-                .serves_traffic(instance.spec.process.readiness.is_some())
+        if !self
+            .snapshot
+            .observed
+            .serves_traffic(instance.spec.process.readiness.is_some())
             || self.config.instance != instance.id
             || self.config.attempt != attempt
             || self.config.spec != instance.spec
         {
             return Err(Error::denied(
-                "TCP attachment requires the current ready attempt and declared port",
+                "TCP attachment requires the current ready attempt",
             ));
         }
 
         let mut wire = self
             .socket
             .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
-        capsid_protocol::write_frame(&mut wire, &forwarding::Request::new(attempt, port))?;
+        capsid_protocol::write_frame(&mut wire, &forwarding::Request::attached(attempt, port))?;
         let response: forwarding::Response = capsid_protocol::read_frame(&mut wire)?;
         response.verify(attempt)?;
         Ok(Prepared::Tcp(detach(wire)?))

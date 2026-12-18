@@ -97,7 +97,7 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Put a running sandbox to sleep: it is captured in place and its VM stops; the next exec, attach, file operation, or forward wakes it"
+        about = "Put a running sandbox to sleep: it is captured in place and its VM stops; the next exec, attach, file operation, or connection to one of its ports wakes it"
     )]
     Sleep {
         target: Selector,

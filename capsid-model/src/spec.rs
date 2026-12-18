@@ -751,16 +751,6 @@ impl InstanceSpec {
             self.private_network.as_ref(),
         )
     }
-
-    // Whether a client may open `port` through the API: a published or an
-    // exposed port.
-    pub fn declares_port(&self, port: NonZeroU16) -> bool {
-        self.exposed_ports.contains(&port)
-            || self
-                .published_ports
-                .iter()
-                .any(|declared| declared.guest_port == port)
-    }
 }
 
 impl Validate for InstanceSpec {
