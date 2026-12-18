@@ -25,6 +25,7 @@ use tokio::{
 };
 
 use crate::{
+    body::Body,
     catalog::Catalog,
     conversion::to_usize,
     error::Error,
@@ -251,7 +252,7 @@ pub(crate) fn get(path: &str) -> HttpRequest {
         method: "GET".to_owned(),
         url: format!("http://rooms.example{path}"),
         headers: Vec::new(),
-        body: Vec::new(),
+        body: Body::default(),
     }
 }
 
@@ -261,7 +262,7 @@ pub(crate) fn method(method: &str, args: &serde_json::Value) -> HttpRequest {
         method: "POST".to_owned(),
         url: "http://rooms.example/".to_owned(),
         headers: vec![(METHOD_HEADER.to_owned(), method.to_owned())],
-        body: args.to_string().into_bytes(),
+        body: args.to_string().into(),
     }
 }
 
@@ -353,7 +354,7 @@ impl Host {
         if answered.status != 200 {
             return Err(format!("{name} answered {}: {}", answered.status, body(&answered)).into());
         }
-        Ok(serde_json::from_slice(&answered.body)?)
+        Ok(serde_json::from_str(&body(&answered))?)
     }
 }
 
@@ -561,14 +562,14 @@ async fn test_objects_call_each_others_methods_through_env() -> Result {
             .await?,
     )?;
     assert_eq!(relayed.status, 200);
-    let value: serde_json::Value = serde_json::from_slice(&relayed.body)?;
+    let value: serde_json::Value = serde_json::from_str(&body(&relayed))?;
     assert_eq!(value, serde_json::json!({"count": 5, "key": second}));
 
     let added = response(
         host.send(&second, method("add", &serde_json::json!([1])))
             .await?,
     )?;
-    let value: serde_json::Value = serde_json::from_slice(&added.body)?;
+    let value: serde_json::Value = serde_json::from_str(&body(&added))?;
     assert_eq!(value["count"], 6);
 
     let missing = response(

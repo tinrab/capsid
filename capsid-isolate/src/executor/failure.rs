@@ -1,4 +1,6 @@
-use crate::executor::ops::MAX_FETCH_BYTES;
+use reqwest::StatusCode;
+
+use crate::body::{BodyError, Left};
 
 // Why a version did not load. A script's author reads these, in the failed
 // version and in its records.
@@ -68,8 +70,20 @@ pub(crate) enum FetchError {
     #[error("fetch failed")]
     Send(#[source] reqwest::Error),
 
-    #[error("the response body is larger than {MAX_FETCH_BYTES} bytes")]
-    TooLarge,
+    #[error(
+        "the server redirected with {0}, which repeats the request's body; a stream can be sent once"
+    )]
+    Redirect(StatusCode),
+
+    #[error("reading the body failed")]
+    Body(#[source] BodyError),
+
+    #[error(transparent)]
+    Left(#[from] Left),
+
+    // The script or the end of its invocation cancelled it.
+    #[error("the request was cancelled")]
+    Cancelled,
 
     #[error("the response cannot be encoded")]
     Encode(#[from] serde_json::Error),

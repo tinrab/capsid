@@ -15,10 +15,11 @@ use reqwest::{
     header::{CONTENT_TYPE, HOST},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, time};
 use url::Url;
 
 use crate::{
+    body::Body,
     error::{Error, Result},
     invocation::{Failure, HttpRequest, HttpResponse, failure},
     storage::{CommitError, Committer, Pending, Stored},
@@ -34,6 +35,10 @@ const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS).saturating_
 pub(crate) struct Guest {
     client: reqwest::Client,
 
+    // The client of calls to objects, whose responses take as long as their
+    // callers read them.
+    calls: reqwest::Client,
+
     base: String,
 
     // The runtime whose event loop the client's connections live on; the
@@ -43,14 +48,12 @@ pub(crate) struct Guest {
 
 impl Guest {
     pub(crate) fn create(runtime: Handle) -> Result<Self> {
+        // Plain HTTP on loopback; no roots, so a bare image without a CA
+        // bundle still builds the client.
+        let builder = || reqwest::Client::builder().no_proxy().tls_certs_only([]);
         Ok(Self {
-            // Plain HTTP on loopback; no roots, so a bare image without a CA
-            // bundle still builds the client.
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .tls_certs_only([])
-                .timeout(GUEST_TIMEOUT)
-                .build()?,
+            client: builder().timeout(GUEST_TIMEOUT).build()?,
+            calls: builder().build()?,
             base: format!("http://{LOOPBACK}{PATH_PREFIX}"),
             runtime,
         })
@@ -120,14 +123,18 @@ impl Guest {
         let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
             failure(StatusCode::BAD_REQUEST, format!("invalid method: {error}"))
         })?;
+        let body = request
+            .body
+            .collect()
+            .await
+            .map_err(|error| failure(StatusCode::BAD_REQUEST, error.to_string()))?;
         let mut builder = self
-            .client
+            .calls
             .request(
                 method,
                 format!("{}{DURABLES_PATH}/{class}/{key}{path}", self.base),
             )
-            .timeout(DURABLE_TIMEOUT)
-            .body(request.body);
+            .body(body);
         for (name, value) in &request.headers {
             if !name.eq_ignore_ascii_case(HOST.as_str()) {
                 builder = builder.header(name, value);
@@ -143,9 +150,14 @@ impl Guest {
             builder = builder.header(HOST, authority);
         }
 
-        let response = builder
-            .send()
+        let response = time::timeout(DURABLE_TIMEOUT, builder.send())
             .await
+            .map_err(|_| {
+                failure(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    format!("durable {class}/{key} did not respond in time"),
+                )
+            })?
             .map_err(|error| unsent(format!("the worker did not pass the call on: {error}")))?;
         let status = response.status().as_u16();
         let failed = response.headers().contains_key(FAILURE_HEADER);
@@ -160,11 +172,11 @@ impl Guest {
                 )
             })
             .collect();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| unsent(format!("the durable's response broke off: {error}")))?;
         if failed {
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| unsent(format!("the durable's response broke off: {error}")))?;
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
             return Err(failure(
                 status,
@@ -175,7 +187,7 @@ impl Guest {
         Ok(HttpResponse {
             status,
             headers,
-            body: body.to_vec(),
+            body: Body::fetched(response),
         })
     }
 }

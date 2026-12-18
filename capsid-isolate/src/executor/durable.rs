@@ -20,6 +20,7 @@ use crate::{
     alarms::{Note, Target, now_ms},
     executor::{
         Breach, Executor, Forgotten, Job,
+        isolate::Input,
         objects::{EXCLUSIVE_LIMIT, Object, Phase, Queued, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
     },
@@ -764,7 +765,7 @@ impl Executor {
                             "content-type".to_owned(),
                             "text/plain; charset=utf-8".to_owned(),
                         )],
-                        body: format!("deleted {}\n", name.describe()).into_bytes(),
+                        body: format!("deleted {}\n", name.describe()).into(),
                     }),
                 );
             }
@@ -860,8 +861,8 @@ impl Executor {
                     .map(|(id, _)| *id)
                     .collect();
                 for id in running {
-                    if let Some(mut current) = state.invocations.remove(&id) {
-                        current.answer(cause.answer());
+                    if let Some(mut current) = state.end(id) {
+                        current.reply(cause.answer());
                         current.error = Some(reason.clone());
                         Record::finished(&state.script, &state.version, &current, Outcome::Reset)
                             .emit(&state.meters);
@@ -924,18 +925,10 @@ impl Executor {
             name,
             incarnation,
         } = forgotten;
-        let Some(isolate) = self.isolates.get(version) else {
-            return;
-        };
-        let Some(budget) = isolate.with_state(|state| Duration::from_millis(state.limits.cpu_ms))
-        else {
-            return;
-        };
         let (kind, meta) = evict_event(name, *incarnation);
-        let turn = self.watchdog.enter(self.slot, isolate.handle(), budget);
-        isolate.dispatch(None, kind, &meta, None);
-        let (used, breach) = turn.finish();
-        self.settle(version, None, used, breach);
+        self.turn(version, None, |isolate| {
+            isolate.dispatch(None, kind, &meta, Input::None);
+        });
     }
 
     // Resets objects whose exclusive section ran too long, and evicts those

@@ -7,10 +7,12 @@ use capsid_model::{
     script::{API_BINDING, LoadedVersion, SANDBOXES_BINDING},
 };
 use capsid_protocol::{guest::REQUEST_HEADER, network::BROKER_URL};
+use hyper::body::Bytes;
 use serde::Serialize;
 use v8::json;
 
 use crate::{
+    body::Body,
     conversion::to_usize,
     executor::{
         failure::{FetchError, LoadError},
@@ -56,6 +58,63 @@ struct GuestBindings<'a> {
     metadata_prefix: &'a str,
 
     request_header: &'a str,
+}
+
+// What an event brings besides its fields: nothing, bytes, or a body to read
+// by its number.
+pub(crate) enum Input {
+    None,
+
+    Bytes(Bytes),
+
+    Source(u32),
+}
+
+// What an op gives the script once it finished.
+enum Value {
+    Nothing,
+
+    End,
+
+    Piece(Bytes),
+
+    // The head of a response, with its body unless the script reads it by
+    // the request's number.
+    Head { meta: String, whole: Option<Bytes> },
+}
+
+impl State {
+    // Takes in what finished, which `Value` is then left of for the script.
+    fn settled(&mut self, settled: Settled) -> Result<Value, FetchError> {
+        Ok(match settled {
+            Settled::Slept => {
+                self.timers = self.timers.saturating_sub(1);
+                Value::Nothing
+            }
+            Settled::Written => Value::Nothing,
+            Settled::Closed { number } => {
+                self.closed_outlet(number);
+                Value::Nothing
+            }
+            Settled::Read {
+                data: Some(data), ..
+            } => Value::Piece(data),
+            Settled::Read { number, data: None } => {
+                self.sources.remove(&number);
+                Value::End
+            }
+            Settled::Fetched { number, meta, body } => {
+                let (whole, stream) = match body {
+                    Body::Whole(bytes) => (Some(bytes), None),
+                    Body::Stream(stream) => (None, Some(stream)),
+                };
+                if !self.opened_source(number, stream) {
+                    return Err(FetchError::Cancelled);
+                }
+                Value::Head { meta, whole }
+            }
+        })
+    }
 }
 
 // One version of a script in its own isolate, with the runtime layer and the
@@ -143,7 +202,7 @@ impl ScriptIsolate {
 
     // Runs one event of invocation `id`, or one that belongs to no
     // invocation.
-    pub(crate) fn dispatch(&self, id: Option<u32>, kind: &str, meta: &str, body: Option<Vec<u8>>) {
+    pub(crate) fn dispatch(&self, id: Option<u32>, kind: &str, meta: &str, body: Input) {
         let mut locker = self.isolate.lock();
         v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
@@ -158,11 +217,12 @@ impl ScriptIsolate {
             return;
         };
         let body: v8::Local<v8::Value> = match body {
-            Some(body) => match ops::uint8_array(tc, body) {
+            Input::None => v8::null(tc).into(),
+            Input::Bytes(bytes) => match ops::uint8_array(tc, bytes.into()) {
                 Some(array) => array.into(),
                 None => v8::null(tc).into(),
             },
-            None => v8::null(tc).into(),
+            Input::Source(number) => v8::Integer::new_from_unsigned(tc, number).into(),
         };
         let namespace = v8::Local::new(tc, &self.namespace);
         let dispatch = v8::Local::new(tc, &self.dispatch);
@@ -187,9 +247,7 @@ impl ScriptIsolate {
         let Some(resolver) = state.promises.remove(&promise) else {
             return;
         };
-        if matches!(result, Ok(Settled::Slept)) {
-            state.timers = state.timers.saturating_sub(1);
-        }
+        let result = result.and_then(|settled| state.settled(settled));
 
         v8::scope!(let scope, &mut *locker);
         let context = v8::Local::new(scope, &self.context);
@@ -197,15 +255,26 @@ impl ScriptIsolate {
         v8::tc_scope!(let tc, scope);
         let resolver = v8::Local::new(tc, &resolver);
         match result {
-            Ok(Settled::Slept) => {
+            Ok(Value::Nothing) => {
                 let value = v8::undefined(tc).into();
                 resolver.resolve(tc, value);
             }
-            Ok(Settled::Fetched { meta, body }) => {
-                if let (Some(meta), Some(body)) =
-                    (v8::String::new(tc, &meta), ops::uint8_array(tc, body))
-                {
-                    let pair = v8::Array::new_with_elements(tc, &[meta.into(), body.into()]);
+            Ok(Value::End) => {
+                let value = v8::null(tc).into();
+                resolver.resolve(tc, value);
+            }
+            Ok(Value::Piece(data)) => {
+                if let Some(array) = ops::uint8_array(tc, data.into()) {
+                    resolver.resolve(tc, array.into());
+                }
+            }
+            Ok(Value::Head { meta, whole }) => {
+                let body: Option<v8::Local<v8::Value>> = match whole {
+                    Some(bytes) => ops::uint8_array(tc, bytes.into()).map(Into::into),
+                    None => Some(v8::Boolean::new(tc, true).into()),
+                };
+                if let (Some(meta), Some(body)) = (v8::String::new(tc, &meta), body) {
+                    let pair = v8::Array::new_with_elements(tc, &[meta.into(), body]);
                     resolver.resolve(tc, pair.into());
                 }
             }
@@ -226,10 +295,7 @@ impl ScriptIsolate {
 }
 
 // The value of a script in `js/`.
-fn evaluate<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
+fn evaluate<'s>(scope: &v8::PinScope<'s, '_>, source: &str) -> Option<v8::Local<'s, v8::Value>> {
     let source = v8::String::new(scope, source)?;
     v8::Script::compile(scope, source, None)?.run(scope)
 }

@@ -9,12 +9,19 @@ use capsid_model::{
     script::{Limits, LoadedVersion},
 };
 use capsid_protocol::ContentDigest;
+use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    executor::{clients::Clients, failure::FetchError, objects::Objects},
-    invocation::{Answer, Call, HttpResponse, ObjectName},
+    body::Body,
+    executor::{
+        body_ops::{Outlet, Source},
+        clients::Clients,
+        failure::FetchError,
+        objects::Objects,
+    },
+    invocation::{Answer, Call, DURABLE_FETCH, FETCH, HttpResponse, ObjectName, Outcome},
     meters::Meters,
     storage::{CommitError, Stored},
 };
@@ -60,12 +67,18 @@ pub(crate) struct State {
     // Where calls to objects through `env` bindings go.
     pub(crate) calls: mpsc::UnboundedSender<Call>,
 
-    // The next ID of a promise or an invocation.
+    // The next ID of a promise, an invocation, a source, or an outlet.
     next_id: u32,
 
     pub(crate) promises: HashMap<u32, v8::Global<v8::PromiseResolver>>,
 
     pub(crate) invocations: HashMap<u32, Invocation>,
+
+    // The requests and bodies the host reads for the running invocations,
+    // and the bodies they write.
+    pub(crate) sources: HashMap<u32, Source>,
+
+    pub(crate) outlets: HashMap<u32, Outlet>,
 
     // What the JavaScript reported during the last turn.
     pub(crate) signals: Vec<Signal>,
@@ -98,6 +111,8 @@ impl State {
             next_id: 0,
             promises: HashMap::new(),
             invocations: HashMap::new(),
+            sources: HashMap::new(),
+            outlets: HashMap::new(),
             signals: Vec::new(),
             ended: Vec::new(),
             timers: 0,
@@ -108,6 +123,38 @@ impl State {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         id
+    }
+
+    // Removes invocation `id` with what it still reads and writes.
+    pub(crate) fn end(&mut self, id: u32) -> Option<Invocation> {
+        let invocation = self.invocations.remove(&id)?;
+        self.release_bodies(id);
+        Some(invocation)
+    }
+
+    // The invocations whose client left since this was last asked: each is
+    // cut short, as `Cancelled`, or as `Timeout` when the client waited for
+    // the whole of `wall_ms`.
+    pub(crate) fn abandoned(&mut self, now: Instant) -> Vec<(u32, Outcome)> {
+        let Self {
+            invocations,
+            outlets,
+            ..
+        } = self;
+        invocations
+            .iter_mut()
+            .filter(|(_, invocation)| invocation.cut.is_none() && invocation.left(outlets))
+            .map(|(id, invocation)| {
+                let waited = invocation.started + Duration::from_millis(invocation.limits.wall_ms);
+                let outcome = if invocation.status.is_none() && waited <= now {
+                    Outcome::Timeout
+                } else {
+                    Outcome::Cancelled
+                };
+                invocation.leave(outcome);
+                (*id, outcome)
+            })
+            .collect()
     }
 }
 
@@ -143,6 +190,13 @@ pub(crate) struct Invocation {
 
     pub(crate) status: Option<u16>,
 
+    // The outlet of the answer's body, while the script writes it.
+    pub(crate) answer: Option<u32>,
+
+    // Why its client won't have a whole answer, which its record then says
+    // whatever the handler does about it.
+    pub(crate) cut: Option<Outcome>,
+
     pub(crate) error: Option<String>,
 
     pub(crate) logs: Vec<LogLine>,
@@ -174,6 +228,8 @@ impl Invocation {
                 + Duration::from_millis(limits.wall_ms.saturating_add(limits.wait_until_ms)),
             reply: Some(reply),
             status: None,
+            answer: None,
+            cut: None,
             error: None,
             logs: Vec::new(),
             truncated: false,
@@ -202,7 +258,29 @@ impl Invocation {
         self.logs.push(LogLine { level, message });
     }
 
-    pub(crate) fn answer(&mut self, answer: Answer) {
+    // What is left is `waitUntil` work, for which the time starts now.
+    pub(crate) fn answered(&mut self) {
+        self.answer = None;
+        self.deadline = Instant::now() + Duration::from_millis(self.limits.wait_until_ms);
+    }
+
+    // Whether the client of a request went before it had the answer.
+    fn left(&self, outlets: &HashMap<u32, Outlet>) -> bool {
+        match (&self.reply, self.answer) {
+            (Some(reply), _) => matches!(self.event, FETCH | DURABLE_FETCH) && reply.is_closed(),
+            (None, Some(number)) => outlets.get(&number).is_some_and(Outlet::left),
+            (None, None) => false,
+        }
+    }
+
+    pub(crate) fn leave(&mut self, outcome: Outcome) {
+        self.cut.get_or_insert(outcome);
+        if self.answer.is_some() {
+            self.answered();
+        }
+    }
+
+    pub(crate) fn reply(&mut self, answer: Answer) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(answer);
         }
@@ -249,11 +327,23 @@ pub(crate) struct EndedAlarm {
 }
 
 pub(crate) enum Signal {
-    Respond { id: u32, response: HttpResponse },
+    Respond {
+        id: u32,
 
-    Fail { id: u32, error: String },
+        response: HttpResponse,
 
-    Done { id: u32 },
+        // Where the script writes the response's body, when it streams it.
+        outlet: Option<u32>,
+    },
+
+    Fail {
+        id: u32,
+        error: String,
+    },
+
+    Done {
+        id: u32,
+    },
 }
 
 // What wakes an executor besides a new job.
@@ -291,5 +381,25 @@ pub(crate) struct Completion {
 pub(crate) enum Settled {
     Slept,
 
-    Fetched { meta: String, body: Vec<u8> },
+    // The head of the response to request `number`, and its body.
+    Fetched {
+        number: u32,
+
+        meta: String,
+
+        body: Body,
+    },
+
+    // The next piece of source `number`, or its end.
+    Read {
+        number: u32,
+        data: Option<Bytes>,
+    },
+
+    Written,
+
+    // The body of outlet `number` ended.
+    Closed {
+        number: u32,
+    },
 }

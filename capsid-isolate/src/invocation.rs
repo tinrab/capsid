@@ -11,16 +11,22 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 
 use crate::{
+    body::Body,
     executor::{Breach, Invocation, LoadError, LogLine},
     meters::Meters,
     sockets::Described,
 };
 
-const DURABLE_FETCH: &str = "durable-fetch";
+pub(crate) const FETCH: &str = "fetch";
+
+pub(crate) const DURABLE_FETCH: &str = "durable-fetch";
 
 const DURABLE_ALARM: &str = "durable-alarm";
 
 const DURABLE_SOCKET: &str = "durable-socket";
+
+// The client of a running request left.
+const LEFT: &str = "left";
 
 pub(crate) struct HttpRequest {
     pub(crate) method: String,
@@ -29,7 +35,7 @@ pub(crate) struct HttpRequest {
 
     pub(crate) headers: Vec<(String, String)>,
 
-    pub(crate) body: Vec<u8>,
+    pub(crate) body: Body,
 }
 
 pub(crate) struct HttpResponse {
@@ -37,7 +43,7 @@ pub(crate) struct HttpResponse {
 
     pub(crate) headers: Vec<(String, String)>,
 
-    pub(crate) body: Vec<u8>,
+    pub(crate) body: Body,
 }
 
 pub(crate) enum Event {
@@ -209,7 +215,7 @@ struct ScheduledMeta<'a> {
 impl Event {
     // The event's kind, its fields as JSON, and its body, as the runtime
     // layer takes them.
-    pub(crate) fn encode(self) -> (&'static str, String, Option<Vec<u8>>) {
+    pub(crate) fn encode(self) -> (&'static str, String, Option<Body>) {
         match self {
             Self::Fetch(request) => {
                 let meta = serde_json::to_string(&FetchMeta {
@@ -218,7 +224,7 @@ impl Event {
                     headers: &request.headers,
                 })
                 .unwrap_or_default();
-                ("fetch", meta, Some(request.body))
+                (FETCH, meta, Some(request.body))
             }
             Self::Scheduled { cron, slot } => {
                 let meta = serde_json::to_string(&ScheduledMeta {
@@ -321,7 +327,7 @@ pub(crate) fn durable_event(
     address: &Address,
     dispatch: Dispatch,
     incarnation: u64,
-) -> (&'static str, String, Option<Vec<u8>>) {
+) -> (&'static str, String, Option<Body>) {
     let (class, key, export) = (&address.name.class, &address.name.key, &address.export);
     match dispatch {
         Dispatch::Fetch(request) => {
@@ -368,7 +374,7 @@ pub(crate) fn durable_event(
                     meta.text = Some(text);
                     None
                 }
-                SocketEvent::Message(Message::Binary(data)) => Some(data.clone()),
+                SocketEvent::Message(Message::Binary(data)) => Some(data.clone().into()),
                 SocketEvent::Close {
                     code,
                     reason,
@@ -402,6 +408,21 @@ pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> (&'static str,
     })
     .unwrap_or_default();
     ("durable-evict", meta)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeftMeta {
+    timed_out: bool,
+}
+
+// The event that tells a request's handler why nobody waits for its answer.
+pub(crate) fn left_event(outcome: Outcome) -> (&'static str, String) {
+    let meta = serde_json::to_string(&LeftMeta {
+        timed_out: matches!(outcome, Outcome::Timeout),
+    })
+    .unwrap_or_default();
+    (LEFT, meta)
 }
 
 // How an invocation ended, for whoever waits on it.
@@ -483,6 +504,9 @@ pub(crate) enum Outcome {
     ExceededMemory,
 
     Timeout,
+
+    // The client left before it had the whole answer.
+    Cancelled,
 
     LoadFailed,
 

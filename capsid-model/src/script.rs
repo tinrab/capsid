@@ -3,7 +3,10 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{is_default, len_u64, named_enum, range};
+use capsid_core::{
+    is_default, len_u64, named_enum, range,
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+};
 use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange};
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +58,9 @@ const HOST_PROGRAM: &str = "/capsid-isolate";
 // daemon's assets, never from a registry or the project's catalog.
 pub const HOST_IMAGE: &str = "capsid-isolate";
 
+// How long a host that is replaced goes on with the answers it streams.
+const HOST_DRAIN_MS: u64 = MINUTE_MS;
+
 // Requests one host replica takes at a time before the autoscaler adds one.
 const HOST_CONCURRENCY: u32 = 64;
 
@@ -102,6 +108,10 @@ pub(crate) const MIN_MEMORY_MIB: u32 = 16;
 pub const MAX_WALL_MS: u64 = 600_000;
 
 pub(crate) const MAX_SUBREQUESTS: u32 = 10_000;
+
+pub(crate) const MIN_STREAM_MS: u64 = SECOND_MS;
+
+pub(crate) const MAX_STREAM_MS: u64 = DAY_MS;
 
 // How a script is reached and what its handlers see. The modules travel
 // beside it in a deploy.
@@ -174,6 +184,9 @@ pub struct Limits {
     // Outbound fetches one invocation may make.
     pub subrequests: u32,
 
+    // How long the body of a streamed response may take.
+    pub stream_ms: u64,
+
     // How long `ctx.waitUntil` work may run after the response.
     pub wait_until_ms: u64,
 }
@@ -186,6 +199,7 @@ impl Default for Limits {
             memory_mib: 128,
             wall_ms: 60_000,
             subrequests: 1000,
+            stream_ms: 600_000,
             wait_until_ms: 30_000,
         }
     }
@@ -201,6 +215,7 @@ impl Limits {
             memory_mib: lower(self.memory_mib, ceiling(Ceiling::ScriptMemoryMib)),
             wall_ms: self.wall_ms.min(ceiling(Ceiling::ScriptWallMs)),
             subrequests: lower(self.subrequests, ceiling(Ceiling::ScriptSubrequests)),
+            stream_ms: self.stream_ms.min(ceiling(Ceiling::ScriptStreamMs)),
             wait_until_ms: self.wait_until_ms.min(ceiling(Ceiling::ScriptWaitUntilMs)),
         }
     }
@@ -228,6 +243,9 @@ pub struct LimitRequest {
     pub subrequests: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_ms: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_until_ms: Option<u64>,
 }
 
@@ -236,12 +254,13 @@ impl LimitRequest {
         *self == Self::default()
     }
 
-    fn requested(&self) -> [(Ceiling, Option<u64>); 5] {
+    fn requested(&self) -> [(Ceiling, Option<u64>); 6] {
         [
             (Ceiling::ScriptCpuMs, self.cpu_ms),
             (Ceiling::ScriptMemoryMib, self.memory_mib.map(u64::from)),
             (Ceiling::ScriptWallMs, self.wall_ms),
             (Ceiling::ScriptSubrequests, self.subrequests.map(u64::from)),
+            (Ceiling::ScriptStreamMs, self.stream_ms),
             (Ceiling::ScriptWaitUntilMs, self.wait_until_ms),
         ]
     }
@@ -264,6 +283,7 @@ impl LimitRequest {
                 resolve(Ceiling::ScriptSubrequests, self.subrequests.map(u64::from))?,
                 "script subrequests",
             )?,
+            stream_ms: resolve(Ceiling::ScriptStreamMs, self.stream_ms)?,
             wait_until_ms: resolve(Ceiling::ScriptWaitUntilMs, self.wait_until_ms)?,
         })
     }
@@ -733,7 +753,10 @@ impl HostSettings {
                 kind: Kind::Service,
                 tcp: Default::default(),
                 job: None,
-                update: Default::default(),
+                update: workload::UpdateSettings {
+                    drain_timeout_ms: HOST_DRAIN_MS,
+                    ..workload::UpdateSettings::default()
+                },
                 volumes: BTreeMap::new(),
                 ordering: Default::default(),
                 actions: BTreeMap::new(),

@@ -658,9 +658,15 @@ impl Catalog {
                     class,
                     key,
                     request,
-                    reply,
+                    mut reply,
                 } = call;
-                let _ = reply.send(catalog.call(&class, &key, request).await);
+                // Its caller may cancel it before it answers.
+                tokio::select! {
+                    answer = catalog.call(&class, &key, request) => {
+                        let _ = reply.send(answer);
+                    }
+                    () = reply.closed() => {}
+                }
             });
         }
     }

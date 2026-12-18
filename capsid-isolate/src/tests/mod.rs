@@ -1,3 +1,4 @@
+mod bodies;
 mod durables;
 mod gates;
 mod sockets;
@@ -25,6 +26,7 @@ use tokio::{
 };
 
 use crate::{
+    body::Body,
     executor::{Breach, Durables, Heap, Job, LoadError, Pool},
     invocation::{Answer, Event, HttpRequest, HttpResponse},
     tests::durables::Memory,
@@ -76,7 +78,7 @@ fn get(path: &str) -> Event {
         method: "GET".to_owned(),
         url: format!("http://scripts.example{path}"),
         headers: vec![("accept".to_owned(), "text/plain".to_owned())],
-        body: Vec::new(),
+        body: Body::default(),
     })
 }
 
@@ -110,7 +112,10 @@ fn response(answer: Answer) -> Result<HttpResponse> {
 }
 
 fn body(response: &HttpResponse) -> String {
-    String::from_utf8_lossy(&response.body).into_owned()
+    match &response.body {
+        Body::Whole(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        Body::Stream(_) => "a stream".to_owned(),
+    }
 }
 
 // A pool whose scripts use no durables.
@@ -619,10 +624,10 @@ async fn test_the_portable_runtime_cases_of_open_compute_pass() -> Result {
         method: "POST".to_owned(),
         url: "http://scripts.example/runtime?b=2&a=1".to_owned(),
         headers: vec![("x-portable".to_owned(), "yes".to_owned())],
-        body: b"portable-body".to_vec(),
+        body: b"portable-body".to_vec().into(),
     });
     let response = response(invoke(&pool, &version, event).await?)?;
-    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    let actual: serde_json::Value = serde_json::from_str(&body(&response))?;
     let expected = serde_json::json!({
         "fetch": {
             "request": true,
@@ -663,7 +668,7 @@ async fn test_env_binds_each_bucket_with_the_r2_methods() -> Result {
         .buckets
         .insert("FILES".to_owned(), "files".parse()?);
     let response = response(invoke(&pool, &loaded, get("/")).await?)?;
-    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    let actual: serde_json::Value = serde_json::from_str(&body(&response))?;
     assert_eq!(actual, serde_json::json!({ "files": true, "other": true }));
     Ok(())
 }
@@ -695,7 +700,7 @@ async fn test_env_binds_each_kms_key_and_authority_with_its_operations() -> Resu
         .ca
         .insert("INTERNAL".to_owned(), "internal".parse()?);
     let response = response(invoke(&pool, &loaded, get("/")).await?)?;
-    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    let actual: serde_json::Value = serde_json::from_str(&body(&response))?;
     assert_eq!(
         actual,
         serde_json::json!({ "orders": true, "internal": true, "other": true })
@@ -736,7 +741,7 @@ async fn test_env_binds_the_project_api_sandboxes_and_functions() -> Result {
         .functions
         .insert("EMBED".to_owned(), "embed".parse()?);
     let response = response(invoke(&pool, &loaded, get("/")).await?)?;
-    let actual: serde_json::Value = serde_json::from_slice(&response.body)?;
+    let actual: serde_json::Value = serde_json::from_str(&body(&response))?;
     assert_eq!(
         actual,
         serde_json::json!({

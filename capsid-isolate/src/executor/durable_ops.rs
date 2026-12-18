@@ -7,6 +7,7 @@ use tokio::{sync::oneshot, task};
 use crate::{
     conversion::to_usize,
     executor::{
+        body_ops::until,
         failure::{FetchError, ParameterError},
         objects::{Objects, Reset},
         ops::{Inbound, Outbound, bytes, current, pending, set, state, text, throw, uint8_array},
@@ -579,16 +580,18 @@ pub(crate) async fn opened(
     }
 }
 
-// `call(class, key, request, body)` sends a request to an object through a
-// binding and settles with the response, as `fetch` does.
+// `call(number, class, key, request, body)` sends a request to an object
+// through a binding and settles with the response, as `fetch` does. Its body
+// is bytes, which the host can send again while a shard moves.
 fn call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let class = text(scope, args.get(0));
-    let key = text(scope, args.get(1));
-    let meta = text(scope, args.get(2));
+    let number = args.get(0).uint32_value(scope).unwrap_or_default();
+    let class = text(scope, args.get(1));
+    let key = text(scope, args.get(2));
+    let meta = text(scope, args.get(3));
     let Ok(outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid durable request");
     };
-    let body = match bytes(args.get(3)) {
+    let body = match bytes(args.get(4)) {
         Ok(body) => body.unwrap_or_default(),
         Err(error) => return throw(scope, &error.to_string()),
     };
@@ -604,42 +607,41 @@ fn call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v
         invocation.subrequests += 1;
     }
 
+    let cancelled = state.cancelled(number);
     let calls = state.calls.clone();
     let gate = gate(scope);
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
     task::spawn_local(async move {
-        if let Err(error) = opened(gate).await {
-            return reporter.complete(Err(error));
-        }
-
-        let (reply, answer) = oneshot::channel();
-        let request = HttpRequest {
-            method: outbound.method,
-            url: outbound.url.clone(),
-            headers: outbound.headers,
-            body,
-        };
-        let sent = calls.send(Call {
-            class,
-            key,
-            request,
-            reply,
-        });
-        let result = match (sent, answer.await) {
-            (Ok(()), Ok(Ok(response))) => {
-                Inbound::of(&response, outbound.url).map(|meta| Settled::Fetched {
-                    meta,
+        let called = async {
+            opened(gate).await?;
+            let (reply, answer) = oneshot::channel();
+            let request = HttpRequest {
+                method: outbound.method,
+                url: outbound.url.clone(),
+                headers: outbound.headers,
+                body: body.into(),
+            };
+            let sent = calls.send(Call {
+                class,
+                key,
+                request,
+                reply,
+            });
+            match (sent, answer.await) {
+                (Ok(()), Ok(Ok(response))) => Ok(Settled::Fetched {
+                    number,
+                    meta: Inbound::of(&response, outbound.url)?,
                     body: response.body,
-                })
+                }),
+                (Ok(()), Ok(Err((_, message)))) => Err(FetchError::Durable(message)),
+                _ => Err(FetchError::Durable(
+                    "the script host stopped before the durable answered".to_owned(),
+                )),
             }
-            (Ok(()), Ok(Err((_, message)))) => Err(FetchError::Durable(message)),
-            _ => Err(FetchError::Durable(
-                "the script host stopped before the durable answered".to_owned(),
-            )),
         };
-        reporter.complete(result);
+        reporter.complete(until(cancelled, called).await);
     });
     rv.set(promise.into());
 }

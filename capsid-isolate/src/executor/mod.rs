@@ -1,3 +1,4 @@
+mod body_ops;
 mod clients;
 mod durable;
 mod durable_ops;
@@ -37,16 +38,19 @@ use v8::V8;
 
 use crate::{
     alarms::Note,
+    body::Body,
     conversion::to_usize,
     error::{Error, Result},
     executor::{
         clients::Clients,
-        isolate::ScriptIsolate,
+        isolate::{Input, ScriptIsolate},
         limits::Watchdog,
         objects::{Object, Objects, Queued},
         state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
-    invocation::{Address, Answer, Call, Event, ObjectEvent, ObjectName, Outcome, Record},
+    invocation::{
+        Address, Answer, Call, Event, ObjectEvent, ObjectName, Outcome, Record, left_event,
+    },
     meters::Meters,
     sockets::Sockets,
     storage::Committer,
@@ -483,7 +487,7 @@ impl Executor {
         version: &LoadedVersion,
         kind: &'static str,
         meta: &str,
-        body: Option<Vec<u8>>,
+        body: Option<Body>,
         reply: oneshot::Sender<Answer>,
         object: Option<(ObjectName, Option<AlarmMark>)>,
     ) {
@@ -509,30 +513,52 @@ impl Executor {
             }
 
             state.invocations.insert(id, invocation);
-            id
+            let input = match body {
+                None => Input::None,
+                Some(Body::Whole(bytes)) => Input::Bytes(bytes),
+                Some(Body::Stream(stream)) => Input::Source(state.add_source(id, Some(stream))),
+            };
+            (id, input)
         });
-        let Some(id) = registered else {
+        let Some((id, input)) = registered else {
             return;
         };
         let budget = Duration::from_millis(version.limits.cpu_ms);
         let handle = isolate.handle();
         let turn = watchdog.enter(slot, handle, budget);
-        isolate.dispatch(Some(id), kind, meta, body);
+        isolate.dispatch(Some(id), kind, meta, input);
         let (used, breach) = turn.finish();
         self.settle(&version.id, Some(id), used, breach);
     }
 
     fn complete(&mut self, completion: Completion) {
-        let Some(isolate) = self.isolates.get_mut(&completion.version) else {
+        let Completion {
+            version,
+            promise,
+            invocation,
+            result,
+        } = completion;
+        self.turn(&version, invocation, |isolate| {
+            isolate.settle(promise, result);
+        });
+    }
+
+    // Runs one turn of `version`'s isolate, if it is still loaded. It may use
+    // what is left of its invocation's CPU time, or a whole budget for work
+    // no invocation waits on.
+    fn turn(
+        &mut self,
+        version: &ContentDigest,
+        invocation: Option<u32>,
+        run: impl FnOnce(&ScriptIsolate),
+    ) {
+        let Some(isolate) = self.isolates.get(version) else {
             return;
         };
-        // A turn may use what is left of its invocation's CPU time, or a
-        // whole budget for work no invocation waits on.
         let remaining = isolate
             .with_state(|state| {
                 let idle = Duration::from_millis(state.limits.cpu_ms);
-                completion
-                    .invocation
+                invocation
                     .and_then(|id| state.invocations.get(&id))
                     .map_or(idle, |invocation| {
                         Duration::from_millis(invocation.limits.cpu_ms)
@@ -542,9 +568,9 @@ impl Executor {
             .unwrap_or_default();
         let handle = isolate.handle();
         let turn = self.watchdog.enter(self.slot, handle, remaining);
-        isolate.settle(completion.promise, completion.result);
+        run(isolate);
         let (used, breach) = turn.finish();
-        self.settle(&completion.version, completion.invocation, used, breach);
+        self.settle(version, invocation, used, breach);
     }
 
     // Ends a turn of `version`'s isolate: commits or rolls back the
@@ -577,15 +603,25 @@ impl Executor {
         self.attend();
     }
 
-    // Answers and drops invocations whose time ran out, and resets or
-    // evicts objects whose time ran out.
+    // Answers and drops invocations whose time ran out, tells those whose
+    // client left, and resets or evicts objects whose time ran out.
     fn sweep(&mut self) {
         let now = Instant::now();
         let mut ended = Vec::new();
-        for isolate in self.isolates.values() {
+        let mut left = Vec::new();
+        for (version, isolate) in &self.isolates {
             isolate.with_state(|state| {
                 expire(state, now);
                 ended.append(&mut state.ended);
+                let abandoned = state.abandoned(now);
+                left.extend(abandoned.into_iter().map(|one| (version.clone(), one)));
+            });
+        }
+
+        for (version, (id, outcome)) in left {
+            let (kind, meta) = left_event(outcome);
+            self.turn(&version, Some(id), |isolate| {
+                isolate.dispatch(Some(id), kind, &meta, Input::None);
             });
         }
 
@@ -611,9 +647,20 @@ fn apply(
 
     for signal in mem::take(&mut state.signals) {
         match signal {
-            Signal::Respond { id, response } => {
+            Signal::Respond {
+                id,
+                response,
+                outlet,
+            } => {
                 if let Some(current) = state.invocations.get_mut(&id) {
                     current.status = Some(response.status);
+                    current.answered();
+                    if outlet.is_some() {
+                        current.answer = outlet;
+                        current.deadline =
+                            Instant::now() + Duration::from_millis(current.limits.stream_ms);
+                    }
+
                     deliver(&state.objects, current, Answer::Response(response));
                 }
             }
@@ -628,22 +675,22 @@ fn apply(
                 }
             }
             Signal::Done { id } => {
-                if let Some(mut current) = state.invocations.remove(&id) {
+                if let Some(mut current) = state.end(id) {
                     let ok = current.error.is_none();
                     if let Some(ended) = current.ended_alarm(ok) {
                         state.ended.push(ended);
                     }
 
-                    current.answer(Answer::Completed);
+                    current.reply(Answer::Completed);
                     if let Some(name) = current.object.clone() {
                         lock(&state.objects).attention.insert(name);
                     }
 
-                    let outcome = if current.error.is_some() {
-                        Outcome::Exception
-                    } else {
-                        Outcome::Ok
+                    let ended = match current.error {
+                        Some(_) => Outcome::Exception,
+                        None => Outcome::Ok,
                     };
+                    let outcome = current.cut.unwrap_or(ended);
                     Record::finished(&state.script, &state.version, &current, outcome)
                         .emit(&state.meters);
                 }
@@ -656,7 +703,7 @@ fn apply(
     };
     let outcome = Outcome::from(breach);
     for (_, mut current) in mem::take(&mut state.invocations) {
-        current.answer(Answer::Exceeded(breach));
+        current.reply(Answer::Exceeded(breach));
         current.error = Some(breach.describe().to_owned());
         Record::finished(&state.script, &state.version, &current, outcome).emit(&state.meters);
     }
@@ -677,7 +724,7 @@ fn deliver(objects: &Mutex<Objects>, invocation: &mut Invocation, answer: Answer
         }
     }
 
-    invocation.answer(answer);
+    invocation.reply(answer);
 }
 
 fn expire(state: &mut State, now: Instant) {
@@ -688,12 +735,12 @@ fn expire(state: &mut State, now: Instant) {
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
-        if let Some(mut current) = state.invocations.remove(&id) {
+        if let Some(mut current) = state.end(id) {
             if let Some(ended) = current.ended_alarm(false) {
                 state.ended.push(ended);
             }
 
-            current.answer(Answer::TimedOut);
+            current.reply(Answer::TimedOut);
             current
                 .error
                 .get_or_insert_with(|| "the invocation ran out of time".to_owned());
@@ -701,8 +748,8 @@ fn expire(state: &mut State, now: Instant) {
                 lock(&state.objects).attention.insert(name);
             }
 
-            Record::finished(&state.script, &state.version, &current, Outcome::Timeout)
-                .emit(&state.meters);
+            let outcome = current.cut.unwrap_or(Outcome::Timeout);
+            Record::finished(&state.script, &state.version, &current, outcome).emit(&state.meters);
         }
     }
 }

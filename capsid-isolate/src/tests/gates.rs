@@ -12,6 +12,7 @@ use capsid_protocol::{ContentDigest, DurableClassId};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
+    body::Body,
     executor::objects::{Object, Objects, Reset},
     invocation::{Address, Answer, HttpResponse, ObjectName},
     sockets::Outgoing,
@@ -71,7 +72,7 @@ fn answer(status: u16) -> Answer {
     Answer::Response(HttpResponse {
         status,
         headers: Vec::new(),
-        body: Vec::new(),
+        body: Body::default(),
     })
 }
 

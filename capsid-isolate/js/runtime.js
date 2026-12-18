@@ -4,7 +4,8 @@
 (ops, streams, values, durables, guest) => {
   "use strict";
 
-  const BYTES = Symbol("bytes");
+  const TAKE = Symbol("take");
+  const FORK = Symbol("fork");
   const encodeText = (text) => ops.encode(String(text));
 
   const define = (name, value) =>
@@ -383,8 +384,8 @@
 
   // Streams
 
-  const { classes: streamClasses } = streams(AbortController, AbortSignal);
-  const { TransformStream } = streamClasses;
+  const { classes: streamClasses, disturbed, teeBytes } = streams(AbortController, AbortSignal);
+  const { ReadableStream, TransformStream } = streamClasses;
 
   // The stream classes of text have the two ends of a transform, and no
   // controller a script could reach.
@@ -898,8 +899,14 @@
     }
   }
 
-  const bodyBytes = (body, headers) => {
+  // What a body is made of: bytes, a stream, or null.
+  const contentOf = (body, headers) => {
     if (body == null) return null;
+    if (body instanceof ReadableStream) {
+      if (body.locked || disturbed(body))
+        throw new TypeError("the stream is locked or was already read");
+      return body;
+    }
     const contentType = (type) => {
       if (!headers.has("content-type")) headers.set("content-type", type);
     };
@@ -914,28 +921,79 @@
     if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
     if (ArrayBuffer.isView(body))
       return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
-    if (typeof body === "object" && typeof body.getReader === "function") {
-      throw new TypeError("streaming bodies are not supported; pass a string or bytes");
-    }
     contentType("text/plain;charset=UTF-8");
     return encodeText(String(body));
   };
 
+  // The most that `text` and the like read of a stream.
+  const MAX_WHOLE_BYTES = 32 * 1024 * 1024;
+
+  const pieceBytes = (piece) => {
+    if (piece instanceof ArrayBuffer || ArrayBuffer.isView(piece)) return viewBytes(piece);
+    throw new TypeError(
+      "a body's stream gives bytes; pipe one of strings through a TextEncoderStream",
+    );
+  };
+
+  const wholeBytes = async (stream) => {
+    const pieces = [];
+    let total = 0;
+    for await (const piece of stream) {
+      const bytes = pieceBytes(piece);
+      total += bytes.length;
+      if (total > MAX_WHOLE_BYTES)
+        throw new TypeError(
+          `the body is larger than ${MAX_WHOLE_BYTES} bytes; read it as a stream`,
+        );
+      pieces.push(bytes);
+    }
+    return pieces.length === 1 ? pieces[0] : joined(pieces);
+  };
+
+  // Holds bytes or a stream. Bytes stay bytes unless something reads the
+  // stream that `body` makes of them.
   class Body {
+    #bytes = null;
+    #stream = null;
     #used = false;
-    constructor(bytes) {
-      this[BYTES] = bytes;
+    constructor(content) {
+      if (content instanceof ReadableStream) this.#stream = content;
+      else this.#bytes = content;
     }
     get body() {
-      return null;
+      if (this.#stream === null && this.#bytes !== null) {
+        const bytes = this.#bytes;
+        this.#stream = new ReadableStream({
+          start(controller) {
+            if (bytes.length > 0) controller.enqueue(bytes.slice());
+            controller.close();
+          },
+        });
+        if (this.#used) this.#stream.cancel();
+      }
+      return this.#stream;
     }
     get bodyUsed() {
-      return this.#used;
+      return this.#used || (this.#stream !== null && disturbed(this.#stream));
     }
-    #consume() {
-      if (this.#used) return Promise.reject(new TypeError("the body was already read"));
-      this.#used = true;
-      return Promise.resolve(this[BYTES] ?? new Uint8Array());
+    // The bytes or the stream, for whatever sends or copies the body.
+    [TAKE]() {
+      if (this.bodyUsed || this.#stream?.locked) throw new TypeError("the body was already read");
+      return this.#bytes ?? this.#stream;
+    }
+    // The same content for another body.
+    [FORK]() {
+      const content = this[TAKE]();
+      if (!(content instanceof ReadableStream)) return content;
+      const [kept, copy] = teeBytes(content);
+      this.#stream = kept;
+      return copy;
+    }
+    async #consume() {
+      const content = this[TAKE]();
+      this.#used = content !== null;
+      if (content instanceof ReadableStream) return wholeBytes(content);
+      return content ?? new Uint8Array();
     }
     async arrayBuffer() {
       const bytes = await this.#consume();
@@ -970,14 +1028,14 @@
       let url;
       let method = "GET";
       let headers;
-      let bytes = null;
+      let content = null;
       let signal;
       let redirect = "follow";
       if (input instanceof Request) {
         url = input.url;
         method = input.method;
         headers = new Headers(input.headers);
-        bytes = input[BYTES];
+        if (init.body == null) content = input[TAKE]();
         signal = input.signal;
         redirect = input.redirect;
       } else {
@@ -990,12 +1048,12 @@
       }
       if (init.headers !== undefined) headers = new Headers(init.headers);
       headers ??= new Headers();
-      if (init.body !== undefined) bytes = bodyBytes(init.body, headers);
-      if (bytes !== null && (method === "GET" || method === "HEAD")) {
+      if (init.body !== undefined) content = contentOf(init.body, headers);
+      if (content !== null && (method === "GET" || method === "HEAD")) {
         throw new TypeError(`a ${method} request cannot have a body`);
       }
       if (init.redirect !== undefined) redirect = String(init.redirect);
-      super(bytes);
+      super(content);
       this.#url = url;
       this.#method = method;
       this.#headers = headers;
@@ -1018,8 +1076,8 @@
       return this.#redirect;
     }
     clone() {
-      if (this.bodyUsed) throw new TypeError("the body was already read");
-      return new Request(this);
+      const content = this[FORK]();
+      return content === null ? new Request(this) : new Request(this, { body: content });
     }
   }
 
@@ -1039,11 +1097,11 @@
         throw new RangeError(`${status} is not a response status`);
       }
       const headers = new Headers(init.headers);
-      const bytes = bodyBytes(body, headers);
-      if (bytes !== null && NULL_BODY.includes(status)) {
+      const content = contentOf(body, headers);
+      if (content !== null && NULL_BODY.includes(status)) {
         throw new TypeError(`a ${status} response cannot have a body`);
       }
-      super(bytes);
+      super(content);
       this.#status = status;
       this.#statusText = String(init.statusText ?? "");
       this.#headers = headers;
@@ -1077,8 +1135,7 @@
       return this.#redirected;
     }
     clone() {
-      if (this.bodyUsed) throw new TypeError("the body was already read");
-      const copy = new Response(this[BYTES], {
+      const copy = new Response(this[FORK](), {
         status: this.#status,
         statusText: this.#statusText,
         headers: this.#headers,
@@ -1100,10 +1157,104 @@
     }
   }
 
+  const ignored = () => {};
+
+  // The stream of a body the host reads, by its number, until `signal` aborts.
+  const sourceStream = (number, signal) => {
+    let abort;
+    const ended = () => signal?.removeEventListener("abort", abort);
+    return new ReadableStream(
+      {
+        start(controller) {
+          abort = () => {
+            ops.cancel(number);
+            controller.error(signal.reason);
+          };
+          signal?.addEventListener("abort", abort);
+        },
+        async pull(controller) {
+          let piece;
+          try {
+            piece = await ops.read(number);
+          } catch (error) {
+            ended();
+            throw error;
+          }
+          if (piece !== null) return controller.enqueue(piece);
+          ended();
+          controller.close();
+        },
+        cancel() {
+          ended();
+          ops.cancel(number);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+  };
+
+  // Writes what `reader` gives into an outlet, each piece once the one before
+  // it was taken, and returns whether it was read to its end. Throws what the
+  // stream fails with, after breaking the outlet's body off.
+  const pour = async (reader, number) => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const bytes = pieceBytes(value);
+        if (bytes.length > 0) await ops.write(number, bytes);
+      }
+      await ops.close(number);
+      return true;
+    } catch (error) {
+      reader.cancel(error).catch(ignored);
+      if (ops.abandon(number)) return false;
+      throw error;
+    }
+  };
+
+  // Calls `send` with a body as the ops take it: bytes, or the number of an
+  // outlet that the stream is poured into meanwhile. When the stream fails,
+  // its error is why the request fails.
+  const sending = async (content, send) => {
+    if (!(content instanceof ReadableStream)) return send(content);
+    const number = ops.open();
+    let failed;
+    pour(content.getReader(), number).catch((error) => {
+      failed = { error };
+    });
+    try {
+      return await send(number);
+    } catch (error) {
+      throw failed === undefined ? error : failed.error;
+    }
+  };
+
+  // Makes a request of the host through `op`, which takes the request's
+  // number and its body, until `signal` aborts.
+  const exchange = async (content, signal, op) => {
+    signal?.throwIfAborted();
+    const number = ops.task();
+    const abort = () => ops.cancel(number);
+    signal?.addEventListener("abort", abort);
+    try {
+      const [answer, body] = await sending(content, (sent) => op(number, sent));
+      signal?.throwIfAborted();
+      return received(answer, body === true ? sourceStream(number, signal) : body);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  };
+
   // The Response for what an op answered: its fields as JSON, and its body.
-  const received = (answer, bytes) => {
+  const received = (answer, content) => {
     const parsed = JSON.parse(answer);
-    const response = new Response(NULL_BODY.includes(parsed.status) ? null : bytes, {
+    const empty = NULL_BODY.includes(parsed.status);
+    if (empty && content instanceof ReadableStream) content.cancel();
+    const response = new Response(empty ? null : content, {
       status: parsed.status < 200 ? 200 : parsed.status,
       statusText: parsed.statusText,
       headers: parsed.headers,
@@ -1113,16 +1264,15 @@
 
   const fetch = async (input, init) => {
     const request = new Request(input, init);
-    request.signal.throwIfAborted();
     const meta = JSON.stringify({
       method: request.method,
       url: request.url,
       headers: [...request.headers],
       redirect: request.redirect,
     });
-    const [answer, bytes] = await ops.fetch(meta, request[BYTES]);
-    request.signal.throwIfAborted();
-    return received(answer, bytes);
+    return exchange(request[TAKE](), request.signal, (number, body) =>
+      ops.fetch(number, meta, body),
+    );
   };
 
   const start = Date.now();
@@ -1176,15 +1326,19 @@
   const SOCKET_HEADER = durables.socketHeader;
 
   // Sends a request to the object `key` of class `cls`; the host holds it
-  // until the caller's own writes are durable.
+  // until the caller's own writes are durable. A streamed body is read first,
+  // since the host may have to send it again while the object's shard moves.
   const callObject = async (cls, key, request) => {
     const meta = JSON.stringify({
       method: request.method,
       url: request.url,
       headers: [...request.headers],
     });
-    const [answer, bytes] = await ops.call(cls, key, meta, request[BYTES]);
-    return received(answer, bytes);
+    const content = request[TAKE]();
+    const bytes = content instanceof ReadableStream ? await wholeBytes(content) : content;
+    return exchange(bytes, request.signal, (number, body) =>
+      ops.call(number, cls, key, meta, body),
+    );
   };
 
   // A handle on one object: `fetch` sends a request, and any other name
@@ -1316,10 +1470,11 @@
   const bucketBinding = (binding) => {
     const send = async (method, path, init = {}) => {
       const headers = new Headers(init.headers);
-      const body = bodyBytes(init.body, headers);
+      const content = contentOf(init.body, headers);
       const meta = JSON.stringify({ method, url: path, headers: [...headers] });
-      const [answer, bytes] = await ops.bucket(binding, meta, body);
-      return received(answer, bytes);
+      return exchange(content, undefined, (number, body) =>
+        ops.bucket(binding, number, meta, body),
+      );
     };
     const keyPath = (route, key) => `/${route}?key=${encodeURIComponent(String(key))}`;
 
@@ -1424,10 +1579,9 @@
   // the script on each, and the gateway checks what the script may do.
   const guestCall = async (method, path, init = {}) => {
     const headers = new Headers(init.headers);
-    const body = init.bytes ?? bodyBytes(init.body, headers);
+    const content = contentOf(init.body, headers);
     const meta = JSON.stringify({ method, url: path, headers: [...headers] });
-    const [answer, bytes] = await ops.guest(meta, body);
-    return received(answer, bytes);
+    return exchange(content, init.signal, (number, body) => ops.guest(number, meta, body));
   };
 
   const guestJson = async (method, path, value, what, headers = {}) => {
@@ -1458,7 +1612,8 @@
       const url = new URL(request.url);
       return guestCall(request.method, `/api/${url.pathname.slice(4)}${url.search}`, {
         headers: request.headers,
-        bytes: request[BYTES],
+        body: request[TAKE](),
+        signal: request.signal,
       });
     },
   });
@@ -1668,8 +1823,10 @@
     ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes(guest.sandboxes) } : {}),
   });
 
-  // The waitUntil work of each running invocation, by ID.
-  const pending = new Map();
+  // Each running invocation by ID: its `waitUntil` work, the controller of its
+  // request's signal, the reader of the stream it answers with, and whether
+  // its client left.
+  const running = new Map();
 
   // The instance of each object in this isolate, by class and key.
   const instances = new Map();
@@ -1815,7 +1972,7 @@
       }),
       waitUntil(promise) {
         const settled = Promise.resolve(promise).catch(report);
-        pending.get(ops.current())?.push(settled);
+        running.get(ops.current())?.waits.push(settled);
       },
       // Holds new events for the object until `callback` settles; one that
       // fails resets the object.
@@ -1928,13 +2085,44 @@
     }
   };
 
-  const durableFetch = async (id, event, body, namespace) => {
-    const record = await objectRecord(event, namespace);
-    const request = new Request(event.url, {
+  // The request an event brings; its signal aborts when its client leaves.
+  const requestOf = (id, event, body) => {
+    let content = typeof body === "number" ? sourceStream(body) : body;
+    // A GET or HEAD request may come with a body, which the standard's Request
+    // can't have.
+    if (content instanceof ReadableStream && ["GET", "HEAD"].includes(event.method)) {
+      content.cancel();
+      content = null;
+    }
+    return new Request(event.url, {
       method: event.method,
       headers: event.headers,
-      body: body === null || body.length === 0 ? undefined : body,
+      body: content === null || content.length === 0 ? undefined : content,
+      signal: running.get(id).controller.signal,
     });
+  };
+
+  // Answers invocation `id`, and returns once the whole body was read or the
+  // client left.
+  const respond = async (id, event, response) => {
+    const run = running.get(id);
+    const content = response[TAKE]();
+    const answer = (body) =>
+      ops.respond(id, response.status, JSON.stringify([...response.headers]), body);
+    if (!(content instanceof ReadableStream)) return answer(content);
+    if (event.method === "HEAD" || run.left) {
+      content.cancel().catch(ignored);
+      return answer(false);
+    }
+    const number = ops.open();
+    run.answer = content.getReader();
+    answer(number);
+    await pour(run.answer, number);
+  };
+
+  const durableFetch = async (id, event, body, namespace) => {
+    const record = await objectRecord(event, namespace);
+    const request = requestOf(id, event, body);
     const method = request.headers.get(METHOD_HEADER);
     if (method !== null) {
       try {
@@ -1954,12 +2142,24 @@
     const response = await record.instance.fetch(request);
     if (!(response instanceof Response))
       throw new TypeError("the durable's fetch did not return a Response");
-    ops.respond(id, response.status, JSON.stringify([...response.headers]), response[BYTES]);
+    await respond(id, event, response);
+  };
+
+  // Tells an invocation that its client left: its request's signal aborts, and
+  // the stream it answers with is cancelled.
+  const leave = (run, timedOut) => {
+    const reason = timedOut
+      ? new DOMException("the response took longer than wall_ms", "TimeoutError")
+      : new DOMException("the client left", "AbortError");
+    run.left = true;
+    run.controller.abort(reason);
+    run.answer?.cancel(reason).catch(ignored);
   };
 
   // Runs one event for invocation `id` and reports through the ops: the
-  // response or the failure, then the end of its `waitUntil` work. An
-  // eviction belongs to no invocation and only drops an instance.
+  // response or the failure, then the end of its `waitUntil` work. `body` is
+  // null, bytes, or the number of a body to read. An eviction belongs to no
+  // invocation and only drops an instance.
   return (id, kind, meta, body, namespace) => {
     const event = JSON.parse(meta);
     if (kind === "durable-evict") {
@@ -1967,9 +2167,14 @@
       if (instances.get(name)?.incarnation === event.incarnation) instances.delete(name);
       return;
     }
+    if (kind === "left") {
+      const run = running.get(id);
+      if (run !== undefined) leave(run, event.timedOut);
+      return;
+    }
     const handler = namespace.default;
     const waits = [];
-    pending.set(id, waits);
+    running.set(id, { waits, controller: new AbortController(), answer: undefined, left: false });
     const ctx = Object.freeze({
       waitUntil(promise) {
         waits.push(Promise.resolve(promise).catch(report));
@@ -1981,15 +2186,10 @@
         if (kind === "fetch") {
           if (typeof handler?.fetch !== "function")
             throw new TypeError("the script exports no fetch handler");
-          const request = new Request(event.url, {
-            method: event.method,
-            headers: event.headers,
-            body: body === null || body.length === 0 ? undefined : body,
-          });
-          const response = await handler.fetch(request, env, ctx);
+          const response = await handler.fetch(requestOf(id, event, body), env, ctx);
           if (!(response instanceof Response))
             throw new TypeError("the fetch handler did not return a Response");
-          ops.respond(id, response.status, JSON.stringify([...response.headers]), response[BYTES]);
+          await respond(id, event, response);
         } else if (kind === "durable-fetch") {
           await durableFetch(id, event, body, namespace);
         } else if (kind === "durable-alarm") {
@@ -2017,7 +2217,7 @@
         await Promise.allSettled(waits.slice(settled));
         settled = count;
       }
-      pending.delete(id);
+      running.delete(id);
       ops.done(id);
     })();
   };

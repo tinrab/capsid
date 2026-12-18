@@ -78,6 +78,7 @@ named_enum! {
         ScriptMemoryMib = "script_memory_mib",
         ScriptWallMs = "script_wall_ms",
         ScriptSubrequests = "script_subrequests",
+        ScriptStreamMs = "script_stream_ms",
         ScriptWaitUntilMs = "script_wait_until_ms",
         // Fixed when a class is created.
         DurableShards = "durable_shards",
@@ -127,6 +128,7 @@ impl Ceiling {
             Self::ScriptMemoryMib => u64::from(script::MAX_MEMORY_MIB),
             Self::ScriptWallMs | Self::ScriptWaitUntilMs => script::MAX_WALL_MS,
             Self::ScriptSubrequests => u64::from(script::MAX_SUBREQUESTS),
+            Self::ScriptStreamMs => script::MAX_STREAM_MS,
             Self::DurableShards => u64::from(durable::MAX_SHARDS),
             Self::DurableStorageMib => u64::from(durable::MAX_STORAGE_MIB),
             Self::DurableWaiting => len_u64(durable::MAX_WAITING),
@@ -151,6 +153,7 @@ impl Ceiling {
             Self::FunctionSetupTimeoutMs => function::MIN_SETUP_TIMEOUT_MS,
             Self::FunctionIdleMs => function::MIN_IDLE_MS,
             Self::DurableAlarmMs => durable::MIN_ALARM_MS,
+            Self::ScriptStreamMs => script::MIN_STREAM_MS,
             Self::InstanceGpus
             | Self::FunctionWarm
             | Self::InstancePriority
@@ -201,6 +204,7 @@ impl Ceiling {
             Self::ScriptMemoryMib => Some(u64::from(limits.memory_mib)),
             Self::ScriptWallMs => Some(limits.wall_ms),
             Self::ScriptSubrequests => Some(u64::from(limits.subrequests)),
+            Self::ScriptStreamMs => Some(limits.stream_ms),
             Self::ScriptWaitUntilMs => Some(limits.wait_until_ms),
             Self::DurableShards => Some(u64::from(durable::DEFAULT_SHARDS)),
             Self::DurableStorageMib => Some(u64::from(durable::DEFAULT_STORAGE_MIB)),
@@ -222,6 +226,7 @@ impl Ceiling {
                 | Self::ScriptMemoryMib
                 | Self::ScriptWallMs
                 | Self::ScriptSubrequests
+                | Self::ScriptStreamMs
                 | Self::ScriptWaitUntilMs
                 | Self::DurableShards
                 | Self::DurableStorageMib

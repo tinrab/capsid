@@ -6,10 +6,9 @@ use capsid_model::{
     durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, INSPECT_HEADER, KEY_HEADER},
     script::SCRIPT_HEADER,
 };
-use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
-    body::{Bytes, Incoming},
+    body::Incoming,
     header::{self, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
@@ -20,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{
+    body::{Body, Upload},
     catalog::{Catalog, Target},
     connection,
     error::Result,
@@ -27,9 +27,6 @@ use crate::{
     invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, ObjectEvent, Record, failure},
     sockets::{SOCKET_HEADER, parse_id},
 };
-
-// The largest request body a script receives.
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 // Headers that route a request on this host and never reach a script.
 const ROUTING: [&str; 5] = [
@@ -55,7 +52,7 @@ const HOP_BY_HOP: [&str; 7] = [
     "upgrade",
 ];
 
-type Reply = Response<Full<Bytes>>;
+type Reply = Response<Body>;
 
 // Serves the control port. A request names its script in the script header,
 // which edges and `capsid script fetch` set, or an object by its class and key
@@ -78,7 +75,7 @@ pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) -> Resul
 }
 
 fn plain(status: StatusCode, message: &str) -> Reply {
-    let mut reply = Response::new(Full::new(Bytes::from(format!("{message}\n"))));
+    let mut reply = Response::new(Body::from(format!("{message}\n")));
     *reply.status_mut() = status;
     reply.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -132,7 +129,7 @@ async fn respond(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Result<R
             format!("script {name} could not be loaded: {}", error.report()),
         )
     })?;
-    let event = Event::Fetch(incoming(request, host.as_deref().unwrap_or(&name)).await?);
+    let event = Event::Fetch(incoming(request, host.as_deref().unwrap_or(&name)));
     let wall = Duration::from_millis(version.limits.wall_ms);
     let answer = catalog
         .invoke(wall, |reply| Job::Invoke {
@@ -163,7 +160,7 @@ async fn respond_durable(
         let state = catalog.inspect(class, key).await?;
         let body = serde_json::to_vec(&state)
             .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let mut reply = Response::new(Full::new(Bytes::from(body)));
+        let mut reply = Response::new(Body::from(body));
         reply.headers_mut().insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
@@ -173,7 +170,7 @@ async fn respond_durable(
 
     let socket_key = websocket_key(&request)?;
     let upgrade = socket_key.as_ref().map(|_| upgrade::on(&mut request));
-    let mut request = incoming(request, host.unwrap_or("durable")).await?;
+    let mut request = incoming(request, host.unwrap_or("durable"));
     // The object sees that the client asked for a socket.
     if socket_key.is_some() {
         request
@@ -279,7 +276,7 @@ fn switched(
             format!("durable {class}/{key} answered with a socket it did not accept"),
         )
     })?;
-    let mut reply = Response::new(Full::new(Bytes::new()));
+    let mut reply = Response::new(Body::default());
     *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
     for (name, value) in &response.headers {
         if HOP_BY_HOP.contains(&name.as_str()) || name == "content-length" || name == SOCKET_HEADER
@@ -332,18 +329,8 @@ fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Fail
 
 // The request a script or an object receives for `request`, addressed to
 // `host`.
-async fn incoming(request: Request<Incoming>, host: &str) -> Result<HttpRequest, Failure> {
+fn incoming(request: Request<Incoming>, host: &str) -> HttpRequest {
     let (parts, body) = request.into_parts();
-    let body = Limited::new(body, MAX_BODY_BYTES)
-        .collect()
-        .await
-        .map_err(|_| {
-            failure(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("the request body is larger than {MAX_BODY_BYTES} bytes"),
-            )
-        })?
-        .to_bytes();
     let headers = parts
         .headers
         .iter()
@@ -358,12 +345,12 @@ async fn incoming(request: Request<Incoming>, host: &str) -> Result<HttpRequest,
         })
         .collect();
     let path = parts.uri.path_and_query().map_or("/", |path| path.as_str());
-    Ok(HttpRequest {
+    HttpRequest {
         method: parts.method.as_str().to_owned(),
         url: format!("http://{host}{path}"),
         headers,
-        body: body.to_vec(),
-    })
+        body: Body::stream(Upload::new(body)),
+    }
 }
 
 // The reply to the client of `name` for how its invocation ended.
@@ -372,11 +359,13 @@ fn answered(name: &str, answer: Answer) -> Result<Reply, Failure> {
 }
 
 fn forwarded(response: HttpResponse) -> Reply {
-    let mut reply = Response::new(Full::new(Bytes::from(response.body)));
+    let whole = matches!(response.body, Body::Whole(_));
+    let mut reply = Response::new(response.body);
     *reply.status_mut() =
         StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (name, value) in response.headers {
-        if HOP_BY_HOP.contains(&name.as_str()) || name == "content-length" {
+        // The length of a whole body is that of its bytes.
+        if HOP_BY_HOP.contains(&name.as_str()) || (whole && name == "content-length") {
             continue;
         }
 

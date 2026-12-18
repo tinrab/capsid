@@ -14,17 +14,16 @@ use tokio::{sync::mpsc, task, time};
 use url::quirks;
 
 use crate::{
+    body::{Body, Reader},
     conversion::{to_u16, to_usize},
     executor::{
+        body_ops::{self, Argument, until},
         durable_ops,
         failure::{FetchError, NotBytes},
         state::{Completion, MAX_TIMERS, Settled, Signal, State, Wake},
     },
     invocation::HttpResponse,
 };
-
-// The most a fetched response body may hold.
-pub(crate) const MAX_FETCH_BYTES: usize = 32 * 1024 * 1024;
 
 // The longest single timer.
 const MAX_SLEEP_MS: i64 = DAY_MS.cast_signed();
@@ -50,6 +49,12 @@ pub(crate) struct Outbound {
 
     #[serde(default)]
     redirect: String,
+}
+
+impl Outbound {
+    fn follows(&self) -> bool {
+        self.redirect == "follow"
+    }
 }
 
 #[derive(Serialize)]
@@ -112,6 +117,7 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "random", random)?;
     set(scope, ops, "digest", digest)?;
     set(scope, ops, "url", url)?;
+    body_ops::install(scope, ops)?;
     durable_ops::install(scope, ops)?;
     Some(ops)
 }
@@ -186,6 +192,9 @@ fn log(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Ret
     }
 }
 
+// `respond(id, status, headers, body)` answers an invocation with bytes, with
+// the number of an outlet, or with nothing: `false` says that the body was
+// left out, as for a HEAD request, so its headers may give its length.
 fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
     let id = args.get(0).uint32_value(scope).unwrap_or_default();
     let status = args
@@ -197,9 +206,18 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
     let Ok(headers) = serde_json::from_str::<Vec<(String, String)>>(&headers) else {
         return throw(scope, "invalid response headers");
     };
-    let body = match bytes(args.get(3)) {
-        Ok(body) => body.unwrap_or_default(),
-        Err(error) => return throw(scope, &error.to_string()),
+    let (body, outlet) = if args.get(3).is_false() {
+        (Body::Stream(Box::pin(Reader::ended())), None)
+    } else {
+        match body_ops::body_argument(scope, args.get(3)) {
+            Ok(Some(Argument::Outlet { number, reader })) => {
+                let reader = reader.with_length(&headers);
+                (Body::Stream(Box::pin(reader)), Some(number))
+            }
+            Ok(Some(Argument::Bytes(bytes))) => (Body::Whole(bytes), None),
+            Ok(None) => (Body::default(), None),
+            Err(error) => return throw(scope, &error.to_string()),
+        }
     };
     if let Some(state) = state(scope) {
         state.signals.push(Signal::Respond {
@@ -209,6 +227,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
                 headers,
                 body,
             },
+            outlet,
         });
     }
 }
@@ -297,34 +316,40 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     rv.set(promise.into());
 }
 
+// `fetch(number, request, body)` sends request `number` and settles when the
+// head of its response arrives, with the head and either the body's bytes or
+// true, for a body to read by the request's number.
 fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let meta = text(scope, args.get(0));
+    let number = args.get(0).uint32_value(scope).unwrap_or_default();
+    let meta = text(scope, args.get(1));
     let Ok(outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid fetch request");
     };
-    let body = match bytes(args.get(1)) {
+    let body = match body_ops::body_argument(scope, args.get(2)) {
         Ok(body) => body,
         Err(error) => return throw(scope, &error.to_string()),
     };
     let Some(state) = state(scope) else {
         return;
     };
-    let client = state.clients.client(outbound.redirect == "follow");
-    if let Some(promise) = send(scope, client, outbound, body) {
+    let client = state.clients.client(outbound.follows());
+    if let Some(promise) = send(scope, number, client, outbound, body) {
         rv.set(promise.into());
     }
 }
 
 // A request to a bucket the version binds in `env`, through the guest API,
 // which the gateway checks against the buckets the project's scripts bind.
-// `url` is the path under the bucket, such as `/objects?key=a`.
+// `url` is the path under the bucket, such as `/objects?key=a`; the other
+// arguments are those of `fetch`.
 fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
     let binding = text(scope, args.get(0));
-    let meta = text(scope, args.get(1));
+    let number = args.get(1).uint32_value(scope).unwrap_or_default();
+    let meta = text(scope, args.get(2));
     let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid bucket request");
     };
-    let body = match bytes(args.get(2)) {
+    let body = match body_ops::body_argument(scope, args.get(3)) {
         Ok(body) => body,
         Err(error) => return throw(scope, &error.to_string()),
     };
@@ -353,7 +378,7 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     outbound.url = url;
     signed(&mut outbound, &state.script);
     let client = state.clients.guest();
-    if let Some(promise) = send(scope, client, outbound, body) {
+    if let Some(promise) = send(scope, number, client, outbound, body) {
         rv.set(promise.into());
     }
 }
@@ -365,13 +390,15 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 const GUEST_PATHS: [&str; 5] = ["/api/", "/children", "/functions/", "/kms/", "/ca/"];
 
 // A request through the guest API on behalf of the calling script; `url` is
-// the path under `/v1`, such as `/api/projects`.
+// the path under `/v1`, such as `/api/projects`, and the arguments are those
+// of `fetch`.
 fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let meta = text(scope, args.get(0));
+    let number = args.get(0).uint32_value(scope).unwrap_or_default();
+    let meta = text(scope, args.get(1));
     let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid guest API request");
     };
-    let body = match bytes(args.get(1)) {
+    let body = match body_ops::body_argument(scope, args.get(2)) {
         Ok(body) => body,
         Err(error) => return throw(scope, &error.to_string()),
     };
@@ -396,7 +423,7 @@ fn guest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     outbound.url = url;
     signed(&mut outbound, &state.script);
     let client = state.clients.guest();
-    if let Some(promise) = send(scope, client, outbound, body) {
+    if let Some(promise) = send(scope, number, client, outbound, body) {
         rv.set(promise.into());
     }
 }
@@ -417,9 +444,10 @@ fn signed(outbound: &mut Outbound, script: &str) {
 // limit sends nothing.
 fn send<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    number: u32,
     client: reqwest::Client,
     outbound: Outbound,
-    body: Option<Vec<u8>>,
+    body: Option<Argument>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let invocation = current(scope);
     let state = state(scope)?;
@@ -432,14 +460,17 @@ fn send<'s>(
         invocation.subrequests += 1;
     }
 
+    let cancelled = state.cancelled(number);
+    let body = body.map(|body| body.body(&outbound.headers));
     let gate = durable_ops::gate(scope);
     let (promise, reporter) = pending(scope)?;
     task::spawn_local(async move {
-        if let Err(error) = durable_ops::opened(gate).await {
-            return reporter.complete(Err(error));
-        }
-
-        reporter.complete(perform(client, outbound, body).await);
+        let sent = async {
+            durable_ops::opened(gate).await?;
+            let (meta, body) = perform(client, outbound, body).await?;
+            Ok(Settled::Fetched { number, meta, body })
+        };
+        reporter.complete(until(cancelled, sent).await);
     });
     Some(promise)
 }
@@ -447,8 +478,8 @@ fn send<'s>(
 async fn perform(
     client: reqwest::Client,
     outbound: Outbound,
-    body: Option<Vec<u8>>,
-) -> Result<Settled, FetchError> {
+    body: Option<Body>,
+) -> Result<(String, Body), FetchError> {
     let Ok(method) = reqwest::Method::from_bytes(outbound.method.as_bytes()) else {
         return Err(FetchError::Method(outbound.method));
     };
@@ -460,28 +491,35 @@ async fn perform(
         return Err(FetchError::Scheme(url.scheme().to_owned()));
     }
 
+    let streamed = matches!(body, Some(Body::Stream(_)));
     let mut request = client.request(method, url.clone());
     for (name, value) in &outbound.headers {
-        if !SKIPPED_HEADERS.contains(&name.as_str()) {
+        // Only a script knows how long the body is that it streams.
+        let length = streamed && name == "content-length";
+        if length || !SKIPPED_HEADERS.contains(&name.as_str()) {
             request = request.header(name.as_str(), value.as_str());
         }
     }
 
-    if let Some(body) = body {
-        request = request.body(body);
-    }
-
-    let mut response = request.send().await.map_err(FetchError::Send)?;
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(FetchError::Send)? {
-        if data.len() + chunk.len() > MAX_FETCH_BYTES {
-            return Err(FetchError::TooLarge);
-        }
-
-        data.extend_from_slice(&chunk);
-    }
-
+    request = match body {
+        Some(Body::Whole(bytes)) => request.body(bytes),
+        Some(Body::Stream(stream)) => request.body(reqwest::Body::wrap(stream)),
+        None => request,
+    };
+    let response = request.send().await.map_err(FetchError::Send)?;
     let status = response.status();
+    // The client returns a redirect that it can't follow, as these repeat
+    // the body.
+    if streamed
+        && outbound.follows()
+        && matches!(
+            status,
+            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
+        )
+    {
+        return Err(FetchError::Redirect(status));
+    }
+
     let inbound = Inbound {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().to_owned(),
@@ -498,8 +536,7 @@ async fn perform(
         redirected: *response.url() != url,
         url: response.url().to_string(),
     };
-    let meta = serde_json::to_string(&inbound)?;
-    Ok(Settled::Fetched { meta, body: data })
+    Ok((serde_json::to_string(&inbound)?, Body::fetched(response)))
 }
 
 fn encode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {

@@ -1473,11 +1473,8 @@
 
   return {
     classes,
-    // Whether a reader has the stream, or it was read or cancelled.
-    used: (stream) => {
-      const { reader, disturbed } = readableSlots(stream);
-      return reader !== undefined || disturbed;
-    },
+    // Whether the stream was read or cancelled.
+    disturbed: (stream) => readableSlots(stream).disturbed,
     // Two branches of a stream of bytes that share no buffer.
     teeBytes: (stream) => teeReadable(readableSlots(stream), true),
   };
