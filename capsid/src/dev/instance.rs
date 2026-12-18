@@ -8,13 +8,13 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::millis;
+use capsid_core::{millis, named_enum};
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Name, RequestId, Runtime, Selector,
+    DesiredState, EgressPolicy, Instance, Launch, Name, RequestId, Runtime, Selector,
     access::Whoami,
-    api::route,
+    api::{ALL_PROJECTS, route},
     checkpoint::{
         Checkpoint, CreateRequest as CheckpointRequest, ShareRequest as CheckpointShare,
         State as CheckpointState,
@@ -274,7 +274,11 @@ pub(crate) async fn up(
             .await?;
         }
 
-        deploy(&target.client, spec, output).await?;
+        if !found.file.stays_awake(name) {
+            let_sleep(found, &mut spec, output);
+        }
+
+        deploy_awake(&target.client, spec, output).await?;
         services.push(name.to_string());
     }
 
@@ -341,10 +345,10 @@ pub(crate) async fn up(
 
     let mut spec = box_spec(BOX, found, launch)?;
     spec.template.seed = prebuild.as_ref().map(|(record, _)| record.id.to_string());
-    deploy(&target.client, spec, output).await?;
+    let_sleep(found, &mut spec, output);
+    deploy_awake(&target.client, spec, output).await?;
     if prebuild.is_some() {
-        let box_ = find_box(&target).await?;
-        push::push(&target.client, &target.path, found, &box_, output).await?;
+        push_to_box(&target, found, output).await?;
     }
 
     let up = Up {
@@ -661,6 +665,37 @@ async fn deploy(client: &Client, spec: Spec, output: Output) -> Result<()> {
     Ok(())
 }
 
+// Sets the file's idle time, or says why the sandbox stays awake.
+fn let_sleep(found: &Found, spec: &mut Spec, output: Output) {
+    let name = spec.template.name.clone();
+    if let Err(reason) = found.file.dev.let_sleep(spec) {
+        output.progress(format_args!("up: {name} stays awake when idle: {reason}"));
+    }
+}
+
+// Deploys `spec`, and wakes its replica if it sleeps with nothing to change.
+async fn deploy_awake(client: &Client, spec: Spec, output: Output) -> Result<()> {
+    let name: Selector = spec.template.name.parse()?;
+    deploy(client, spec, output).await?;
+    awake_replica(client, &name).await?;
+    Ok(())
+}
+
+// The replica of a workload, which wakes first if it sleeps; None for one
+// without a replica.
+async fn awake_replica(client: &Client, name: &Selector) -> Result<Option<Instance>> {
+    let inspection: WorkloadInspection = client.get(&route::workload(name)).await?;
+    let found = inspection
+        .replicas
+        .into_iter()
+        .find_map(|replica| replica.instance);
+    let Some(instance) = found else {
+        return Ok(None);
+    };
+    let id: Selector = instance.id.to_string().parse()?;
+    Ok(Some(client.post_empty(&route::instance_wake(&id)).await?))
+}
+
 async fn ensure_project(client: &Client, found: &Found, target: &Target) -> Result<()> {
     let path = route::project(route::project_target(&target.path));
     match client.get::<ProjectInspection>(&path).await {
@@ -826,10 +861,8 @@ pub(crate) async fn fork(
     for name in workloads {
         let selector: Selector = name.parse()?;
         let inspection: WorkloadInspection = source.client.get(&route::workload(&selector)).await?;
-        let instance = inspection
-            .replicas
-            .iter()
-            .find_map(|replica| replica.instance.as_ref())
+        let instance = awake_replica(&source.client, &selector)
+            .await?
             .ok_or_else(|| {
                 Error::precondition_failed(format!(
                     "{name} of {} is not running; run `capsid dev up`",
@@ -837,7 +870,7 @@ pub(crate) async fn fork(
                 ))
             })?;
         output.progress(format_args!("fork: checkpointing {name}"));
-        let record = capture_shared(&source.client, instance, None).await?;
+        let record = capture_shared(&source.client, &instance, None).await?;
         seeds.push((inspection, record));
     }
 
@@ -946,6 +979,42 @@ async fn like_network(client: &Client, source: &Network) -> Result<Network> {
     Ok(client.post(route::NETWORKS, &request).await?)
 }
 
+named_enum! {
+    // What an instance's box and services do, taken together.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    enum Activity {
+        Running = "running",
+        Sleeping = "sleeping",
+        Stopped = "stopped",
+    }
+}
+
+impl Activity {
+    // An instance runs while anything in it does, and sleeps once the last of
+    // it has fallen asleep.
+    fn of<'a>(sandboxes: impl Iterator<Item = &'a Instance>) -> Self {
+        let mut activity = Self::Stopped;
+        for sandbox in sandboxes {
+            if sandbox.desired == DesiredState::Running {
+                return Self::Running;
+            }
+
+            if sandbox.asleep() {
+                activity = Self::Sleeping;
+            }
+        }
+        activity
+    }
+}
+
+#[derive(Serialize)]
+struct Listed<'a> {
+    #[serde(flatten)]
+    project: &'a Project,
+
+    state: Activity,
+}
+
 // The instances below the current project.
 pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
@@ -954,16 +1023,26 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     // Forks are listed by their path below the current project, under their
     // instance.
     let above = format!("{parent}/");
-    let instances: Vec<&Project> = projects
+    let every = client.clone().in_project(Some(ALL_PROJECTS.to_owned()));
+    let sandboxes: Vec<Instance> = every.get(route::INSTANCES).await?;
+    let instances: Vec<Listed<'_>> = projects
         .iter()
         .filter(|project| {
             project.labels.get(TAG_ENVIRONMENT).is_some() && project.path.starts_with(&above)
         })
+        .map(|project| Listed {
+            project,
+            state: Activity::of(
+                sandboxes
+                    .iter()
+                    .filter(|sandbox| sandbox.project == project.id),
+            ),
+        })
         .collect();
-    let mut table = Table::new("NAME\tENVIRONMENT\tCREATOR\tCREATED");
-    for project in &instances {
+    let mut table = Table::new("NAME\tSTATE\tENVIRONMENT\tCREATOR\tCREATED");
+    for Listed { project, state } in &instances {
         table.row(format_args!(
-            "{}\t{}\t{}\t{}",
+            "{}\t{state}\t{}\t{}\t{}",
             project.path.strip_prefix(&above).unwrap_or(&project.path),
             project.labels.get(TAG_ENVIRONMENT).unwrap_or("-"),
             project
@@ -978,30 +1057,20 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-// The box's running instance.
+// The box's instance, awake.
 async fn find_box(target: &Target) -> Result<Instance> {
-    let selector: Selector = BOX.parse()?;
-    let inspection: WorkloadInspection = match target.client.get(&route::workload(&selector)).await
-    {
-        Ok(inspection) => inspection,
-        Err(error) if error.is_not_found() => {
-            return Err(Error::not_found(format!(
-                "{} has no box; run `capsid dev up`",
-                target.path
-            )));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    inspection
-        .replicas
-        .into_iter()
-        .find_map(|replica| replica.instance)
-        .ok_or_else(|| {
-            Error::precondition_failed(format!(
-                "the box of {} is not running; run `capsid dev up`",
-                target.path
-            ))
-        })
+    match awake_replica(&target.client, &BOX.parse()?).await {
+        Ok(Some(instance)) => Ok(instance),
+        Ok(None) => Err(Error::precondition_failed(format!(
+            "the box of {} is not running; run `capsid dev up`",
+            target.path
+        ))),
+        Err(error) if error.is_not_found() => Err(Error::not_found(format!(
+            "{} has no box; run `capsid dev up`",
+            target.path
+        ))),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn exec(
@@ -1041,6 +1110,14 @@ pub(crate) async fn shell(
     .await
 }
 
+// Finds the box again for each push, since a sleep and a new revision each
+// give it a new attempt.
+async fn push_to_box(target: &Target, found: &Found, output: Output) -> Result<()> {
+    let box_ = find_box(target).await?;
+    push::push(&target.client, &target.path, found, &box_, output).await?;
+    Ok(())
+}
+
 pub(crate) async fn sync(
     client: &Client,
     found: &Found,
@@ -1048,8 +1125,7 @@ pub(crate) async fn sync(
     output: Output,
 ) -> Result<ExitCode> {
     let target = target(client, args.selected.instance).await?;
-    let box_ = find_box(&target).await?;
-    push::push(&target.client, &target.path, found, &box_, output).await?;
+    push_to_box(&target, found, output).await?;
     if !args.watch {
         return Ok(ExitCode::SUCCESS);
     }
@@ -1080,8 +1156,8 @@ pub(crate) async fn sync(
             current = settled;
         }
 
-        match push::push(&target.client, &target.path, found, &box_, output).await {
-            Ok(_) => pushed = current,
+        match push_to_box(&target, found, output).await {
+            Ok(()) => pushed = current,
             Err(error) => eprintln!("push failed: {error}"),
         }
     }

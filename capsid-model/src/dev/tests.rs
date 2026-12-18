@@ -173,3 +173,35 @@ fn test_imports_and_secrets_parse_and_neither_may_collide() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn test_the_box_and_services_sleep_unless_the_file_says_otherwise() -> Result {
+    let sleeping = |text: &str| -> Result<Option<u64>> {
+        let file = parse(text)?;
+        let name = "db".parse()?;
+        let mut spec = file.service(&name)?;
+        if !file.stays_awake(&name) {
+            file.dev.let_sleep(&mut spec)?;
+        }
+        Ok(spec.template.sleep_after_ms)
+    };
+    let with = |service: &str, dev: &str| {
+        FULL.replace("exposed_ports = [5432]", service)
+            .replace("forward = [5173]", dev)
+    };
+    assert_eq!(sleeping(FULL)?, Some(30 * MINUTE_MS));
+    assert_eq!(sleeping(&with("", "sleep_after_ms = 60000"))?, Some(60_000));
+    assert_eq!(sleeping(&with("", "sleep_after_ms = 0"))?, None);
+    assert_eq!(sleeping(&with("sleep_after_ms = 0", ""))?, None);
+    assert_eq!(
+        sleeping(&with("sleep_after_ms = 120000", "sleep_after_ms = 0"))?,
+        Some(120_000)
+    );
+    let reason = sleeping(&with("replicas = 2", "")).err();
+    assert!(
+        reason.is_some_and(|reason| reason.to_string().contains("one replica")),
+        "a service with two replicas stays awake"
+    );
+    assert!(parse(&with("", "sleep_after_ms = 1000")).is_err());
+    Ok(())
+}

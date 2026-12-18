@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, num::NonZeroU16, path::Path};
 
 use capsid_core::{
     is_default,
-    units::{KIB, MIB},
+    units::{KIB, MIB, MINUTE_MS},
 };
 use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_input};
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use crate::{
     image::steps::{Step, validate_steps},
     private_network::{Import, MAX_IMPORTS},
     secrets::{SecretBindings, validate_secret_bindings},
+    spec::validate_sleep_after,
     workload::Spec,
 };
 
@@ -43,6 +44,13 @@ const DEFAULT_WORKING_DIRECTORY: &str = "/work";
 
 // The service of an instance that runs the environment, with `/work`.
 pub const BOX: &str = "box";
+
+const SLEEP_AFTER: &str = "sleep_after_ms";
+
+const DEFAULT_SLEEP_AFTER_MS: u64 = 30 * MINUTE_MS;
+
+// How a file turns sleep off, for the instance or for one service.
+const NEVER_SLEEP: u64 = 0;
 
 const DEFAULT_VCPUS: u8 = 2;
 
@@ -142,7 +150,7 @@ pub struct Sync {
     pub exclude: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dev {
     // Ports of the box that `capsid dev forward` forwards.
@@ -158,6 +166,38 @@ pub struct Dev {
     // imports, and the box and the services allow.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import: Vec<Import>,
+
+    // How long the box, and each service that says nothing itself, stays idle
+    // before it sleeps; 0 for never.
+    #[serde(default = "default_sleep_after_ms")]
+    pub sleep_after_ms: u64,
+}
+
+impl Default for Dev {
+    fn default() -> Self {
+        Self {
+            forward: Vec::new(),
+            prebuild: Vec::new(),
+            import: Vec::new(),
+            sleep_after_ms: default_sleep_after_ms(),
+        }
+    }
+}
+
+impl Dev {
+    // Lets the one replica of `spec` sleep when idle; an error says why it
+    // can't, and leaves `spec` as it is.
+    pub fn let_sleep(&self, spec: &mut Spec) -> Result<()> {
+        if self.sleep_after_ms == NEVER_SLEEP || spec.template.sleep_after_ms.is_some() {
+            return Ok(());
+        }
+
+        let mut sleeping = spec.clone();
+        sleeping.template.sleep_after_ms = Some(self.sleep_after_ms);
+        sleeping.validate()?;
+        *spec = sleeping;
+        Ok(())
+    }
 }
 
 impl Default for Nix {
@@ -186,6 +226,14 @@ impl File {
         Ok(file)
     }
 
+    // Whether the file keeps a service awake with `sleep_after_ms = 0`.
+    pub fn stays_awake(&self, name: &Name) -> bool {
+        self.services
+            .get(name)
+            .and_then(|table| table.get(SLEEP_AFTER)?.as_integer())
+            == Some(0)
+    }
+
     // A service's manifest, as `capsid deploy` takes it.
     pub fn service(&self, name: &Name) -> Result<Spec> {
         let mut table = self
@@ -199,6 +247,10 @@ impl File {
                     "services.{name}: `{field}` comes from the table's name"
                 )));
             }
+        }
+
+        if self.stays_awake(name) {
+            table.remove(SLEEP_AFTER);
         }
 
         table.insert("name".to_owned(), name.to_string().into());
@@ -321,6 +373,10 @@ impl Validate for File {
             return Err(Error::invalid(
                 "environment's vcpus, memory_mib, and writable_mib are positive",
             ));
+        }
+
+        if self.dev.sleep_after_ms != NEVER_SLEEP {
+            validate_sleep_after(self.dev.sleep_after_ms)?;
         }
 
         if self.sync.exclude.len() > MAX_EXCLUDES {
@@ -508,6 +564,10 @@ fn default_working_directory() -> String {
 
 fn default_nixpkgs() -> String {
     DEFAULT_NIXPKGS.to_owned()
+}
+
+fn default_sleep_after_ms() -> u64 {
+    DEFAULT_SLEEP_AFTER_MS
 }
 
 fn default_vcpus() -> u8 {

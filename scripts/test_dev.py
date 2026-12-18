@@ -12,7 +12,9 @@ A prebuild saves a box after its first start, and a new box starts from it.
 files included, into two projects below it.
 
 A token that holds only `developer` on the team's project runs the
-instance's commands, which write in the instance's own project. The team
+instance's commands, which write in the instance's own project. A box that
+sleeps wakes for `dev exec`, for a push of `dev sync --watch`, and for a fork,
+and the service it calls wakes for the call. The team
 shares a secret and a `db` service, and the box reads the one and calls the
 other.
 
@@ -20,6 +22,7 @@ Nix packages need the network and are not covered here. Requires KVM.
 """
 
 import os
+import signal
 import subprocess
 
 from acceptance_arguments import suite_parser
@@ -236,6 +239,86 @@ def main():
 
         value = kv("suite-box")
         assert len(value.strip()) == 36, value
+
+        def replica(name):
+            inspection = developer.json(*instance, "workload", "inspect", name)
+            return next(
+                entry["instance"]
+                for entry in inspection["replicas"]
+                if entry["replica"]["state"]["kind"] == "bound"
+            )
+
+        # Both replicas asleep; one that still settles a wake answers busy.
+        def put_to_sleep():
+            for name in ("box", "kv"):
+                target = replica(name)["id"]
+                developer.wait(
+                    lambda target=target: (
+                        developer.execute(
+                            *instance, "sleep", target, expected=None, timeout=150
+                        ).returncode
+                        == 0
+                    ),
+                    60,
+                    1,
+                    description=f"the sleep of {name}",
+                )
+            return developer.wait(
+                lambda: "sleeping" in dev("ls").stdout, 120, 1, description="the sleep"
+            )
+
+        assert replica("box")["spec"]["sleep_after_ms"] == 30 * 60 * 1000
+        assert replica("kv")["spec"]["sleep_after_ms"] == 30 * 60 * 1000
+        assert "running" in dev("ls").stdout
+        dev(
+            "exec", *box, "--", "/bin/sh", "-c",
+            "(/bin/busybox sleep 86400 & echo $! > /work/scratch/pid) >/dev/null 2>&1",
+        )  # fmt: skip
+        slept = {name: replica(name)["attempt"] for name in ("box", "kv")}
+        put_to_sleep()
+        assert kv("suite-box") == value
+        alive = dev(
+            "exec", *box, "--", "/bin/sh", "-c", "kill -0 $(cat /work/scratch/pid)"
+        )
+        assert alive.returncode == 0, alive
+        assert all(replica(name)["attempt"] != slept[name] for name in slept), slept
+        report.check("exec_wakes_a_sleeping_box_and_its_call_wakes_the_service")
+
+        watch = subprocess.Popen(
+            [developer.capsid, "dev", "sync", *box, "--watch"],
+            env=developer.environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            # It watches once the first push is done.
+            for line in watch.stderr:
+                if line.startswith(b"watching "):
+                    break
+            put_to_sleep()
+            (tree / "watched.txt").write_text("after a sleep\n")
+            developer.wait(
+                lambda: replica("box")["desired"] == "running",
+                120,
+                1,
+                description="the watch waking the box",
+            )
+            arrived = developer.wait(
+                lambda: developer.execute(
+                    *instance, "fs", "cat", replica("box")["id"], "/work/watched.txt",
+                    expected=None, timeout=150,
+                ).stdout,
+                60,
+                1,
+                description="the watched file",
+            )  # fmt: skip
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+        assert arrived == "after a sleep\n", arrived
+        report.check("a_watch_pushes_to_a_box_that_slept_since_it_started")
+
+        put_to_sleep()
         dev("fork", "--from", "suite-box", "--count", "2", timeout=1800)
         for copy in ("suite-box/fork-1", "suite-box/fork-2"):
             assert kv(copy) == value, copy

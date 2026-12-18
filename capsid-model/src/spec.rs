@@ -527,14 +527,7 @@ impl Sleeper {
         let Some(after) = sleep_after_ms else {
             return Ok(());
         };
-        if !(MIN_SLEEP_AFTER_MS..=MAX_SLEEP_AFTER_MS).contains(&after) {
-            return Err(Error::invalid(format!(
-                "a sandbox sleeps after being idle for {} minute to {} days",
-                MIN_SLEEP_AFTER_MS / MINUTE_MS,
-                MAX_SLEEP_AFTER_MS / DAY_MS
-            )));
-        }
-
+        validate_sleep_after(after)?;
         let refused = if self.runtime != Runtime::Firecracker {
             Some("only a Firecracker sandbox can sleep")
         } else if self.auto_remove {
@@ -547,6 +540,18 @@ impl Sleeper {
             None
         };
         refused.map_or(Ok(()), |reason| Err(Error::invalid(reason)))
+    }
+}
+
+pub(crate) fn validate_sleep_after(after_ms: u64) -> Result<()> {
+    if (MIN_SLEEP_AFTER_MS..=MAX_SLEEP_AFTER_MS).contains(&after_ms) {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "a sandbox sleeps after being idle for {} minute to {} days",
+            MIN_SLEEP_AFTER_MS / MINUTE_MS,
+            MAX_SLEEP_AFTER_MS / DAY_MS
+        )))
     }
 }
 
@@ -688,13 +693,15 @@ impl InstanceSpec {
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
-    // has its own name, placement, tags, network attachment, and volumes.
+    // has its own name, placement, tags, network attachment, volumes, and time
+    // to sleep after.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
         expected.placement.clone_from(&self.placement);
         expected.tags.clone_from(&self.tags);
         expected.private_network.clone_from(&self.private_network);
+        expected.sleep_after_ms = self.sleep_after_ms;
         // A replica's identity, like its name, is its own; the restored memory
         // holds the source's.
         for name in IDENTITY {

@@ -106,13 +106,16 @@ A service of an instance, with the fields of a [service manifest](/docs/referenc
 The ports in `exposed_ports` are what the service provides on the instance's private network, where the box reaches it as `NAME:PORT`.
 A file declares at most 16 services, and none may be named `box`.
 
+Its `sleep_after_ms` may also be `0`, which keeps the service awake whatever `[dev]` says.
+
 ## `[dev]`
 
-| Field      | Default | Meaning                                                                                                        |
-| ---------- | ------- | -------------------------------------------------------------------------------------------------------------- |
-| `forward`  | none    | At most 16 ports of the box that `capsid dev forward` forwards                                                 |
-| `prebuild` | none    | At most 32 shell commands the box runs in its working directory at its first start, after the copy of the tree |
-| `import`   | none    | At most 16 services of networks above, as `NETWORK/SERVICE`, which the instance's network imports              |
+| Field            | Default               | Meaning                                                                                                                                                |
+| ---------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `forward`        | none                  | At most 16 ports of the box that `capsid dev forward` forwards                                                                                         |
+| `prebuild`       | none                  | At most 32 shell commands the box runs in its working directory at its first start, after the copy of the tree                                         |
+| `import`         | none                  | At most 16 services of networks above, as `NETWORK/SERVICE`, which the instance's network imports                                                      |
+| `sleep_after_ms` | 1,800,000, 30 minutes | How long the box, and each service that doesn't say itself, stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services); 0 for never |
 
 ## `capsid.lock`
 
@@ -170,16 +173,17 @@ Creating it takes a role that may create projects in the current one, such as [`
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `dev up [NAME] [--gpu KIND:N]`                          | Creates the project, its network `dev`, the file's services, and the box                                                              |
 | `dev down [--purge]`                                    | Removes the box and the services, keeping the project and the box's `/work`; `--purge` removes all                                    |
-| `dev ls`                                                | The instances below the current project, with who created each                                                                        |
+| `dev ls`                                                | The instances below the current project, `running`, `sleeping`, or `stopped`, with who created each                                   |
 | `dev exec -- COMMAND`                                   | Pushes, then runs `COMMAND` in the box, with a terminal when there is one                                                             |
 | `dev shell`                                             | Pushes, then starts a login shell in the box                                                                                          |
 | `dev sync [--watch]`                                    | Pushes; `--watch` pushes again whenever the tree changes                                                                              |
 | `dev pull PATH`                                         | Copies a path from the box into the tree                                                                                              |
 | `dev diff`                                              | Prints the box's changes since the last push as a patch, which `git apply` takes                                                      |
 | `dev forward [PORT...]`                                 | Forwards the box's ports, or those in `[dev] forward`, to the same ports on this machine                                              |
-| `dev fork [NAME...] [--count N] [--from NAME] [--keep]` | Copies a running instance into projects below it, `fork-1` to `fork-N` by default                                                     |
+| `dev fork [NAME...] [--count N] [--from NAME] [--keep]` | Copies an instance into projects below it, waking what sleeps, `fork-1` to `fork-N` by default                                        |
 | `dev prebuild [--rm]`                                   | Saves a box after its first start and the `[dev] prebuild` commands, for new boxes below to start from; `--rm` removes the saved ones |
 
 Each of these but `up`, `ls`, `fork`, and `prebuild` takes `--instance NAME`, as do `dev lock`, `dev build`, and `dev run`, where `NAME` may be a path below the current project, such as `dev-ana/fork-2`.
+Those that use the box wake it first if it sleeps.
 A push sends whole files, at most 256 MiB each.
 `dev diff` needs `git` in the image or in `packages`.

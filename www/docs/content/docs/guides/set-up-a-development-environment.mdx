@@ -97,6 +97,27 @@ With [`developer`](/docs/reference/roles#projects-you-create), you administer th
 Your laptop's files win, and paths the snapshot leaves out, such as `node_modules/`, belong to the box, so its build caches stay warm.
 `capsid dev shell` opens a shell there, and `capsid dev sync --watch` pushes every change you save.
 
+## Leave it
+
+You don't have to stop an instance when you go.
+The box and each of its services [sleep](/docs/guides/let-idle-sandboxes-sleep) after 30 minutes without use, give their memory back, and stop counting against the project's quota for CPUs and memory.
+A box is in use while a command or a shell runs in it, or a connection to one of its ports is open; a dev server that nobody is connected to sleeps with it, and goes on when it wakes.
+
+The next `dev exec`, `dev shell`, or push wakes the box where it was, and the box's first connection to the database wakes the database.
+Connections that were open before the sleep are closed, so a program that keeps one to its database has to open it again, as it would after the database restarts.
+`capsid.lifecycle()` in the [Python SDK](/docs/guides/let-idle-sandboxes-sleep#know-when-it-slept) tells a program that it woke.
+
+```toml
+[dev]
+sleep_after_ms = 7200000 # two hours; 0 for never
+```
+
+A service that works without being called, such as one that reads a queue, sleeps too when nobody connects to it.
+Give it `sleep_after_ms = 0` in its own table to keep it awake.
+A box on a GPU runs under gVisor, which can't sleep, and `dev up` says so.
+
+`capsid dev ls` shows which instances run and which sleep.
+
 ## Give it services
 
 Services the code talks to go in the same file, each as a [service manifest](/docs/reference/manifest) without `name` and `kind`:

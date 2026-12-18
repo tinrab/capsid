@@ -58,6 +58,7 @@ An instance is a project of your own below the current one, `dev-PERSON` by defa
 Every `dev` command that writes, runs included, works in an instance, so a developer needs only to be able to create projects in the team's project, which the `developer` role gives, and administers the instances they create.
 `capsid dev exec -- COMMAND` sends what changed in your tree to the box, then runs the command there, so build caches such as `target/` or `node_modules/` stay warm between commands.
 The services and the box share the instance's private network, so the box reaches `db:5432` by name.
+After 30 minutes without use, the box and the services [sleep](/docs/guides/let-idle-sandboxes-sleep), and the next command or push wakes them where they were.
 An agent gets an instance of its own the same way, and `capsid dev diff` gives its work back as a patch.
 
 ## How a team lays it out
