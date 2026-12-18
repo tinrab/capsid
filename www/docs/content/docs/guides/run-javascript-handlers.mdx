@@ -175,12 +175,38 @@ const text = object ? await object.text() : null;
 The binding has the methods of Cloudflare R2's; the [reference](/docs/reference/script#buckets) lists them.
 The host reaches buckets through Capsid, so this works without egress.
 
+## Stream an answer
+
+A script can send its answer in pieces, such as server-sent events:
+
+```js
+export default {
+  async fetch(request) {
+    async function* ticks() {
+      for (let tick = 1; tick <= 5; tick++) {
+        yield `data: ${tick}\n\n`;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    const body = ReadableStream.from(ticks()).pipeThrough(new TextEncoderStream());
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+  },
+};
+```
+
+`capsid script fetch` prints each piece when it arrives.
+If the client leaves, the stream is cancelled and the generator stops at its `yield`.
+
+To pass on what another server sends, return its response, as `return fetch(url)`, or pipe `response.body` through a `TransformStream` to change it.
+A stream may take 10 minutes, unless you raise [`stream_ms`](/docs/reference/script#limits).
+[Serve a model from Python](/docs/guides/serve-a-model#put-a-script-in-front) shows a script that streams what a function yields.
+
 ## Act on the cluster
 
 A script can do more of Capsid through `env`, each with its own entry in `script.toml`:
 
 - `env.CAPSID.fetch('/v1/...')` calls the project API with the roles you grant to `script/NAME`, such as `capsid access grant viewer --to script/hello`.
-- `[functions]` binds Python [functions](/docs/guides/deploy-python-functions) it calls with JSON.
+- `[functions]` binds Python [functions](/docs/guides/deploy-python-functions) it calls with JSON, and whose yielded values it can read while they run.
 - `[sandboxes]` gives it a budget of sandboxes to start, run commands in, and remove.
 - `events` lists kinds of the project's events that its `event` handler gets, such as `events = ["instance"]` to react when a sandbox stops.
 

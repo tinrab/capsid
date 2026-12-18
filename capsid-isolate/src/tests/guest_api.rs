@@ -276,20 +276,22 @@ async fn test_a_function_streams_the_values_it_yields() -> Result {
     let (text, _pool) = run(
         address,
         r#"const values = [];
-        try { for await (const value of env.CHAT.stream("hi", 2)) values.push(value); }
+        try { for await (const value of env.CHAT.method("tell").stream("hi", 2)) values.push(value); }
         catch (error) { return Response.json([...values, error.message]); }"#,
     )
     .await?;
     assert_eq!(text, r#"[{"n":1},"é","boom"]"#);
     asked_for(&asked, "answers").await?;
     let asked = lock(&asked);
-    assert_eq!(asked["calls"]["calls"][0]["stream"], true);
+    let call = &asked["calls"]["calls"][0];
+    assert_eq!(call["stream"], true);
+    assert_eq!(
+        call["input"]["data"],
+        encoded(r#"{"args":["hi",2],"kwargs":{},"method":"tell"}"#)
+    );
     assert_eq!(asked["stream"]["attempt"], "at-1");
     assert_eq!(asked["stream"]["offset"], 20);
-    assert_eq!(
-        asked["answers"]["received"][0],
-        asked["calls"]["calls"][0]["id"]
-    );
+    assert_eq!(asked["answers"]["received"][0], call["id"]);
     Ok(())
 }
 

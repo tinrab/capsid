@@ -18,6 +18,10 @@ that a script reads and writes a bucket that its `[buckets]` table binds.
 A script calls the project API through `env.CAPSID` with only the roles
 granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
 its output, and its `event` handler receives the project's instance events.
+A script stores a 64 MiB upload in a bucket and serves it again through a route,
+without holding it whole, and `examples/scripts/assistant` sends what a Python
+method yields as server-sent events while the method runs, keeps the answer,
+and has its call cancelled when the client leaves.
 A second project gets a host of its own that serves only its scripts, deploys
 a script that the first pushed to a registry under the same version ID, and
 purging the project removes them.
@@ -27,9 +31,14 @@ calls the worker forwards to the controller.
 Last, the host goes with the project's last script.
 """
 
+import contextlib
+import hashlib
+import http.client
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -42,6 +51,7 @@ from cluster_fixture import enroll
 from registry_fixture import RegistryFixture
 
 EXAMPLE = REPO / "examples/scripts/hello"
+ASSISTANT = REPO / "examples/scripts/assistant"
 
 
 def main():
@@ -379,6 +389,7 @@ def main():
         )
 
         operator(report, session, script, deploy, known, fetch, args)
+        streams(report, session, script, deploy, known, edge, api_key)
 
         refused = deploy(
             script(
@@ -903,6 +914,187 @@ def operator(report, session, script, deploy, known, fetch, args):
     for name in ("operator", "watcher"):
         session.json("script", "rm", name)
     session.command("project", "rm", "default/acme", expected=None)
+
+
+KEEPER = """export default {
+    async fetch(request, env) {
+        if (request.method === "PUT") {
+            const { size } = await env.FILES.put("large", request.body);
+            return Response.json({ size });
+        }
+        const object = await env.FILES.get("large");
+        return new Response(object.body, {
+            headers: { "content-length": String(object.size) },
+        });
+    },
+};
+"""
+
+LARGE_BYTES = 64 << 20
+
+CHAT = """
+import os
+import time
+
+import capsid
+
+app = capsid.App("chat", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+
+
+@app.cls(image="python", memory_mib=256, writable_mib=256)
+class Chat:
+    @capsid.method
+    def tell(self, question):
+        for number in range(3 if question == "short" else 99):
+            yield f"{question}{number} "
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    app.deploy()
+"""
+
+
+def streams(report, session, script, deploy, known, edge, api_key):
+    """Bodies pass through scripts in pieces, both ways."""
+
+    @contextlib.contextmanager
+    def ask(route, method, path="/", body=None):
+        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=120)
+        headers = {"Host": route["host"], "Authorization": f"Bearer {api_key}"}
+        client.request(method, path, body=body, headers=headers)
+        response = client.getresponse()
+        try:
+            yield response
+        finally:
+            # Both hold the connection.
+            response.close()
+            client.close()
+
+    def answers(route, path="/"):
+        with ask(route, "GET", path) as response:
+            return response.status not in (404, 503)
+
+    deploy(script("keeper", KEEPER, settings='[buckets]\nFILES = "assets"\n'))
+    known("keeper")
+    keeper = session.json("route", "put", "keeper", "--script", "keeper", "--body", 64)
+    session.wait(lambda: answers(keeper), timeout=60)
+    large = os.urandom(1 << 20) * (LARGE_BYTES >> 20)
+    digest = hashlib.sha256(large).hexdigest()
+    with ask(keeper, "PUT", body=large) as response:
+        stored = (response.status, json.loads(response.read()))
+    head = session.json("bucket", "objects", "assets", "--prefix", "large")["objects"]
+    served = hashlib.sha256()
+    with ask(keeper, "GET") as response:
+        length = int(response.headers["content-length"])
+        while piece := response.read(1 << 20):
+            served.update(piece)
+    report.check(
+        "a script stores an upload of 64 MiB and serves it again",
+        stored == (200, {"size": LARGE_BYTES})
+        and head[0]["digest"] == f"sha256:{digest}"
+        and length == LARGE_BYTES
+        and served.hexdigest() == digest,
+    )
+
+    program = report.root / "chat.py"
+    program.write_text(CHAT)
+    deployed = subprocess.run(
+        [sys.executable, str(program)],
+        env={
+            **os.environ,
+            "CAPSID": str(session.capsid),
+            "PYTHONPATH": str(REPO / "sdk/python"),
+            "TEST_CAPSID_SOCKET": str(session.socket_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    assert deployed.returncode == 0, deployed.stderr[-4000:]
+    session.command("bucket", "create", "answers")
+    deploy(ASSISTANT)
+    known("assistant")
+    assistant = session.json("route", "put", "assistant", "--script", "assistant")
+    session.wait(
+        lambda: (
+            session.execute(
+                "script", "fetch", "assistant", "/none", expected=None
+            ).stdout
+            == "no such answer\n"
+        ),
+        timeout=60,
+    )
+    session.wait(lambda: answers(assistant, "/none") is False, timeout=60)
+
+    def event(response):
+        """The name and value of the next event, or None after the last."""
+        name = response.readline().decode()
+        if not name:
+            return None
+        value = response.readline().decode().removeprefix("data: ")
+        response.readline()
+        return name.strip().removeprefix("event: "), json.loads(value)
+
+    arrived = []
+    with ask(assistant, "POST", body=json.dumps({"question": "short"})) as response:
+        while (found := event(response)) is not None:
+            arrived.append((time.monotonic(), *found))
+    report["events"] = arrived
+    words = [value for _, name, value in arrived if name == "text"]
+    times = [at for at, name, _ in arrived if name == "text"]
+    report.check(
+        "a script sends what a method yields as events while the method runs",
+        words == ["short0 ", "short1 ", "short2 "]
+        and times[-1] - times[0] > 1
+        and arrived[-1][1] == "end",
+    )
+    answer = arrived[0][2]["id"]
+    kept = session.wait(
+        lambda: (
+            (
+                reply := session.execute(
+                    "script", "fetch", "assistant", f"/{answer}", expected=None
+                )
+            ).returncode
+            == 0
+            and reply.stdout
+        ),
+        timeout=30,
+    )
+    report.check("the script keeps the whole answer afterwards", kept == "".join(words))
+
+    def calls():
+        return session.json("function", "inspect", "chat-chat")["calls"]
+
+    known_calls = {call["id"] for call in calls()}
+    with ask(assistant, "POST", body=json.dumps({"question": "long"})) as response:
+        while event(response)[0] != "text":
+            pass
+        [call] = [entry["id"] for entry in calls() if entry["id"] not in known_calls]
+
+    def left():
+        states = [entry["state"] for entry in calls() if entry["id"] == call]
+        return not states or (
+            states[0]["kind"] == "finished"
+            and states[0]["outcome"]["kind"] == "cancelled"
+        )
+
+    session.wait(left, timeout=15)
+
+    def recorded():
+        lines = session.command("script", "logs", "assistant", timeout=60).splitlines()
+        return "cancelled" in {json.loads(line)["outcome"] for line in lines if line}
+
+    session.wait(recorded, timeout=15)
+    report.check("a client that leaves a script's stream cancels the call behind it")
+
+    for name in ("keeper", "assistant"):
+        session.command("route", "rm", name)
+        session.json("script", "rm", name)
+    session.command("function", "rm", "chat-chat")
+    session.json("bucket", "rm", "answers")
 
 
 if __name__ == "__main__":

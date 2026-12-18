@@ -43,6 +43,10 @@ sequenceDiagram
 
 The owner's worker writes the commit to its own copy first, syncs it, and then sends it to the other replicas over a TLS connection between the workers.
 It answers the host once a majority of the shard's replicas have written and synced it, itself among them: 2 of 3, 2 of 2, or 1 of 1.
+
+An object that answers with a [stream](/docs/reference/script#bodies-and-streams) can commit between two pieces of its answer.
+The host holds each piece until the commits before it are acknowledged, so a client never sees a piece whose writes could still be lost.
+If one of those commits fails, the object resets, and the answer breaks off before that piece.
 It doesn't wait for the third.
 
 Each commit names the version of the object it follows: the generation of the owner that wrote that version, and its sequence number.

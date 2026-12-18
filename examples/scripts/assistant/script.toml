@@ -1,0 +1,14 @@
+# Puts the model of the guide "Serve a model from Python" behind HTTP, and
+# keeps its answers in a bucket.
+#
+#     capsid bucket create answers
+#     capsid script deploy examples/scripts/assistant
+#     capsid script fetch assistant / -X POST -d '{"question": "What is a microVM?"}'
+
+name = "assistant"
+
+[buckets]
+ANSWERS = "answers"
+
+[functions]
+CHAT = "chat-chat"

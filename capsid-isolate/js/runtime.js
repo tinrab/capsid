@@ -1762,9 +1762,9 @@
       if (!fn || !call) throw new TypeError(`${handle} is not a call of ${what}`);
       return [fn, call];
     };
-    const submit = async (args, stream) => {
+    const submit = async (method, args, stream) => {
       const call = randomUUID();
-      const data = toBase64(encodeText(JSON.stringify({ args, kwargs: {} })));
+      const data = toBase64(encodeText(JSON.stringify({ args, kwargs: {}, method })));
       const submitted = await guestJson(
         "POST",
         path(name, "calls"),
@@ -1826,7 +1826,7 @@
     };
     // The values a call yields, as lines of JSON that pages may split. The
     // call is made when the stream is first read, and cancelled with it.
-    const stream = (args) => {
+    const stream = (method, args) => {
       const aborter = new AbortController();
       const decoder = new TextDecoder();
       let submitted;
@@ -1834,7 +1834,7 @@
       let rest = "";
       let ended = false;
       const next = async (controller) => {
-        submitted ??= submit(args, true);
+        submitted ??= submit(method, args, true);
         const [fn, call] = parse(await submitted);
         for (let yielded = false; !yielded;) {
           const page = await guestJson(
@@ -1888,18 +1888,23 @@
         { highWaterMark: 0 },
       );
     };
-    return Object.freeze({
-      spawn: (...args) => submit(args, false),
-      stream: (...args) => stream(args),
-      result: async (handle, options) => (await result(handle, options))?.value,
-      done: async (handle) => (await result(handle)) !== undefined,
+    // The ways to call the function, or one method of a class.
+    const calls = (method) => ({
+      spawn: (...args) => submit(method, args, false),
+      stream: (...args) => stream(method, args),
       call: async (...args) => {
-        const handle = await submit(args, false);
+        const handle = await submit(method, args, false);
         for (;;) {
           const answer = await result(handle, { waitMs: CALL_WAIT_MS });
           if (answer !== undefined) return answer.value;
         }
       },
+    });
+    return Object.freeze({
+      ...calls(null),
+      method: (called) => Object.freeze(calls(String(called))),
+      result: async (handle, options) => (await result(handle, options))?.value,
+      done: async (handle) => (await result(handle)) !== undefined,
     });
   };
 

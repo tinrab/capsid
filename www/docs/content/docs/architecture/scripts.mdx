@@ -61,6 +61,30 @@ Requests to the same version share its global variables, so don't keep one user'
 An isolate stays loaded for the next request.
 When memory is short, the host drops the idle one that hasn't been used for the longest time.
 
+## Streams
+
+A body goes through the host in pieces, each the size that the other side sent it in.
+Between the network and the isolate is a channel with room for one piece, so a script that writes faster than its client reads waits, and stops reading from its own source.
+Nothing else limits how much a stream buffers.
+
+The channel also needs an explicit end.
+If one side goes away without it, such as an isolate that broke its memory limit, the other side fails, and the client sees a broken connection instead of a short answer.
+
+When a client closes its connection, the host drops its side of the answer.
+The isolate hears of it in its next turn, which aborts `request.signal` and cancels the stream, and that closes the `fetch`, bucket read, or function call behind it.
+
+An isolate with an open stream can't be dropped to make room.
+
+## Connections to the guest API
+
+Buckets, functions, commits, and calls to objects on other hosts all go through the guest API, and a stream holds its connection for as long as it lasts.
+The gateway takes 256 connections from a script host, instead of the 16 of any other guest.
+Requests that scripts cause share 224 of them, and wait for a free one in order.
+The other 32 are for Capsid's own traffic, such as commits and alarms, so open streams can't keep an object from committing.
+
+Each of the host's requests says that the end of its side means it has left.
+The agent then closes the connection to the gateway at once, which ends a read or a call that the script cancelled.
+
 ## Keeping a script in bounds
 
 | Limit          | Default | When a script goes over it                                      |
@@ -68,10 +92,14 @@ When memory is short, the host drops the idle one that hasn't been used for the 
 | CPU time       | 30 s    | It's interrupted, even in an endless loop                       |
 | Memory         | 128 MiB | The isolate is thrown away, and the next request gets a new one |
 | Time to answer | 60 s    | The caller gets an error                                        |
+| Time to stream | 10 min  | The answer breaks off                                           |
 | `fetch` calls  | 1,000   | Further calls fail                                              |
 
 CPU time counts only while the script is running.
 Waiting for a slow API is free.
+
+V8 bounds an isolate's heap, but not the bytes in its `ArrayBuffer`s, which are outside it.
+The host adds those up after each turn, and an isolate that still holds more than its memory limit after a garbage collection has gone over it.
 
 To catch endless loops, a second thread checks every 10 milliseconds how much CPU time the running script has used.
 

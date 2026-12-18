@@ -61,6 +61,44 @@ crawl = capsid.Bucket("crawl")
 reports = [json.loads(crawl.get(item.key)) for item in crawl.list(prefix="reports/")]
 ```
 
+## Serve the files over HTTP
+
+A [script](/docs/guides/run-javascript-handlers) with a [route](/docs/concepts/routes) gives objects a URL.
+It passes the object on as a stream, so the object can be larger than the script's memory:
+
+```toml title="files/script.toml"
+name = "files"
+
+[buckets]
+FILES = "crawl"
+```
+
+```js title="files/index.js"
+export default {
+  async fetch(request, env) {
+    const key = decodeURIComponent(new URL(request.url).pathname.slice(1));
+    const object = key && (await env.FILES.get(key));
+    if (!object) return new Response('not found', { status: 404 });
+    return new Response(object.body, {
+      headers: {
+        'content-type': object.httpMetadata.contentType,
+        'content-length': String(object.size),
+        etag: object.httpEtag,
+      },
+    });
+  },
+};
+```
+
+```sh
+capsid script deploy files
+capsid route put files --script files
+capsid key create files-app --route files
+curl -H "Authorization: Bearer $KEY" https://files.acme.example/reports/pricing.json
+```
+
+`key create` prints the key for `$KEY`, and `route put` the host.
+
 ## Update a shared file
 
 A key that several sandboxes change, such as a running total, takes `if-match` instead.
@@ -85,6 +123,8 @@ The first write of `total` uses `if_absent=True`.
 ## Clean up
 
 ```sh
+capsid route rm files
+capsid script rm files
 capsid bucket rm crawl
 ```
 

@@ -37,12 +37,14 @@ the shard moves to the host on another worker at a newer generation once the
 lost worker's lease and the margin have passed, and every count the client
 saw stays: the counts it saw rise without a repeat, and the next one follows
 the highest. The lost worker, started again, keeps no copy at the old
-generation.
+generation. Before that, an object on one worker passes on the events of an
+object on another while that one still writes them.
 """
 
 import hashlib
 import http.client
 import json
+import subprocess
 import threading
 import time
 
@@ -79,8 +81,9 @@ COUNTERS = "counters"
 """
 
 SOURCE = """export class Counter {
-    constructor(ctx) {
+    constructor(ctx, env) {
         this.ctx = ctx;
+        this.env = env;
         ctx.storage.sql(
             "CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY CHECK (id = 1), count INTEGER NOT NULL)",
         );
@@ -93,10 +96,27 @@ SOURCE = """export class Counter {
             this.ctx.alarm.set(at);
             return new Response(String(at));
         }
+        if (url.pathname === "/events") return new Response(this.events());
+        if (url.pathname === "/pass") {
+            const other = this.env.COUNTERS.get(url.searchParams.get("from"));
+            return other.fetch("http://counter/events");
+        }
         this.ctx.storage.sql(
             "INSERT INTO hits VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET count = count + 1",
         );
         return new Response(String(this.get()));
+    }
+
+    events() {
+        let sent = 0;
+        return new ReadableStream({
+            pull: async (controller) => {
+                if (sent === 4) return controller.close();
+                if (sent > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+                this.ctx.storage.put("sent", ++sent);
+                controller.enqueue(new TextEncoder().encode(`event ${sent}\\n`));
+            },
+        });
     }
 
     async alarm(info) {
@@ -280,6 +300,31 @@ def cluster_suite(args):
         report.check(
             "a commit reaches a majority of the shard's replicas before it is acknowledged",
             counts == [1, 2, 3, 4, 5] and session.wait(majority_holds, timeout=10),
+        )
+
+        away = next(
+            key
+            for key in map("remote-{}".format, range(1000))
+            if placed[shard_of(key, SHARDS)]["owner"]["node"] != owner
+        )
+        session.wait(lambda: durable_fetch(away), timeout=120)
+        passing = subprocess.Popen(
+            [
+                str(session.capsid), "--socket", str(session.socket_path),
+                "durable", "fetch", "counters/alpha", f"/pass?from={away}",
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+            env=session.environment,
+        )  # fmt: skip
+        events = [(time.monotonic(), line.strip()) for line in passing.stdout]
+        status = passing.wait(timeout=30)
+        report["events"] = events
+        report.check(
+            "an object passes on the events of one on another worker as they come",
+            status == 0
+            and [line for _, line in events] == [f"event {n}" for n in range(1, 5)]
+            and events[-1][0] - events[0][0] > 2,
         )
 
         # A client increments the key without pause while the worker of its
