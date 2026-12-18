@@ -233,9 +233,9 @@ impl Worker {
         attempt: AttemptId,
         spec: &InstanceSpec,
     ) -> Result<()> {
-        let placement = if let Some(manager) = &self.drivers.systemd {
+        let placement = if let Some(units) = &self.drivers.systemd {
             Placement::Unit {
-                manager,
+                units,
                 attempt,
                 limits: UnitLimits {
                     memory_mib: reserved_memory_mib(spec)?,

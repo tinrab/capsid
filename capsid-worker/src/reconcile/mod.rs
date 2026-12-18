@@ -642,17 +642,17 @@ impl Worker {
     }
 
     pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
-        let Some(manager) = &self.drivers.systemd else {
+        let Some(units) = &self.drivers.systemd else {
             return Ok(true);
         };
         if matches!(snapshot.runtime, ProcessState::Exited { .. }) {
             return Ok(true);
         }
 
-        let Some(unit) = manager.show(instance.attempt)? else {
+        let Some(unit) = units.show(instance.attempt)? else {
             return Ok(false);
         };
-        let cgroup = manager.control_group(instance.attempt);
+        let cgroup = units.control_group(instance.attempt);
         if unit.main_pid != Some(snapshot.supervisor.pid)
             || unit.control_group.as_ref() != Some(&cgroup)
             || !unit.is_running()

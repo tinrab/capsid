@@ -344,15 +344,15 @@ mod tests {
     }
 
     #[test]
-    fn test_a_user_manager_runs_units_in_its_app_slice_and_namespaces_unset() {
+    fn test_user_units_run_in_the_app_slice_without_a_network_namespace() {
         let attempt = AttemptId::new();
-        let manager = Units::User {
-            control_group: "/user.slice/user-1000.slice/user.service".to_owned(),
+        let units = Units::User {
+            control_group: "/user.slice/user-1000.slice/user@1000.service".to_owned(),
         };
         assert_eq!(
-            manager.control_group(attempt),
+            units.control_group(attempt),
             format!(
-                "/user.slice/user-1000.slice/user.service/app.slice/{}",
+                "/user.slice/user-1000.slice/user@1000.service/app.slice/{}",
                 unit_name(attempt)
             )
         );
@@ -365,7 +365,7 @@ mod tests {
             vcpus: 2,
             tasks: 64,
         };
-        let command = manager.run_command(attempt, limits, Path::new("/usr/bin/capsid"));
+        let command = units.run_command(attempt, limits, Path::new("/usr/bin/capsid"));
         let arguments: Vec<_> = command
             .get_args()
             .map(|argument| argument.to_string_lossy())

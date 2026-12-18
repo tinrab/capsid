@@ -192,7 +192,7 @@ directory! {
         log_export = "log-export.json";
         // When a sandbox that may sleep was last busy, as the guest told.
         busy = "busy.json";
-        // The VM root of an unjailed attempt; a jailed one lives in its jail.
+        // The VM root of a confined attempt; a jailed one lives in its jail.
         vm = "vm";
         // The mount points and configuration of a gVisor attempt.
         gvisor = "gvisor";
@@ -208,7 +208,7 @@ directory! {
         host_root_staging = "root.tmp";
         // The guest agent's own state on the host runtime, outside the root.
         host_data = "data";
-        // What an unjailed gVisor instance wrote, kept across attempts; a
+        // What a confined gVisor instance wrote, kept across attempts; a
         // jailed one has a private disk.
         writable = "writable";
     }

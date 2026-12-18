@@ -300,12 +300,11 @@ fn user_namespaces() -> Result<String, ProbeError> {
 // A restore that finds no opened copy serves its memory from a page server,
 // which needs a userfaultfd that the VMM creates.
 fn userfaultfd(mode: RuntimeMode) -> Result<String, ProbeError> {
-    let jailed = mode == RuntimeMode::Jailed;
     if !userfault::available(true) {
         return Err(ProbeError::Unmet("/dev/userfaultfd is missing".into()));
     }
 
-    if jailed || userfault::available(false) {
+    if mode == RuntimeMode::Jailed || userfault::available(false) {
         Ok("/dev/userfaultfd is present, and this host's VMMs may use it".into())
     } else {
         Ok("/dev/userfaultfd is present, but a confined VMM can't open it, so restores open a plain copy; give the user access to /dev/userfaultfd or set vm.unprivileged_userfaultfd=1 to serve them from the sealed file".into())

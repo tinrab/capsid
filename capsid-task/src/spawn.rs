@@ -14,7 +14,7 @@ use crate::{Invocation, Task};
 pub enum Placement<'a> {
     // A transient systemd unit with the attempt's limits.
     Unit {
-        manager: &'a Units,
+        units: &'a Units,
         attempt: AttemptId,
         limits: UnitLimits,
     },
@@ -38,13 +38,13 @@ pub fn spawn_helper(
 ) -> capsid_host::Result<Option<Child>> {
     let mut command = match placement {
         Placement::Unit {
-            manager: manager @ Units::User { .. },
+            units: units @ Units::User { .. },
             attempt,
             limits,
         } => {
             // The helper runs in this process's namespaces, which the user's
             // manager doesn't share when this process runs in its own.
-            let mut command = manager.run_command(attempt, limits, executable);
+            let mut command = units.run_command(attempt, limits, executable);
             let join = Task::Join {
                 owner: capsid_host::process_identity(process::id())?,
                 program: iter::once(executable.as_os_str().to_owned())
@@ -55,11 +55,11 @@ pub fn spawn_helper(
             command
         }
         Placement::Unit {
-            manager,
+            units,
             attempt,
             limits,
         } => {
-            let mut command = manager.run_command(attempt, limits, executable);
+            let mut command = units.run_command(attempt, limits, executable);
             command.args(invocation.args());
             command
         }

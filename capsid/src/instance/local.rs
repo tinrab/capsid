@@ -56,9 +56,9 @@ const POLL: Duration = Duration::from_millis(200);
 const INTERRUPTED: u8 = 130;
 
 // Runs an image on this machine, in a Firecracker VM unless the run asks for
-// another runtime. A daemon of its own
-// serves the run from a state directory in the user's home, which keeps
-// pulled and imported images between runs, and stops when the run ends.
+// another runtime. A daemon of its own serves the run from a state directory
+// in the user's home, which keeps pulled and imported images between runs, and
+// stops when the run ends.
 pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
     let runtime = *args.runtime.get_or_insert(Runtime::Firecracker);
     if !RUNTIMES.contains(&runtime) {

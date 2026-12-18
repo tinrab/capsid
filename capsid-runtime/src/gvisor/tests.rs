@@ -95,7 +95,7 @@ fn test_only_a_networked_sandbox_joins_the_launchers_network() -> Result {
 }
 
 #[test]
-fn test_an_unjailed_sandbox_keeps_its_files_in_its_directory() {
+fn test_a_confined_sandbox_keeps_its_files_in_its_directory() {
     let mut sandbox = sandbox(Network::Isolated);
     sandbox.writable = Writable::Directory("/state/instances/one/writable".into());
     assert_eq!(

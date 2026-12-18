@@ -41,13 +41,14 @@ impl Worker {
         }
 
         match &self.drivers.systemd {
-            Some(manager) => {
-                if !manager.is_inactive(instance.attempt)? {
+            Some(units) => {
+                if !units.is_inactive(instance.attempt)? {
                     return Err(Error::internal(
                         "systemd has not confirmed the VM service stopped",
                     ));
                 }
-                if manager.cgroup_directory(instance.attempt).exists() {
+
+                if units.cgroup_directory(instance.attempt).exists() {
                     return Err(Error::internal("VM cgroup cleanup remains pending"));
                 }
             }
@@ -128,14 +129,14 @@ impl Worker {
             return Ok(());
         }
 
-        if let Some(manager) = &self.drivers.systemd {
+        if let Some(units) = &self.drivers.systemd {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.
             let snapshot = capsid_host::read_json_optional::<Snapshot>(&directory.status())?;
             if let Some(snapshot) = snapshot
                 && !capsid_host::process_is_live(&snapshot.supervisor)?
             {
-                manager.stop(instance.attempt)?;
+                units.stop(instance.attempt)?;
             }
         } else if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
             && snapshot.host_boot_id == self.boot

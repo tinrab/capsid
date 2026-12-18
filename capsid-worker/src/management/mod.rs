@@ -516,7 +516,7 @@ impl Controller {
 
     fn service_stopped(&self, attempt: AttemptId) -> Result<bool> {
         match &self.drivers.systemd {
-            Some(manager) => Ok(manager.is_stopped(attempt)?),
+            Some(units) => Ok(units.is_stopped(attempt)?),
             None => Ok(true),
         }
     }

@@ -60,8 +60,8 @@ const EVENT_PAGEFAULT: u8 = 0x12;
 const EVENT_REMOVE: u8 = 0x15;
 
 // Whether a VMM can create a userfaultfd for kernel and user faults alike,
-// as Firecracker does: a jailed one through the device the jailer makes, an
-// unjailed one through the device, the sysctl, or as root.
+// as Firecracker does: a jailed one through the device the jailer makes, a
+// confined one through the device, the sysctl, or as root.
 pub fn available(jailed: bool) -> bool {
     let device = fs::metadata(DEVICE).is_ok_and(|metadata| metadata.file_type().is_char_device());
     if jailed {

@@ -164,19 +164,21 @@ pub fn configure(
 }
 
 fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<VmConfig> {
-    let path = |name: &str| guest_path(name);
     let boot = boot_config(launch, Platform::Vm)?.kernel_argument()?;
     let resources = &launch.spec.resources;
     let mut vm = VmConfig::new(
-        path(KERNEL),
+        guest_path(KERNEL),
         &boot,
         u64::from(resources.vcpus),
         u64::from(resources.memory_mib),
-        path(VSOCK_SOCKET),
+        guest_path(VSOCK_SOCKET),
     )
-    .drive(Drive::root("runtime", path(RUNTIME_DISK)))
-    .drive(Drive::read_only("application", path(APPLICATION_DISK)))
-    .drive(Drive::writable("private", path(PRIVATE_DISK)));
+    .drive(Drive::root("runtime", guest_path(RUNTIME_DISK)))
+    .drive(Drive::read_only(
+        "application",
+        guest_path(APPLICATION_DISK),
+    ))
+    .drive(Drive::writable("private", guest_path(PRIVATE_DISK)));
     if launch.network != Network::Isolated {
         vm = vm.with_network();
     }
@@ -195,7 +197,7 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
 
         fs::hard_link(backing, root.join(&name))?;
         let id = format!("volume-{index}");
-        vm = vm.drive(Drive::cached(&id, path(&name), mount.read_only));
+        vm = vm.drive(Drive::cached(&id, guest_path(&name), mount.read_only));
     }
     Ok(vm)
 }

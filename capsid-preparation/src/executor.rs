@@ -40,8 +40,8 @@ use capsid_protocol::{
 use capsid_runtime::{
     Artifact, Channel, DeadlineStream, Firecracker,
     firecracker::{
-        self, APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET,
-        VmConfig, VmmFiles,
+        APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET, VmConfig,
+        VmmFiles, guest_path,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -341,18 +341,17 @@ fn stage_vm(
 }
 
 fn vmm_config(config: &Config) -> VmConfig {
-    let path = |name: &str| firecracker::guest_path(name);
     VmConfig::new(
-        path(KERNEL),
+        guest_path(KERNEL),
         &format!("{KERNEL_ARGUMENT}={}", config.attempt),
         BUILDER_VCPUS,
         BUILDER_GUEST_MIB,
-        path(VSOCK_SOCKET),
+        guest_path(VSOCK_SOCKET),
     )
-    .drive(Drive::root("runtime", path(RUNTIME_DISK)))
-    .drive(Drive::read_only("input", path(INPUT_DISK)))
-    .drive(Drive::writable("work", path(WORK_DISK)))
-    .drive(Drive::writable("output", path(APPLICATION_DISK)))
+    .drive(Drive::root("runtime", guest_path(RUNTIME_DISK)))
+    .drive(Drive::read_only("input", guest_path(INPUT_DISK)))
+    .drive(Drive::writable("work", guest_path(WORK_DISK)))
+    .drive(Drive::writable("output", guest_path(APPLICATION_DISK)))
 }
 
 fn preparation_timeout(input_bytes: u64) -> Duration {

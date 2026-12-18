@@ -67,8 +67,8 @@ impl Drivers {
         }
 
         let (systemd, located) = match Units::find(mode) {
-            Ok(manager) => (
-                Some(manager),
+            Ok(units) => (
+                Some(units),
                 assets
                     .ok_or_else(|| {
                         Error::invalid(

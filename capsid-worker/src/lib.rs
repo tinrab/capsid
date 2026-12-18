@@ -281,9 +281,7 @@ impl Worker {
         } = config;
         network.validate()?;
         if mode == RuntimeMode::Jailed && !process::geteuid().is_root() {
-            return Err(Error::internal(
-                "jailed worker requires privileged host setup; no automatic fallback to unjailed execution",
-            ));
+            return Err(Error::internal("a jailed worker must run as root"));
         }
 
         files::private_directory(&root)?;

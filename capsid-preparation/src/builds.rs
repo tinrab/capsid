@@ -202,8 +202,8 @@ impl Controller {
 
     fn remove_resources(&self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
         let config: Config = capsid_host::read_json(&directory.config())?;
-        if let Some(manager) = &self.drivers.systemd
-            && manager.cgroup_directory(config.attempt).exists()
+        if let Some(units) = &self.drivers.systemd
+            && units.cgroup_directory(config.attempt).exists()
         {
             return Ok(());
         }
@@ -261,9 +261,9 @@ impl Controller {
 
         self.launches.insert(job.id, now);
         self.root.preparation(job.id).write_launch_intent()?;
-        let placement = if let Some(manager) = &self.drivers.systemd {
+        let placement = if let Some(units) = &self.drivers.systemd {
             Placement::Unit {
-                manager,
+                units,
                 attempt: job.attempt,
                 limits: UnitLimits {
                     memory_mib: BUILDER_MEMORY_MIB,
