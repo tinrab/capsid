@@ -116,9 +116,9 @@ named_enum! {
         // Interactive access into a guest: exec, files, and forwarded TCP.
         Exec = "exec",
         // The commands a workload's manifest declares, calls of a function,
-        // claims from a pool, requests to durables, uses of a KMS key, and
-        // certificates from an authority, and on a project, creating projects
-        // below it that their creator then administers, and nothing else.
+        // claims from a pool, requests to durables, uses of a KMS key,
+        // certificates from an authority, and projects created below one,
+        // which their creator administers, and nothing else.
         Act = "act",
     }
 }
@@ -285,7 +285,6 @@ pub const CALLER: &str = "caller";
 
 pub const VIEWER: &str = "viewer";
 
-// Reads a project and creates projects below it, which it then administers.
 pub const DEVELOPER: &str = "developer";
 
 pub const MEMBER: &str = "member";

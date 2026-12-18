@@ -175,8 +175,8 @@ struct Target {
 
 async fn target(client: &Client, name: Option<String>) -> Result<Target> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let parent = whoami.project.clone().ok_or_else(no_project)?;
     let relative = name.unwrap_or_else(|| format!("dev-{}", person(&whoami)));
+    let parent = whoami.project.ok_or_else(no_project)?;
     // A fork's path goes on below its instance, one name at a time.
     let names = relative
         .split('/')
@@ -305,35 +305,26 @@ pub(crate) async fn up(
         }
         None => None,
     };
-    let mut launch = match &prebuild {
+    let start = match &prebuild {
         Some((_, at)) => {
-            let mut launch = box_launch(
-                found,
-                &lock,
-                image.clone(),
-                runtime,
-                args.gpu,
-                &target.parent,
-                *at,
-            )?;
             let held: DatasetInspection = client.get(&route::dataset(&sources)).await?;
-            launch.datasets[0].pinned = Some(Pinned {
-                dataset: held.dataset.id,
-                project: held.dataset.project,
-                content: None,
-            });
-            launch
+            Start {
+                project: &target.parent,
+                version: *at,
+                pinned: Some(Pinned {
+                    dataset: held.dataset.id,
+                    project: held.dataset.project,
+                    content: None,
+                }),
+            }
         }
-        None => box_launch(
-            found,
-            &lock,
-            image.clone(),
-            runtime,
-            args.gpu,
-            &target.path,
-            version.number,
-        )?,
+        None => Start {
+            project: &target.path,
+            version: version.number,
+            pinned: None,
+        },
     };
+    let mut launch = box_launch(found, &lock, image.clone(), runtime, args.gpu, start)?;
     launch.tags = tagged;
     if network.is_some() {
         let allowed = provided.iter().chain(&imported).cloned().collect();
@@ -390,16 +381,25 @@ fn imported(network: &Network) -> Vec<ServicePort> {
         .collect()
 }
 
-// The box's launch from the environment, starting from snapshot `version` of
-// the project at `project`, before the instance's tags and network.
+// The snapshot a box starts from: a version of the sources dataset of the
+// project at `project`, which is pinned when the box is in another project.
+struct Start<'a> {
+    project: &'a str,
+
+    version: u32,
+
+    pinned: Option<Pinned>,
+}
+
+// The box's launch from the environment, before the instance's tags and
+// network.
 fn box_launch(
     found: &Found,
     lock: &Lock,
     image: String,
     runtime: Runtime,
     gpu: Option<gpu::Request>,
-    project: &str,
-    version: u32,
+    start: Start<'_>,
 ) -> Result<Launch> {
     let root = found.file.environment.working_directory.clone();
     let mut launch = found.launch(image, lock, runtime, gpu);
@@ -409,17 +409,22 @@ fn box_launch(
     launch.exposed_ports.clone_from(&found.file.dev.forward);
     launch.datasets = vec![Mount {
         dataset: found.sources()?.as_str().parse()?,
-        version: Selected::Version(version),
+        version: Selected::Version(start.version),
         target: SNAPSHOT_TARGET.to_owned(),
         writable: false,
-        pinned: None,
+        pinned: start.pinned,
     }];
     launch.init = vec![InitStep {
         name: "work".to_owned(),
         argv: vec![
             "/bin/sh".to_owned(),
             "-ec".to_owned(),
-            first_start(&root, project, version, &found.file.dev.prebuild),
+            first_start(
+                &root,
+                start.project,
+                start.version,
+                &found.file.dev.prebuild,
+            ),
         ],
         environment: BTreeMap::new(),
         user: None,
@@ -463,8 +468,11 @@ fn prebuild_key(
         image.to_owned(),
         runtime,
         gpu.cloned(),
-        project,
-        0,
+        Start {
+            project,
+            version: 0,
+            pinned: None,
+        },
     )?;
     let digest = ContentDigest::of(&serde_json::to_vec(&launch)?);
     Ok(digest.hex().chars().take(PREBUILD_KEY_DIGITS).collect())
@@ -560,7 +568,12 @@ pub(crate) async fn prebuild(
             &ShareRequest { shared: true },
         )
         .await?;
-    let launch = box_launch(found, &lock, image, runtime, None, &project, version.number)?;
+    let start = Start {
+        project: &project,
+        version: version.number,
+        pinned: None,
+    };
+    let launch = box_launch(found, &lock, image, runtime, None, start)?;
     deploy(client, box_spec(PREBUILD, found, launch)?, output).await?;
     let selector: Selector = PREBUILD.parse()?;
     let inspection: WorkloadInspection = client.get(&route::workload(&selector)).await?;
@@ -835,7 +848,7 @@ pub(crate) async fn fork(
         let copy = Target {
             client: client.clone().in_project(Some(path.clone())),
             name,
-            parent: source.path.clone(),
+            parent: source.parent.clone(),
             path,
         };
         ensure_project(client, found, &copy).await?;

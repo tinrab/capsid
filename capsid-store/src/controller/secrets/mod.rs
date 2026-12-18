@@ -11,7 +11,8 @@ use capsid_model::{
     validate_secret_bindings,
 };
 use capsid_protocol::secrets::{
-    SecretBinding, SecretValue, SecretValues, SecretsRequest, validate_environment_value,
+    HeldSecret, SecretBinding, SecretValue, SecretValues, SecretsRequest,
+    validate_environment_value,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -203,7 +204,7 @@ pub(crate) fn metadata(
         Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get(2)?))
     })?;
     row.map(|(id, revision, shared)| {
-        stored_metadata(project, name.to_owned(), &id, revision, shared)
+        stored_metadata(project, name.to_owned(), id, revision, shared)
     })
     .transpose()
 }
@@ -211,7 +212,7 @@ pub(crate) fn metadata(
 fn stored_metadata(
     project: ProjectId,
     name: String,
-    id: &str,
+    id: String,
     revision: u64,
     shared: bool,
 ) -> Result<SecretMetadata> {
@@ -219,7 +220,7 @@ fn stored_metadata(
         project,
         name,
         reference: SecretReference {
-            id: Uuid::parse_str(id)
+            id: Uuid::parse_str(&id)
                 .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?,
             revision: NonZeroU64::new(revision)
                 .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
@@ -367,6 +368,19 @@ fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Depende
     Ok(users)
 }
 
+// The services below that restart when the secret they take changes.
+fn heir_services(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<WorkloadId>> {
+    let mut services = Vec::new();
+    for heir in heirs(connection, secret)? {
+        services.extend(records::values::<WorkloadId>(
+            connection,
+            BINDING_SERVICES,
+            params![heir, secret.name],
+        )?);
+    }
+    Ok(services)
+}
+
 // What binds the secret in the projects below that take it.
 fn heir_users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Dependents>> {
     let mut users = Vec::new();
@@ -391,10 +405,10 @@ fn binders(
         if !names.is_empty() {
             users.push(Dependents {
                 kind: kind.to_owned(),
-                names: names
-                    .into_iter()
-                    .map(|name| path.map_or_else(|| name.clone(), |path| format!("{path}/{name}")))
-                    .collect(),
+                names: match path {
+                    Some(path) => names.iter().map(|name| format!("{path}/{name}")).collect(),
+                    None => names,
+                },
             });
         }
     }
@@ -410,8 +424,9 @@ fn described(users: &[Dependents]) -> String {
 }
 
 impl ControllerStore {
-    // Checks that each binding names a secret of the request's project and a
-    // revision it has; the values are read only when an attempt asks.
+    // Checks that each binding names a secret of the request's project, or one
+    // shared from above, and a revision it has; the values are read only when
+    // an attempt asks.
     pub fn check_secret_bindings<'a>(
         &self,
         bindings: impl IntoIterator<Item = &'a SecretBinding>,
@@ -424,8 +439,8 @@ impl ControllerStore {
         Ok(())
     }
 
-    // The values of the instance's bindings whose revision differs from what
-    // the attempt already has, keyed by selector.
+    // The values of the instance's bindings that differ from what the
+    // attempt already has, keyed by selector.
     pub fn deliver_secrets(
         &self,
         keyring: &Keyring,
@@ -443,7 +458,11 @@ impl ControllerStore {
             }
 
             let (owner, reference) = bound(&self.connection, instance.project, binding)?;
-            if request.known.get(&selector) == Some(&reference.revision) {
+            let held = HeldSecret {
+                id: reference.id,
+                revision: reference.revision,
+            };
+            if request.known.get(&selector) == Some(&held) {
                 continue;
             }
 
@@ -470,7 +489,7 @@ impl ControllerStore {
             values.insert(
                 selector,
                 SecretValue {
-                    revision: reference.revision,
+                    held,
                     value: value.expose().to_vec(),
                 },
             );
@@ -517,7 +536,7 @@ impl ControllerStore {
         })?;
         rows.into_iter()
             .map(|(project, name, id, revision, shared)| {
-                stored_metadata(project, name, &id, revision, shared)
+                stored_metadata(project, name, id, revision, shared)
             })
             .collect()
     }
@@ -613,14 +632,7 @@ impl ControllerStore {
         )?;
         let mut following: Vec<WorkloadId> =
             records::values(&tx, BINDING_SERVICES, params![project, name])?;
-        for heir in heirs(&tx, &result)? {
-            following.extend(records::values::<WorkloadId>(
-                &tx,
-                BINDING_SERVICES,
-                params![heir, name],
-            )?);
-        }
-
+        following.extend(heir_services(&tx, &result)?);
         restart_for_secret(&tx, &following, name, wall)?;
         tx.secret_changed();
         tx.commit()?;
@@ -649,12 +661,22 @@ impl ControllerStore {
     }
 
     // Lets the projects below bind the secret by name, or no longer, which is
-    // refused while a binding below takes it.
-    pub fn share_secret(&mut self, name: &str, shared: bool) -> Result<SecretMetadata> {
+    // refused while a binding below takes it. Bindings below that took a secret
+    // of the same name from further above take this one from then on.
+    pub fn share_secret(
+        &mut self,
+        name: &str,
+        shared: bool,
+        wall: UnixMillis,
+    ) -> Result<SecretMetadata> {
         let project = self.project();
         let tx = self.connection.write()?;
         let mut current = metadata(&tx, project, name)?
             .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
+        if current.shared == shared {
+            return Ok(current);
+        }
+
         if !shared {
             let users = heir_users(&tx, &current)?;
             if !users.is_empty() {
@@ -671,6 +693,8 @@ impl ControllerStore {
             SHARE,
             params![current.reference.id.to_string(), shared],
         )?;
+        restart_for_secret(&tx, &heir_services(&tx, &current)?, name, wall)?;
+        tx.secret_changed();
         tx.commit()?;
         Ok(current)
     }

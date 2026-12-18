@@ -83,7 +83,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["each", "count", "attach"],
+        conflicts_with_all = ["instance", "each", "count", "attach"],
         help = "Run on this machine, through the daemon that `run --local` uses"
     )]
     local: bool,

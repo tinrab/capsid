@@ -76,13 +76,14 @@ const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?
 
 const UPDATE_PRIVATE_NETWORK: &str = "UPDATE private_networks SET record = ?2 WHERE id = ?1";
 
-// The names of the live networks that import a service of the network ?1.
+// The live networks that import a service of the network ?1, by path.
 const IMPORTERS: &str = "
-    SELECT n.name FROM private_networks n
+    SELECT p.path || '/' || n.name FROM private_networks n
+    JOIN projects p ON p.id = n.project
     WHERE n.name IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(n.record, '$.services') s
         WHERE json_extract(s.value, '$.source.network') = ?1)
-    ORDER BY n.name";
+    ORDER BY p.path, n.name";
 
 impl Named for Network {
     type Id = NetworkId;

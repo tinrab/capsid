@@ -99,8 +99,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             lock::lock(&instance, &found, output).await
         }
         Command::Build(selected) => {
-            let instance = instance::enter(client, &found, selected.instance).await?;
             let lock = found.lock()?;
+            let instance = instance::enter(client, &found, selected.instance).await?;
             let runtime = found.runtime(false);
             let image = build::build(&instance, &found, &lock, runtime, output).await?;
             output.show(&image, |out| writeln!(out, "{image}"))?;

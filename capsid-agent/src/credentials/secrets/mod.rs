@@ -106,7 +106,7 @@ fn deliver(
             } = changes(delivery, &reply, !delivered)?;
             write(&files, directory, owner)?;
             for (selector, value) in &reply.values {
-                known.insert(selector.clone(), value.revision);
+                known.insert(selector.clone(), value.held);
             }
             Ok((environment, signals))
         });

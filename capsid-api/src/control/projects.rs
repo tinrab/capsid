@@ -40,15 +40,53 @@ pub(crate) fn require_parent(
     )
 }
 
-// The project a request changes, after checking the caller may change it.
-pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
+fn writes_parent(
+    context: &Context<'_>,
+    caller: &Caller,
+    parent: Option<ProjectId>,
+) -> Result<bool> {
+    caller.holds(
+        context.store,
+        WRITE,
+        &Object::scope(parent),
+        parent,
+        context.wall,
+    )
+}
+
+fn acts_on_parent(
+    context: &Context<'_>,
+    caller: &Caller,
+    parent: Option<ProjectId>,
+) -> Result<bool> {
+    caller.holds(
+        context.store,
+        ACT,
+        &Object::scope(parent),
+        parent,
+        context.wall,
+    )
+}
+
+// The project `target` names and its parent, if the caller may see it. A
+// caller's own project shows no parent, but still has one.
+fn visible(
+    context: &Context<'_>,
+    caller: &Caller,
+    target: &str,
+) -> Result<(Project, Option<ProjectId>)> {
     let project = context.store.find_project(target)?;
     if !readable(context, caller, &project)? {
         return Err(hidden(target));
     }
 
-    // A caller's own project shows no parent, but still has one.
     let parent = context.store.parent_of(project.id)?;
+    Ok((project, parent))
+}
+
+// The project a request changes, after checking the caller may change it.
+pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
+    let (project, parent) = visible(context, caller, target)?;
     require_parent(context, caller, parent)?;
     Ok(project)
 }
@@ -57,12 +95,7 @@ pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> R
 // its parent, or as its creator, which holds `project.act` on the parent and
 // `project.write` on the project its grant gave it.
 fn removed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
-    let project = context.store.find_project(target)?;
-    if !readable(context, caller, &project)? {
-        return Err(hidden(target));
-    }
-
-    let parent = context.store.parent_of(project.id)?;
+    let (project, parent) = visible(context, caller, target)?;
     let own = Some(project.id);
     if writes_parent(context, caller, parent)?
         || acts_on_parent(context, caller, parent)?
@@ -233,34 +266,6 @@ impl Request for Create {
             Some(subject),
         )?)
     }
-}
-
-fn writes_parent(
-    context: &Context<'_>,
-    caller: &Caller,
-    parent: Option<ProjectId>,
-) -> Result<bool> {
-    caller.holds(
-        context.store,
-        WRITE,
-        &Object::scope(parent),
-        parent,
-        context.wall,
-    )
-}
-
-fn acts_on_parent(
-    context: &Context<'_>,
-    caller: &Caller,
-    parent: Option<ProjectId>,
-) -> Result<bool> {
-    caller.holds(
-        context.store,
-        ACT,
-        &Object::scope(parent),
-        parent,
-        context.wall,
-    )
 }
 
 pub(crate) struct Update {

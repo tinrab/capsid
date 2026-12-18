@@ -85,7 +85,9 @@ impl Request for Share {
 
     fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
         SECRET_NAME.validate(&self.name)?;
-        Ok(context.store.share_secret(&self.name, self.shared)?)
+        Ok(context
+            .store
+            .share_secret(&self.name, self.shared, context.wall)?)
     }
 }
 

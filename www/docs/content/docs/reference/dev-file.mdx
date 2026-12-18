@@ -141,18 +141,18 @@ The CLI keeps the digests of unchanged files in `~/.cache/capsid/trees/`, so it 
 
 ## `capsid dev run`
 
-| Option            | Meaning                                                                                                     |
-| ----------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--each GLOB`     | One job per file of the snapshot that `GLOB` matches; `{}` is the path, `{stem}` its name without extension |
-| `--count N`       | `N` jobs                                                                                                    |
-| `--gpu KIND:N`    | GPUs, such as `any` or `h100-80gb:1`                                                                        |
-| `--out PATH`      | A directory of the tree that the runs write, downloaded into the tree when each ends                        |
-| `--concurrency`   | Jobs at once; the most a group allows by default                                                            |
-| `--retries N`     | How many times a failed job runs again                                                                      |
-| `--egress`        | What the runs may reach, `public` by default; the project's profile still bounds it                         |
-| `--local`         | Runs on this machine through the daemon of `capsid run --local`; not with `--each` or `--count`             |
-| `--attach NAME`   | Follows a group that Ctrl-C left running                                                                    |
-| `--instance NAME` | The instance whose project the runs go to; `dev-PERSON` by default                                          |
+| Option            | Meaning                                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--each GLOB`     | One job per file of the snapshot that `GLOB` matches; `{}` is the path, `{stem}` its name without extension    |
+| `--count N`       | `N` jobs                                                                                                       |
+| `--gpu KIND:N`    | GPUs, such as `any` or `h100-80gb:1`                                                                           |
+| `--out PATH`      | A directory of the tree that the runs write, downloaded into the tree when each ends                           |
+| `--concurrency`   | Jobs at once; the most a group allows by default                                                               |
+| `--retries N`     | How many times a failed job runs again                                                                         |
+| `--egress`        | What the runs may reach, `public` by default; the project's profile still bounds it                            |
+| `--local`         | Runs on this machine through the daemon of `capsid run --local`; not with `--instance`, `--each`, or `--count` |
+| `--attach NAME`   | Follows a group that Ctrl-C left running                                                                       |
+| `--instance NAME` | The instance whose project the runs go to; `dev-PERSON` by default                                             |
 
 `{index}` is a job's number from 0, and every job has `CAPSID_INDEX` and `CAPSID_COUNT`.
 A fanned-out run is a [job group](/docs/guides/run-a-batch-of-jobs) of at most 2,048 jobs, of which 256 run at once.

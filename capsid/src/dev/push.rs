@@ -93,9 +93,6 @@ pub(crate) async fn push(
         Some((from, number)) if from == project && number == version.number => {
             return Ok(version.number);
         }
-        Some((from, number)) if from == project => {
-            dataset::manifest(client, &sources, number).await?
-        }
         Some((from, number)) => {
             let source = client.clone().in_project(Some(from));
             dataset::manifest(&source, &sources, number).await?

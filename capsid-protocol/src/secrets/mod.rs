@@ -8,6 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use zeroize::Zeroize;
 
 pub use self::credentials::{
@@ -232,13 +233,23 @@ pub fn validate_environment_value(value: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// Asks for the attempt's bound secrets whose revision differs from `known`,
+// A revision of one secret. A selector can come to name another secret, such as
+// the project's own in place of one shared from above, at the same revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldSecret {
+    pub id: Uuid,
+
+    pub revision: NonZeroU64,
+}
+
+// Asks for the attempt's bound secrets that differ from those in `known`,
 // keyed by selector; with `wait_ms`, the host holds the call until one does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretsRequest {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub known: BTreeMap<String, NonZeroU64>,
+    pub known: BTreeMap<String, HeldSecret>,
 
     #[serde(default)]
     pub wait_ms: u64,
@@ -253,7 +264,7 @@ pub struct SecretValues {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretValue {
-    pub revision: NonZeroU64,
+    pub held: HeldSecret,
 
     #[serde(with = "capsid_core::encoding")]
     pub value: Vec<u8>,
@@ -264,7 +275,7 @@ impl fmt::Debug for SecretValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("SecretValue")
-            .field("revision", &self.revision)
+            .field("held", &self.held)
             .finish_non_exhaustive()
     }
 }

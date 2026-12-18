@@ -129,7 +129,10 @@ fn test_environment_values_are_utf8_without_nul() {
 #[test]
 fn test_secret_values_leave_their_bytes_out_of_debug() {
     let value = SecretValue {
-        revision: NonZeroU64::MIN,
+        held: HeldSecret {
+            id: Uuid::new_v4(),
+            revision: NonZeroU64::MIN,
+        },
         value: b"hunter2".to_vec(),
     };
     assert!(!format!("{value:?}").contains("hunter2"));

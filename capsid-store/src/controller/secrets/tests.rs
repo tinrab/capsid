@@ -546,7 +546,7 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
     let delivered = store.deliver_secrets(&key, &instance, &SecretsRequest::default())?;
     assert_eq!(delivered.values.len(), 2);
     assert_eq!(delivered.values["credential"].value, b"new-value");
-    assert_eq!(delivered.values["credential"].revision.get(), 2);
+    assert_eq!(delivered.values["credential"].held.revision.get(), 2);
     assert_eq!(delivered.values["credential@1"].value, marker);
 
     // What the attempt already has is not sent again.
@@ -554,7 +554,7 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
         known: delivered
             .values
             .iter()
-            .map(|(selector, value)| (selector.clone(), value.revision))
+            .map(|(selector, value)| (selector.clone(), value.held))
             .collect(),
         wait_ms: 0,
     };
@@ -873,7 +873,7 @@ fn test_a_shared_secret_reaches_the_projects_below_that_have_none_of_their_own()
     );
 
     store.set_scope(Scope::Project(team));
-    store.share_secret("api-key", true)?;
+    store.share_secret("api-key", true, UnixMillis::now())?;
     store.set_scope(Scope::Project(own));
     store.put_secret(
         RequestId::new(),
@@ -904,7 +904,7 @@ fn test_a_shared_secret_reaches_the_projects_below_that_have_none_of_their_own()
     assert!(store.inspect_secret("api-key")?.metadata.shared);
     assert_eq!(
         store
-            .share_secret("api-key", false)
+            .share_secret("api-key", false, UnixMillis::now())
             .err()
             .map(|error| error.category()),
         Some(Category::Conflict)
@@ -921,5 +921,51 @@ fn test_a_shared_secret_reaches_the_projects_below_that_have_none_of_their_own()
     assert!(next.shared);
     let delivered = store.deliver_secrets(&key, &heir, &SecretsRequest::default())?;
     assert_eq!(delivered.values["api-key"].value, b"rotated");
+    Ok(())
+}
+
+#[test]
+fn test_a_binding_below_follows_the_nearest_secret_at_the_same_revision() -> Result {
+    let mut store = testing::store()?;
+    let key = keyring(&mut store)?;
+    let top = project(&mut store, "top")?;
+    let team = project(&mut store, "top/team")?;
+    let app = project(&mut store, "top/team/app")?;
+    let put = |store: &mut ControllerStore, project, value: &[u8]| {
+        store.set_scope(Scope::Project(project));
+        store.put_secret(
+            RequestId::new(),
+            &key,
+            "api-key",
+            None,
+            value,
+            UnixMillis::now(),
+        )
+    };
+    put(&mut store, top, b"top-value")?;
+    store.share_secret("api-key", true, UnixMillis::now())?;
+    store.set_scope(Scope::Project(app));
+    let instance = bound_instance(&mut store, "heir", &[], &[("key", "api-key")])?;
+    let delivered = store.deliver_secrets(&key, &instance, &SecretsRequest::default())?;
+    assert_eq!(delivered.values["api-key"].value, b"top-value");
+    let known = SecretsRequest {
+        known: [("api-key".to_owned(), delivered.values["api-key"].held)].into(),
+        wait_ms: 0,
+    };
+
+    // Each secret is at revision 1, so only its identity tells it apart.
+    put(&mut store, team, b"team-value")?;
+    let unchanged = store.deliver_secrets(&key, &instance, &known)?;
+    assert!(unchanged.values.is_empty());
+    let secrets = store.commits().secrets();
+    let before = *secrets.borrow();
+    store.share_secret("api-key", true, UnixMillis::now())?;
+    assert!(*secrets.borrow() > before);
+    let delivered = store.deliver_secrets(&key, &instance, &known)?;
+    assert_eq!(delivered.values["api-key"].value, b"team-value");
+
+    put(&mut store, app, b"own-value")?;
+    let delivered = store.deliver_secrets(&key, &instance, &known)?;
+    assert_eq!(delivered.values["api-key"].value, b"own-value");
     Ok(())
 }

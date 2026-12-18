@@ -11,7 +11,7 @@ use capsid_authority::{Authority, Commits};
 use capsid_core::testing::Result;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{OperationKind, RequestId, time::UnixMillis};
-use capsid_protocol::secrets::{SecretValue, SecretValues, SecretsRequest};
+use capsid_protocol::secrets::{HeldSecret, SecretValue, SecretValues, SecretsRequest};
 use capsid_store::testing::{keyring, new_instance, node, spec};
 use tokio::time;
 
@@ -94,7 +94,10 @@ fn delivered(stored: bool) -> GuestReply {
         values.values.insert(
             "token".to_owned(),
             SecretValue {
-                revision: NonZeroU64::MIN,
+                held: HeldSecret {
+                    id: Default::default(),
+                    revision: NonZeroU64::MIN,
+                },
                 value: b"value".to_vec(),
             },
         );

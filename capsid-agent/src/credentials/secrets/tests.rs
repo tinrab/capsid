@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use capsid_protocol::secrets::SecretValue;
+use capsid_protocol::secrets::{HeldSecret, SecretValue};
 
 use super::*;
 
@@ -26,7 +26,10 @@ fn values(pairs: &[(&str, u64, &[u8])]) -> SecretValues {
                 (
                     (*selector).to_owned(),
                     SecretValue {
-                        revision: NonZeroU64::new(*revision).unwrap_or(NonZeroU64::MIN),
+                        held: HeldSecret {
+                            id: Default::default(),
+                            revision: NonZeroU64::new(*revision).unwrap_or(NonZeroU64::MIN),
+                        },
                         value: value.to_vec(),
                     },
                 )

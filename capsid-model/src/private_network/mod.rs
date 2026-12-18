@@ -389,7 +389,8 @@ impl NetworkSpec {
 
 impl Validate for NetworkSpec {
     fn validate(&self) -> Result<()> {
-        if self.services.len() + self.imports.len() == 0 || self.services.len() > MAX_SERVICES {
+        if self.services.is_empty() && self.imports.is_empty() || self.services.len() > MAX_SERVICES
+        {
             return Err(Error::invalid(
                 "private network requires between 1 and 64 service ports, or an imported service",
             ));
