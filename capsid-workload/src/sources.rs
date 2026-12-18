@@ -6,6 +6,7 @@ use capsid_fault as fault;
 use capsid_model::{
     CheckpointId, InstanceSpec, Name, NamedCreation, RequestId, Valid, VolumeMountRequest,
     api::Creation,
+    checkpoint::{Checkpoint, State},
     image::PreparedRecord,
     run::RunStage,
     volume::Volume,
@@ -46,8 +47,7 @@ fn pin(
     resolved.mounts.clone_from(&revision.mounts);
     resolved.workspaces.clone_from(&revision.workspaces);
     // A replica restores its seed with the seed's mounts, which its claims fill.
-    if let Some(seed) = revision.seed {
-        let record = store.find_checkpoint(seed)?;
+    if let Some(record) = seed(store, revision)? {
         let manifest = record
             .manifest
             .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
@@ -167,7 +167,7 @@ pub fn launch(
     run.launch.environment.extend(identity.clone());
     let mut mounts = revision.mounts.clone();
     // A seeded replica's volumes appear only with the instance that fills them.
-    let mut seed = revision.seed;
+    let mut seed = seed(context.store, revision)?.map(|record| record.id);
     if seed.is_some()
         && let Some(creation) = context.store.get_creation(request)?
     {
@@ -226,6 +226,19 @@ pub fn launch(
         None => context.create_instance(instance)?,
     };
     Ok(Launched::Created(Box::new(creation)))
+}
+
+// The revision's seed while it is ready to fork; once it is removed, new
+// replicas boot as they would without one.
+fn seed(store: &ControllerStore, revision: &Revision) -> Result<Option<Checkpoint>> {
+    let Some(id) = revision.seed else {
+        return Ok(None);
+    };
+    match store.find_checkpoint(id) {
+        Ok(record) => Ok(matches!(record.state, State::Ready).then_some(record)),
+        Err(error) if error.is_not_found() => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 // Starts a replica from its workload's seed: a fork of the checkpoint on a

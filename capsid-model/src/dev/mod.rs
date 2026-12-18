@@ -32,6 +32,8 @@ const MAX_FORWARDS: usize = 16;
 
 const MAX_EXCLUDES: usize = 256;
 
+const MAX_PREBUILD: usize = 32;
+
 // The nixpkgs a file that names packages without a revision gets.
 const DEFAULT_NIXPKGS: &str = "nixos-25.11";
 
@@ -139,6 +141,11 @@ pub struct Dev {
     // Ports of the box that `capsid dev forward` forwards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forward: Vec<NonZeroU16>,
+
+    // Shell commands the box runs in its working directory after its first
+    // copy of the tree, which `capsid dev prebuild` saves the box after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prebuild: Vec<String>,
 }
 
 impl Default for Nix {
@@ -328,6 +335,12 @@ impl Validate for File {
         if self.dev.forward.len() > MAX_FORWARDS {
             return Err(Error::invalid(format!(
                 "dev.forward takes at most {MAX_FORWARDS} ports"
+            )));
+        }
+
+        if self.dev.prebuild.len() > MAX_PREBUILD {
+            return Err(Error::invalid(format!(
+                "dev.prebuild takes at most {MAX_PREBUILD} commands"
             )));
         }
 

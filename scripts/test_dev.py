@@ -7,6 +7,9 @@ what `.gitignore` and `[sync] exclude` name, pass their exit status through,
 and write an output that downloads into the tree. Twenty runs fan out four at
 a time and each output comes back. An instance's box takes pushes: a new file
 arrives, a removed one goes, and an excluded directory in the box stays.
+A prebuild saves a box after its first start, and a new box starts from it.
+`dev fork --count 2` copies the instance, its service's data and the box's
+files included, into two projects below it.
 
 Nix packages need the network and are not covered here. Requires KVM.
 """
@@ -29,7 +32,20 @@ inputs = ["step-input.txt"]
 
 [sync]
 exclude = ["scratch/"]
+
+[services.kv]
+image = "base"
+egress = "none"
+entrypoint = "/bin/sh"
+argv = ["-c", "[ -f /data/value ] || cat /proc/sys/kernel/random/uuid > /data/value; exec /bin/busybox httpd -f -p 8080 -h /data"]
+exposed_ports = [8080]
+resources = { vcpus = 1, memory_mib = 128, writable_mib = 32 }
+volumes = { data = { size_mib = 32, path = "/data" } }
+
+[dev]
+prebuild = ["echo $CAPSID_WORKLOAD > /work/prebuilt.txt"]
 """
+
 
 FILES = 20
 
@@ -48,6 +64,8 @@ def main():
             "--name", "base",
             timeout=600,
         )  # fmt: skip
+        # The service runs the same image from the instance's project.
+        session.command("image", "share", "base", "--with", "subtree")
 
         tree = root / "repository"
         (tree / "inputs").mkdir(parents=True)
@@ -117,8 +135,14 @@ def main():
             assert got == f"input {index}\n{FILES}\n", (index, got)
         report.check("twenty_runs_fan_out_and_each_output_comes_back")
 
+        prebuilt = dev("prebuild", timeout=1200).stdout.strip()
+        assert prebuilt.startswith("prebuild-"), prebuilt
         dev("up", "suite-box", timeout=1200)
         box = ["--instance", "suite-box"]
+        got = dev("exec", *box, "--", "/bin/cat", "/work/prebuilt.txt")
+        assert got.stdout == "prebuild\n", got.stdout
+        report.check("a_new_box_starts_from_the_prebuild")
+
         (tree / "new.txt").write_text("pushed\n")
         got = dev("exec", *box, "--", "/bin/sh", "-c", "cat /work/new.txt")
         assert got.stdout == "pushed\n", got.stdout
@@ -140,10 +164,32 @@ def main():
         assert gone.stdout == "box\n", gone.stdout
         report.check("a_removed_file_leaves_the_box_and_an_excluded_directory_stays")
 
+        def kv(instance):
+            return dev(
+                "exec", "--instance", instance, "--",
+                "/bin/busybox", "wget", "-qO-", "http://kv:8080/value",
+            ).stdout  # fmt: skip
+
+        value = kv("suite-box")
+        assert len(value.strip()) == 36, value
+        dev("fork", "--from", "suite-box", "--count", "2", timeout=1800)
+        for copy in ("suite-box/fork-1", "suite-box/fork-2"):
+            assert kv(copy) == value, copy
+            got = dev("exec", "--instance", copy, "--", "/bin/cat", "/work/scratch/own")
+            assert got.stdout == "box\n", (copy, got.stdout)
+        dev(
+            "exec", "--instance", "suite-box/fork-1", "--",
+            "/bin/sh", "-c", "echo fork > /work/scratch/own",
+        )  # fmt: skip
+        got = dev("exec", *box, "--", "/bin/cat", "/work/scratch/own")
+        assert got.stdout == "box\n", got.stdout
+        report.check("a_fork_copies_the_box_and_the_service_data_into_projects_below")
+
         listed = dev("ls").stdout
-        assert "suite-box" in listed, listed
+        assert "suite-box" in listed and "suite-box/fork-2" in listed, listed
         dev("down", *box, "--purge", timeout=600)
         report.check("an_instance_lists_and_purges")
+        dev("prebuild", "--rm", timeout=600)
         report.succeed()
 
 

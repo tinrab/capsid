@@ -64,11 +64,13 @@ const WORKER_WORK: &str = "
     ORDER BY rowid";
 
 // An in-place checkpoint being deleted no longer holds its instance, which
-// it was only ever restored into.
+// it was only ever restored into, and a replica's checkpoint never restores
+// into its instance; the reaper keeps the row while a checkpoint names it.
 const PINS_INSTANCE: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
         WHERE instance = ?1 AND state <> 'deleted'
+            AND json_extract(record, '$.replica') IS NULL
             AND NOT (state = 'deleting' AND json_extract(record, '$.in_place') = 1)
     )";
 
@@ -88,13 +90,6 @@ const OPERATION_BUSY: &str = "
             OR (state = 'deleting' AND COALESCE(json_extract(record, '$.in_place'), 0) = 0)
         )
     )";
-
-// Whether an active workload's current revision starts replicas from it.
-const SEEDS: &str = "
-    SELECT EXISTS(
-        SELECT 1 FROM workloads w
-        JOIN workload_revisions r ON r.id = w.revision
-        WHERE w.state = 'active' AND json_extract(r.record, '$.seed') = ?1)";
 
 const INSERT_CHECKPOINT: &str = "
     INSERT INTO checkpoints (id, name, instance, state, record, project)
@@ -1011,12 +1006,6 @@ impl ControllerStore {
         if record.state.busy() {
             return Err(StoreError::conflict(
                 "checkpoint operation still owns its files",
-            ));
-        }
-
-        if records::exists(&tx, SEEDS, [record.id])? {
-            return Err(StoreError::conflict(
-                "a workload starts its replicas from this checkpoint; deploy it without the seed first",
             ));
         }
 

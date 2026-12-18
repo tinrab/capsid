@@ -135,6 +135,41 @@ git apply agent-1.patch
 `dev diff` shows what changed in the box since the last push, new files included, and needs `git` in the image or in `packages`.
 `dev pull --instance agent-1 PATH` copies one path back instead.
 
+## Copy an instance
+
+`capsid dev fork` copies a running instance into projects below it, each starting where the instance is:
+
+```sh
+capsid dev fork --count 3
+capsid dev exec --instance dev-ana/fork-2 -- ./try-idea.sh
+```
+
+Each copy has the box's `/work` as it was, with its uncommitted changes, so `dev diff --instance dev-ana/fork-2` shows the instance's work and the copy's own.
+Each service starts with a copy of its data, and the copies reach their services at the same addresses as the instance does.
+The instance keeps running; Capsid pauses each box and service only while it saves its memory and copies its disks.
+They are saved one after another, so a service's data is as of its own turn.
+`dev ls` lists the copies under their instance, and `dev down --purge` of the instance removes them too.
+Name them with `capsid dev fork idea-a idea-b`, and copy another instance with `--from NAME`.
+
+## Start boxes warm
+
+Commands that every new box would run, such as fetching dependencies or a first build, can run once ahead of time:
+
+```toml
+[dev]
+prebuild = ["cargo fetch", "cargo build"]
+```
+
+```sh
+capsid dev prebuild
+```
+
+`dev prebuild` runs in the current project: it starts a box without services, waits for its first start and the commands, saves it, and removes the box.
+A new box below the project, from `dev up`, then starts from the saved one instead of running the commands, and `dev up` pushes what changed in the tree since.
+The saved box matches only the same image, settings, and commands; after a change to any of them, run `dev prebuild` again.
+A new prebuild replaces the old one, and `dev prebuild --rm` removes it.
+Boxes that started from a prebuild keep running without it.
+
 ## Use bigger machines and GPUs
 
 `vcpus`, `memory_mib`, and `writable_mib` in `[environment]` size every run and the box.

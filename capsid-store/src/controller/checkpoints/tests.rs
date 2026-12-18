@@ -755,7 +755,6 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
     let db = deploy(&mut store, 64)?;
     let revision = store.find_workload_revision(db.revision)?;
     assert_eq!(revision.seed, Some(record.id));
-    assert!(store.remove_checkpoint("warm", RequestId::new()).is_err());
 
     let replica = &db.replicas[0];
     let owners = revision

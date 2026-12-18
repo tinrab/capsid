@@ -60,6 +60,14 @@ pub(crate) enum Command {
     )]
     Up(instance::UpArgs),
 
+    #[command(about = "Copy a running instance into projects below it, each starting where it is")]
+    Fork(instance::ForkArgs),
+
+    #[command(
+        about = "Save a box after its first start and the [dev] prebuild commands, for new boxes below to start from"
+    )]
+    Prebuild(instance::PrebuildArgs),
+
     #[command(about = "Stop an instance's box and services; --purge removes its project")]
     Down(instance::DownArgs),
 
@@ -98,6 +106,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Run(args) => run::run(client, &found, args, output).await,
         Command::Up(args) => instance::up(client, &found, args, output).await,
+        Command::Fork(args) => instance::fork(client, &found, args, output).await,
+        Command::Prebuild(args) => instance::prebuild(client, &found, args, output).await,
         Command::Down(args) => instance::down(client, &found, args, output).await,
         Command::Ls => instance::list(client, output).await,
         Command::Exec(args) => instance::exec(client, &found, args, output).await,

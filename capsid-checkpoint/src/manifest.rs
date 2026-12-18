@@ -123,9 +123,11 @@ pub fn files(manifest: &Manifest) -> Vec<(String, &Artifact)> {
 }
 
 pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
-    if !matches!(config.purpose, Purpose::Application) || config.publisher.is_some() {
+    // A workload's replica, which publishes its ports, is captured only while it
+    // keeps running and never restored into; the controller holds that rule.
+    if !matches!(config.purpose, Purpose::Application) {
         return Err(Error::unsupported(
-            "checkpoints require a standalone application instance",
+            "checkpoints require an application instance",
         ));
     }
 

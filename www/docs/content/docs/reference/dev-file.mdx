@@ -104,9 +104,10 @@ A file declares at most 16 services, and none may be named `box`.
 
 ## `[dev]`
 
-| Field     | Default | Meaning                                                        |
-| --------- | ------- | -------------------------------------------------------------- |
-| `forward` | none    | At most 16 ports of the box that `capsid dev forward` forwards |
+| Field      | Default | Meaning                                                                                                        |
+| ---------- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `forward`  | none    | At most 16 ports of the box that `capsid dev forward` forwards                                                 |
+| `prebuild` | none    | At most 32 shell commands the box runs in its working directory at its first start, after the copy of the tree |
 
 ## `capsid.lock`
 
@@ -157,18 +158,20 @@ Every sandbox, job, and service that `capsid dev` starts carries the tags `dev.e
 `capsid dev up [NAME]` makes the project `dev-PERSON`, or `NAME`, below the current one, where `PERSON` is the signed-in person's name or `$USER`.
 Creating it takes a role that may create projects in the current one, such as `admin`.
 
-| Command                        | What it does                                                                                       |
-| ------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `dev up [NAME] [--gpu KIND:N]` | Creates the project, its network `dev`, the file's services, and the box                           |
-| `dev down [--purge]`           | Removes the box and the services, keeping the project and the box's `/work`; `--purge` removes all |
-| `dev ls`                       | The instances below the current project                                                            |
-| `dev exec -- COMMAND`          | Pushes, then runs `COMMAND` in the box, with a terminal when there is one                          |
-| `dev shell`                    | Pushes, then starts a login shell in the box                                                       |
-| `dev sync [--watch]`           | Pushes; `--watch` pushes again whenever the tree changes                                           |
-| `dev pull PATH`                | Copies a path from the box into the tree                                                           |
-| `dev diff`                     | Prints the box's changes since the last push as a patch, which `git apply` takes                   |
-| `dev forward [PORT...]`        | Forwards the box's ports, or those in `[dev] forward`, to the same ports on this machine           |
+| Command                                                 | What it does                                                                                                                          |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `dev up [NAME] [--gpu KIND:N]`                          | Creates the project, its network `dev`, the file's services, and the box                                                              |
+| `dev down [--purge]`                                    | Removes the box and the services, keeping the project and the box's `/work`; `--purge` removes all                                    |
+| `dev ls`                                                | The instances below the current project                                                                                               |
+| `dev exec -- COMMAND`                                   | Pushes, then runs `COMMAND` in the box, with a terminal when there is one                                                             |
+| `dev shell`                                             | Pushes, then starts a login shell in the box                                                                                          |
+| `dev sync [--watch]`                                    | Pushes; `--watch` pushes again whenever the tree changes                                                                              |
+| `dev pull PATH`                                         | Copies a path from the box into the tree                                                                                              |
+| `dev diff`                                              | Prints the box's changes since the last push as a patch, which `git apply` takes                                                      |
+| `dev forward [PORT...]`                                 | Forwards the box's ports, or those in `[dev] forward`, to the same ports on this machine                                              |
+| `dev fork [NAME...] [--count N] [--from NAME] [--keep]` | Copies a running instance into projects below it, `fork-1` to `fork-N` by default                                                     |
+| `dev prebuild [--rm]`                                   | Saves a box after its first start and the `[dev] prebuild` commands, for new boxes below to start from; `--rm` removes the saved ones |
 
-Each of these but `up` and `ls` takes `--instance NAME`.
+Each of these but `up`, `ls`, `fork`, and `prebuild` takes `--instance NAME`, where `NAME` may be a path below the current project, such as `dev-ana/fork-2`.
 A push sends whole files, at most 256 MiB each.
 `dev diff` needs `git` in the image or in `packages`.

@@ -96,7 +96,8 @@ To keep files for longer, use a volume or `capsid commit`.
 Instances with shared workspaces or issued database users can't be, because part of their state is outside the VM.
 An instance on a private network can: its restore or fork gets routes for its new attempt, and connections through the network that were open at the capture end.
 Nor can one that writes a new dataset version, since two copies of it would each publish one; the versions an instance reads are fine, and a fork reads the same ones.
-Service replicas and instances started with `--rm` can't be either.
+Instances started with `--rm` can't be either.
+A service replica can, only with `--keep-running`, and its checkpoint forks or [seeds a workload](/docs/guides/checkpoint-and-fork#seed-a-workload) but never restores into the replica.
 
 Durable sandboxes and sleeping sandboxes take their checkpoint **in place**: it leaves the volumes where they are, and is only ever restored in the same place, with the same volumes.
 

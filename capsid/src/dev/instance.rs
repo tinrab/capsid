@@ -12,11 +12,15 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
-    EgressPolicy, Instance, Name, RequestId, Selector,
+    EgressPolicy, Instance, Launch, Name, RequestId, Runtime, Selector,
     access::Whoami,
     api::route,
+    checkpoint::{
+        Checkpoint, CreateRequest as CheckpointRequest, ShareRequest as CheckpointShare,
+        State as CheckpointState,
+    },
     dataset::{Dataset, Mount, Selected, ShareRequest},
-    dev::BOX,
+    dev::{BOX, Lock},
     gpu,
     private_network::{
         CreateRequest as NetworkRequest, DnsLabel, Network, NetworkSpec, ServicePort,
@@ -26,15 +30,18 @@ use capsid_model::{
         RemoveRequest as ProjectRemoval,
     },
     volume::Claim,
-    workload::{DeployRequest, Inspection as WorkloadInspection, Kind, RemoveRequest, Spec},
+    workload::{
+        DeployRequest, FailoverPolicy, Inspection as WorkloadInspection, Kind, RemoveRequest, Spec,
+    },
 };
-use capsid_protocol::lifecycle::InitStep;
+use capsid_protocol::{ContentDigest, lifecycle::InitStep};
 use clap::Args;
 use futures_util::future::try_join_all;
 use serde::Serialize;
 use tokio::time;
 
 use crate::{
+    checkpoint,
     dev::{
         Found, TAG_ENVIRONMENT, TAG_PERSON, build, person,
         push::{self, GIT_DIRECTORY, VERSION_FILE, git},
@@ -52,6 +59,12 @@ const NETWORK: &str = "dev";
 // Where the box sees the snapshot it starts from, to copy into `/work`.
 const SNAPSHOT_TARGET: &str = "/mnt/dev-snapshot";
 
+// The workload `capsid dev prebuild` runs, and the start of its checkpoints'
+// names, `prebuild-KEY-SNAPSHOT`.
+const PREBUILD: &str = "prebuild";
+
+const PREBUILD_KEY_DIGITS: usize = 16;
+
 // How often `dev sync --watch` looks for changes, and how long the tree must
 // stay unchanged before a push.
 const WATCH_POLL: Duration = Duration::from_millis(500);
@@ -65,9 +78,33 @@ pub(crate) struct InstanceArgs {
     #[arg(
         long,
         short,
-        help = "The instance, a project below the current one; dev-PERSON by default"
+        help = "The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default"
     )]
-    instance: Option<Name>,
+    instance: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct PrebuildArgs {
+    #[arg(long, help = "Remove the environment's prebuilds instead")]
+    rm: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct ForkArgs {
+    #[arg(help = "The copies' names, projects below the instance; fork-1 to fork-N by default")]
+    names: Vec<Name>,
+
+    #[arg(long, conflicts_with = "names", help = "How many copies to make")]
+    count: Option<NonZeroU16>,
+
+    #[arg(long, help = "The instance to copy; dev-PERSON by default")]
+    from: Option<String>,
+
+    #[arg(
+        long,
+        help = "Keep the checkpoints the copies started from, for later copies"
+    )]
+    keep: bool,
 }
 
 #[derive(Args)]
@@ -135,15 +172,21 @@ struct Target {
     client: Client,
 }
 
-async fn target(client: &Client, name: Option<Name>) -> Result<Target> {
+async fn target(client: &Client, name: Option<String>) -> Result<Target> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     let person = person(&whoami);
     let parent = whoami.project.ok_or_else(no_project)?;
-    let name = match name {
-        Some(name) => name,
-        None => format!("dev-{person}").parse()?,
-    };
-    let path = format!("{parent}/{name}");
+    let relative = name.unwrap_or_else(|| format!("dev-{person}"));
+    // A fork's path goes on below its instance, one name at a time.
+    let names = relative
+        .split('/')
+        .map(|name| Ok(name.parse::<Name>()?))
+        .collect::<Result<Vec<_>>>()?;
+    let name = names
+        .last()
+        .cloned()
+        .ok_or_else(|| Error::invalid("an instance needs a name"))?;
+    let path = format!("{parent}/{relative}");
     let instance = client.clone().in_project(Some(path.clone()));
     Ok(Target {
         name,
@@ -177,7 +220,7 @@ pub(crate) async fn up(
     output: Output,
 ) -> Result<ExitCode> {
     let lock = found.lock()?;
-    let target = target(client, args.name).await?;
+    let target = target(client, args.name.map(|name| name.to_string())).await?;
     let runtime = found.runtime(args.gpu.is_some());
     let image = build::build(client, found, &lock, runtime, output).await?;
     let version = snapshot::take(client, found, output).await?;
@@ -222,32 +265,15 @@ pub(crate) async fn up(
         services.push(name.to_string());
     }
 
-    let environment = &found.file.environment;
-    let root = environment.working_directory.clone();
-    let mut launch = found.launch(image.clone(), &lock, runtime, args.gpu);
-    launch.entrypoint = Some("/bin/sh".to_owned());
-    launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
-    launch.egress = EgressPolicy::Public;
-    launch.exposed_ports = found.file.dev.forward.clone();
-    launch.datasets = vec![Mount {
-        dataset: sources.as_str().parse()?,
-        version: Selected::Version(version.number),
-        target: SNAPSHOT_TARGET.to_owned(),
-        writable: false,
-        pinned: None,
-    }];
-    launch.init = vec![InitStep {
-        name: "work".to_owned(),
-        argv: vec![
-            "/bin/sh".to_owned(),
-            "-ec".to_owned(),
-            first_start(&root, version.number),
-        ],
-        environment: BTreeMap::new(),
-        user: None,
-        working_directory: None,
-        timeout_ms: Some(millis(SETUP_TIMEOUT)),
-    }];
+    // A prebuild of this box starts it from its checkpoint, at the snapshot it
+    // took, and the push below brings the tree up to date.
+    let prebuild = latest_prebuild(
+        client,
+        &prebuild_key(found, &lock, runtime, &image, args.gpu.as_ref())?,
+    )
+    .await?;
+    let start = prebuild.as_ref().map_or(version.number, |(_, at)| *at);
+    let mut launch = box_launch(found, &lock, image.clone(), runtime, args.gpu, start)?;
     launch.tags = tagged;
     if let Some(network) = &network {
         launch.private_network = private_network::attachment(
@@ -261,18 +287,14 @@ pub(crate) async fn up(
         .await?;
     }
 
-    let mut spec = workload_spec(BOX, Kind::Service, None, launch);
-    spec.template.volumes = BTreeMap::from([(
-        "work".parse()?,
-        Claim {
-            size_mib: u64::from(environment.writable_mib),
-            path: root,
-            uid: 0,
-            gid: 0,
-            backups: None,
-        },
-    )]);
+    let mut spec = box_spec(BOX, found, launch)?;
+    spec.template.seed = prebuild.as_ref().map(|(record, _)| record.id.to_string());
     deploy(&target.client, spec, output).await?;
+    if prebuild.is_some() {
+        let box_ = find_box(&target).await?;
+        push::push(client, &target.client, found, &box_, output).await?;
+    }
+
     let up = Up {
         instance: target.path,
         image,
@@ -283,14 +305,218 @@ pub(crate) async fn up(
     Ok(ExitCode::SUCCESS)
 }
 
-// The box's first start copies the snapshot into `/work`, and records it as
-// the first push; a restart finds the version file and leaves `/work` alone.
-fn first_start(root: &str, version: u32) -> String {
+// The box's launch from the environment, starting from snapshot `version`,
+// before the instance's tags and network.
+fn box_launch(
+    found: &Found,
+    lock: &Lock,
+    image: String,
+    runtime: Runtime,
+    gpu: Option<gpu::Request>,
+    version: u32,
+) -> Result<Launch> {
+    let root = found.file.environment.working_directory.clone();
+    let mut launch = found.launch(image, lock, runtime, gpu);
+    launch.entrypoint = Some("/bin/sh".to_owned());
+    launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
+    launch.egress = EgressPolicy::Public;
+    launch.exposed_ports.clone_from(&found.file.dev.forward);
+    launch.datasets = vec![Mount {
+        dataset: found.sources()?.as_str().parse()?,
+        version: Selected::Version(version),
+        target: SNAPSHOT_TARGET.to_owned(),
+        writable: false,
+        pinned: None,
+    }];
+    launch.init = vec![InitStep {
+        name: "work".to_owned(),
+        argv: vec![
+            "/bin/sh".to_owned(),
+            "-ec".to_owned(),
+            first_start(&root, version, &found.file.dev.prebuild),
+        ],
+        environment: BTreeMap::new(),
+        user: None,
+        working_directory: None,
+        timeout_ms: Some(millis(SETUP_TIMEOUT)),
+    }];
+    Ok(launch)
+}
+
+// A box workload: the launch with a volume for the working directory.
+fn box_spec(name: &str, found: &Found, launch: Launch) -> Result<Spec> {
+    let environment = &found.file.environment;
+    let mut spec = workload_spec(name, Kind::Service, None, launch);
+    spec.template.volumes = BTreeMap::from([(
+        "work".parse()?,
+        Claim {
+            size_mib: u64::from(environment.writable_mib),
+            path: environment.working_directory.clone(),
+            uid: 0,
+            gid: 0,
+            backups: None,
+        },
+    )]);
+    Ok(spec)
+}
+
+// The key of a box's prebuilds: a digest of its launch from this image, with
+// the prebuild commands, whatever snapshot it starts from.
+fn prebuild_key(
+    found: &Found,
+    lock: &Lock,
+    runtime: Runtime,
+    image: &str,
+    gpu: Option<&gpu::Request>,
+) -> Result<String> {
+    let launch = box_launch(found, lock, image.to_owned(), runtime, gpu.cloned(), 0)?;
+    let digest = ContentDigest::of(&serde_json::to_vec(&launch)?);
+    Ok(digest.hex().chars().take(PREBUILD_KEY_DIGITS).collect())
+}
+
+// The prebuilds of the current project with `key`, each with the snapshot it
+// started from.
+async fn prebuilds(client: &Client, key: &str) -> Result<Vec<(Checkpoint, u32)>> {
+    let prefix = format!("{PREBUILD}-{key}-");
+    let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
+    Ok(records
+        .into_iter()
+        .filter(|record| {
+            !matches!(
+                record.state,
+                CheckpointState::Deleting | CheckpointState::Deleted
+            )
+        })
+        .filter_map(|record| {
+            let version = record
+                .name
+                .as_deref()?
+                .strip_prefix(&prefix)?
+                .parse()
+                .ok()?;
+            Some((record, version))
+        })
+        .collect())
+}
+
+// The newest ready prebuild with `key`, which a new box starts from.
+async fn latest_prebuild(client: &Client, key: &str) -> Result<Option<(Checkpoint, u32)>> {
+    Ok(prebuilds(client, key)
+        .await?
+        .into_iter()
+        .filter(|(record, _)| record.shared && matches!(record.state, CheckpointState::Ready))
+        .max_by_key(|(_, version)| *version))
+}
+
+#[derive(Serialize)]
+struct Prebuilt {
+    checkpoint: String,
+
+    snapshot: u32,
+}
+
+// Starts a box of the environment in the current project, without services,
+// waits for its first start and the prebuild commands, and saves it for the
+// boxes of instances below to start from; then removes the box.
+pub(crate) async fn prebuild(
+    client: &Client,
+    found: &Found,
+    args: PrebuildArgs,
+    output: Output,
+) -> Result<ExitCode> {
+    let lock = found.lock()?;
+    let runtime = found.runtime(false);
+    let image = build::build(client, found, &lock, runtime, output).await?;
+    let key = prebuild_key(found, &lock, runtime, &image, None)?;
+    let older = prebuilds(client, &key).await?;
+    if args.rm {
+        for (record, _) in &older {
+            checkpoint::discard(client, record.id, RequestId::new()).await?;
+        }
+
+        output.show(&key, |out| {
+            writeln!(out, "{} prebuilds removed", older.len())
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let version = snapshot::take(client, found, output).await?;
+    let name = format!("{PREBUILD}-{key}-{}", version.number);
+    if let Some((record, _)) = older
+        .iter()
+        .find(|(record, _)| record.name.as_deref() == Some(name.as_str()))
+    {
+        let prebuilt = Prebuilt {
+            checkpoint: name,
+            snapshot: version.number,
+        };
+        output.show(&prebuilt, |out| {
+            writeln!(out, "{} is up to date", record.id)
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let sources = found.sources()?;
+    let _: Dataset = client
+        .post(
+            &route::dataset_share(&sources),
+            &ShareRequest { shared: true },
+        )
+        .await?;
+    let launch = box_launch(found, &lock, image, runtime, None, version.number)?;
+    deploy(client, box_spec(PREBUILD, found, launch)?, output).await?;
+    let selector: Selector = PREBUILD.parse()?;
+    let inspection: WorkloadInspection = client.get(&route::workload(&selector)).await?;
+    let instance = inspection
+        .replicas
+        .iter()
+        .find_map(|replica| replica.instance.as_ref())
+        .ok_or_else(|| Error::internal("the prebuild box is not running"))?;
+    output.progress(format_args!("prebuild: checkpointing the box"));
+    let request = CheckpointRequest {
+        request_id: RequestId::new(),
+        instance: instance.id.to_string(),
+        name: Some(name.clone()),
+        keep_running: true,
+    };
+    let record = checkpoint::capture(client, &request).await?;
+    let _: Checkpoint = client
+        .post(
+            &route::checkpoint_share(record.id),
+            &CheckpointShare { shared: true },
+        )
+        .await?;
+
+    let removal = RemoveRequest {
+        request_id: RequestId::new(),
+        volumes: true,
+    };
+    let inspection: WorkloadInspection = client
+        .post(&route::workload_remove(&selector), &removal)
+        .await?;
+    follow::removal(client, inspection).await?;
+    for (record, _) in &older {
+        checkpoint::discard(client, record.id, RequestId::new()).await?;
+    }
+
+    let prebuilt = Prebuilt {
+        checkpoint: name,
+        snapshot: version.number,
+    };
+    output.show(&prebuilt, |out| writeln!(out, "{}", prebuilt.checkpoint))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// The box's first start copies the snapshot into `/work`, runs the prebuild
+// commands there, and records it as the first push; a restart finds the
+// version file and leaves `/work` alone.
+fn first_start(root: &str, version: u32, prebuild: &[String]) -> String {
     let git = git(root);
     let tree = quote(root);
     let git_directory = quote(&format!("{root}/{GIT_DIRECTORY}"));
     let version_file = quote(&format!("{root}/{VERSION_FILE}"));
     let snapshot = quote(&format!("{SNAPSHOT_TARGET}/."));
+    let commands = prebuild.join("\n");
     format!(
         "[ -e {version_file} ] && exit 0\n\
          cp -a {snapshot} {tree}/\n\
@@ -300,6 +526,8 @@ fn first_start(root: &str, version: u32) -> String {
          {git} add -A\n\
          {git} commit -q --allow-empty -m 'snapshot {version}'\n\
          fi\n\
+         cd {tree}\n\
+         {commands}\n\
          echo {version} > {version_file}\n"
     )
 }
@@ -450,6 +678,156 @@ pub(crate) async fn down(
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(Serialize)]
+struct Forked {
+    instance: String,
+
+    copies: Vec<String>,
+}
+
+// Copies a running instance into projects below it. Each workload's replica
+// is checkpointed without stopping and shared with the projects below; each
+// copy gets a network like the instance's, at the same addresses, and the
+// workloads seeded from the checkpoints. Services first, then the box, one
+// after the other, so a service's data is as of its own checkpoint.
+pub(crate) async fn fork(
+    client: &Client,
+    found: &Found,
+    args: ForkArgs,
+    output: Output,
+) -> Result<ExitCode> {
+    let source = target(client, args.from).await?;
+    let names: Vec<Name> = match args.count {
+        Some(count) => (1..=count.get())
+            .map(|number| Ok(format!("fork-{number}").parse()?))
+            .collect::<Result<_>>()?,
+        None if args.names.is_empty() => vec!["fork-1".parse()?],
+        None => args.names,
+    };
+
+    let workloads = found
+        .file
+        .services
+        .keys()
+        .map(ToString::to_string)
+        .chain([BOX.to_owned()]);
+    let mut seeds = Vec::new();
+    for name in workloads {
+        let selector: Selector = name.parse()?;
+        let inspection: WorkloadInspection = source.client.get(&route::workload(&selector)).await?;
+        let instance = inspection
+            .replicas
+            .iter()
+            .find_map(|replica| replica.instance.as_ref())
+            .ok_or_else(|| {
+                Error::precondition_failed(format!(
+                    "{name} of {} is not running; run `capsid dev up`",
+                    source.path
+                ))
+            })?;
+        output.progress(format_args!("fork: checkpointing {name}"));
+        let request = CheckpointRequest {
+            request_id: RequestId::new(),
+            instance: instance.id.to_string(),
+            name: None,
+            keep_running: true,
+        };
+        let record = checkpoint::capture(&source.client, &request).await?;
+        let _: Checkpoint = source
+            .client
+            .post(
+                &route::checkpoint_share(record.id),
+                &CheckpointShare { shared: true },
+            )
+            .await?;
+        seeds.push((inspection, record));
+    }
+
+    let selector: Selector = NETWORK.parse()?;
+    let network = match source
+        .client
+        .get::<Network>(&route::network(&selector))
+        .await
+    {
+        Ok(network) => Some(network),
+        Err(error) if error.is_not_found() => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut copies = Vec::new();
+    for name in names {
+        let path = format!("{}/{name}", source.path);
+        let copy = Target {
+            client: client.clone().in_project(Some(path.clone())),
+            name,
+            path,
+            person: source.person.clone(),
+        };
+        ensure_project(client, found, &copy).await?;
+        let network = match &network {
+            Some(network) => Some(like_network(&copy.client, network).await?),
+            None => None,
+        };
+        let tagged = tags(found, &copy.person, Some(copy.name.as_str()))?;
+        for (inspection, record) in &seeds {
+            let mut template = inspection.revision.spec.clone();
+            template.seed = Some(record.id.to_string());
+            template.launch.tags = tagged.clone();
+            if let (Some(attachment), Some(network)) =
+                (&mut template.launch.private_network, &network)
+            {
+                attachment.network = network.id;
+            }
+
+            let spec = Spec {
+                failover: FailoverPolicy::default(),
+                autoscale: None,
+                disruption: None,
+                replicas: inspection.workload.desired_replicas,
+                template,
+            };
+            deploy(&copy.client, spec, output).await?;
+        }
+
+        copies.push(copy.path);
+    }
+
+    // A seed starts only a replica's first attempt, so the copies no longer
+    // need the checkpoints.
+    if !args.keep {
+        for (_, record) in &seeds {
+            checkpoint::discard(&source.client, record.id, RequestId::new()).await?;
+        }
+    }
+
+    let forked = Forked {
+        instance: source.path,
+        copies,
+    };
+    output.show(&forked, |out| {
+        forked
+            .copies
+            .iter()
+            .try_for_each(|copy| writeln!(out, "{copy}"))
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// The copy's network, with the services of `source` at the same addresses.
+async fn like_network(client: &Client, source: &Network) -> Result<Network> {
+    let selector: Selector = NETWORK.parse()?;
+    match client.get::<Network>(&route::network(&selector)).await {
+        Ok(network) => return Ok(network),
+        Err(error) if error.is_not_found() => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let request = NetworkRequest {
+        request_id: RequestId::new(),
+        spec: NetworkSpec::like(NETWORK.parse()?, source),
+    };
+    Ok(client.post(route::NETWORKS, &request).await?)
+}
+
 // The instances below the current project.
 pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
@@ -459,17 +837,19 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
         .iter()
         .filter(|project| {
             project.labels.get(TAG_PERSON).is_some()
-                && project
-                    .path
-                    .rsplit_once('/')
-                    .is_some_and(|(above, _)| above == parent)
+                && project.path.strip_prefix(&format!("{parent}/")).is_some()
         })
         .collect();
+    // Forks are listed by their path below the current project, under their
+    // instance.
     let mut table = Table::new("NAME\tENVIRONMENT\tPERSON\tCREATED");
     for project in &instances {
         table.row(format_args!(
             "{}\t{}\t{}\t{}",
-            project.name,
+            project
+                .path
+                .strip_prefix(&format!("{parent}/"))
+                .unwrap_or(&project.path),
             project.labels.get(TAG_ENVIRONMENT).unwrap_or("-"),
             project.labels.get(TAG_PERSON).unwrap_or("-"),
             project.created_at

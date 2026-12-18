@@ -122,6 +122,50 @@ A program that looked up an address before the checkpoint keeps reaching the ser
 
 Connections through the network that were open at the checkpoint end, in the original too, and a program connects again by name.
 
+## Seed a workload
+
+A replica of a service can be checkpointed only with `--keep-running`, so its workload never sees it stop:
+
+```sh
+capsid checkpoint create INSTANCE --name warm --keep-running
+```
+
+`INSTANCE` is the replica's instance, as `capsid workload inspect db` lists it.
+
+A restore of such a checkpoint is refused, since the workload owns the replica, but it can be forked or named as a seed.
+A service whose manifest has `seed = "warm"` starts each new replica from the checkpoint instead of booting it:
+
+```toml
+name = "copy"
+kind = "service"
+seed = "warm"
+replicas = 2
+
+[volumes.data]
+size_mib = 1024
+path = "/data"
+```
+
+For a stateful service, a replica starts from the seed only when its claims have no volumes yet, and its volumes, `copy-data-0` and so on, start as copies of the checkpoint's.
+A replica that already has its volumes, a restart, and every later start boot as usual, so a seed never rolls a replica back.
+Every new replica of a stateless service starts from the seed.
+
+The seed's volumes must be the service's claims, at the same paths and sizes, and the service must run what the checkpoint ran: the same image, command, environment, resources, and secrets.
+The variables that name a replica, such as `CAPSID_REPLICA_ORDINAL`, may differ, but the restored memory still holds the values it had, and a replica's volumes stay named for its own ordinal.
+A difference fails the deploy's image step with the first field that differs.
+Once the seed is removed, new replicas boot as they would without one; replicas that started from it keep running.
+If a seeded replica's restore fails after its volumes were filled, its next attempt boots with them; the guest's kernel replays each volume's ext4 journal when it mounts it, as after a power cut.
+
+## Share with projects below
+
+```sh
+capsid checkpoint share warm --with subtree
+```
+
+The projects below can then fork the checkpoint and name it as a seed, by its name.
+A caller who can see the checkpoint's project needs `checkpoint.write` on the checkpoint; anyone else needs it in the project the fork starts in.
+Forks in a project below are restored with the checkpoint's key like any other, and `--with none` stops new ones.
+
 ## From Python
 
 ```python

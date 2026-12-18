@@ -1,3 +1,5 @@
+use std::mem;
+
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation,
@@ -522,6 +524,9 @@ impl Creator {
             take_name(tx, source, id, &spec)?;
         }
 
+        // A fork's volumes are made from the checkpoint on the worker it lands
+        // on, so the volumes its mounts name don't pin it, and may be gone.
+        let source_mounts = fork.map(|_| mem::take(&mut spec.mounts));
         let choice = match place(tx, queue, project, request, &spec, placement)? {
             Placed::Worker(choice) => choice,
             Placed::Refused(mut refused) => {
@@ -537,6 +542,10 @@ impl Creator {
         };
         let worker = choice.node;
         placement::release(tx, request)?;
+        if let Some(mounts) = source_mounts {
+            spec.mounts = mounts;
+        }
+
         if let Some(checkpoint) = fork {
             volumes::create_fork_volumes(
                 tx,

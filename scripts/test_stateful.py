@@ -5,7 +5,9 @@ A service that declares `[volumes]` gets one volume per claim for each
 replica, named `WORKLOAD-CLAIM-ORDINAL`. Replicas start in ordinal order,
 scale down from the highest ordinal, and update one at a time from the
 highest. The volumes outlive scale-down and `workload rm`, a redeploy under
-the same name adopts them, and `workload rm --volumes` removes them.
+the same name adopts them, and `workload rm --volumes` removes them. A
+replica captured while it keeps running seeds another workload, whose new
+replicas start from the checkpoint with copies of its volume.
 """
 
 import json
@@ -50,10 +52,11 @@ def main():
                         "workload", "rm", workload["id"], "--volumes", timeout=300
                     )
 
-        def manifest(name, *, replicas=2, delay=0, value="one"):
+        def manifest(name, *, replicas=2, delay=0, value="one", seed=None):
             path = root / f"{name}-{value}.toml"
+            seeded = f'seed = "{seed}"\n' if seed else ""
             path.write_text(
-                f'name = "{name}"\nkind = "service"\n'
+                f'name = "{name}"\nkind = "service"\n{seeded}'
                 f'image = "{registry.authority}/test/app:latest"\n'
                 f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
                 f'user = "0:0"\negress = "none"\nreplicas = {replicas}\n'
@@ -183,6 +186,47 @@ def main():
         assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0")
         report.check("a_volume_with_a_claimed_name_and_another_owner_is_refused")
+
+        # A replica's checkpoint seeds another workload: each new replica
+        # starts from it, with a copy of its volume.
+        session.json("deploy", manifest("src", replicas=1), timeout=300)
+        source = ready("src", 1)[0]["instance"]["id"]
+        session.command(
+            "exec", source, "--", "/bin/sh", "-c", "echo warm > /data/marker"
+        )
+        refused = session.execute(
+            "checkpoint", "create", source, expected=FAILURE, timeout=300
+        )
+        assert "keep_running" in refused.stderr, refused.stderr
+        session.json(
+            "checkpoint",
+            "create",
+            source,
+            "--name",
+            "warm",
+            "--keep-running",
+            timeout=300,
+        )
+        session.json("deploy", manifest("copy", seed="warm"), timeout=300)
+        live = ready("copy", 2)
+        owned = volumes()
+        assert {"copy-data-0", "copy-data-1"} <= set(owned), owned
+        for ordinal in (0, 1):
+            assert read(live[ordinal], "/data/marker") == "warm"
+            assert owned[f"copy-data-{ordinal}"]["owner"]["ordinal"] == ordinal
+        assert replicas("src")[0]["instance"]["id"] == source
+        report.check("a_replica_checkpoint_seeds_the_replicas_of_another_workload")
+
+        session.command("workload", "rm", "copy", "--volumes", timeout=300)
+        session.command("checkpoint", "rm", "warm", timeout=300)
+        session.wait(
+            lambda: all(
+                record.get("name") != "warm" or record["state"]["kind"] == "deleted"
+                for record in session.json("checkpoint", "ls")
+            ),
+            120,
+        )
+        session.command("workload", "rm", "src", "--volumes", timeout=300)
 
         report.succeed()
 
