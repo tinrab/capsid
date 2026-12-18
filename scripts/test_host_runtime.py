@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The host runtime and `capsid run --local`, without root or KVM.
+"""The host runtime and `capsid run --local`, without root.
 
 A daemon offers the host runtime only with `--allow-host-runtime`, and a
 project uses it only when its profile lists `host`. An instance in it is an
@@ -10,8 +10,9 @@ provide: egress policies, ports that differ on the two sides, and users other
 than root, and checkpoints. Readiness checks, logs, exec, `cp`, stop, start,
 removal, and jobs work as in the other runtimes, and an instance keeps its
 files across a restart. `run --local` starts a daemon of its own, imports a
-layout, runs it in the foreground with its exit status, and leaves no daemon
-or instance behind; a second run of the Python layout uses its interpreter.
+layout, runs it in a Firecracker VM by default in the foreground with its exit
+status, and leaves no daemon or instance behind; a second run, of the Python
+layout with `--runtime host`, uses its interpreter.
 """
 
 import os
@@ -325,18 +326,23 @@ def main():
             "base",
             "--",
             "-c",
-            "echo local; exit 5",
+            "uname -r; echo local; exit 5",
         )
         assert run.returncode == 5, (run.returncode, run.stderr)
-        assert run.stdout.strip().splitlines()[-1] == "local", run.stdout
+        lines = run.stdout.strip().splitlines()
+        assert lines[-1] == "local", run.stdout
+        # A VM boots the guest assets' kernel, not this machine's.
+        assert lines[-2] != os.uname().release, run.stdout
         assert not list((local / "instances").iterdir())
         assert not [pid for pid, argv in processes() if str(local) in argv], (
             "the local daemon is still running"
         )
-        report.check("run_local_runs_a_layout_and_leaves_nothing_running")
+        report.check("run_local_runs_a_layout_in_a_vm_and_leaves_nothing_running")
 
         python = run_local(
             "python",
+            "--runtime",
+            "host",
             "--layout",
             str(args.python_layout.resolve()),
             "python",
@@ -347,7 +353,7 @@ def main():
         )
         assert python.returncode == 0, (python.returncode, python.stderr)
         assert "python 3" in python.stdout, python.stdout
-        report.check("run_local_runs_the_python_layout")
+        report.check("run_local_runs_the_python_layout_in_the_host_runtime")
         report.succeed()
 
 

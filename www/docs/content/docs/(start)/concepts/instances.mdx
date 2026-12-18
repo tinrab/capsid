@@ -29,7 +29,7 @@ Pick one with `--runtime`.
 A daemon offers `gvisor` if it finds gVisor's `runsc`, `docker` if you start it with `--docker-socket`, and `host` with `--allow-host-runtime`.
 A project's profile must allow the runtime too.
 
-`capsid run --local` uses the `host` runtime without any setup.
+`capsid run --local` runs an image on your own machine, in a Firecracker VM by default, without root.
 See [Run an image on this machine](/docs/guides/run-image-locally).
 
 ## Starting

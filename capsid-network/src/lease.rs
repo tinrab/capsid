@@ -300,6 +300,7 @@ impl NetworkLease {
             if network.record.uplink.exists() {
                 network.spawn_daemon(Kind::Uplink)?;
             }
+
             enter_confined_namespaces()?;
         } else {
             unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
@@ -498,6 +499,7 @@ impl NetworkLease {
             setns(&self.parent, CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
             cleanup::release(&self.record, Some(self.fault_point()))?;
         }
+
         self.closed = true;
         Ok(())
     }

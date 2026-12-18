@@ -115,13 +115,13 @@ pub struct UnitLimits {
 // a jailed host, and on a confined one the user's, which starts them under its
 // own control group.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Manager {
+pub enum Units {
     System,
 
     User { control_group: String },
 }
 
-impl Manager {
+impl Units {
     pub fn find(mode: RuntimeMode) -> Result<Self> {
         match mode {
             RuntimeMode::Jailed => Ok(Self::System),
@@ -243,6 +243,7 @@ impl Manager {
                 process::id()
             )));
         }
+
         for (name, value) in env::vars_os() {
             let forwarded = name.to_str().is_some_and(|name| {
                 matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR")
@@ -345,7 +346,7 @@ mod tests {
     #[test]
     fn test_a_user_manager_runs_units_in_its_app_slice_and_namespaces_unset() {
         let attempt = AttemptId::new();
-        let manager = Manager::User {
+        let manager = Units::User {
             control_group: "/user.slice/user-1000.slice/user.service".to_owned(),
         };
         assert_eq!(
@@ -356,7 +357,7 @@ mod tests {
             )
         );
         assert_eq!(
-            Manager::System.control_group(attempt),
+            Units::System.control_group(attempt),
             format!("/system.slice/{}", unit_name(attempt))
         );
         let limits = UnitLimits {

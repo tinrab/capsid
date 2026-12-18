@@ -135,10 +135,10 @@ impl Daemon {
         };
         Ok(Self {
             kind,
+            child,
             start,
             output,
             log,
-            child,
             log_path,
             identity,
         })
@@ -157,6 +157,7 @@ impl Daemon {
         if let Some((stdout, stderr)) = self.output.take() {
             self.log = Some(output::capture(stdout, stderr, self.log_path.clone()));
         }
+
         capsid_host::send_start_token(&mut start)?;
         Ok(())
     }

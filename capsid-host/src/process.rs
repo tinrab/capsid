@@ -83,6 +83,7 @@ pub fn join_namespaces(owner: &ProcessIdentity) -> Result<()> {
     ] {
         namespaces.push((kind, name, File::open(directory.join(name))?));
     }
+
     // The descriptors name the owner's namespaces only if it was still the
     // owner after they were opened.
     if !process_is_live(owner)? {

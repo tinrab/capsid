@@ -12,7 +12,7 @@ use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{
     effective_capabilities, find_executable,
     secret::{KeyDirectory, MEMORY},
-    systemd::Manager,
+    systemd::Units,
     userfault,
 };
 use capsid_model::{RuntimeMode, versions};
@@ -268,7 +268,7 @@ fn inspect_confined(report: &mut DoctorReport) {
     ));
     report.checks.push(Check::from_result(
         "user_systemd",
-        Manager::find(RuntimeMode::Confined)
+        Units::find(RuntimeMode::Confined)
             .map(|_| "the user's systemd manager answers and delegates cpu, memory, and pids".to_owned())
             .map_err(failed("user systemd manager")),
         "Log in through a session that starts the user's systemd manager, or enable lingering with loginctl enable-linger, and delegate the cpu controller with a user@.service drop-in setting Delegate=cpu cpuset io memory pids.",

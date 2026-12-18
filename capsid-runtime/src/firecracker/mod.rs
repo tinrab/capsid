@@ -10,7 +10,7 @@ use std::{
 
 pub use api::{MemorySource, VmState, create_snapshot, listens, load_snapshot, set_state, state};
 use capsid_core::files;
-use capsid_host::{StateRoot, systemd::Manager, userfault};
+use capsid_host::{StateRoot, systemd::Units, userfault};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::{
     ContentDigest,
@@ -254,7 +254,7 @@ impl Firecracker {
                     .arg("--gid")
                     .arg(capsid_host::NOBODY.to_string())
                     .args(["--cgroup-version", "2", "--parent-cgroup"])
-                    .arg(Manager::System.slice_cgroup(attempt))
+                    .arg(Units::System.slice_cgroup(attempt))
                     .arg("--chroot-base-dir")
                     .arg(state.jails())
                     .arg("--");

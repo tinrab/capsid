@@ -12,7 +12,7 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
 use capsid_error::{self as error, Error};
-use capsid_host::{StateRoot, find_executable, systemd::Manager};
+use capsid_host::{StateRoot, find_executable, systemd::Units};
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     RuntimeMode,
@@ -221,7 +221,7 @@ fn native_drivers(assets: &Path) -> Result<Drivers> {
     Ok(Drivers {
         executable: fs::canonicalize(capsid)?,
         guest_assets: None,
-        systemd: Some(Manager::find(RuntimeMode::Confined)?),
+        systemd: Some(Units::find(RuntimeMode::Confined)?),
         firecracker: Some(Firecracker {
             firecracker: find("firecracker")?,
             jailer: None,

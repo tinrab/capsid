@@ -90,6 +90,7 @@ fn drop_capabilities() -> Result<()> {
             capabilities::remove_capability_from_bounding_set(capability)?;
         }
     }
+
     capabilities::clear_ambient_capability_set()?;
     prctl::set_no_new_privs()?;
     Ok(())

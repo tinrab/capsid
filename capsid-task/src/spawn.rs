@@ -4,7 +4,7 @@ use std::{
     process::{self, Child, Stdio},
 };
 
-use capsid_host::systemd::{Manager, UnitLimits};
+use capsid_host::systemd::{UnitLimits, Units};
 use capsid_model::{AttemptId, WorkloadId};
 
 use crate::{Invocation, Task};
@@ -14,7 +14,7 @@ use crate::{Invocation, Task};
 pub enum Placement<'a> {
     // A transient systemd unit with the attempt's limits.
     Unit {
-        manager: &'a Manager,
+        manager: &'a Units,
         attempt: AttemptId,
         limits: UnitLimits,
     },
@@ -38,7 +38,7 @@ pub fn spawn_helper(
 ) -> capsid_host::Result<Option<Child>> {
     let mut command = match placement {
         Placement::Unit {
-            manager: manager @ Manager::User { .. },
+            manager: manager @ Units::User { .. },
             attempt,
             limits,
         } => {
@@ -64,7 +64,7 @@ pub fn spawn_helper(
             command
         }
         Placement::Publisher { workload } => {
-            let mut command = Manager::System.run_publisher(workload, executable);
+            let mut command = Units::System.run_publisher(workload, executable);
             command.args(invocation.args());
             command
         }

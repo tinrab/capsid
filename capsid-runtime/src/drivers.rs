@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use capsid_core::{ErrorReport, diagnostic};
-use capsid_host::systemd::Manager;
+use capsid_host::systemd::Units;
 use capsid_model::{Runtime, RuntimeMode};
 
 use crate::{
@@ -32,7 +32,7 @@ pub struct Drivers {
 
     // The systemd manager that runs attempts as units with their limits;
     // Firecracker needs one.
-    pub systemd: Option<Manager>,
+    pub systemd: Option<Units>,
 
     pub firecracker: Option<Firecracker>,
 
@@ -66,7 +66,7 @@ impl Drivers {
             Host::probe()?;
         }
 
-        let (systemd, located) = match Manager::find(mode) {
+        let (systemd, located) = match Units::find(mode) {
             Ok(manager) => (
                 Some(manager),
                 assets

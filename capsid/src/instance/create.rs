@@ -56,7 +56,7 @@ pub(crate) struct RunArgs {
     #[arg(
         long,
         conflicts_with_all = ["node", "detach"],
-        help = "Run the image on this machine in the host runtime, through a daemon of its own that stops when the run ends. Nothing isolates the process: it shares this machine's network and runs as this user"
+        help = "Run the image on this machine, through a daemon of its own that stops when the run ends: in a Firecracker VM, confined unless this is root, or with --runtime host as an unisolated process of this user"
     )]
     pub(crate) local: bool,
 
@@ -78,7 +78,7 @@ pub(crate) struct RunArgs {
     #[arg(
         long,
         env = "CAPSID_GUEST_ASSETS",
-        help = "The guest asset bundle whose agent a --local run starts"
+        help = "The guest asset bundle whose kernel and agent a --local run starts"
     )]
     pub(crate) guest_assets: Option<PathBuf>,
 
@@ -217,7 +217,7 @@ pub(crate) struct RunArgs {
     #[arg(
         long,
         env = "CAPSID_EGRESS",
-        help = "`none` unless --local, which shares this machine's network"
+        help = "`none` unless --local, which gives public egress"
     )]
     pub(crate) egress: Option<EgressPolicy>,
 
@@ -323,7 +323,10 @@ pub(crate) struct RunArgs {
     )]
     shm_mib: Option<u32>,
 
-    #[arg(long, help = "`firecracker` unless --local, which runs `host`")]
+    #[arg(
+        long,
+        help = "`firecracker` by default; --local also takes `gvisor` and `host`"
+    )]
     pub(crate) runtime: Option<Runtime>,
 
     #[arg(

@@ -37,6 +37,9 @@ const PROJECT: &str = "local";
 
 const PROFILE: &str = "local";
 
+// The runtimes a local daemon offers; Docker would need a socket of its own.
+const RUNTIMES: [Runtime; 3] = [Runtime::Firecracker, Runtime::Gvisor, Runtime::Host];
+
 const STATE_VARIABLE: &str = "CAPSID_LOCAL_STATE";
 
 const SOCKET: &str = "sock";
@@ -52,17 +55,16 @@ const POLL: Duration = Duration::from_millis(200);
 // The status of a process that SIGINT ended, as a shell reports it.
 const INTERRUPTED: u8 = 130;
 
-// Runs an image on this machine in the host runtime. A daemon of its own
+// Runs an image on this machine, in a Firecracker VM unless the run asks for
+// another runtime. A daemon of its own
 // serves the run from a state directory in the user's home, which keeps
 // pulled and imported images between runs, and stops when the run ends.
 pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
-    match args.runtime {
-        None | Some(Runtime::Host) => args.runtime = Some(Runtime::Host),
-        Some(runtime) => {
-            return Err(Error::invalid(format!(
-                "--local runs the host runtime, not {runtime}"
-            )));
-        }
+    let runtime = *args.runtime.get_or_insert(Runtime::Firecracker);
+    if !RUNTIMES.contains(&runtime) {
+        return Err(Error::invalid(format!(
+            "--local runs firecracker, gvisor, or host, not {runtime}"
+        )));
     }
 
     args.egress.get_or_insert(EgressPolicy::Public);
@@ -108,7 +110,7 @@ async fn serve(
             archive: layout,
             name: image,
             reference: None,
-            runtime: Runtime::Host,
+            runtime: args.runtime.unwrap_or(Runtime::Firecracker),
         };
         image::import(&client, import, output).await?;
     }
@@ -140,13 +142,13 @@ async fn serve(
     result
 }
 
-// A profile that allows the host runtime and every host port, and a project
+// A profile that allows the local runtimes and every host port, and a project
 // that uses it; both stay for the next run.
 async fn prepare_project(client: &Client) -> Result<()> {
     let update = ProfileUpdate {
         limits: Default::default(),
         policy: PolicyUpdate {
-            runtimes: Some([Runtime::Host].into()),
+            runtimes: Some(RUNTIMES.into()),
             host_ports: Some(Some(PortRange {
                 first: 1,
                 last: u16::MAX,

@@ -358,6 +358,7 @@ impl Invocation {
             args.push(OsString::from(format!("--{flag}")));
             args.push(value);
         }
+
         let program = self.task.program();
         if !program.is_empty() {
             args.push(OsString::from(PROGRAM));
