@@ -5,10 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, NodeId, ObservedState,
-    OperationKind, OperationState, RequestId, Runtime,
+    OperationKind, OperationState, ProjectId, RequestId, Runtime,
     access::Principal,
-    checkpoint::{Checkpoint, CheckpointRoute, CreateRequest, Export, RestoreSource, State},
+    checkpoint::{
+        Checkpoint, CheckpointRoute, CreateRequest, Export, Fill, ReplicaOf, RestoreSource, State,
+    },
+    dataset,
     restart::{Origin, Phase},
+    volume,
+    workload::{self, Template, Workload},
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -20,8 +25,8 @@ use crate::{
             self, find_operation_for_request, request_in_transaction, update_instance,
             update_operation,
         },
-        projects::quota,
-        workloads, workspaces,
+        projects::{path_to, quota},
+        volumes, workloads, workspaces,
     },
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -83,6 +88,13 @@ const OPERATION_BUSY: &str = "
             OR (state = 'deleting' AND COALESCE(json_extract(record, '$.in_place'), 0) = 0)
         )
     )";
+
+// Whether an active workload's current revision starts replicas from it.
+const SEEDS: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM workloads w
+        JOIN workload_revisions r ON r.id = w.revision
+        WHERE w.state = 'active' AND json_extract(r.record, '$.seed') = ?1)";
 
 const INSERT_CHECKPOINT: &str = "
     INSERT INTO checkpoints (id, name, instance, state, record, project)
@@ -167,25 +179,53 @@ fn validate_name(name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-// Volumes stay attached to their instance, so only an in-place checkpoint
-// may include them.
-pub(crate) fn check_source(
+// A running standalone sandbox without shared state other than volumes and
+// the datasets it reads.
+// The checkpoint a template's seed names, which its new replicas fork: a ready
+// one that is not idle, with a volume at the path and of the size of each of
+// the template's claims, and no other.
+pub(crate) fn seed(
     connection: &Connection,
-    instance: &Instance,
-    in_place: bool,
-) -> Result<()> {
-    check_standalone(connection, instance)?;
-    if !in_place && !instance.spec.mounts.is_empty() {
+    project: ProjectId,
+    template: &Template,
+) -> Result<Option<CheckpointId>> {
+    let Some(target) = &template.seed else {
+        return Ok(None);
+    };
+    let record = find_forkable(connection, Scope::Project(project), target.as_str())?;
+    let Some(manifest) = record
+        .manifest
+        .as_ref()
+        .filter(|_| matches!(record.state, State::Ready) && !record.in_place)
+    else {
+        return Err(StoreError::conflict("a seed is a ready checkpoint's"));
+    };
+    let claimed = manifest.spec.mounts.len() == template.volumes.len()
+        && manifest
+            .spec
+            .mounts
+            .iter()
+            .zip(&record.volumes)
+            .all(|(mount, volume)| {
+                template
+                    .volumes
+                    .values()
+                    .any(|claim| claim.path == mount.target && claim.size_mib == volume.size_mib)
+            });
+    if !claimed {
         return Err(StoreError::conflict(
-            "checkpoints with named volumes are not supported",
+            "the seed's volumes must be the workload's claims, at the same paths and sizes",
         ));
     }
-    Ok(())
+    Ok(Some(record.id))
 }
 
-// A running standalone sandbox without shared state other than volumes.
 pub(crate) fn check_standalone(connection: &Connection, instance: &Instance) -> Result<()> {
     check_standalone_shape(connection, instance)?;
+    check_running(instance)
+}
+
+fn check_running(instance: &Instance) -> Result<()> {
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
     {
@@ -196,16 +236,10 @@ pub(crate) fn check_standalone(connection: &Connection, instance: &Instance) -> 
     Ok(())
 }
 
-// A standalone Firecracker sandbox in any state: no owner, shared
-// workspaces, or private network.
+// A standalone Firecracker sandbox in any state: no owner or shared
+// workspaces.
 pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
-    if instance.spec.runtime != Runtime::Firecracker {
-        return Err(StoreError::conflict(format!(
-            "checkpoints and moves take a Firecracker sandbox; the {} runtime cannot save a process's memory",
-            instance.spec.runtime
-        )));
-    }
-
+    check_firecracker(instance)?;
     if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -215,6 +249,21 @@ pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instanc
         ));
     }
 
+    check_capturable(connection, instance)
+}
+
+fn check_firecracker(instance: &Instance) -> Result<()> {
+    if instance.spec.runtime != Runtime::Firecracker {
+        return Err(StoreError::conflict(format!(
+            "checkpoints and moves take a Firecracker sandbox; the {} runtime cannot save a process's memory",
+            instance.spec.runtime
+        )));
+    }
+    Ok(())
+}
+
+// What any capture needs of an instance, standalone or a replica.
+fn check_capturable(connection: &Connection, instance: &Instance) -> Result<()> {
     if instance.spec.auto_remove {
         return Err(StoreError::conflict(
             "automatic-removal instances cannot retain checkpoints",
@@ -233,15 +282,10 @@ pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instanc
         ));
     }
 
-    if instance.spec.private_network.is_some() {
+    // Two copies of the sandbox would each publish the version it writes.
+    if instance.spec.datasets.iter().any(dataset::Mount::writes) {
         return Err(StoreError::conflict(
-            "checkpoints with private-network attachments are not supported",
-        ));
-    }
-
-    if !instance.spec.datasets.is_empty() {
-        return Err(StoreError::conflict(
-            "checkpoints of a VM that mounts datasets are not supported",
+            "checkpoints of a sandbox that writes a new dataset version are not supported",
         ));
     }
     Ok(())
@@ -289,6 +333,14 @@ fn mutation_target(
     }
 }
 
+// The specs of the volumes a fork of `checkpoint` gets copies of.
+pub(crate) fn captured_volumes(
+    connection: &Connection,
+    checkpoint: CheckpointId,
+) -> Result<Vec<volume::Spec>> {
+    Ok(find(connection, checkpoint)?.volumes)
+}
+
 // Records the first attempt of a fork as a restore of a ready checkpoint, in
 // the transaction that creates the forked instance. A fork placed on another
 // worker reads the checkpoint from its holder.
@@ -308,8 +360,52 @@ pub(crate) fn admit_fork(
         ));
     }
 
+    if !forkable_from(connection, &record, fork.project)? {
+        return Err(StoreError::missing(
+            Resource::Checkpoint,
+            record.id.to_string(),
+        ));
+    }
+
     record.restores.push(fork.attempt);
     update_checkpoint(connection, &record)
+}
+
+// Whether `project` may fork the checkpoint: it is the checkpoint's own, or
+// below a project that shares it.
+fn forkable_from(connection: &Connection, record: &Checkpoint, project: ProjectId) -> Result<bool> {
+    Ok(record.project == project
+        || record.shared
+            && path_to(connection, project)?
+                .iter()
+                .any(|level| level.id == record.project))
+}
+
+// A checkpoint of the project, or the nearest one that a project above shares
+// with it.
+fn find_forkable(
+    connection: &Connection,
+    scope: Scope,
+    target: impl Into<Target<CheckpointId>>,
+) -> Result<Checkpoint> {
+    let target = target.into();
+    if let Some(record) = named::get_named(connection, scope, &target)? {
+        return Ok(record);
+    }
+
+    if let Some(project) = scope.project() {
+        for above in path_to(connection, project)?.iter().rev() {
+            let found: Option<Checkpoint> =
+                named::get_named(connection, Scope::Project(above.id), &target)?;
+            if let Some(record) = found.filter(|record| record.shared) {
+                return Ok(record);
+            }
+        }
+    }
+    Err(StoreError::missing(
+        Resource::Checkpoint,
+        target.to_string(),
+    ))
 }
 
 fn request_export(record: &mut Checkpoint) -> Result<()> {
@@ -333,14 +429,48 @@ pub(crate) fn restore_source(
     attempt: AttemptId,
 ) -> Result<Option<RestoreSource>> {
     let all: Vec<Checkpoint> = records::list(connection, ALL, [])?;
-    Ok(all
+    let Some(record) = all
         .into_iter()
         .find(|record| record.restores.contains(&attempt))
-        .map(|record| RestoreSource {
-            fork: record.instance != instance,
-            checkpoint: record.id,
-            source_attempt: record.source_attempt,
-        }))
+    else {
+        return Ok(None);
+    };
+    let fork = record.instance != instance;
+    let fills = if fork {
+        fills(connection, &record, instance)?
+    } else {
+        Vec::new()
+    };
+    Ok(Some(RestoreSource {
+        fork,
+        checkpoint: record.id,
+        source_attempt: record.source_attempt,
+        fills,
+    }))
+}
+
+// The volumes a fork mounts in place of its checkpoint's, which its restore
+// fills.
+fn fills(connection: &Connection, record: &Checkpoint, fork: InstanceId) -> Result<Vec<Fill>> {
+    instances::find(connection, fork)?
+        .spec
+        .mounts
+        .iter()
+        .map(|mount| {
+            let volume = volumes::find(connection, mount.volume)?;
+            if !matches!(volume.source, Some(volume::Source::Checkpoint { id, .. }) if id == record.id)
+            {
+                return Err(StoreError::conflict(
+                    "a fork mounts a volume its checkpoint does not fill",
+                ));
+            }
+            Ok(Fill {
+                volume: volume.id,
+                attempt: volume.attempt,
+                size_mib: volume.spec.size_mib,
+            })
+        })
+        .collect()
 }
 
 // The work a worker does for checkpoints of an instance it runs: capture
@@ -400,6 +530,37 @@ pub(crate) fn observe_worker(
 }
 
 // Records a checkpoint of a running instance and the stop that captures it.
+// A serving replica of a workload, captured without stopping, so the workload
+// never sees it go.
+fn replica_of(
+    connection: &Connection,
+    workload: &Workload,
+    instance: &Instance,
+    request: &CreateRequest,
+    in_place: bool,
+) -> Result<ReplicaOf> {
+    if !request.keep_running || in_place {
+        return Err(StoreError::conflict(
+            "a workload's replica can only be checkpointed with keep_running",
+        ));
+    }
+
+    let Some(replica) = workload.replicas.iter().find(
+        |replica| matches!(replica.state, workload::State::Bound { instance: id } if id == instance.id),
+    ) else {
+        return Err(StoreError::conflict(
+            "checkpoints take a replica that serves its workload",
+        ));
+    };
+    check_firecracker(instance)?;
+    check_capturable(connection, instance)?;
+    check_running(instance)?;
+    Ok(ReplicaOf {
+        workload: workload.id,
+        ordinal: replica.ordinal,
+    })
+}
+
 pub(crate) fn insert(
     tx: &Connection,
     request: &CreateRequest,
@@ -422,26 +583,36 @@ pub(crate) fn insert(
     }
 
     validate_name(request.name.as_deref())?;
-    check_source(tx, instance, in_place)?;
+    let replica = if let Some(workload) = workloads::owner(tx, instance.id)? {
+        Some(replica_of(tx, &workload, instance, request, in_place)?)
+    } else {
+        check_standalone(tx, instance)?;
+        None
+    };
     if operation_busy(tx, instance.id)? {
         return Err(StoreError::busy(
             "another checkpoint operation of the instance is still in progress",
         ));
     }
 
-    request_in_transaction(
-        tx,
-        None,
-        instance.id,
-        request.request_id,
-        OperationKind::Stop,
-        // The controller captures an idle checkpoint on its own.
-        if in_place {
-            Origin::Rollout
-        } else {
-            Origin::Operator
-        },
-    )?;
+    // A capture that keeps the sandbox running has no stop to wait for; the
+    // record itself tracks it.
+    if !request.keep_running {
+        request_in_transaction(
+            tx,
+            None,
+            instance.id,
+            request.request_id,
+            OperationKind::Stop,
+            // The controller captures an idle checkpoint on its own.
+            if in_place {
+                Origin::Rollout
+            } else {
+                Origin::Operator
+            },
+        )?;
+    }
+
     let record = Checkpoint {
         created_by,
         project: instance.project,
@@ -457,6 +628,15 @@ pub(crate) fn insert(
         restores: Vec::new(),
         export: None,
         in_place,
+        keep_running: request.keep_running,
+        // An idle checkpoint leaves its volumes where they are.
+        volumes: if in_place {
+            Vec::new()
+        } else {
+            mounted_volumes(tx, instance)?
+        },
+        replica,
+        shared: false,
     };
     records::execute(
         tx,
@@ -481,6 +661,16 @@ pub(crate) fn insert(
         },
     )?;
     Ok(record)
+}
+
+// The specs of the volumes `instance` mounts, in the order of its mounts.
+fn mounted_volumes(connection: &Connection, instance: &Instance) -> Result<Vec<volume::Spec>> {
+    instance
+        .spec
+        .mounts
+        .iter()
+        .map(|mount| Ok(volumes::find(connection, mount.volume)?.spec))
+        .collect()
 }
 
 pub(crate) fn pins_instance(connection: &Connection, instance: InstanceId) -> Result<bool> {
@@ -577,6 +767,34 @@ impl ControllerStore {
         named::find_named(&self.connection, self.scope, target)
     }
 
+    pub fn find_forkable_checkpoint(
+        &self,
+        target: impl Into<Target<CheckpointId>>,
+    ) -> Result<Checkpoint> {
+        find_forkable(&self.connection, self.scope, target)
+    }
+
+    // Lets the projects below fork the checkpoint and name it as a seed, or no
+    // longer.
+    pub fn share_checkpoint(
+        &mut self,
+        target: impl Into<Target<CheckpointId>>,
+        shared: bool,
+    ) -> Result<Checkpoint> {
+        let tx = self.connection.write()?;
+        let mut record: Checkpoint = named::find_named(&tx, self.scope, target)?;
+        if record.in_place {
+            return Err(StoreError::conflict(
+                "an idle checkpoint restores only into its own sandbox",
+            ));
+        }
+
+        record.shared = shared;
+        update_checkpoint(&tx, &record)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
     // The checkpoints that `node` holds and another worker restores, or that
     // `node` restores from another holder, with the workers that read them.
     pub fn checkpoint_routes(&self, node: NodeId) -> Result<Vec<CheckpointRoute>> {
@@ -636,7 +854,7 @@ impl ControllerStore {
             &tx,
             self.home,
             instance.project,
-            &quota::capture_estimate(&instance.spec),
+            &quota::capture_estimate(&instance.spec, &mounted_volumes(&tx, &instance)?),
         )?;
         let record = insert(&tx, request, &instance, self.actor.clone(), false)?;
         tx.commit()?;
@@ -663,7 +881,7 @@ impl ControllerStore {
             &tx,
             self.home,
             instance.project,
-            &quota::capture_estimate(&instance.spec),
+            &quota::capture_estimate(&instance.spec, &[]),
         )?;
         let record = insert(
             &tx,
@@ -671,6 +889,7 @@ impl ControllerStore {
                 request_id: request,
                 instance: instance.id.to_string(),
                 name: None,
+                keep_running: false,
             },
             instance,
             None,
@@ -718,6 +937,12 @@ impl ControllerStore {
 
         if !matches!(record.state, State::Ready) {
             return Err(StoreError::conflict("checkpoint is not ready for restore"));
+        }
+
+        if record.replica.is_some() {
+            return Err(StoreError::conflict(
+                "a replica's checkpoint only forks; its workload owns the replica",
+            ));
         }
 
         if operation_busy(&tx, record.instance)? {
@@ -786,6 +1011,12 @@ impl ControllerStore {
         if record.state.busy() {
             return Err(StoreError::conflict(
                 "checkpoint operation still owns its files",
+            ));
+        }
+
+        if records::exists(&tx, SEEDS, [record.id])? {
+            return Err(StoreError::conflict(
+                "a workload starts its replicas from this checkpoint; deploy it without the seed first",
             ));
         }
 
@@ -862,7 +1093,9 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
     let mut record = record.clone();
     record.restores = old.restores;
     update_checkpoint(tx, &record)?;
-    if let State::Failed { error, .. } = &record.state {
+    if let State::Failed { error, .. } = &record.state
+        && !record.keep_running
+    {
         fail_operation(tx, record.create_request, error.clone())?;
     }
 

@@ -738,6 +738,7 @@ impl HostSettings {
                 ordering: Default::default(),
                 actions: BTreeMap::new(),
                 launch,
+                seed: None,
             },
         }
     }

@@ -292,6 +292,7 @@ pub(crate) fn workload_spec(
             ordering: Default::default(),
             actions: BTreeMap::new(),
             launch,
+            seed: None,
         },
     }
 }

@@ -1,10 +1,7 @@
-use std::net::Ipv4Addr;
-
 use capsid_core::testing::Result;
 use capsid_database::records;
 use capsid_model::{
     Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid, ledger::Spec,
-    private_network::NetworkSpec,
 };
 
 use super::*;
@@ -92,29 +89,6 @@ fn test_a_removed_ledger_is_deleted_after_a_day() -> Result {
     assert_eq!(rows(&store)?, 1);
     store.reap_removed(at(REMOVED_RETENTION_MS))?;
     assert_eq!(rows(&store)?, 0);
-    Ok(())
-}
-
-#[test]
-fn test_a_service_address_is_reused_only_after_its_network_is_deleted() -> Result {
-    let mut store = testing::store()?;
-    let network = |name: &str| -> Result<Valid<NetworkSpec>> {
-        Ok(Valid::create(NetworkSpec {
-            name: name.parse()?,
-            services: vec!["db:5432".parse()?],
-            ordinals: Default::default(),
-        })?)
-    };
-    let first = store.create_private_network(RequestId::new(), network("first")?)?;
-    let address = first.services[0].address;
-    assert_eq!(address, Ipv4Addr::new(198, 19, 0, 1));
-    store.remove_private_network(first.id, RequestId::new())?;
-    store.reap_removed(at(0))?;
-    let second = store.create_private_network(RequestId::new(), network("second")?)?;
-    assert_ne!(second.services[0].address, address);
-    store.reap_removed(at(REMOVED_RETENTION_MS))?;
-    let third = store.create_private_network(RequestId::new(), network("third")?)?;
-    assert_eq!(third.services[0].address, address);
     Ok(())
 }
 

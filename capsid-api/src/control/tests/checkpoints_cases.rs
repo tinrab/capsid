@@ -14,6 +14,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     request_id: RequestId::new(),
                     instance: target(),
                     name: None,
+                    keep_running: false,
                 },
             },
             &mut world.core,
@@ -43,7 +44,18 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     request_id: RequestId::new(),
                     names: vec![valid_name("fork")],
                     placement: None,
+                    network: None,
                 },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::CHECKPOINT_SHARE],
+        dispatch(
+            checkpoints::Share {
+                target: snapshot(),
+                shared: true,
             },
             &mut world.core,
         ),

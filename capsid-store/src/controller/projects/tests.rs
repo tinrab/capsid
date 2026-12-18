@@ -250,6 +250,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
             ordinals: Default::default(),
+            addresses: Default::default(),
         })?,
     )?;
 
@@ -707,6 +708,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
         request_id: RequestId::new(),
         instance: "app".into(),
         name: None,
+        keep_running: false,
     })?;
     // The unnamed checkpoint is listed by its ID.
     let refused = store.remove_project(team.id);
@@ -752,6 +754,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
             ordinals: Default::default(),
+            addresses: Default::default(),
         })?,
     )?;
     store.set_scope(Scope::All);

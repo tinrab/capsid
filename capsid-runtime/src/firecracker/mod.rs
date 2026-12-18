@@ -55,6 +55,8 @@ pub const RESTORE_MACHINE: &str = "restore-machine";
 
 pub const RESTORE_PRIVATE: &str = "restore-private";
 
+pub const RESTORE_VOLUME: &str = "restore-volume";
+
 // The guest memory and machine state files of a Firecracker snapshot, in a
 // stage, a checkpoint, or a boot snapshot.
 pub const SNAPSHOT_MEMORY: &str = "memory";

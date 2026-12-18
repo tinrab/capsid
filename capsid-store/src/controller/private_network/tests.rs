@@ -308,6 +308,7 @@ fn spec() -> Result<NetworkSpec> {
         name: "app".parse()?,
         services: vec!["db:5432".parse()?],
         ordinals: Default::default(),
+        addresses: Default::default(),
     })
 }
 
@@ -496,7 +497,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
 }
 
 #[test]
-fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Result {
+fn test_catalogue_reopens_and_replays_without_reusing_names() -> Result {
     let dir = tempfile::tempdir()?;
     let path = StateRoot::new(dir.path()).controller_db();
     let create = RequestId::new();
@@ -529,7 +530,6 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Re
     let second = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     assert_ne!(first.id, second.id);
     assert_ne!(first.services[0].id, second.services[0].id);
-    assert_ne!(first.services[0].address, second.services[0].address);
     assert_eq!(store.remove_private_network("app", remove)?, first);
     assert_eq!(store.find_private_network("app")?, second);
     assert_eq!(
@@ -806,5 +806,29 @@ fn test_only_a_caller_that_the_template_admits_can_wake_a_service() -> Result {
     assert_eq!(wakes(&store, &callers[1])?, Some(workload.id));
     store.remove_workload("database", RequestId::new(), false, UnixMillis::now())?;
     assert_eq!(wakes(&store, &callers[1])?, None);
+    Ok(())
+}
+
+#[test]
+fn test_service_addresses_are_numbered_within_each_network() -> Result {
+    let mut store = testing::store()?;
+    let mut first = spec()?;
+    first.services.push("cache:6379".parse()?);
+    first.ordinals.insert("db".parse()?, 2);
+    let first = store.create_private_network(RequestId::new(), Valid::create(first)?)?;
+    let mut second = spec()?;
+    second.name = "other".parse()?;
+    let second = store.create_private_network(RequestId::new(), Valid::create(second)?)?;
+    assert_eq!(second.services[0].address, first.services[0].address);
+
+    let like = NetworkSpec::like("copy".parse()?, &first);
+    let copy = store.create_private_network(RequestId::new(), Valid::create(like)?)?;
+    for (copied, source) in copy.services.iter().zip(&first.services) {
+        assert_eq!(copied.name, source.name);
+        assert_eq!(copied.ports, source.ports);
+        assert_eq!(copied.address, source.address);
+        assert_eq!(copied.ordinals, source.ordinals);
+    }
+    assert_eq!(copy.services.len(), first.services.len());
     Ok(())
 }

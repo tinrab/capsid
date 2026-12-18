@@ -8,12 +8,12 @@ use capsid_model::{
     IdempotentRequest,
     access::ObjectKind,
     api::{Creation, route},
-    checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply},
+    checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply, ShareRequest},
 };
 
 use crate::{
     ApiState,
-    access::{Routes, collection, record},
+    access::{Routes, collection, forkable_checkpoint, record},
     control::checkpoints as control,
 };
 
@@ -57,6 +57,19 @@ async fn export(state: ApiState, Path(target): Path<String>) -> Result<Json<Chec
     state.reply(control::Export { target }).await
 }
 
+async fn share(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<ShareRequest>,
+) -> Result<Json<Checkpoint>> {
+    state
+        .reply(control::Share {
+            target,
+            shared: request.shared,
+        })
+        .await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(
@@ -74,11 +87,7 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Checkpoint),
             post(restore),
         )
-        .route(
-            route::CHECKPOINT_FORK,
-            record(ObjectKind::Checkpoint),
-            post(fork),
-        )
+        .route(route::CHECKPOINT_FORK, forkable_checkpoint(), post(fork))
         .route(
             route::CHECKPOINT_REMOVE,
             record(ObjectKind::Checkpoint),
@@ -88,5 +97,10 @@ pub(crate) fn routes() -> Routes {
             route::CHECKPOINT_EXPORT,
             record(ObjectKind::Checkpoint),
             post(export),
+        )
+        .route(
+            route::CHECKPOINT_SHARE,
+            record(ObjectKind::Checkpoint),
+            post(share),
         )
 }

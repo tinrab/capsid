@@ -2,11 +2,13 @@ use capsid_cluster_registry::placement::restore_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, IdempotentRequest, ObservedState, OperationKind, RequestId, Validate,
+    DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId,
+    Validate,
     api::Creation,
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
+    private_network::Attachment,
 };
-use capsid_store::{NewInstance, PoolAccess};
+use capsid_store::{ControllerStore, NewInstance, PoolAccess};
 use capsid_worker as worker;
 
 pub(crate) struct Create {
@@ -144,6 +146,7 @@ impl Request for Fork {
             request_id,
             names,
             placement,
+            network,
         } = self.request;
         if !(1..=MAX_FORKS).contains(&names.len()) {
             return Err(Error::invalid(format!(
@@ -151,7 +154,7 @@ impl Request for Fork {
             )));
         }
 
-        let record = context.store.find_checkpoint(&self.target)?;
+        let record = context.store.find_forkable_checkpoint(&self.target)?;
         let manifest = record
             .manifest
             .as_ref()
@@ -163,13 +166,15 @@ impl Request for Fork {
             template.placement = rules;
         }
 
+        template.private_network = attachment(context.store, &template, network.as_deref())?;
+
         let mut forks = Vec::new();
         let mut replayed = Vec::new();
         for name in names {
             let mut spec = template.clone();
             let request = RequestId::derived(request_id, &format!("fork/{name}"));
             spec.name = name;
-            replayed.extend(context.store.replay_create_instance(request, &spec)?);
+            replayed.extend(context.store.replay_fork(request, &spec)?);
             forks.push((request, spec));
         }
 
@@ -212,6 +217,48 @@ impl Request for Fork {
                     new.targeted(holder, &candidates)
                 }
             }))?)
+    }
+}
+
+// What a fork keeps of its source's place on a private network: on another
+// network, all of it; on the source's own, only the services it calls, since
+// a copy of a database answering beside it would split its data.
+fn attachment(
+    store: &ControllerStore,
+    template: &InstanceSpec,
+    network: Option<&str>,
+) -> Result<Option<Attachment>> {
+    let Some(mut attachment) = template.private_network.clone() else {
+        return match network {
+            Some(_) => Err(Error::conflict(
+                "the checkpoint's sandbox was on no private network",
+            )),
+            None => Ok(None),
+        };
+    };
+    if let Some(network) = network {
+        let network = store.find_private_network(network)?;
+        attachment.network = network.id;
+        network.validate_attachment(&attachment)?;
+    } else {
+        attachment.provide.clear();
+        attachment.callers.clear();
+        attachment.http.clear();
+    }
+    Ok(Some(attachment))
+}
+
+pub(crate) struct Share {
+    pub target: String,
+
+    pub shared: bool,
+}
+
+impl Request for Share {
+    type Reply = Checkpoint;
+
+    fn run(self, context: Context<'_>) -> Result<Checkpoint> {
+        Ok(context.store.share_checkpoint(&self.target, self.shared)?)
     }
 }
 
@@ -261,5 +308,65 @@ impl Request for Remove {
         Ok(context
             .store
             .remove_checkpoint(&self.target, self.request.request_id)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+    use capsid_model::{
+        Valid,
+        private_network::{NetworkSpec, ServicePort},
+    };
+    use capsid_store::testing;
+
+    use super::*;
+
+    fn template(network: capsid_model::NetworkId) -> serde_json::Result<InstanceSpec> {
+        serde_json::from_value(serde_json::json!({
+            "name":"db","image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],
+            "environment":{},"resources":capsid_model::Resources::default(),
+            "private_network":{
+                "network":network,"provide":["db:5432"],"allow":["cache:6379"],
+                "callers":["instance/web"]
+            }
+        }))
+    }
+
+    #[test]
+    fn test_a_fork_calls_the_sources_services_unless_it_names_a_network() -> Result {
+        let mut store = testing::store()?;
+        let spec = |name: &str, services: &[&str]| -> Result<Valid<NetworkSpec>> {
+            Ok(Valid::create(NetworkSpec {
+                name: name.parse()?,
+                services: services
+                    .iter()
+                    .map(|port| port.parse())
+                    .collect::<capsid_model::Result<_>>()?,
+                ordinals: Default::default(),
+                addresses: Default::default(),
+            })?)
+        };
+        let source = store
+            .create_private_network(RequestId::new(), spec("app", &["db:5432", "cache:6379"])?)?;
+        store
+            .create_private_network(RequestId::new(), spec("copy", &["db:5432", "cache:6379"])?)?;
+        store.create_private_network(RequestId::new(), spec("small", &["cache:6379"])?)?;
+        let template = template(source.id)?;
+
+        let Some(caller) = attachment(&store, &template, None)? else {
+            panic!("the fork lost its network");
+        };
+        assert_eq!(caller.network, source.id);
+        assert!(caller.provide.is_empty() && caller.callers.is_empty());
+        assert_eq!(caller.allow, vec!["cache:6379".parse::<ServicePort>()?]);
+
+        let Some(moved) = attachment(&store, &template, Some("copy"))? else {
+            panic!("the fork lost its network");
+        };
+        assert_ne!(moved.network, source.id);
+        assert_eq!(moved.provide, vec!["db:5432".parse::<ServicePort>()?]);
+        assert!(attachment(&store, &template, Some("small")).is_err());
+        Ok(())
     }
 }

@@ -483,10 +483,10 @@ impl Worker {
         // And a checkpoint that another worker captured, once it is here or
         // a lazy copy has what a restore starts with, and its key, which the
         // supervisor opens it with.
-        if let Some(source) = self
+        let restore = self
             .journal
-            .checkpoint_restore_source(instance.id, instance.attempt)?
-        {
+            .checkpoint_restore_source(instance.id, instance.attempt)?;
+        if let Some(source) = &restore {
             if !checkpoints::present(&self.root, source.checkpoint)
                 && !lazy::ready(&self.root, source.checkpoint)
             {
@@ -528,8 +528,12 @@ impl Worker {
             };
         }
 
+        let filled: Vec<_> = restore
+            .iter()
+            .flat_map(|source| source.fills.iter().map(|fill| fill.volume))
+            .collect();
         let gpus = match fault::admit(&self.root, instance.attempt)
-            .and_then(|()| self.validate(&instance.spec))
+            .and_then(|()| self.validate(&instance.spec, &filled))
             .and_then(|()| self.admit(instance, all))
             .and_then(|()| self.assign_gpus(instance))
         {

@@ -17,6 +17,17 @@ impl Context<'_> {
             .create_instance(instance.scheduled(&candidates))?)
     }
 
+    // Creates the instance on one of `candidates`, such as the workers that can
+    // restore its checkpoint.
+    pub fn create_instance_among(
+        &mut self,
+        instance: NewInstance<'_>,
+        candidates: &[Candidate],
+    ) -> Result<Creation> {
+        validate_image(self.root, &instance.spec)?;
+        Ok(self.store.create_instance(instance.scheduled(candidates))?)
+    }
+
     // Creates the instance on `node`, which the rules must allow.
     pub fn create_instance_on(
         &mut self,

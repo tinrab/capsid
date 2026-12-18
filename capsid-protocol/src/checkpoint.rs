@@ -33,8 +33,12 @@ pub enum Action {
         checkpoint: CheckpointId,
     },
 
+    // Releases the source attempt's barrier, after a failed capture or one
+    // that leaves the sandbox running (`captured`).
     Cancel {
         checkpoint: CheckpointId,
+
+        captured: bool,
     },
 }
 

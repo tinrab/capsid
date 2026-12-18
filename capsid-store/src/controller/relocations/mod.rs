@@ -130,6 +130,7 @@ fn first_step(
                 request_id: RequestId::new(),
                 instance: instance.id.to_string(),
                 name: None,
+                keep_running: false,
             },
             instance,
             None,

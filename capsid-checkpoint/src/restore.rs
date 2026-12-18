@@ -2,7 +2,7 @@ use std::{
     fs::{self, File},
     io,
     os::unix::net::UnixStream,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -23,8 +23,8 @@ use capsid_runtime::{
     Channel,
     firecracker::{
         self, API_SOCKET, CHECKPOINT_STAGE, MEMORY_SOCKET, MemorySource, PRIVATE_DISK,
-        RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
-        VSOCK_SOCKET, VmState,
+        RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE, RESTORE_VOLUME, SNAPSHOT_MACHINE,
+        SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState, volume_disk,
     },
 };
 use capsid_transfer::MANIFEST;
@@ -59,7 +59,11 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
         vm.join(MEMORY_SOCKET),
     ];
     if config.restore.is_some() {
-        files.extend([vm.join(RESTORE_PRIVATE), vm.join(PRIVATE_DISK)]);
+        files.extend([
+            vm.join(RESTORE_PRIVATE),
+            vm.join(RESTORE_VOLUME),
+            vm.join(PRIVATE_DISK),
+        ]);
     }
 
     for path in files {
@@ -92,7 +96,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         .restore
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
-    validate(config, !restore.fork)?;
+    validate(config)?;
     // A copy that is still arriving runs from its staging.
     let lazy =
         !transfer::present(root, restore.checkpoint) && lazy::ready(root, restore.checkpoint);
@@ -102,23 +106,26 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         root.checkpoint(restore.checkpoint).to_path_buf()
     };
     let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
-    // A fork runs the captured spec under its own name, where its own rules put
-    // it.
-    let mut spec = manifest.spec.clone();
-    spec.name = config.spec.name.clone();
-    if restore.fork {
-        spec.placement = config.spec.placement.clone();
-    }
-
     if manifest.id != restore.checkpoint
         || (manifest.instance != config.instance) != restore.fork
         || manifest.source_attempt != restore.source_attempt
         || manifest.source_attempt == config.attempt
-        || spec != config.spec
         || manifest.mode != config.mode
+        || manifest.volumes.len() != manifest.spec.mounts.len()
+        || (restore.fork && restore.fills.len() != manifest.volumes.len())
     {
         return Err(Error::invalid(
-            "checkpoint does not authorize this instance, attempt, or configuration",
+            "checkpoint does not authorize this instance or attempt",
+        ));
+    }
+
+    // A fork runs the captured spec with its own name, placement, network,
+    // and volumes; a restore runs its instance's own.
+    if restore.fork {
+        config.spec.check_restorable_as(&manifest.spec)?;
+    } else if manifest.spec != config.spec {
+        return Err(Error::invalid(
+            "checkpoint was captured with another configuration of its instance",
         ));
     }
 
@@ -144,10 +151,29 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     {
         let copy = opened::ensure(root, &manifest, &key, &lock)?;
         opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
+        restore_volumes(root, config, |index| Ok(copy.join(volume_disk(index))))?;
         Memory::Linked
     } else {
         served(&directory, &manifest, &key, vm, config.mode, None)?
     };
+    // Without an opened copy, each volume is opened from its sealed file,
+    // which a copy that is still arriving already holds whole.
+    if let Memory::Served(_) = &memory {
+        let opened = vm.join(RESTORE_VOLUME);
+        restore_volumes(root, config, |index| {
+            let name = volume_disk(index);
+            fs::remove_file(&opened).ignore_not_found()?;
+            keys::open(
+                &key,
+                keys::binding(manifest.id, &name)?,
+                &directory.join(&name),
+                &opened,
+            )?;
+            Ok(opened.clone())
+        })?;
+        fs::remove_file(&opened).ignore_not_found()?;
+    }
+
     drop(lock);
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
@@ -155,6 +181,33 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     )?;
     keys::forget(root, config.attempt, restore.checkpoint)?;
     Ok(memory)
+}
+
+// Puts each volume back as the checkpoint holds it, from the file `source`
+// gives for its mount: a fork fills its new volumes, and a restore rolls its
+// instance's volumes back, since the guest's memory expects those bytes.
+fn restore_volumes(
+    root: &StateRoot,
+    config: &SupervisorConfig,
+    mut source: impl FnMut(usize) -> Result<PathBuf>,
+) -> Result<()> {
+    let Some(restore) = &config.restore else {
+        return Ok(());
+    };
+    for (index, mount) in config.spec.mounts.iter().enumerate() {
+        let source = source(index)?;
+        match restore.fills.get(index) {
+            Some(fill) if restore.fork => {
+                if fill.volume != mount.volume {
+                    return Err(Error::invalid("a fork fills a volume it does not mount"));
+                }
+
+                capsid_volume::fill(root, fill, config.mode, &source)?;
+            }
+            _ => capsid_volume::overwrite(root, mount.volume, &source)?,
+        }
+    }
+    Ok(())
 }
 
 // Opens the machine state and the disk from `sealed` into `vm`, and the

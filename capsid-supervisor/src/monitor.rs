@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent};
-use capsid_checkpoint::{self as checkpoint, CaptureFailure, CaptureIntent, keys};
+use capsid_checkpoint::{self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, keys};
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -374,6 +374,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
         match checkpoint::capture(state, self.attempt.config, self.root, &intent, &reserved) {
+            Ok(_) if intent.keep_running => {
+                self.captured(&intent)?;
+                Ok(ControlFlow::Continue(()))
+            }
             Ok(_) => {
                 fault::point(state, "session_after_publish", id)?;
                 self.child.kill()?;
@@ -387,6 +391,29 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 Ok(ControlFlow::Continue(()))
             }
         }
+    }
+
+    // The guest already runs again; the worker learns of the capture from the
+    // record, since the VMM never exits.
+    fn captured(&mut self, intent: &CaptureIntent) -> Result<()> {
+        let config = self.attempt.config;
+        let directory = self.attempt.directory;
+        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        capsid_host::atomic_json(
+            &directory.checkpoint_captured(),
+            &CaptureDone {
+                schema_version: versions::STATE_RECORD,
+                checkpoint: intent.id,
+            },
+        )?;
+        capsid_host::rename_durable(
+            &directory.checkpoint_intent(),
+            &directory.checkpoint_handled(),
+        )?;
+        *self.publications = TcpPorts::bind(config.host_ports())?;
+        self.publications
+            .start(self.channel.clone(), config.attempt)?;
+        Ok(())
     }
 
     fn capture_failed(&mut self, intent: &CaptureIntent, error: Error) -> Result<()> {

@@ -790,6 +790,33 @@ impl ControllerStore {
         )
     }
 
+    // A checkpoint to fork. One that a project above shares, in a project the
+    // caller cannot see, is checked on the project the request acts in, which
+    // the fork starts in.
+    pub fn resolve_forkable(&self, target: &str) -> Result<Resolved> {
+        let record = self.find_forkable_checkpoint(target)?;
+        let name = record.name.clone().unwrap_or_else(|| record.id.to_string());
+        Ok(
+            if projects::visible(&self.connection, self.scope, record.project)? {
+                Resolved {
+                    object: Object {
+                        kind: ObjectKind::Checkpoint,
+                        id: record.id.to_string(),
+                    },
+                    project: Some(record.project),
+                    name,
+                }
+            } else {
+                let project = self.project();
+                Resolved {
+                    object: Object::project(project),
+                    project: Some(project),
+                    name,
+                }
+            },
+        )
+    }
+
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
         self.resolve_record(ObjectKind::Pool, Resource::Pool, CLAIM, target)
     }

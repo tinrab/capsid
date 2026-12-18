@@ -16,8 +16,8 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, autoscale, autoscale_queue, bundles, datasets, egress, job_groups, jobs,
-        ledgers, private_network,
+        ControllerStore, autoscale, autoscale_queue, bundles, checkpoints, datasets, egress,
+        job_groups, jobs, ledgers, private_network,
         projects::{self, policy, quota},
         scripts::{refuse_managed, refuse_name},
         volumes::{resolve_mounts, validate_placed_mounts},
@@ -55,7 +55,7 @@ fn template_mounts(
                     .worker
             }
         };
-        validate_placed_mounts(connection, project, runtime, &mounts, worker)?;
+        validate_placed_mounts(connection, project, runtime, &mounts, worker, None)?;
     }
     Ok(mounts)
 }
@@ -74,6 +74,7 @@ pub(crate) fn insert_revision(
         workload,
         spec: template.clone(),
         mounts: template_mounts(connection, project, template)?,
+        seed: checkpoints::seed(connection, project, template)?,
     };
     records::execute(
         connection,

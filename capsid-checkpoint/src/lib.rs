@@ -14,4 +14,6 @@ mod fixtures;
 pub use capture::{
     cancel_capture, capture, confirm_quiesced, guest, pause_and_snapshot, prepare, release, reserve,
 };
-pub use manifest::{CaptureFailure, CaptureIntent, compatibility, verify_manifest};
+pub use manifest::{
+    CaptureDone, CaptureFailure, CaptureIntent, compatibility, files, verify_manifest,
+};

@@ -55,11 +55,11 @@ pub(crate) struct WorkerStatus {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Publication {
-    id: VolumeId,
-    attempt: AttemptId,
-    device: u64,
-    inode: u64,
-    bytes: u64,
+    pub(crate) id: VolumeId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+    pub(crate) bytes: u64,
 }
 
 pub(crate) fn dead(root: &StateRoot, volume: &Volume) -> Result<bool> {

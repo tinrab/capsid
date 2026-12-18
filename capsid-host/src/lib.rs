@@ -37,7 +37,7 @@ pub use layout::{
     PublisherDir, StateRoot, VolumeDir, VolumeExportDir,
 };
 pub use lock_file::{FileLock, lock_file, lock_state, try_lock_file, try_lock_file_shared};
-pub use mode::runtime_mode;
+pub use mode::{outer_uid, runtime_mode};
 pub use process::{
     bind_to_owner, boot_id, boot_time, detach_supervisor_session, effective_capabilities,
     inspect_process, join_namespaces, limit_resources, process_identity, process_is_live,

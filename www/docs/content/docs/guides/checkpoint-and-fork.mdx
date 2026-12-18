@@ -36,6 +36,15 @@ capsid checkpoint ls
 The sandbox is stopped now.
 Its memory, its programs, and its files are in the checkpoint.
 
+To save it and let it go on, add `--keep-running`:
+
+```sh
+capsid checkpoint create box --name ready --keep-running
+```
+
+The sandbox pauses while its memory and disks are copied, then its programs carry on.
+Exec sessions and connections to its published ports end, as with any checkpoint.
+
 ## Make copies
 
 ```sh
@@ -65,7 +74,7 @@ A fork you place on another worker reads the checkpoint from the one that keeps 
 capsid restore ready
 ```
 
-This continues `box` from the checkpoint.
+This continues `box` from the checkpoint; stop it first if it's running.
 If you stop it later and restore again, you're back at the same point.
 
 ## Clean up
@@ -77,6 +86,41 @@ capsid rm box
 ```
 
 You can't remove a sandbox while it has checkpoints, not even failed ones.
+
+## With a volume
+
+A checkpoint takes the sandbox's volumes with it.
+
+```sh
+capsid volume create work --size 1GiB
+capsid run -d --name box --mount volume=work,target=/work docker.io/library/python:3.13-slim -- sleep infinity
+capsid checkpoint create box --name ready --keep-running
+capsid checkpoint fork ready --name copy
+```
+
+`copy` mounts a new volume, `copy-work`, which starts as `work` was at the checkpoint.
+What `copy` writes there stays in `copy-work`, and removing `copy` leaves it; remove it with `capsid volume rm copy-work`.
+A restore of `box` puts `work` back as it was at the checkpoint.
+
+The checkpoint holds a copy of each volume, so it takes their size too.
+On XFS or Btrfs the copies share their blocks until one side writes; on ext4 each is a full copy, and the sandbox stays paused while it is made.
+
+## On a private network
+
+A fork of a sandbox on a [private network](/docs/guides/connect-services) joins the same network and can call the services the original could.
+It provides none of them, so callers keep reaching the original and not a copy that has its own data.
+
+To run a fork in the original's place, give it a network of its own made like the original's:
+
+```sh
+capsid network create trial --like app
+capsid checkpoint fork ready --name copy --network trial
+```
+
+`trial` has the same services as `app`, at the same addresses, and `copy` provides there what `box` provides in `app`.
+A program that looked up an address before the checkpoint keeps reaching the service under that address.
+
+Connections through the network that were open at the checkpoint end, in the original too, and a program connects again by name.
 
 ## From Python
 
@@ -95,8 +139,8 @@ with capsid.Sandbox.create(IMAGE) as box:
         copy.remove()
 ```
 
-`fork` makes a checkpoint, starts the copies, continues the original, and removes the checkpoint.
-If the copies can't start, the original still continues.
+`fork` makes a checkpoint that keeps the original running, starts the copies, and removes the checkpoint.
+`box.checkpoint()` keeps the sandbox running too; `box.checkpoint(keep_running=False)` stops it.
 
 ## Good to know
 
@@ -105,6 +149,6 @@ If the copies can't start, the original still continues.
 - Copies start with the same memory, so anything random that your program generated before is the same in each.
 - A checkpoint contains secrets that were in memory. Its files are encrypted under a key that the leader gives out only while the [keyring](/docs/architecture/security#checkpoints-and-setup-snapshots) is unsealed, so a fork waits while it is sealed.
 - It works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
-- Sandboxes with volumes, shared workspaces, or a private network can't be checkpointed.
+- Sandboxes with shared workspaces can't be checkpointed, nor can one that writes a new dataset version. One that reads datasets can, and its forks read the same versions.
 
 [Checkpoints](/docs/architecture/checkpoints) explains how it works.

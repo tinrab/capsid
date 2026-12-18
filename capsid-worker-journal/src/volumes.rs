@@ -6,7 +6,7 @@ use capsid_model::{
     cluster::WorkerSession,
     versions,
     volume::{
-        Export, State, Volume,
+        Export, Source, State, Volume,
         remote::{self as protocol, Report, Snapshot},
     },
 };
@@ -72,10 +72,14 @@ pub(crate) fn check_worker_mounts(
 
     let volumes = worker_volumes(connection)?;
     for mount in &instance.spec.mounts {
-        if !volumes
-            .iter()
-            .any(|v| v.id == mount.volume && v.worker == node && v.state == State::Ready)
-        {
+        // A fork's volume is filled from the checkpoint by the restore that starts it.
+        if !volumes.iter().any(|v| {
+            v.id == mount.volume
+                && v.worker == node
+                && (v.state == State::Ready
+                    || v.state == State::Creating
+                        && matches!(v.source, Some(Source::Checkpoint { .. })))
+        }) {
             return Err(StoreError::invalid(
                 "application mount requires ready storage accepted on this worker",
             ));
@@ -259,11 +263,17 @@ impl WorkerJournal {
             .collect())
     }
 
-    // Volumes this worker creates by importing another worker's data.
+    // Volumes this worker creates by importing another worker's data. A
+    // fork's copy of a volume is filled by its restore instead.
     pub fn list_volume_imports(&self) -> Result<Vec<Volume>> {
         Ok(worker_volumes(&self.connection)?
             .into_iter()
-            .filter(|volume| volume.source.is_some() && volume.state == State::Creating)
+            .filter(|volume| {
+                matches!(
+                    volume.source,
+                    Some(Source::Volume { .. } | Source::Backup { .. })
+                ) && volume.state == State::Creating
+            })
             .collect())
     }
 

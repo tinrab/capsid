@@ -464,6 +464,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
             request_id: RequestId::new(),
             instance: f.client.id.to_string(),
             name: None,
+            keep_running: false,
         })
         .err()
         .ok_or("unreleased mount must prevent checkpoint acceptance")?;

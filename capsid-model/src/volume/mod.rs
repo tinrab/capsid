@@ -7,8 +7,8 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, BackupId, InstanceId, Name, NodeId, ProjectId, RequestId, Runtime, Validate,
-    VolumeId, WorkloadId, WorkspaceId,
+    AttemptId, BackupId, CheckpointId, InstanceId, Name, NodeId, ProjectId, RequestId, Runtime,
+    Validate, VolumeId, WorkloadId, WorkspaceId,
     access::Principal,
     error::{Error, Result},
     project::parse_mib,
@@ -231,6 +231,10 @@ pub enum Source {
     Volume { id: VolumeId },
 
     Backup { id: BackupId },
+
+    // A fork's copy of a volume its checkpoint holds, which the fork's
+    // restore fills and publishes in place of a fresh filesystem.
+    Checkpoint { id: CheckpointId, mount: u16 },
 }
 
 // A move of a volume to another worker: the new allocation imports the old

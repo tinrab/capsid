@@ -33,7 +33,15 @@ use crate::{
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
     validate_secrets,
+    workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, WORKLOAD_ENVIRONMENT},
 };
+
+// The variables that name a workload's replica.
+const IDENTITY: [&str; 3] = [
+    WORKLOAD_ENVIRONMENT,
+    REPLICA_ENVIRONMENT,
+    REPLICA_ORDINAL_ENVIRONMENT,
+];
 
 fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
     volumes > 0 || workspaces.any(|access| access == Access::ReadWrite)
@@ -498,7 +506,6 @@ impl Validate for RunSpec {
             runtime: launch.runtime,
             auto_remove: self.auto_remove,
             workspaces: !launch.workspaces.is_empty(),
-            private_network: launch.private_network.is_some(),
             credentials: !launch.secrets.credentials.is_empty(),
         }
         .validate(self.sleep_after_ms)?;
@@ -512,7 +519,6 @@ struct Sleeper {
     runtime: Runtime,
     auto_remove: bool,
     workspaces: bool,
-    private_network: bool,
     credentials: bool,
 }
 
@@ -535,8 +541,6 @@ impl Sleeper {
             Some("a sandbox removed when it stops can't sleep")
         } else if self.workspaces {
             Some("a sandbox with shared workspaces can't sleep")
-        } else if self.private_network {
-            Some("a sandbox on a private network can't sleep")
         } else if self.credentials {
             Some("a sandbox with issued credentials can't sleep")
         } else {
@@ -680,6 +684,52 @@ impl InstanceSpec {
         }
     }
 
+    // Checks that a restore of a checkpoint captured with `captured` may run
+    // as this spec. What the guest's memory already holds must match: the
+    // image, the command, its environment and secrets, the resources, and
+    // where each volume and dataset is mounted. A fork or a seeded replica
+    // has its own name, placement, tags, network attachment, and volumes.
+    pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
+        let mut expected = captured.clone();
+        expected.name.clone_from(&self.name);
+        expected.placement.clone_from(&self.placement);
+        expected.tags.clone_from(&self.tags);
+        expected.private_network.clone_from(&self.private_network);
+        // A replica's identity, like its name, is its own; the restored memory
+        // holds the source's.
+        for name in IDENTITY {
+            match self.environment.get(name) {
+                Some(value) => expected.environment.insert(name.to_owned(), value.clone()),
+                None => expected.environment.remove(name),
+            };
+        }
+
+        if expected.mounts.len() == self.mounts.len() {
+            for (expected, own) in expected.mounts.iter_mut().zip(&self.mounts) {
+                expected.volume = own.volume;
+            }
+        }
+
+        if expected == *self {
+            return Ok(());
+        }
+
+        let (serde_json::Value::Object(expected), serde_json::Value::Object(own)) = (
+            serde_json::to_value(&expected)?,
+            serde_json::to_value(self)?,
+        ) else {
+            return Err(Error::internal("an instance spec is not an object"));
+        };
+        let field = expected
+            .iter()
+            .find(|(field, value)| own.get(*field) != Some(value))
+            .or_else(|| own.iter().find(|(field, _)| !expected.contains_key(*field)))
+            .map_or("configuration", |(field, _)| field.as_str());
+        Err(Error::conflict(format!(
+            "the checkpoint was captured with another {field}"
+        )))
+    }
+
     pub fn has_exclusive_storage(&self) -> bool {
         exclusive_storage(
             self.mounts.len(),
@@ -719,7 +769,6 @@ impl Validate for InstanceSpec {
             runtime: self.runtime,
             auto_remove: self.auto_remove,
             workspaces: !self.workspaces.is_empty(),
-            private_network: self.private_network.is_some(),
             credentials: !self.secrets.credentials.is_empty(),
         }
         .validate(self.sleep_after_ms)?;
@@ -894,6 +943,12 @@ mod tests {
                 .validate()
                 .is_ok()
         );
+        // It wakes into a new attempt, which the network routes as any other.
+        assert!(
+            run(serde_json::json!({"private_network": {"network": NetworkId::new()}}))?
+                .validate()
+                .is_ok()
+        );
         for (extra, refusal) in [
             (
                 serde_json::json!({"sleep_after_ms": MINUTE_MS - 1}),
@@ -911,10 +966,6 @@ mod tests {
             (
                 serde_json::json!({"workspaces": [{"workspace": "shared", "target": "/shared"}]}),
                 "shared workspaces",
-            ),
-            (
-                serde_json::json!({"private_network": {"network": NetworkId::new()}}),
-                "private network",
             ),
         ] {
             let error = run(extra)?.validate().err().map(|error| error.to_string());

@@ -12,12 +12,15 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     IdempotentRequest, Name, OperationState, RequestId, Selector,
     api::{Creation, route},
-    checkpoint::{Checkpoint, CreateRequest, Export, ForkRequest, Manifest, RestoreReply, State},
+    checkpoint::{
+        Checkpoint, CreateRequest, Export, ForkRequest, Manifest, RestoreReply, ShareRequest, State,
+    },
 };
 use clap::{Args, Subcommand};
 
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs},
+    dataset::Audience,
     instance::{self, Change},
     output::{Output, Table},
     wait,
@@ -51,6 +54,16 @@ pub(crate) enum CheckpointCommand {
 
     Export(TargetArgs),
 
+    #[command(
+        about = "Let the projects below fork a checkpoint and name it as a seed, or no longer"
+    )]
+    Share {
+        target: Selector,
+
+        #[arg(long, value_enum)]
+        with: Audience,
+    },
+
     Rm {
         target: Selector,
 
@@ -65,6 +78,12 @@ pub(crate) struct CreateArgs {
 
     #[arg(long)]
     name: Option<String>,
+
+    #[arg(
+        long,
+        help = "The sandbox pauses for the capture and goes on, instead of stopping"
+    )]
+    keep_running: bool,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -100,6 +119,12 @@ pub(crate) struct ForkArgs {
     )]
     anywhere: bool,
 
+    #[arg(
+        long,
+        help = "A private network the forks join in the source's place, providing its services; by default they only call the source's"
+    )]
+    network: Option<String>,
+
     #[command(flatten)]
     request: RequestArgs,
 }
@@ -124,6 +149,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Checkpoint(CheckpointCommand::Export(args)) => {
             export(client, &args.target, output).await
         }
+        Command::Checkpoint(CheckpointCommand::Share { target, with }) => {
+            let request = ShareRequest {
+                shared: with == Audience::Subtree,
+            };
+            let record: Checkpoint = client
+                .post(&route::checkpoint_share(&target), &request)
+                .await?;
+            show(&record, output)
+        }
         Command::Checkpoint(CheckpointCommand::Rm { target, request }) => {
             remove(client, &target, request, output).await
         }
@@ -136,6 +170,7 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<Exi
         request_id: args.request.announce("checkpoint", output),
         instance: args.instance,
         name: args.name,
+        keep_running: args.keep_running,
     };
     if !args.detach {
         let record = capture(client, &request).await?;
@@ -146,8 +181,8 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<Exi
     show(&record, output)
 }
 
-// Captures a checkpoint of a running instance, which stops it, and waits until
-// the capture is stored.
+// Captures a checkpoint of a running instance, which stops it unless the
+// request keeps it running, and waits until the capture is stored.
 pub(crate) async fn capture(client: &Client, request: &CreateRequest) -> Result<Checkpoint> {
     let record: Checkpoint = client.post(route::CHECKPOINTS, request).await?;
     let record = settle(
@@ -205,6 +240,7 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCod
         request_id: args.request.announce("fork", output),
         names: fork_names(args.names, args.count)?,
         placement,
+        network: args.network,
     };
     let creations = start_forks(client, &args.target, &request, output).await?;
     output.show(&creations, |out| {
@@ -407,7 +443,7 @@ fn state_name(state: &State) -> &'static str {
 }
 
 fn stored_bytes(record: &Checkpoint) -> u64 {
-    record.manifest.as_ref().map_or(0, Manifest::stored_bytes)
+    record.manifest.as_ref().map_or(0, Manifest::size_bytes)
 }
 
 fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {

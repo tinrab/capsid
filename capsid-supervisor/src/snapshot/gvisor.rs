@@ -175,9 +175,16 @@ pub(crate) fn freeze(
     let released = relisten(state, config).and_then(|()| {
         poll_until(RELEASE_TIMEOUT, POLL_INTERVAL, || {
             Ok::<_, Error>(
-                checkpoint::guest(config, &channel, Action::Cancel { checkpoint })
-                    .ok()
-                    .filter(|status| status.phase == Phase::Running),
+                checkpoint::guest(
+                    config,
+                    &channel,
+                    Action::Cancel {
+                        checkpoint,
+                        captured: false,
+                    },
+                )
+                .ok()
+                .filter(|status| status.phase == Phase::Running),
             )
         })?
         .ok_or_else(|| Error::timed_out("the sandbox did not go on after it was saved"))

@@ -265,6 +265,70 @@ pub struct NetworkSpec {
     // each reaching only the replica with that ordinal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ordinals: BTreeMap<DnsLabel, u16>,
+
+    // Addresses a service keeps, such as those of the network a fork's
+    // network copies, so the copy's guests reach the same addresses.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub addresses: BTreeMap<DnsLabel, ServiceAddresses>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceAddresses {
+    pub address: Ipv4Addr,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordinals: Vec<Ipv4Addr>,
+}
+
+// Service addresses are 198.19.0.1 to 198.19.255.254, each number unique
+// within its network.
+pub const SERVICE_ADDRESSES: u32 = 65534;
+
+pub fn service_address(number: u32) -> Option<Ipv4Addr> {
+    let [_, _, high, low] = number.to_be_bytes();
+    (1..=SERVICE_ADDRESSES)
+        .contains(&number)
+        .then(|| Ipv4Addr::new(198, 19, high, low))
+}
+
+pub fn service_number(address: Ipv4Addr) -> Option<u32> {
+    let [a, b, high, low] = address.octets();
+    let number = u32::from(u16::from_be_bytes([high, low]));
+    ((a, b) == (198, 19) && (1..=SERVICE_ADDRESSES).contains(&number)).then_some(number)
+}
+
+impl NetworkSpec {
+    // A network with `network`'s services at the same addresses.
+    pub fn like(name: DnsLabel, network: &Network) -> Self {
+        let mut spec = Self {
+            name,
+            services: Vec::new(),
+            ordinals: BTreeMap::new(),
+            addresses: BTreeMap::new(),
+        };
+        for service in &network.services {
+            spec.services
+                .extend(service.ports.iter().map(|port| ServicePort {
+                    service: service.name.clone(),
+                    port: *port,
+                }));
+            if let Ok(count) = u16::try_from(service.ordinals.len())
+                && count > 0
+            {
+                spec.ordinals.insert(service.name.clone(), count);
+            }
+
+            spec.addresses.insert(
+                service.name.clone(),
+                ServiceAddresses {
+                    address: service.address,
+                    ordinals: service.ordinals.clone(),
+                },
+            );
+        }
+        spec
+    }
 }
 
 impl Validate for NetworkSpec {
@@ -283,6 +347,34 @@ impl Validate for NetworkSpec {
             }
 
             range::check("ordinal name count", *count, 1..=MAX_ORDINALS)?;
+        }
+
+        let mut taken = BTreeSet::new();
+        for (service, addresses) in &self.addresses {
+            if !self.services.iter().any(|port| port.service == *service) {
+                return Err(Error::invalid(
+                    "service addresses need a service the network declares",
+                ));
+            }
+
+            let count = self.ordinals.get(service).copied().unwrap_or(0);
+            if addresses.ordinals.len() != usize::from(count) {
+                return Err(Error::invalid(
+                    "a service's ordinal addresses must match its ordinal name count",
+                ));
+            }
+
+            for address in iter::once(&addresses.address).chain(&addresses.ordinals) {
+                if service_number(*address).is_none() {
+                    return Err(Error::invalid(
+                        "service addresses must be within 198.19.0.1 to 198.19.255.254",
+                    ));
+                }
+
+                if !taken.insert(*address) {
+                    return Err(Error::invalid("service addresses must be distinct"));
+                }
+            }
         }
         ServicePort::validate_distinct(&self.services)
     }
@@ -875,6 +967,7 @@ mod tests {
                 name: "app".parse()?,
                 services: vec![port.clone(), port],
                 ordinals: Default::default(),
+                addresses: Default::default(),
             }
             .validate()
             .is_err()
@@ -890,6 +983,7 @@ mod tests {
                 name: "app".parse()?,
                 services: vec!["db:5432".parse()?],
                 ordinals: [(names.service, names.count)].into(),
+                addresses: Default::default(),
             })
         };
         spec("db=3")?.validate()?;

@@ -22,7 +22,7 @@ pub(crate) enum Command {
     Create {
         name: DnsLabel,
 
-        #[arg(long = "service", required = true)]
+        #[arg(long = "service", required_unless_present = "like")]
         services: Vec<ServicePort>,
 
         #[arg(
@@ -30,6 +30,13 @@ pub(crate) enum Command {
             help = "Ordinal names of a service, as SERVICE=COUNT: `db=3` names the replicas of a stateful workload that provides `db` as 0.db to 2.db"
         )]
         ordinals: Vec<OrdinalNames>,
+
+        #[arg(
+            long,
+            conflicts_with_all = ["services", "ordinals"],
+            help = "Copy another network's services, ordinal names, and addresses, so instances restored from its checkpoints reach the same addresses"
+        )]
+        like: Option<Selector>,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -53,18 +60,27 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             name,
             services,
             ordinals,
+            like,
             request,
         } => {
-            let request = CreateRequest {
-                request_id: request.announce("network", output),
-                spec: NetworkSpec {
+            let spec = match like {
+                Some(source) => {
+                    let source: Network = client.get(&route::network(&source)).await?;
+                    NetworkSpec::like(name, &source)
+                }
+                None => NetworkSpec {
                     name,
                     services,
                     ordinals: ordinals
                         .into_iter()
                         .map(|names| (names.service, names.count))
                         .collect(),
+                    addresses: Default::default(),
                 },
+            };
+            let request = CreateRequest {
+                request_id: request.announce("network", output),
+                spec,
             };
             request.spec.validate()?;
             client.post(route::NETWORKS, &request).await?

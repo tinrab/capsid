@@ -16,7 +16,7 @@ use capsid_host::{
     secret::{PREFIX_LEN, header_bytes},
 };
 use capsid_model::CheckpointId;
-use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
+use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
 use capsid_transfer::{Part, Staging, StagingPurpose, staging_path};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -126,12 +126,17 @@ where
             capsid_transfer::Manifest::files(&manifest),
         )
     })?;
-    for name in [SNAPSHOT_MACHINE, PRIVATE_DISK] {
-        let size = size_of(&staging, name)?;
+    // Everything but the memory arrives whole before the restore starts.
+    let whole = capsid_transfer::Manifest::files(&manifest)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name != SNAPSHOT_MEMORY);
+    for name in whole {
+        let size = size_of(&staging, &name)?;
         let mut offset = 0;
         while offset < size {
-            let reply = request(file(name), offset).await?;
-            offset = task::block_in_place(|| staging.write(name, offset, &reply))?;
+            let reply = request(file(&name), offset).await?;
+            offset = task::block_in_place(|| staging.write(&name, offset, &reply))?;
         }
     }
 

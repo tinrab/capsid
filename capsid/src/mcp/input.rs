@@ -231,9 +231,9 @@ pub(crate) struct Capture {
     pub(crate) name: Option<String>,
 
     #[schemars(
-        description = "Start the sandbox again from the checkpoint after the capture, which stops it; true by default"
+        description = "The sandbox goes on after the capture; false stops it. True by default"
     )]
-    pub(crate) resume: Option<bool>,
+    pub(crate) keep_running: Option<bool>,
 
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,

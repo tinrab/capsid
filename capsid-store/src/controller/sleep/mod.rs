@@ -85,7 +85,7 @@ impl ControllerStore {
             &tx,
             self.home,
             instance.project,
-            &quota::capture_estimate(&instance.spec),
+            &quota::capture_estimate(&instance.spec, &[]),
         )?;
         let record = checkpoints::insert(
             &tx,
@@ -93,6 +93,7 @@ impl ControllerStore {
                 request_id: RequestId::derived(request, "sleep"),
                 instance: id.to_string(),
                 name: None,
+                keep_running: false,
             },
             &instance,
             None,

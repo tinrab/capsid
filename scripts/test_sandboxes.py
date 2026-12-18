@@ -73,6 +73,25 @@ def userfaultfd() -> bool:
     )
 
 
+SERVE = """import pathlib, socket
+server = socket.create_server(("", 7000))
+while True:
+    connection, _ = server.accept()
+    connection.sendall(pathlib.Path("/work/state").read_bytes())
+    connection.close()
+"""
+
+CALL = (
+    "import socket; connection = socket.create_connection(('db', 7000), timeout=10); "
+    "print(connection.recv(100).decode(), end='')"
+)
+
+
+def call_db(sandbox):
+    result = sandbox.exec("python3", "-c", CALL)
+    return result.text if result.returncode == 0 else None
+
+
 def ticking(sandbox):
     first = sandbox.fs.read("/root/tick")
     time.sleep(1)
@@ -518,7 +537,14 @@ def main():
         )
 
         marker, holder = remember_marker(box)
+        attempt = box.inspect()["attempt"]
         saved = box.checkpoint()
+        report.check(
+            "a capture that keeps the sandbox running leaves its attempt and processes",
+            box.inspect()["attempt"] == attempt
+            and ticking(box)
+            and box.exec("cat", "note.txt").text == "first\n",
+        )
         report.check(
             "a checkpoint's files hold no copy of the guest's memory or disk",
             len(marker) == 32 and not holds(root / "checkpoints" / saved.id, marker),
@@ -534,10 +560,8 @@ def main():
             opened.fs.read("/root/marker").decode() == marker,
         )
         report.check(
-            "the source and a fork map the one opened copy of the checkpoint",
-            restore_inode(root, opened)
-            == restore_inode(root, box)
-            == (copy / "memory").stat().st_ino,
+            "a fork maps the opened copy of the checkpoint",
+            restore_inode(root, opened) == (copy / "memory").stat().st_ino,
         )
         # As if the sweep had removed the idle copy: the next fork opens it again.
         shutil.rmtree(copy)
@@ -660,6 +684,99 @@ def main():
         )
         for fork in forks:
             fork.remove()
+
+        # A checkpoint takes the sandbox's volumes with it, reads the versions
+        # of datasets the sandbox mounts, and keeps its private network: forks
+        # call the source's service, and one on a network made like it
+        # provides the service there at the same address.
+        session.command("volume", "create", "work", "--size", "64MiB", timeout=120)
+        session.command("dataset", "create", "inputs")
+        inputs = output / "inputs"
+        inputs.mkdir()
+        (inputs / "inputs.txt").write_text("read only\n")
+        session.json("dataset", "put", "inputs", str(inputs))
+        session.json("network", "create", "forked", "--service", "db:7000")
+        stored = create(
+            name="stored",
+            runtime="firecracker",
+            volumes={"/work": "work"},
+            datasets={"/in": "inputs"},
+            network="forked",
+            provide=["db:7000"],
+            allow=["db:7000"],
+        )
+        stored.exec("sh", "-c", "echo captured > /work/state", check=True)
+        stored.exec("sh", "-c", f"cat > /root/serve.py <<'EOF'\n{SERVE}EOF", check=True)
+        stored.exec(
+            "sh", "-c", "setsid python3 /root/serve.py </dev/null >/dev/null 2>&1 &"
+        )
+        wait_until(
+            lambda: call_db(stored) == "captured\n", 60, 1, description="the service"
+        )
+        saved = stored.checkpoint()
+        copies = saved.fork(2)
+        report.check(
+            "a fork has its source's volume and reads its dataset",
+            all(
+                copy.exec("cat", "/work/state", "/in/inputs.txt").text
+                == "captured\nread only\n"
+                for copy in copies
+            ),
+        )
+        for copy in copies:
+            copy.exec("sh", "-c", f"echo {copy.name} > /work/state", check=True)
+        stored.exec("sh", "-c", "echo source > /work/state", check=True)
+        report.check(
+            "each fork writes its own copy of the volume",
+            [copy.exec("cat", "/work/state").text for copy in copies]
+            == [f"{copy.name}\n" for copy in copies]
+            and stored.exec("cat", "/work/state").text == "source\n",
+        )
+        report.check(
+            "a fork calls its source's private service and provides none",
+            all(call_db(copy) == "source\n" for copy in copies),
+        )
+        session.json("network", "create", "copied", "--like", "forked")
+        networks = {
+            network["name"]: [service["address"] for service in network["services"]]
+            for network in session.json("network", "ls")
+        }
+        (moved,) = saved.fork(network="copied")
+        report.check(
+            "a fork on a network made like its source's provides the service at the same address",
+            networks["copied"] == networks["forked"]
+            and call_db(moved) == "captured\n"
+            and call_db(stored) == "source\n",
+        )
+        moved.remove()
+        names = {volume["spec"]["name"] for volume in session.json("volume", "ls")}
+        report.check(
+            "a fork's copies are volumes named after it",
+            {f"{copy.name}-work" for copy in copies} <= names,
+        )
+        stored.stop()
+        saved.restore()
+        report.check(
+            "a restore rolls the sandbox's volume back to the checkpoint",
+            stored.exec("cat", "/work/state").text == "captured\n",
+        )
+        report.check(
+            "a restored sandbox serves its network again",
+            wait_until(
+                lambda: call_db(copies[0]) == "captured\n",
+                60,
+                1,
+                description="the restored service",
+            ),
+        )
+        for copy in copies:
+            copy.remove()
+            session.command("volume", "rm", f"{copy.name}-work", timeout=120)
+        saved.remove()
+        stored.remove()
+        session.command("volume", "rm", "work", timeout=120)
+        session.command("dataset", "rm", "inputs")
+        session.command("volume", "rm", f"{moved.name}-work", timeout=120)
 
         short = create(name="short", lifetime=5)
         started = time.monotonic()

@@ -14,7 +14,7 @@ use capsid_host::{
     secret::{MAX_SECRET_BYTES, SealingKey, seal_file},
 };
 use capsid_model::{CheckpointId, checkpoint::Manifest};
-use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
+use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
 use capsid_transfer::{FETCHED, MANIFEST, Part, Retention, Step};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -26,14 +26,14 @@ use crate::{
     fixtures::{artifact, captured},
     keys,
     transfer::{
-        FILES, discard, fetch,
+        discard, fetch,
         lazy::{self, Coverage},
         present, read, receive, sweep, upload,
     },
 };
 
 fn same_files(left: &StateRoot, right: &StateRoot, id: CheckpointId) -> Result<bool> {
-    for name in FILES.into_iter().chain([MANIFEST]) {
+    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK, MANIFEST] {
         if fs::read(left.checkpoint(id).join(name))? != fs::read(right.checkpoint(id).join(name))? {
             return Ok(false);
         }

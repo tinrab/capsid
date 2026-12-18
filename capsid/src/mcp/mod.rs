@@ -197,7 +197,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Capture a running sandbox's processes, memory, and files as a checkpoint. Capturing stops the sandbox; it starts again from the checkpoint unless resume is false. Returns the checkpoint's ID."
+        description = "Capture a running sandbox's processes, memory, and files as a checkpoint. The sandbox pauses for the capture and goes on, unless keep_running is false, which stops it. Returns the checkpoint's ID."
     )]
     async fn checkpoint_create(
         &self,
@@ -385,9 +385,9 @@ impl Tools {
         Ok(())
     }
 
-    // Captures the sandbox without resuming it, forks the capture, then takes
-    // the sandbox back to it, as `Sandbox.fork` in the Python SDK does. Each
-    // step's request ID comes from the call's, so a retry repeats none.
+    // Captures the sandbox, which goes on, forks the capture, and removes it,
+    // as `Sandbox.fork` in the Python SDK does. Each step's request ID comes
+    // from the call's, so a retry repeats none.
     async fn fork_sandbox(&self, input: input::Fork) -> Result<Forks> {
         let request_id = request_id(input.request_id.as_deref())?;
         let names = fork_names(&input.sandbox, input.count, request_id)?;
@@ -395,18 +395,18 @@ impl Tools {
             request_id: step(request_id, 1),
             instance: input.sandbox,
             name: None,
+            keep_running: true,
         };
         let record = checkpoint::capture(&self.client, &capture).await?;
         let fork = ForkRequest {
             request_id: step(request_id, 2),
             names: names.clone(),
             placement: None,
+            network: None,
         };
         let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
-        let resumed = checkpoint::resume(&self.client, record.id, step(request_id, 3)).await;
-        let removed = checkpoint::discard(&self.client, record.id, step(request_id, 4)).await;
+        let removed = checkpoint::discard(&self.client, record.id, step(request_id, 3)).await;
         forked?;
-        resumed?;
         removed?;
         Ok(Forks { names, request_id })
     }
@@ -509,11 +509,9 @@ impl Tools {
             request_id,
             instance: input.sandbox,
             name: input.name,
+            keep_running: input.keep_running.unwrap_or(true),
         };
         let record = checkpoint::capture(&self.client, &request).await?;
-        if input.resume.unwrap_or(true) {
-            checkpoint::resume(&self.client, record.id, step(request_id, 1)).await?;
-        }
 
         let mut summary = summary(&record);
         summary["request_id"] = json!(request_id);
@@ -561,6 +559,7 @@ impl Tools {
             request_id,
             names: fork_names(source, input.count, request_id)?,
             placement: None,
+            network: None,
         };
         let creations =
             checkpoint::start_forks(&self.client, &input.checkpoint, &request, QUIET).await?;

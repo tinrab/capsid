@@ -9,6 +9,7 @@ use capsid_model::{
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
     time::UnixMillis,
+    volume::{Owner, backup::Policy},
 };
 use capsid_placement::{Candidate, Choice};
 use rusqlite::{Connection, params};
@@ -24,7 +25,7 @@ use crate::{
         placement::{self, Placed, Refused},
         pools, private_network,
         projects::{self, policy, quota},
-        volumes::{resolve_mounts, validate_placed_mounts},
+        volumes::{self, resolve_mounts, validate_placed_mounts},
         waiting::Queue,
         workloads, workspaces,
     },
@@ -68,6 +69,10 @@ pub struct NewInstance<'a> {
 
     pub fork: Option<CheckpointId>,
 
+    // The claims a seeded replica's fork volumes are for, in the order of its
+    // mounts.
+    pub claims: Vec<(Owner, Option<Policy>)>,
+
     // The instance a relocation replaces; the new instance takes its name.
     pub replaces: Option<InstanceId>,
 
@@ -82,6 +87,7 @@ impl<'a> NewInstance<'a> {
             run: None,
             placement: Placement::Scheduled(&[]),
             fork: None,
+            claims: Vec::new(),
             replaces: None,
             project: None,
         }
@@ -99,6 +105,11 @@ impl<'a> NewInstance<'a> {
 
     pub fn fork(mut self, checkpoint: CheckpointId) -> Self {
         self.fork = Some(checkpoint);
+        self
+    }
+
+    pub fn claimed(mut self, claims: Vec<(Owner, Option<Policy>)>) -> Self {
+        self.claims = claims;
         self
     }
 
@@ -355,6 +366,17 @@ impl ControllerStore {
         )
     }
 
+    // The fork a request created from `spec`, a checkpoint's spec under the
+    // fork's name.
+    pub fn replay_fork(&self, request: RequestId, spec: &InstanceSpec) -> Result<Option<Creation>> {
+        get_creation(
+            &self.connection,
+            self.scope,
+            request,
+            CreationLookup::Forked(spec),
+        )
+    }
+
     pub fn replay_create_run(
         &self,
         request: RequestId,
@@ -467,6 +489,7 @@ impl Creator {
             run: input,
             placement,
             fork,
+            claims,
             replaces,
             project,
         } = new;
@@ -477,6 +500,7 @@ impl Creator {
         datasets::pin(tx, project, &mut spec.datasets)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
+            None if fork.is_some() => CreationLookup::Forked(&spec),
             None => CreationLookup::Resolved(&spec),
         };
         if let Some(creation) = get_creation(tx, scope, request, lookup)? {
@@ -513,7 +537,22 @@ impl Creator {
         };
         let worker = choice.node;
         placement::release(tx, request)?;
-        let intent = admit_creation(tx, project, request, &spec, worker)?;
+        if let Some(checkpoint) = fork {
+            volumes::create_fork_volumes(
+                tx,
+                self.home,
+                project,
+                request,
+                checkpoint,
+                checkpoints::captured_volumes(tx, checkpoint)?,
+                &mut spec,
+                worker,
+                self.actor.as_ref(),
+                &claims,
+            )?;
+        }
+
+        let intent = admit_creation(tx, project, request, &spec, worker, fork)?;
         let lifetime_ends = instances::lifetime_ends(&spec);
         let mut instance = Instance {
             created_by: self.actor.clone(),
@@ -710,6 +749,7 @@ fn admit_creation(
     request: RequestId,
     spec: &InstanceSpec,
     worker: NodeId,
+    fork: Option<CheckpointId>,
 ) -> Result<Option<RunIntent>> {
     if !workloads::launch_allowed(tx, request)? {
         return Err(StoreError::conflict(
@@ -718,7 +758,7 @@ fn admit_creation(
     }
 
     private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
-    validate_placed_mounts(tx, project, spec.runtime, &spec.mounts, worker)?;
+    validate_placed_mounts(tx, project, spec.runtime, &spec.mounts, worker, fork)?;
     workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
     let intent = get_intent(tx, request)?;
     if intent.as_ref().is_some_and(|intent| {

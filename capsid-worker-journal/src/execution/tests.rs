@@ -23,6 +23,10 @@ fn record(state: State, export: Option<Export>) -> Checkpoint {
         restores: Vec::new(),
         export,
         in_place: false,
+        keep_running: false,
+        volumes: Vec::new(),
+        replica: None,
+        shared: false,
     }
 }
 

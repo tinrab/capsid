@@ -1,10 +1,13 @@
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, BackupId, InstanceId, NodeId, ProjectId, RequestId, Runtime, Valid, VolumeId,
-    VolumeMount, VolumeMountRequest,
+    AttemptId, BackupId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, ProjectId,
+    RequestId, Runtime, Valid, VolumeId, VolumeMount, VolumeMountRequest,
     access::Principal,
+    project::Usage,
     volume::{
-        MAX_PROVISIONING_JOBS, Source, Spec, State, Volume, backup::Backup, remote::CAPACITY,
+        MAX_PROVISIONING_JOBS, Owner, Source, Spec, State, Volume,
+        backup::{Backup, Policy},
+        remote::CAPACITY,
     },
 };
 use rusqlite::{Connection, params};
@@ -13,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore, placement,
+        projects::quota,
         volumes::{self, insert_volume, resolve_mounts, update_volume},
         workloads::claims,
     },
@@ -63,7 +67,11 @@ pub(crate) enum Receipt {
     },
 }
 
-const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating' AND worker = ?1";
+// A fork's copy of a volume is filled by its restore, not formatted.
+const PROVISIONING: &str = "
+    SELECT COUNT(*) FROM volumes
+    WHERE state = 'creating' AND worker = ?1
+        AND COALESCE(json_extract(record, '$.source.kind'), '') <> 'checkpoint'";
 
 pub(crate) const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
 
@@ -311,4 +319,67 @@ impl ControllerStore {
         tx.commit()?;
         Ok(true)
     }
+}
+
+// Gives a fork its own copy of each volume its checkpoint holds, on the
+// fork's worker and named after the fork and the volume, or for a seeded
+// replica, after the claim each mount is for; the fork's restore fills them. A
+// name in use refuses the fork.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn create_fork_volumes(
+    tx: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    request: RequestId,
+    checkpoint: CheckpointId,
+    captured: Vec<Spec>,
+    spec: &mut InstanceSpec,
+    worker: NodeId,
+    created_by: Option<&Principal>,
+    claims: &[(Owner, Option<Policy>)],
+) -> Result<()> {
+    if captured.len() != spec.mounts.len() || !claims.is_empty() && claims.len() != captured.len() {
+        return Err(StoreError::conflict(
+            "a fork mounts other volumes than its checkpoint holds",
+        ));
+    }
+
+    let fork = spec.name.clone();
+    for (mount_index, (mount, mut volume)) in (0..).zip(spec.mounts.iter_mut().zip(captured)) {
+        let claim = claims.get(usize::from(mount_index));
+        volume.name = match claim {
+            Some((owner, _)) => owner.volume_name()?,
+            None => Name::create(format!("{fork}-{}", volume.name))?,
+        };
+        quota::admit(
+            tx,
+            home,
+            project,
+            &Usage {
+                disk_mib: volume.size_mib,
+                ..Usage::default()
+            },
+        )?;
+        let mut created = insert_new(
+            tx,
+            project,
+            RequestId::derived(request, &format!("volume/{mount_index}")),
+            volume,
+            worker,
+            Some(Source::Checkpoint {
+                id: checkpoint,
+                mount: mount_index,
+            }),
+            created_by.cloned(),
+        )?;
+        insert_created(tx, &created)?;
+        if let Some((owner, backups)) = claim {
+            created.owner = Some(owner.clone());
+            created.backups.clone_from(backups);
+            update_volume(tx, &created)?;
+        }
+
+        mount.volume = created.id;
+    }
+    Ok(())
 }

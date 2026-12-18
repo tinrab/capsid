@@ -1,6 +1,7 @@
 pub mod backup;
 mod controller;
 mod conversion;
+mod fill;
 mod provision;
 pub mod transfer;
 
@@ -9,6 +10,7 @@ use std::path::Path;
 use capsid_error::{Error, Result};
 
 pub use controller::{Controller, reservation, reservations, reserves_resources};
+pub use fill::{fill, overwrite};
 pub use provision::run_provisioner;
 use rustix::fs;
 

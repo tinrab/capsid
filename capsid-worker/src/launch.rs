@@ -13,7 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{StateRoot, secret::LaunchEnvironment, systemd::UnitLimits};
 use capsid_model::{
-    AttemptId, EgressPolicy, Instance, InstanceSpec, Runtime, RuntimeMode, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceSpec, Runtime, RuntimeMode, Validate, VolumeId,
     private_network::Network,
 };
 use capsid_network as network;
@@ -77,7 +77,9 @@ impl Worker {
         Ok(())
     }
 
-    pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
+    // `filled` are the volumes a fork's restore fills from its checkpoint, which
+    // have no data until then.
+    pub fn validate(&self, spec: &InstanceSpec, filled: &[VolumeId]) -> Result<()> {
         validate_image(&self.root, spec)?;
         self.drivers.runtime(spec.runtime)?;
         if spec.runtime == Runtime::Gvisor
@@ -97,6 +99,10 @@ impl Worker {
                     ));
                 }
 
+                continue;
+            }
+
+            if filled.contains(&mount.volume) {
                 continue;
             }
 

@@ -53,6 +53,7 @@ fn test_only_the_capturing_and_restoring_attempts_get_a_checkpoint_key() -> Resu
         request_id: RequestId::new(),
         instance: "session".into(),
         name: None,
+        keep_running: false,
     })?;
     let now = UnixMillis::now();
     let capture = ask(&source, record.id);

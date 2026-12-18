@@ -315,7 +315,9 @@ fn volume_chunk(
             part,
             offset,
         }),
-        None => Err(Error::conflict("the volume imports no data")),
+        Some(volume::Source::Checkpoint { .. }) | None => {
+            Err(Error::conflict("the volume imports no data"))
+        }
     }
 }
 

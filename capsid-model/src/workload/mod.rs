@@ -22,8 +22,8 @@ pub use self::{
     },
 };
 use crate::{
-    InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId, RevisionId,
-    RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    CheckpointId, InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId,
+    RevisionId, RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
     error::{Error, Result},
@@ -139,6 +139,11 @@ pub struct Template {
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub actions: BTreeMap<Name, ActionSpec>,
+
+    // A checkpoint, by name or ID, that new replicas start from: each
+    // stateless one, and a stateful one whose claims have no volumes yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
 
     #[serde(flatten)]
     pub launch: Launch,
@@ -418,6 +423,18 @@ impl Validate for Template {
 
         self.update.validate()?;
         self.validate_claims()?;
+        if self.seed.is_some() {
+            if self.kind != Kind::Service {
+                return Err(Error::invalid("only a service starts from a seed"));
+            }
+
+            if !launch.mounts.is_empty() {
+                return Err(Error::invalid(
+                    "a seeded workload's volumes come from its claims",
+                ));
+            }
+        }
+
         if launch
             .placement
             .avoid
@@ -695,6 +712,10 @@ pub struct Revision {
     pub spec: Template,
 
     pub mounts: Vec<VolumeMount>,
+
+    // The checkpoint the template's seed named when it was deployed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<CheckpointId>,
 }
 
 #[cfg(test)]

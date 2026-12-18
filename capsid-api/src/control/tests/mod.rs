@@ -376,6 +376,7 @@ impl World {
                 name: "app".parse()?,
                 services: vec!["db:5432".parse()?],
                 ordinals: Default::default(),
+                addresses: Default::default(),
             })?,
         )?;
         let dataset = core.store.create_dataset(
@@ -445,6 +446,7 @@ impl World {
             request_id: RequestId::new(),
             instance: "app".into(),
             name: Some("snap".into()),
+            keep_running: false,
         })?;
         let function_spec: function::Spec = serde_json::from_value(json!({
             "name":"square","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}

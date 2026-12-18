@@ -34,6 +34,9 @@ pub(crate) enum EventKind {
     Woke,
 
     Forked,
+
+    // A checkpoint was taken and the sandbox went on without stopping.
+    Resumed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -12,7 +12,7 @@ use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState, Runtime, RuntimeMode, VolumeId,
-    volume::{State, Volume},
+    volume::{Source, State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use capsid_protocol::reason;
@@ -67,9 +67,17 @@ pub fn reservation(root: &StateRoot, volume: &Volume) -> Result<Reservations> {
     let path = root.volume(volume.id);
     let allocated = allocated_bytes(&[path.data(), path.staging()])?;
     Ok(Reservations {
-        memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
+        memory_mib: provisioning_memory_mib(volume),
         disk_bytes: mib(volume.spec.size_mib).saturating_sub(allocated),
     })
+}
+
+// A fork's restore fills its copy of a volume, so no formatter runs for it.
+fn provisioning_memory_mib(volume: &Volume) -> u64 {
+    match volume.source {
+        Some(Source::Checkpoint { .. }) => 0,
+        _ => VOLUME_PROVISIONING_MEMORY_MIB,
+    }
 }
 
 pub struct Controller {

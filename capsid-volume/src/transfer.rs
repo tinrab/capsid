@@ -136,7 +136,9 @@ where
     let source = match volume.source {
         Some(Source::Volume { id }) => Some(id),
         Some(Source::Backup { .. }) => None,
-        None => return Err(Error::internal("an imported volume names no source")),
+        Some(Source::Checkpoint { .. }) | None => {
+            return Err(Error::internal("an imported volume names no source"));
+        }
     };
     let folder = root.volume(volume.id);
     let data = folder.data();

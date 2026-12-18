@@ -13,13 +13,11 @@ use capsid_runtime::firecracker::{
     PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
 };
 
-use crate::{keys, ledger};
+use crate::{keys, ledger, manifest::files};
 
 // How long an opened copy that no sandbox maps is kept for the next restore
 // or fork, such as the forks that follow a capture.
 pub const IDLE: Duration = Duration::from_mins(10);
-
-const FILES: [&str; 3] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK];
 
 // The files a VM maps; a link from a VM directory is a use of the copy.
 const MAPPED: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
@@ -64,25 +62,20 @@ pub(crate) fn ensure(
     let stage = staging(root, manifest.id);
     remove_tree(&stage)?;
     // The sealed files hold at least as many bytes as their plaintext has data.
-    let bytes = manifest
-        .memory
-        .size_bytes
-        .saturating_add(manifest.machine_state.size_bytes)
-        .saturating_add(manifest.private_disk.size_bytes);
     let _reserved = ledger::reserve(
         root,
         manifest.project,
-        bytes,
+        manifest.size_bytes(),
         vec![stage.clone(), target.clone()],
     )?;
     files::private_directory(&stage)?;
     let sealed = root.checkpoint(manifest.id);
-    for name in FILES {
+    for (name, _) in files(manifest) {
         keys::open(
             key,
-            keys::binding(manifest.id, name)?,
-            &sealed.join(name),
-            &stage.join(name),
+            keys::binding(manifest.id, &name)?,
+            &sealed.join(&name),
+            &stage.join(&name),
         )?;
     }
 
@@ -102,8 +95,8 @@ pub(crate) fn keep(root: &StateRoot, manifest: &Manifest, stage: &Path) -> Resul
     let opening = staging(root, manifest.id);
     remove_tree(&opening)?;
     files::private_directory(&opening)?;
-    for name in FILES {
-        fs::rename(stage.join(name), opening.join(name))?;
+    for (name, _) in files(manifest) {
+        fs::rename(stage.join(&name), opening.join(&name))?;
     }
 
     publish(&opening, &target, manifest)

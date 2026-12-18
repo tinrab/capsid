@@ -3,19 +3,18 @@ use std::{env::consts::ARCH, fs, path::Path};
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, outer_uid};
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
-    checkpoint::{Compatibility, Manifest},
+    checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
 use capsid_protocol::ContentDigest;
 use capsid_runtime::{
     Purpose,
-    firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY},
+    firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, volume_disk},
 };
 use capsid_transfer::inspect_artifact;
-use rustix::process::geteuid;
 use serde::{Deserialize, Serialize};
 
 // The lines of /proc/cpuinfo that decide whether a snapshot runs on a host.
@@ -50,6 +49,17 @@ pub struct CaptureIntent {
     pub source_attempt: AttemptId,
 
     pub in_place: bool,
+
+    pub keep_running: bool,
+}
+
+// A capture that left its sandbox running, which the worker can't tell from
+// the VMM's exit.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureDone {
+    pub schema_version: u32,
+    pub checkpoint: CheckpointId,
 }
 
 // Checks that this host can restore the checkpoint `manifest` describes from
@@ -70,12 +80,8 @@ pub fn verify_manifest(
         ));
     }
 
-    for (file, expected) in [
-        (SNAPSHOT_MEMORY, &manifest.memory),
-        (SNAPSHOT_MACHINE, &manifest.machine_state),
-        (PRIVATE_DISK, &manifest.private_disk),
-    ] {
-        if fs::metadata(directory.join(file))?.len() != expected.size_bytes {
+    for (file, expected) in files(manifest) {
+        if fs::metadata(directory.join(&file))?.len() != expected.size_bytes {
             return Err(Error::invalid(format!(
                 "the checkpoint's {file} file is not the size its manifest records"
             )));
@@ -98,18 +104,28 @@ pub fn verify_manifest(
     Ok(())
 }
 
-// Volumes stay with their instance, so only a checkpoint that resumes in
-// place may include them.
-pub(crate) fn validate(config: &SupervisorConfig, in_place: bool) -> Result<()> {
+// The files of a checkpoint with what its manifest records of each: the
+// memory, the machine state, the private disk, then each volume.
+pub fn files(manifest: &Manifest) -> Vec<(String, &Artifact)> {
+    let mut files = vec![
+        (SNAPSHOT_MEMORY.to_owned(), &manifest.memory),
+        (SNAPSHOT_MACHINE.to_owned(), &manifest.machine_state),
+        (PRIVATE_DISK.to_owned(), &manifest.private_disk),
+    ];
+    files.extend(
+        manifest
+            .volumes
+            .iter()
+            .enumerate()
+            .map(|(index, artifact)| (volume_disk(index), artifact)),
+    );
+    files
+}
+
+pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
     if !matches!(config.purpose, Purpose::Application) || config.publisher.is_some() {
         return Err(Error::unsupported(
             "checkpoints require a standalone application instance",
-        ));
-    }
-
-    if !in_place && !config.spec.mounts.is_empty() {
-        return Err(Error::unsupported(
-            "checkpoints with named volumes are not supported",
         ));
     }
 
@@ -119,11 +135,6 @@ pub(crate) fn validate(config: &SupervisorConfig, in_place: bool) -> Result<()> 
         ));
     }
 
-    if config.private_context.is_some() || config.spec.private_network.is_some() {
-        return Err(Error::unsupported(
-            "checkpoints with private-network attachments are not supported",
-        ));
-    }
     Ok(())
 }
 
@@ -135,7 +146,7 @@ pub fn compatibility(firecracker: &Path) -> Result<Compatibility> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Compatibility {
-        uid: geteuid().as_raw(),
+        uid: outer_uid()?,
         architecture: ARCH.into(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
             .trim()

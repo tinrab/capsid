@@ -176,6 +176,7 @@ directory! {
         checkpoint_intent = "checkpoint.json";
         checkpoint_handled = "checkpoint-handled.json";
         checkpoint_failure = "checkpoint-error.json";
+        checkpoint_captured = "checkpoint-captured.json";
         proxy_stop = "proxy-stop.json";
         dns_log = "dns-log.json";
         gateway_log = "private-gateway-log.json";

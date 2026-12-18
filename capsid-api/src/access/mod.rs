@@ -68,6 +68,9 @@ pub(crate) enum Param {
 
     // A function of the project, or one that a project above shares with it.
     Callable,
+
+    // A checkpoint of the project, or one that a project above shares with it.
+    Forkable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +151,12 @@ pub(crate) const fn pool_claim() -> Entry {
 // that the request acts in.
 pub(crate) const fn callable_function() -> Entry {
     on(ObjectKind::Function, Some(Param::Callable))
+}
+
+// A checkpoint to fork. One that a project above shares is checked on the
+// project that the request acts in, unless the caller can see its own.
+pub(crate) const fn forkable_checkpoint() -> Entry {
+    on(ObjectKind::Checkpoint, Some(Param::Forkable))
 }
 
 // A function call, checked on its function.

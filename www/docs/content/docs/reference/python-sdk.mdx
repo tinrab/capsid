@@ -369,6 +369,7 @@ finally:
 | `writable_mib` | 1,024           |                                                           |
 | `gpu`          | none            | As for a function                                         |
 | `datasets`     | none            | As for a function                                         |
+| `volumes`      | none            | Directories to the project's volumes, by name             |
 | `runtime`      | `"firecracker"` | `"gvisor"` is the default with `gpu`                      |
 | `egress`       | `"none"`        | `"public"` for internet access                            |
 | `env`          | none            | Variables                                                 |
@@ -378,24 +379,27 @@ finally:
 | `node`         | any             | A worker                                                  |
 | `labels`       | none            | Labels the worker must have                               |
 | `lifetime`     | no limit        | Seconds until it's stopped, even if your program has died |
+| `network`      | none            | A private network to join                                 |
+| `provide`      | none            | Services it provides there, as `SERVICE:PORT`             |
+| `allow`        | none            | Services it calls there, as `SERVICE:PORT`                |
 
 `Sandbox.attach(name)` opens one that's already running.
 
 ### Methods
 
-| Method                               | Does                                                          |
-| ------------------------------------ | ------------------------------------------------------------- |
-| `exec(*argv, ...)`                   | Runs a command, waits, and returns a `Process`                |
-| `spawn(*argv, ...)`                  | Starts a command and returns a `Process` at once              |
-| `upload(local, remote)`              | Copies a file or directory in                                 |
-| `download(remote, local)`            | Copies one out, to a path that doesn't exist yet              |
-| `commit(name)`                       | Saves the files as an image                                   |
-| `checkpoint(name=None, resume=True)` | Saves memory, programs, and files, and returns a `Checkpoint` |
-| `fork(n=1)`                          | Starts `n` copies from the current state                      |
-| `move(node=None)`                    | Moves it to another worker                                    |
-| `inspect()`                          | Its record, as a dictionary                                   |
-| `stop()`                             | Stops it, and keeps its files                                 |
-| `remove()`                           | Stops it, and deletes it                                      |
+| Method                                     | Does                                                          |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| `exec(*argv, ...)`                         | Runs a command, waits, and returns a `Process`                |
+| `spawn(*argv, ...)`                        | Starts a command and returns a `Process` at once              |
+| `upload(local, remote)`                    | Copies a file or directory in                                 |
+| `download(remote, local)`                  | Copies one out, to a path that doesn't exist yet              |
+| `commit(name)`                             | Saves the files as an image                                   |
+| `checkpoint(name=None, keep_running=True)` | Saves memory, programs, and files, and returns a `Checkpoint` |
+| `fork(n=1)`                                | Starts `n` copies from the current state                      |
+| `move(node=None)`                          | Moves it to another worker                                    |
+| `inspect()`                                | Its record, as a dictionary                                   |
+| `stop()`                                   | Stops it, and keeps its files                                 |
+| `remove()`                                 | Stops it, and deletes it                                      |
 
 ### Files
 
@@ -424,6 +428,7 @@ A `Process` has `stdout` and `stderr` as bytes, `text` for standard output as a 
 
 A `Checkpoint` has `fork(n=1)`, `restore()` to take the original back to that point, `export()` to keep a copy on the controllers, and `remove()`.
 Forks start beside the checkpoint, where they share its memory; `fork` and `Sandbox.fork` take `spread=True` to place them on any worker that can restore it, or `node` to name one.
+A checkpoint's `fork` takes `network` to put the forks of a sandbox on a private network in its place on another network; without it they only call its services.
 
 ## Inside a sandbox
 

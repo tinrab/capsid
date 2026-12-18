@@ -19,6 +19,28 @@ pub fn runtime_mode() -> Result<RuntimeMode> {
     ))
 }
 
+// The effective user ID as the parent user namespace sees it, so a process in
+// an attempt's namespace of its own names the same user as its worker.
+pub fn outer_uid() -> Result<u32> {
+    let uid = process::geteuid().as_raw();
+    Ok(outer(uid, &fs::read_to_string(UID_MAP)?).unwrap_or(uid))
+}
+
+fn outer(uid: u32, uid_map: &str) -> Option<u32> {
+    uid_map.lines().find_map(|line| {
+        let mut fields = line.split_whitespace().map(str::parse::<u32>);
+        let (Some(Ok(inside)), Some(Ok(outside)), Some(Ok(count))) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        let offset = uid.checked_sub(inside)?;
+        (offset < count)
+            .then(|| outside.checked_add(offset))
+            .flatten()
+    })
+}
+
 fn mode(root: bool, uid_map: &str) -> RuntimeMode {
     let initial = uid_map.split_whitespace().eq(INITIAL_MAP);
     if root && initial {
@@ -39,5 +61,15 @@ mod tests {
         assert_eq!(mode(false, initial), RuntimeMode::Confined);
         let mapped_root = "         0       1000          1\n";
         assert_eq!(mode(true, mapped_root), RuntimeMode::Confined);
+    }
+
+    #[test]
+    fn test_the_outer_uid_maps_through_the_namespace() {
+        assert_eq!(
+            outer(1000, "         0          0 4294967295\n"),
+            Some(1000)
+        );
+        assert_eq!(outer(0, "         0       1000          1\n"), Some(1000));
+        assert_eq!(outer(5, "         0       1000          1\n"), None);
     }
 }

@@ -130,6 +130,8 @@ A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-a
 - it runs in Firecracker;
 - no workload, pool, or job owns it;
 - it wasn't started with `--rm`;
-- it has no shared workspace, private network, or issued database users.
+- it has no shared workspace or issued database users.
 
 Volumes are fine, since the sandbox wakes where they are.
+So is a private network: the sandbox wakes into a new attempt with its routes, and connections through the network that were open when it fell asleep end.
+A call to a service it provides doesn't wake it.

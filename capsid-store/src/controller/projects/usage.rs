@@ -232,10 +232,13 @@ pub(crate) fn usage_except(
     for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [glob])? {
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
-            (_, Some(manifest)) => usage.snapshot_mib += manifest.stored_bytes().div_ceil(MIB),
+            (_, Some(manifest)) => usage.snapshot_mib += manifest.size_bytes().div_ceil(MIB),
             (_, None) => {
                 if let Some(instance) = instances::get(connection, checkpoint.instance)? {
-                    usage.add(&quota::capture_estimate(&instance.spec));
+                    usage.add(&quota::capture_estimate(
+                        &instance.spec,
+                        &checkpoint.volumes,
+                    ));
                 }
             }
         }

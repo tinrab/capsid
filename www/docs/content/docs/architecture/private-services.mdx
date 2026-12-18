@@ -19,6 +19,7 @@ flowchart LR
 
 1. The caller looks up `db`.
    The DNS server in its network namespace answers with an address from `198.19.0.0/16`, which stands for the service and belongs to no machine.
+   Each network numbers its services on its own, so two networks can give the same address to different services, and a network created with `--like` gives each service the address it has in the other network.
    A service the caller may not use has no name here at all.
 2. The caller connects to that address.
    A firewall rule sends the connection to a gateway process in the same namespace.

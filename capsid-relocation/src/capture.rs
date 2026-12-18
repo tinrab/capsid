@@ -2,7 +2,7 @@ use std::fs;
 
 use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{
-    CaptureFailure, CaptureIntent,
+    CaptureDone, CaptureFailure, CaptureIntent,
     keys::{self, KeyRequest, Keys, Lookup},
     opened, verify_manifest,
 };
@@ -25,6 +25,8 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for record in context.store.list_settling_checkpoints()? {
         let mut next = record.clone();
         match &record.state {
+            // A capture that left its sandbox running has no stop to wait for.
+            State::Captured if record.keep_running => next.state = State::Ready,
             State::Captured => {
                 let instance = context.store.find_instance(record.instance)?;
                 // A restore starts only an instance observed stopped, which
@@ -132,6 +134,34 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         return Ok(());
     }
 
+    let done = capsid_host::read_json_optional::<CaptureDone>(&attempt.checkpoint_captured())?
+        .filter(|done| done.checkpoint == record.id);
+    if let Some(done) = done {
+        if done.schema_version != versions::STATE_RECORD {
+            return Err(Error::invalid("unsupported checkpoint capture receipt"));
+        }
+
+        match verified_manifest(root, record, &attempt) {
+            Ok(manifest) => {
+                record.manifest = Some(manifest);
+                record.state = State::Captured;
+                record.last_error = None;
+            }
+            Err(error) => {
+                let error = reason::truncate(&format!(
+                    "the capture left no verified complete checkpoint: {}",
+                    error.report()
+                ));
+                record.last_error = Some(error.clone());
+                record.state = State::Failed {
+                    error,
+                    source_running: true,
+                };
+            }
+        }
+        return Ok(());
+    }
+
     let snapshot: Snapshot = capsid_host::read_json(&attempt.status())?;
     if snapshot.attempt != record.source_attempt {
         return Err(Error::invalid(
@@ -203,6 +233,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
                 instance: record.instance,
                 source_attempt: record.source_attempt,
                 in_place: record.in_place,
+                keep_running: record.keep_running,
             },
         )?;
     }

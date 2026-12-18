@@ -12,6 +12,9 @@ use capsid_host::{
 use capsid_model::{AttemptId, CheckpointId, InstanceId};
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
 
+// The binding of the first volume's file; the others follow it.
+const VOLUMES: u8 = 4;
+
 // A checkpoint's key, asked for by the worker for the attempt that captures
 // or restores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,7 +130,12 @@ pub fn binding(checkpoint: CheckpointId, file: &str) -> Result<FileBinding> {
         SNAPSHOT_MEMORY => 1,
         SNAPSHOT_MACHINE => 2,
         PRIVATE_DISK => 3,
-        _ => return Err(Error::internal("not a checkpoint file")),
+        _ => file
+            .strip_prefix("volume-")
+            .and_then(|file| file.strip_suffix(".ext4"))
+            .and_then(|index| index.parse::<u8>().ok())
+            .and_then(|index| index.checked_add(VOLUMES))
+            .ok_or_else(|| Error::internal("not a checkpoint file"))?,
     };
     Ok(FileBinding {
         artifact: checkpoint.as_uuid(),

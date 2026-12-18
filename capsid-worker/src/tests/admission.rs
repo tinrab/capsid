@@ -390,7 +390,7 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, Controller, Instanc
 fn test_readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_missing_artifacts()
 -> Result {
     let (_root, worker, _controller, spec, path) = admission_fixture()?;
-    worker.validate(&spec)?;
+    worker.validate(&spec, &[])?;
     assert!(matches!(
         image::PreparedImage::load(&path),
         Err(capsid_error::ImageError::Artifact(

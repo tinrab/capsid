@@ -1,10 +1,10 @@
 use capsid_artifact::ArtifactCache;
-use capsid_cluster_registry::placement::placement_candidates;
+use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
+    CheckpointId, InstanceSpec, Name, NamedCreation, RequestId, Valid, VolumeMountRequest,
     api::Creation,
     image::PreparedRecord,
     run::RunStage,
@@ -45,6 +45,17 @@ fn pin(
     let mut resolved = revision.spec.run(revision.id).resolve(&image)?;
     resolved.mounts.clone_from(&revision.mounts);
     resolved.workspaces.clone_from(&revision.workspaces);
+    // A replica restores its seed with the seed's mounts, which its claims fill.
+    if let Some(seed) = revision.seed {
+        let record = store.find_checkpoint(seed)?;
+        let manifest = record
+            .manifest
+            .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
+        let mut seeded = resolved.clone();
+        seeded.mounts.clone_from(&manifest.spec.mounts);
+        seeded.check_restorable_as(&manifest.spec)?;
+    }
+
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {
@@ -155,13 +166,25 @@ pub fn launch(
     run.name = Name::workload_run(request.as_uuid());
     run.launch.environment.extend(identity.clone());
     let mut mounts = revision.mounts.clone();
+    // A seeded replica's volumes appear only with the instance that fills them.
+    let mut seed = revision.seed;
+    if seed.is_some()
+        && let Some(creation) = context.store.get_creation(request)?
+    {
+        return Ok(Launched::Created(Box::new(creation)));
+    }
+
     if revision.spec.stateful() {
         match context
             .store
             .replica_volumes(workload, &revision.spec, replica.ordinal)?
         {
-            ClaimVolumes::Ready(claimed) => mounts.extend(claimed),
+            ClaimVolumes::Ready(claimed) => {
+                mounts.extend(claimed);
+                seed = None;
+            }
             ClaimVolumes::Waiting(reason) => return Ok(Launched::Waiting(Some(reason))),
+            ClaimVolumes::Missing { existing } if seed.is_some() && existing.is_empty() => {}
             ClaimVolumes::Missing { existing } => {
                 return create_volumes(context, workload, revision, replica, &existing);
             }
@@ -193,11 +216,51 @@ pub fn launch(
     spec.mounts = mounts;
     fault::service_capacity(context.root, request)?;
     let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
+    if let Some(seed) = seed {
+        return seeded(context, revision, replica, instance, seed);
+    }
+
     // A system replica belongs to its worker.
     let creation = match replica.node {
         Some(node) => context.create_instance_on(instance, node)?,
         None => context.create_instance(instance)?,
     };
+    Ok(Launched::Created(Box::new(creation)))
+}
+
+// Starts a replica from its workload's seed: a fork of the checkpoint on a
+// worker that can restore it, whose restore fills a new volume for each claim.
+fn seeded(
+    context: &mut Context<'_>,
+    revision: &Revision,
+    replica: &Replica,
+    instance: NewInstance<'_>,
+    seed: CheckpointId,
+) -> Result<Launched> {
+    let record = context.store.find_checkpoint(seed)?;
+    let manifest = record
+        .manifest
+        .as_ref()
+        .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
+    let claims = revision.spec.claims(replica.ordinal)?;
+    let mut owners = Vec::new();
+    for mount in &manifest.spec.mounts {
+        let (owner, claim) = claims
+            .iter()
+            .find(|(_, claim)| claim.path == mount.target)
+            .ok_or_else(|| Error::conflict("the seed's volumes are not the workload's claims"))?;
+        let backups = claim.backups.clone().map(Valid::create).transpose()?;
+        owners.push((owner.clone(), backups.map(Valid::into_inner)));
+    }
+
+    let mut instance = instance.fork(seed).claimed(owners);
+    instance.spec.mounts.clone_from(&manifest.spec.mounts);
+    let candidates = restore_candidates(context.root, context.store, manifest, record.holder)?;
+    if candidates.is_empty() {
+        return Err(Error::busy("no online worker can restore the seed"));
+    }
+
+    let creation = context.create_instance_among(instance, &candidates)?;
     Ok(Launched::Created(Box::new(creation)))
 }
 

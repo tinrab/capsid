@@ -70,6 +70,7 @@ An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind
 | `sleeping` | The sandbox is about to be captured: it falls asleep, or a checkpoint or a move takes it  |
 | `woke`     | It goes on after a capture, with `slept_ms`, how long it was captured by the host's clock |
 | `forked`   | It's a fork that just started from a checkpoint                                           |
+| `resumed`  | A checkpoint was taken and the sandbox went on without stopping                           |
 
 The agent keeps the newest 64 events.
 A program waiting for events when the sandbox is about to be captured gets `sleeping` up to a second before its processes stop; it may handle it only after the wake.

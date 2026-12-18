@@ -3,30 +3,35 @@ title: Checkpoints
 description: What a Capsid checkpoint contains, how restore, fork, and move use it, why it needs a matching host, and how Capsid uses the same trick to start VMs faster.
 ---
 
-A checkpoint is a running VM, saved to disk: its memory, its CPU state, and its private disk.
+A checkpoint is a running VM, saved to disk: its memory, its CPU state, its private disk, and its volumes.
 Restore it, and the programs inside carry on in the middle of whatever they were doing.
 
 ## Taking one
 
 1. The worker gets the checkpoint's key from the leader and hands it to the VM's supervisor.
 2. The guest agent closes its own connections to the host and pauses the programs in the VM; connections the programs hold stay open, and break later.
-3. Firecracker pauses the VM and writes out its memory and CPU state, and the supervisor clones the private disk beside them.
-4. The supervisor encrypts the memory, the CPU state, and the disk into the checkpoint, and writes a list of all the files with their hashes.
-5. The unencrypted files become the checkpoint's opened copy, which the next restores and forks on this host use.
-6. The VM is stopped.
+3. Firecracker pauses the VM and writes out its memory and CPU state, and the supervisor clones the private disk and each volume beside them.
+4. A checkpoint that keeps its sandbox running resumes the VM here.
+5. The supervisor encrypts the memory, the CPU state, and the disks into the checkpoint, and writes a list of all the files with their hashes.
+6. The unencrypted files become the checkpoint's opened copy, which the next restores and forks on this host use.
+7. Any other checkpoint stops the VM.
 
 The files are encrypted in 64 KiB pieces, each bound to its place in its file, and runs of zeros take a few bytes, so the empty part of memory costs nothing.
 [Security](/docs/architecture/security#checkpoints-and-setup-snapshots) says who gets the key.
 
-The last step may surprise you.
-A checkpoint and its instance share one identity, and two copies of the same instance mustn't run at once.
-If something fails along the way, the VM is resumed instead.
+Stopping is the default because a checkpoint taken before a move or a stop shouldn't let the instance run on.
+With `capsid checkpoint create --keep-running`, the guest is paused only while its memory is written and its disks are cloned, which takes a reflink on XFS or Btrfs and a copy of each disk elsewhere.
+Its programs keep their memory and the connections they opened; exec sessions and connections to published ports end, as with any capture, and a program reading the guest API's events sees `resumed`.
+If something fails along the way, the VM is resumed too.
 
 ## Using one
 
 **Restore** continues the same instance, as a new attempt.
+The instance must be stopped first.
+Its volumes go back to what the checkpoint holds, since the memory expects those bytes: whatever was written to them since is lost.
 
 **Fork** starts a new instance from the checkpoint, with its own name and its own disk.
+It gets its own copy of each volume, a new volume named after the fork and the volume, such as `copy-work`, on the fork's worker; the fork's restore fills it from the checkpoint, and removing the fork leaves it.
 You can fork one checkpoint many times, and the forks all begin at the same moment.
 One request can start several forks, and it places all of them or none.
 Forks go to the worker that keeps the checkpoint unless you place them elsewhere.
@@ -56,8 +61,8 @@ If the holder is offline, only an export made before helps; `capsid checkpoint e
 **Move** takes a checkpoint, restores it on another worker under the same name, and removes the original.
 If the restore fails, the original is brought back.
 
-When you call `sandbox.fork()` in Python, the SDK takes a checkpoint, starts the forks, restores the original, and deletes the checkpoint.
-The original stops for a moment and then goes on.
+When you call `sandbox.fork()` in Python, the SDK takes a checkpoint that keeps the sandbox running, starts the forks, and deletes the checkpoint.
+The original pauses for a moment and then goes on.
 
 ## Waking up somewhere else
 
@@ -88,9 +93,12 @@ To keep files for longer, use a volume or `capsid commit`.
 
 ## What can't be checkpointed
 
-Instances with volumes, shared workspaces, a private network, or issued database users can't be, because part of their state is outside the VM.
+Instances with shared workspaces or issued database users can't be, because part of their state is outside the VM.
+An instance on a private network can: its restore or fork gets routes for its new attempt, and connections through the network that were open at the capture end.
+Nor can one that writes a new dataset version, since two copies of it would each publish one; the versions an instance reads are fine, and a fork reads the same ones.
 Service replicas and instances started with `--rm` can't be either.
-Durable sandboxes and sleeping sandboxes are the exception for volumes: their checkpoint is taken **in place**, and only ever restored in the same place, with the same volume.
+
+Durable sandboxes and sleeping sandboxes take their checkpoint **in place**: it leaves the volumes where they are, and is only ever restored in the same place, with the same volumes.
 
 ## Sleep
 

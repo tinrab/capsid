@@ -239,15 +239,9 @@ const KINDS: [Kind; 19] = [
         children: &[],
         parent: "DELETE FROM ledgers WHERE id = ?1",
     },
-    // Its service addresses are free again once the network is gone.
     Kind {
         expired: "SELECT id FROM private_networks WHERE removed_at <= ?1 LIMIT ?2",
-        children: &["
-            DELETE FROM private_service_addresses
-            WHERE service IN (
-                SELECT json_extract(s.value, '$.id')
-                FROM private_networks n, json_each(n.record, '$.services') s
-                WHERE n.id = ?1)"],
+        children: &[],
         parent: "DELETE FROM private_networks WHERE id = ?1",
     },
     // A removed policy's revisions stay while anything still resolves them.

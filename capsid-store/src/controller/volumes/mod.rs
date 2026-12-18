@@ -4,13 +4,14 @@ mod moves;
 mod sync;
 
 pub use catalog::VolumeReferences;
+pub(crate) use catalog::create_fork_volumes;
 
 use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    NodeId, ProjectId, Runtime, VolumeId, VolumeMount, VolumeMountRequest,
+    CheckpointId, NodeId, ProjectId, Runtime, VolumeId, VolumeMount, VolumeMountRequest,
     time::UnixMillis,
-    volume::{State, Volume},
+    volume::{Source, State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use rusqlite::{Connection, params};
@@ -64,12 +65,26 @@ pub(crate) fn resolve_mounts(
     runtime: Runtime,
     mounts: &[VolumeMountRequest],
 ) -> Result<Vec<VolumeMount>> {
+    resolve_filled_mounts(connection, project, runtime, mounts, None)
+}
+
+// Resolves `mounts`, of which the volumes that the restore of `filled` fills
+// need not be ready yet.
+fn resolve_filled_mounts(
+    connection: &Connection,
+    project: ProjectId,
+    runtime: Runtime,
+    mounts: &[VolumeMountRequest],
+    filled: Option<CheckpointId>,
+) -> Result<Vec<VolumeMount>> {
     VolumeMountRequest::validate_all(mounts)?;
     let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
         let volume =
             named::find_named::<Volume>(connection, Scope::Project(project), &mount.volume)?;
-        if volume.state != State::Ready {
+        let filling = volume.state == State::Creating
+            && matches!(volume.source, Some(Source::Checkpoint { id, .. }) if Some(id) == filled);
+        if volume.state != State::Ready && !filling {
             return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
                 volume.spec.name
@@ -106,6 +121,7 @@ pub(crate) fn validate_placed_mounts(
     runtime: Runtime,
     mounts: &[VolumeMount],
     worker: NodeId,
+    filled: Option<CheckpointId>,
 ) -> Result<()> {
     let requests: Vec<_> = mounts
         .iter()
@@ -115,7 +131,7 @@ pub(crate) fn validate_placed_mounts(
             read_only: mount.read_only,
         })
         .collect();
-    resolve_mounts(connection, project, runtime, &requests)?;
+    resolve_filled_mounts(connection, project, runtime, &requests, filled)?;
     for mount in mounts {
         let volume =
             named::find_named::<Volume>(connection, Scope::Project(project), mount.volume)?;
@@ -163,9 +179,13 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {
     let mut reserved = Reservations::default();
     for volume in records::list::<Volume>(connection, PENDING_RECORDS_ON_WORKER, [node])? {
-        reserved.memory_mib = reserved
-            .memory_mib
-            .saturating_add(VOLUME_PROVISIONING_MEMORY_MIB);
+        // A fork's restore fills its copy of a volume, so no formatter runs.
+        if !matches!(volume.source, Some(Source::Checkpoint { .. })) {
+            reserved.memory_mib = reserved
+                .memory_mib
+                .saturating_add(VOLUME_PROVISIONING_MEMORY_MIB);
+        }
+
         reserved.disk_bytes = reserved
             .disk_bytes
             .saturating_add(mib(volume.spec.size_mib));

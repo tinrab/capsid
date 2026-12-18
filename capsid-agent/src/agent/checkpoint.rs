@@ -53,9 +53,18 @@ impl Agent {
                 self.check_envelope(envelope)?;
                 self.release_checkpoint(checkpoint, false)
             }
-            Action::Cancel { checkpoint } => {
+            Action::Cancel {
+                checkpoint,
+                captured,
+            } => {
                 self.check_envelope(envelope)?;
-                self.release_checkpoint(checkpoint, true)
+                // A release the host asks for again finds the barrier gone.
+                let held = self.checkpoint.is_some();
+                let status = self.release_checkpoint(checkpoint, true)?;
+                if captured && held {
+                    self.wakefulness.record(EventKind::Resumed, None);
+                }
+                Ok(status)
             }
         }
     }

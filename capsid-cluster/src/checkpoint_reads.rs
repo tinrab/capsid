@@ -6,9 +6,8 @@ use capsid_core::{ErrorReport as _, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::load_membership;
-use capsid_model::{CheckpointId, NodeId, cluster::Role};
+use capsid_model::{CheckpointId, NodeId, checkpoint::Manifest, cluster::Role};
 use capsid_protocol::forwarding;
-use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
 use capsid_transfer::{EXTENT_BYTES, Part, read_extent_from};
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -35,8 +34,6 @@ const READ: u8 = 0;
 
 const REFUSED: u8 = 1;
 
-const FILES: [&str; 3] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK];
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadRequest {
@@ -51,7 +48,7 @@ struct ReadRequest {
 struct Held {
     checkpoint: CheckpointId,
     manifest: Vec<u8>,
-    files: BTreeMap<&'static str, File>,
+    files: BTreeMap<String, File>,
 }
 
 impl Held {
@@ -74,9 +71,11 @@ impl Held {
 
         let directory = root.checkpoint(checkpoint);
         let manifest = capsid_transfer::read_manifest(&directory, MAX_REPLY_BYTES)?;
+        let parsed: Manifest = serde_json::from_slice(&manifest)?;
         let mut files = BTreeMap::new();
-        for name in FILES {
-            files.insert(name, capsid_transfer::open_file(&directory.join(name))?);
+        for (name, _) in capsid_checkpoint::files(&parsed) {
+            let file = capsid_transfer::open_file(&directory.join(&name))?;
+            files.insert(name, file);
         }
         Ok(Self {
             checkpoint,

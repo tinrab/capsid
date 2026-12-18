@@ -418,6 +418,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
         request_id: RequestId::new(),
         instance: "remote".into(),
         name: Some("parked".into()),
+        keep_running: false,
     })?;
     let capture = store
         .worker_command(node, Some(&first.receipt()?))?
@@ -502,6 +503,7 @@ fn test_a_fork_on_another_worker_sends_no_export_and_an_operators_export_reaches
         request_id: RequestId::new(),
         instance: "remote".into(),
         name: Some("parked".into()),
+        keep_running: false,
     })?;
     let mut accepted = first.receipt()?;
     let mut drain = |store: &mut ControllerStore| -> Result<Vec<Command>> {

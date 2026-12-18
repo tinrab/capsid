@@ -92,6 +92,7 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         kernel: artifact(b"kernel"),
         runtime: artifact(b"runtime"),
         application: artifact(b"application"),
+        volumes: Vec::new(),
     };
     fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
     Ok(manifest)

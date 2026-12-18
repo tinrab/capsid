@@ -10,29 +10,29 @@ use capsid_model::{
     checkpoint::{Artifact, Manifest},
     versions,
 };
-use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
 use capsid_transfer::{
     Part, Retention, StagingPurpose, Step, read_extent, read_manifest, staging_path, sweep_fetched,
 };
 use tokio::task;
 
-use crate::ledger::{self, Reservation};
+use crate::{
+    keys,
+    ledger::{self, Reservation},
+    manifest::files,
+};
 
 // The manifest carries the instance spec, whose environment and arguments
 // are bounded by the API's request limits.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-
-const FILES: [&str; 3] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK];
 
 // A checkpoint's manifest as the transfer reads it.
 struct Transferred(Manifest);
 
 impl capsid_transfer::Manifest for Transferred {
     fn files(&self) -> Vec<(String, Artifact)> {
-        FILES
+        files(&self.0)
             .into_iter()
-            .zip([&self.0.memory, &self.0.machine_state, &self.0.private_disk])
-            .map(|(name, artifact)| (name.to_owned(), artifact.clone()))
+            .map(|(name, artifact)| (name, artifact.clone()))
             .collect()
     }
 }
@@ -46,7 +46,7 @@ pub fn read(root: &StateRoot, id: CheckpointId, part: &Part, offset: u64) -> Res
     let folder = root.checkpoint(id);
     match part {
         Part::Manifest => read_manifest(&folder, MAX_MANIFEST_BYTES),
-        Part::File { name } if FILES.contains(&name.as_str()) => {
+        Part::File { name } if keys::binding(id, name).is_ok() => {
             read_extent(&folder.join(name), offset)
         }
         Part::File { .. } => Err(Error::invalid("a checkpoint has no such file")),

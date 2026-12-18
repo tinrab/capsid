@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
-    RequestId, RuntimeMode, access::Principal, placement::Rules,
+    RequestId, RuntimeMode, VolumeId, WorkloadId, access::Principal, placement::Rules, volume,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,21 +59,20 @@ pub struct Manifest {
     pub runtime: Artifact,
 
     pub application: Artifact,
+
+    // The sealed copy of each mounted volume, in the order of the mounts; an
+    // idle checkpoint leaves its volumes where they are and has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Artifact>,
 }
 
 impl Manifest {
     // What a copy of the checkpoint takes.
     pub fn size_bytes(&self) -> u64 {
         [&self.memory, &self.machine_state, &self.private_disk]
-            .iter()
+            .into_iter()
+            .chain(&self.volumes)
             .fold(0, |total, file| total.saturating_add(file.size_bytes))
-    }
-
-    pub fn stored_bytes(&self) -> u64 {
-        self.memory
-            .size_bytes
-            .saturating_add(self.machine_state.size_bytes)
-            .saturating_add(self.private_disk.size_bytes)
     }
 }
 
@@ -178,6 +177,38 @@ pub struct Checkpoint {
     // and is never forked, exported, or moved.
     #[serde(default, skip_serializing_if = "is_default")]
     pub in_place: bool,
+
+    // The capture paused the sandbox and let it go on, so it never stopped.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub keep_running: bool,
+
+    // The volumes it mounted, in the order of its mounts, which a fork gets
+    // copies of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<volume::Spec>,
+
+    // The projects below may fork it and name it as a seed.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
+
+    // The workload replica it was taken of, which only forks or seeds: the
+    // replica itself is never rolled back under its workload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica: Option<ReplicaOf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareRequest {
+    pub shared: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplicaOf {
+    pub workload: WorkloadId,
+
+    pub ordinal: u16,
 }
 
 // A copy of a worker's checkpoint on the controllers, from which any
@@ -198,6 +229,10 @@ pub struct CreateRequest {
     pub instance: String,
 
     pub name: Option<String>,
+
+    // The sandbox goes on after the capture instead of stopping.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub keep_running: bool,
 }
 
 // A new instance whose first attempt starts from the checkpoint; the source
@@ -214,6 +249,11 @@ pub struct ForkRequest {
     // their source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Rules>,
+
+    // The private network the forks join with the source's whole attachment,
+    // by name or ID; without one, they join the source's as callers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -244,4 +284,20 @@ pub struct RestoreSource {
     pub checkpoint: CheckpointId,
 
     pub source_attempt: AttemptId,
+
+    // A fork's new volumes, in the order of its mounts, which its restore
+    // fills from the checkpoint and publishes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<Fill>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fill {
+    pub volume: VolumeId,
+
+    // The allocation the volume's publication names.
+    pub attempt: AttemptId,
+
+    pub size_mib: u64,
 }

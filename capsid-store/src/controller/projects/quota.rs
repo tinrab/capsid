@@ -8,6 +8,7 @@ use capsid_model::{
     profile::Terms,
     project::{Limit, Measure, Overrun, Project, Shortfall, Usage, queue_refusal},
     time::UnixMillis,
+    volume,
 };
 use rusqlite::Connection;
 
@@ -77,9 +78,14 @@ pub(crate) fn replicas(launch: &Launch, count: u16) -> Usage {
 
 // A checkpoint before its capture finishes: at most the guest's memory and its
 // writable disk.
-pub(crate) fn capture_estimate(spec: &InstanceSpec) -> Usage {
+// What a capture of `spec` stores: its memory, its private disk, and copies of
+// `volumes`.
+pub(crate) fn capture_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
     Usage {
-        snapshot_mib: u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
+        snapshot_mib: volumes.iter().fold(
+            u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
+            |total, volume| total.saturating_add(volume.size_mib),
+        ),
         ..Usage::default()
     }
 }

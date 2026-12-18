@@ -284,6 +284,10 @@ impl Capture {
 
 pub(crate) enum CreationLookup<'a> {
     Resolved(&'a InstanceSpec),
+
+    // A fork, which mounts its own copies of the volumes the spec names.
+    Forked(&'a InstanceSpec),
+
     Named(&'a RunSpec),
 }
 
@@ -300,7 +304,7 @@ pub(crate) fn get_creation(
     if let Some(intent) = get_intent(connection, request)? {
         let matches = match &input {
             CreationLookup::Named(run) => *run == &intent.run,
-            CreationLookup::Resolved(_) => false,
+            CreationLookup::Resolved(_) | CreationLookup::Forked(_) => false,
         };
         if !matches || !visible(intent.project)? {
             return Err(reused_creation());
@@ -312,8 +316,12 @@ pub(crate) fn get_creation(
     };
     let matches = match (&old.creation_input, input) {
         (None, CreationLookup::Resolved(spec)) => &old.spec == spec,
+        (None, CreationLookup::Forked(spec)) => {
+            old.spec.name == spec.name && old.spec.check_restorable_as(spec).is_ok()
+        }
         (Some(original), CreationLookup::Named(input)) => &original.run == input,
-        (None, CreationLookup::Named(_)) | (Some(_), CreationLookup::Resolved(_)) => false,
+        (None, CreationLookup::Named(_))
+        | (Some(_), CreationLookup::Resolved(_) | CreationLookup::Forked(_)) => false,
     };
     if !matches || !visible(old.project)? {
         return Err(reused_creation());

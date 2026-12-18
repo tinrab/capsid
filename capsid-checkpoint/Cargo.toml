@@ -22,6 +22,7 @@ capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
 capsid-transfer.workspace = true
+capsid-volume.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
 serde.workspace = true
 serde_json.workspace = true

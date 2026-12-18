@@ -162,10 +162,6 @@ CREATE TABLE IF NOT EXISTS private_networks (
 );
 CREATE INDEX IF NOT EXISTS private_networks_removed ON private_networks(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS private_networks_project ON private_networks(project);
-CREATE TABLE IF NOT EXISTS private_service_addresses (
-    number INTEGER PRIMARY KEY,
-    service TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS execution_channels (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS execution_assignments (
     instance TEXT PRIMARY KEY,

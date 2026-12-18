@@ -105,6 +105,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
             runtime,
             &mounts,
             worker,
+            None,
         )
     };
     placed(Runtime::Firecracker, node)?;

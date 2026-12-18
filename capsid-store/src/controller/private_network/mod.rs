@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, net::Ipv4Addr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter,
+    net::Ipv4Addr,
+};
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
@@ -65,22 +69,6 @@ const INSERT_PRIVATE_NETWORK: &str = "
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
 const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
-
-// The lowest number no service holds. A number frees only when the reaper
-// deletes its network, a day after removal, so no guest still uses it.
-const FREE_ADDRESS: &str = "
-    SELECT CASE
-        WHEN NOT EXISTS (SELECT 1 FROM private_service_addresses WHERE number = 1) THEN 1
-        ELSE (
-            SELECT MIN(a.number) + 1 FROM private_service_addresses a
-            WHERE NOT EXISTS (
-                SELECT 1 FROM private_service_addresses b WHERE b.number = a.number + 1))
-    END";
-
-const ALLOCATE_ADDRESS: &str =
-    "INSERT INTO private_service_addresses (number, service) VALUES (?1, ?2)";
-
-const ADDRESSES: u32 = 65534;
 
 impl Named for Network {
     type Id = NetworkId;
@@ -665,7 +653,7 @@ impl ControllerStore {
             project,
             id: NetworkId::new(),
             name: spec.name.clone(),
-            services: allocate_services(&tx, &spec)?,
+            services: allocate_services(&spec)?,
         };
         records::execute(
             &tx,
@@ -737,25 +725,11 @@ impl ControllerStore {
     }
 }
 
-// The lowest free address in 198.19.0.0/16, which `service` holds until the
-// reaper purges its removed network.
-fn allocate_address(connection: &Connection, service: ServiceId) -> Result<Ipv4Addr> {
-    let number: u32 = records::value(connection, FREE_ADDRESS, [])?.unwrap_or(1);
-    if !(1..=ADDRESSES).contains(&number) {
-        return Err(StoreError::quota_exceeded(
-            "private service address space is exhausted",
-        ));
-    }
-
-    records::execute(connection, ALLOCATE_ADDRESS, params![number, service])?;
-    // ADDRESSES keeps the number within the low two bytes.
-    let [_, _, high, low] = number.to_be_bytes();
-    Ok(Ipv4Addr::new(198, 19, high, low))
-}
-
 // Gives each declared service its ports, an address, and one for each of its
-// ordinal names.
-fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<Service>> {
+// ordinal names: the addresses the spec names, then the lowest numbers no
+// other service of the network holds. The numbers are unique only within the
+// network, since a guest reaches only its own network's services.
+fn allocate_services(spec: &NetworkSpec) -> Result<Vec<Service>> {
     let mut ports = BTreeMap::<_, Vec<_>>::new();
     for port in &spec.services {
         ports
@@ -764,17 +738,35 @@ fn allocate_services(connection: &Connection, spec: &NetworkSpec) -> Result<Vec<
             .push(port.port);
     }
 
+    let mut taken: BTreeSet<Ipv4Addr> = spec
+        .addresses
+        .values()
+        .flat_map(|addresses| iter::once(addresses.address).chain(addresses.ordinals.clone()))
+        .collect();
+    let mut next = 1;
+    let mut allocate = || loop {
+        let address = private_network::service_address(next).ok_or_else(|| {
+            StoreError::quota_exceeded("private service address space is exhausted")
+        })?;
+        next += 1;
+        if taken.insert(address) {
+            return Ok::<_, StoreError>(address);
+        }
+    };
+
     let mut services = Vec::new();
     for (name, mut ports) in ports {
-        let id = ServiceId::new();
-        let address = allocate_address(connection, id)?;
-        let count = spec.ordinals.get(&name).copied().unwrap_or(0);
-        let ordinals = (0..count)
-            .map(|_| allocate_address(connection, id))
-            .collect::<Result<_>>()?;
+        let (address, ordinals) = if let Some(addresses) = spec.addresses.get(&name) {
+            (addresses.address, addresses.ordinals.clone())
+        } else {
+            let count = spec.ordinals.get(&name).copied().unwrap_or(0);
+            let address = allocate()?;
+            let ordinals = (0..count).map(|_| allocate()).collect::<Result<_>>()?;
+            (address, ordinals)
+        };
         ports.sort();
         services.push(Service {
-            id,
+            id: ServiceId::new(),
             name,
             ports,
             address,

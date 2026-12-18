@@ -205,6 +205,7 @@ routes! {
         CHECKPOINT_FORK, checkpoint_fork = "/v1/checkpoints/{target}/fork" (target);
         CHECKPOINT_REMOVE, checkpoint_remove = "/v1/checkpoints/{target}/remove" (target);
         CHECKPOINT_EXPORT, checkpoint_export = "/v1/checkpoints/{target}/export" (target);
+        CHECKPOINT_SHARE, checkpoint_share = "/v1/checkpoints/{target}/share" (target);
 
         RELOCATION, relocation = "/v1/relocations/{id}" (id);
 

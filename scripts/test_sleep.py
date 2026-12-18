@@ -7,6 +7,7 @@ it sleeps after a minute with nothing attached, `ps` shows it sleeping, and
 in it reads `sleeping` and `woke` from the guest API. `capsid sleep` puts it to
 sleep at once; `start`, `capsid fs`, and a port forward wake it; a detached
 exec session and a hold keep it awake; a lifetime ends while a sandbox sleeps;
+a sandbox on a private network sleeps and wakes serving its service;
 and `stop` discards the checkpoint it sleeps in, so the next start boots it
 afresh. A guest that frees 512 MiB gives it back to the host through the
 balloon, booted and after a wake.
@@ -367,6 +368,73 @@ def main():
             time.monotonic() - brief_started >= 100,
         )
         session.command("rm", "brief", timeout=WAKE_WAIT)
+
+        # A sandbox on a private network sleeps, and wakes into an attempt
+        # with fresh routes to the service it provides.
+        session.command("network", "create", "naps", "--service", "web:8000")
+        session.command(
+            "run",
+            "-d",
+            "--name",
+            "networked",
+            "--sleep-after",
+            "1m",
+            "--network",
+            "naps",
+            "--private-service",
+            "web:8000",
+            "--allow-service",
+            "web:8000",
+            "-w",
+            "/root",
+            args.image,
+            "--",
+            "sleep",
+            "infinity",
+            timeout=300,
+        )
+        session.command(
+            "exec",
+            "networked",
+            "--",
+            "sh",
+            "-c",
+            f"echo left in memory > /root/note; {BACKGROUND}",
+        )
+        call = (
+            "import urllib.request; "
+            "print(urllib.request.urlopen('http://web:8000/note', timeout=10).read().decode(), end='')"
+        )
+        session.wait(
+            lambda: (
+                session.execute(
+                    "exec", "networked", "--", "python3", "-c", call, expected=None
+                ).stdout
+                == "left in memory\n"
+            ),
+            60,
+            1,
+            description="the private service",
+        )
+        session.command("sleep", "networked", timeout=WAKE_WAIT)
+        session.wait(
+            lambda: (
+                session.inspect("networked").get("sleep") is not None
+                and session.inspect("networked")["observed"]["kind"] == "stopped"
+            ),
+            SLEEP_WAIT,
+            0.5,
+            description="a sleep on a private network",
+        )
+        woke = session.execute(
+            "exec", "networked", "--", "python3", "-c", call, timeout=WAKE_WAIT
+        )
+        report.check(
+            "a sandbox on a private network sleeps and wakes serving its service",
+            woke.stdout == "left in memory\n",
+        )
+        session.command("stop", "networked", timeout=WAKE_WAIT)
+        session.command("rm", "networked", timeout=WAKE_WAIT)
 
         put_to_sleep()
         checkpoint = inspect()["sleep"]["checkpoint"]

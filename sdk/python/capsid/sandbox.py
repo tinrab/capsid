@@ -256,12 +256,16 @@ class Checkpoint:
         names: Iterable[str] | None = None,
         node: str | None = None,
         spread: bool = False,
+        network: str | None = None,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this checkpoint and return them running.
 
         Every fork starts, or none is left. They start beside the checkpoint,
         where they share its memory, unless `spread=True` places them on any
-        worker that can restore it or `node` names one worker.
+        worker that can restore it or `node` names one worker. A fork of a
+        sandbox on a private network calls its services there but provides
+        none, unless `network` names another network for it to join in the
+        source's place.
         """
         names = list(
             names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
@@ -273,6 +277,8 @@ class Checkpoint:
             placement = ["--node", node]
         elif spread:
             placement = ["--anywhere"]
+        if network is not None:
+            placement += ["--network", network]
         self.cli.json(
             "checkpoint",
             "fork",
@@ -330,6 +336,7 @@ class Sandbox:
         writable_mib: int = 1024,
         gpu: str | None = None,
         datasets: "Mapping[str, str | Dataset] | None" = None,
+        volumes: Mapping[str, str] | None = None,
         runtime: str | None = None,
         egress: str = "none",
         env: Mapping[str, str] | None = None,
@@ -339,6 +346,9 @@ class Sandbox:
         node: str | None = None,
         labels: Mapping[str, str] | None = None,
         lifetime: float | None = None,
+        network: str | None = None,
+        provide: Iterable[str] = (),
+        allow: Iterable[str] = (),
         cli: Cli | None = None,
     ) -> Self:
         """Start a sandbox from an image and wait until it runs.
@@ -349,7 +359,10 @@ class Sandbox:
         sandbox even if this process dies. It runs on a worker that has every
         label of `labels`, or on `node`. `gpu` takes kinds and a number, as in
         `"a100-40gb,a100-80gb:2"`, and `datasets` maps directories to datasets;
-        with either, `runtime` is gVisor unless it says otherwise.
+        with either, `runtime` is gVisor unless it says otherwise. `volumes`
+        maps directories to the project's volumes by name. On the private
+        `network`, it provides the `provide` services and calls the `allow`
+        ones, each as `SERVICE:PORT`.
         """
         import subprocess
 
@@ -368,6 +381,8 @@ class Sandbox:
             command += ["--gpu", gpu]
         for target, dataset in (datasets or {}).items():
             command += ["--dataset", f"{dataset}={target}"]
+        for target, volume in (volumes or {}).items():
+            command += ["--mount", f"volume={volume},target={target}"]
         for key, value in (env or {}).items():
             command += ["--env", f"{key}={value}"]
         for key, value in (secrets or {}).items():
@@ -382,6 +397,10 @@ class Sandbox:
             command += ["--label", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{max(1, int(lifetime))}s"]
+        if network is not None:
+            command += ["--network", network]
+        command += [flag for port in provide for flag in ("--private-service", port)]
+        command += [flag for port in allow for flag in ("--allow-service", port)]
         command += [image, "--", "-c", IDLE]
         try:
             cli.output(*command, timeout=START_TIMEOUT)
@@ -480,20 +499,21 @@ class Sandbox:
         self.cli.output("commit", self.name, name, timeout=COMMIT_TIMEOUT)
         return name
 
-    def checkpoint(self, name: str | None = None, *, resume: bool = True) -> Checkpoint:
+    def checkpoint(
+        self, name: str | None = None, *, keep_running: bool = True
+    ) -> Checkpoint:
         """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.
 
-        Capturing stops the sandbox; with `resume=True` it then continues from
-        the checkpoint, so its processes carry on where they were.
+        The sandbox pauses for the capture and carries on; with
+        `keep_running=False` the capture stops it.
         """
         command = ["checkpoint", "create", self.name]
         if name is not None:
             command += ["--name", name]
+        if keep_running:
+            command.append("--keep-running")
         record = self.cli.json(*command, timeout=CHECKPOINT_TIMEOUT)
-        checkpoint = Checkpoint(self.cli, record["id"], self)
-        if resume:
-            checkpoint.restore()
-        return checkpoint
+        return Checkpoint(self.cli, record["id"], self)
 
     def fork(
         self,
@@ -509,11 +529,10 @@ class Sandbox:
         its own name and identity; connections do not carry over. Placement
         follows `Checkpoint.fork`.
         """
-        checkpoint = self.checkpoint(resume=False)
+        checkpoint = self.checkpoint()
         try:
             forks = checkpoint.fork(n, names=names, node=node, spread=spread)
         finally:
-            checkpoint.restore()
             checkpoint.remove()
         return forks
 

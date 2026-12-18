@@ -703,7 +703,7 @@ fn freeze(
         })
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
-    let release = match checkpoint::release(config, vm, checkpoint) {
+    let release = match checkpoint::release(config, vm, checkpoint, false) {
         // A Prepare the guest refused left no barrier to cancel.
         Err(_) if !prepared => Ok(()),
         released => released,
