@@ -133,6 +133,7 @@ A confined daemon needs:
 - Your user's systemd manager, which runs while you're logged in, or always after `loginctl enable-linger`.
   It has to delegate the `cpu`, `memory`, and `pids` controllers; some distributions leave out `cpu`, and a drop-in for `user@.service` with `Delegate=cpu memory pids` adds it.
 - For restores that read memory as the guest needs it, access to `/dev/userfaultfd` or `vm.unprivileged_userfaultfd=1`.
+- To give VMs network access: `pasta`, from the `passt` package, with `ip`, `nft`, `dnsmasq`, and `sysctl`.
 
 On Ubuntu 24.04, give `capsid` this profile, then load it with `sudo apparmor_parser -r /etc/apparmor.d/capsid`:
 

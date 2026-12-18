@@ -36,6 +36,7 @@ from acceptance_process import kill
 from acceptance_process import process as alive
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
+from host_prerequisites import jailed
 
 UDP_ECHO = ("93.184.216.34", 18081)
 
@@ -309,13 +310,17 @@ def lab(args):
                 "/bin/busybox", "nslookup", "private.capsid.test", "172.30.0.1"
             )
             assert "10.0.0.1" in report["private_dns_answer"]
+            # The DNAT fixture rewrites what arrives on a jailed attempt's node
+            # veth; a confined attempt's traffic leaves through pasta's own
+            # sockets and never crosses one.
+            rewritten = ("93.184.216.36",) if jailed() else ()
             for address in (
                 "private.capsid.test",
                 "10.0.0.1",
                 "169.254.169.254",
                 "93.184.216.35",
                 "93.184.216.37",
-                "93.184.216.36",
+                *rewritten,
             ):
                 assert "CAPSID_PUBLIC" not in execute(
                     "/bin/busybox",
@@ -404,7 +409,10 @@ def lab(args):
             second_lease = json.loads(
                 (root / "attempts" / second["attempt"] / "network.json").read_bytes()
             )
-            assert second_lease["slot"] != lease["slot"]
+            # A jailed attempt takes its own /30 on the node; a confined one runs
+            # its own pasta.
+            uplink = "slot" if jailed() else "uplink_helper"
+            assert second_lease[uplink] != lease[uplink]
             assert "CAPSID_PUBLIC" in session.command(
                 "exec",
                 "second",
@@ -511,6 +519,8 @@ def lab(args):
                 lambda: session.inspect("orphan")["observed"]["kind"] == "unknown"
             )
             session.wait(lambda: not alive(orphan_lease["dns"]))
+            if not jailed():
+                session.wait(lambda: not alive(orphan_lease["uplink_helper"]))
             # A dead supervisor cannot enforce the VM's network lifetime, so the
             # worker stops its VMM and keeps the outcome unknown.
             session.wait(lambda: not alive(snapshot["runtime"]["process"]))

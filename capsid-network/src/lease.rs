@@ -14,15 +14,17 @@ use capsid_egress::gateway;
 use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, StateRoot};
 use capsid_identity::private_read;
-use capsid_model::{AttemptId, ProcessIdentity, time::BootId, versions};
+use capsid_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId, versions};
 use capsid_protocol::{boot::Network, network};
 use nix::sched::{CloneFlags, setns, unshare};
+use rustix::process::{getegid, geteuid};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     FaultPoint, cleanup,
     command::{self, Namespace, THREAD_NAMESPACE},
     daemons::{self, Daemon, Kind},
+    pasta,
     policy::{self, TABLE_PREFIX},
     preflight, protection,
     slots::{self, SLOTS},
@@ -87,6 +89,8 @@ impl Uplink {
 }
 
 pub struct NetworkPlan {
+    pub mode: RuntimeMode,
+
     pub options: NetworkOptions,
 
     pub mib_per_second: u32,
@@ -122,7 +126,9 @@ pub struct LeaseRecord {
     pub(crate) host_boot_id: BootId,
     pub(crate) parent_namespace: u64,
     pub(crate) supervisor: ProcessIdentity,
-    pub(crate) slot: u16,
+    // The /30 of the veth to the node; a confined lease has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<u16>,
     pub options: NetworkOptions,
     pub(crate) mib_per_second: u32,
     pub uplink: Uplink,
@@ -136,6 +142,8 @@ pub struct LeaseRecord {
     pub(crate) gateway: Option<ProcessIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) proxy: Option<ProcessIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) uplink_helper: Option<ProcessIdentity>,
 }
 
 impl LeaseRecord {
@@ -163,12 +171,22 @@ impl LeaseRecord {
         format!("capsid:{}:{}", self.host_boot_id, self.attempt)
     }
 
-    pub(crate) fn node_ip(&self) -> Ipv4Addr {
-        slots::address(self.slot, 1)
+    // Whether the lease has a veth and a table in the node's namespace.
+    pub(crate) fn node_side(&self) -> bool {
+        self.uplink.exists() && self.slot.is_some()
     }
 
-    pub(crate) fn peer_ip(&self) -> Ipv4Addr {
-        slots::address(self.slot, 2)
+    fn slot(&self) -> Result<u16> {
+        self.slot
+            .ok_or_else(|| Error::internal("a confined network lease has no address slot"))
+    }
+
+    pub(crate) fn node_ip(&self) -> Result<Ipv4Addr> {
+        Ok(slots::address(self.slot()?, 1))
+    }
+
+    pub(crate) fn peer_ip(&self) -> Result<Ipv4Addr> {
+        Ok(slots::address(self.slot()?, 2))
     }
 
     pub fn proxied(&self) -> bool {
@@ -178,7 +196,7 @@ impl LeaseRecord {
     pub(crate) fn valid(&self, attempt: AttemptId) -> bool {
         self.attempt == attempt
             && self.schema_version == versions::STATE_RECORD
-            && self.slot < SLOTS
+            && self.slot.is_none_or(|slot| slot < SLOTS)
     }
 
     fn set_daemon(&mut self, kind: Kind, identity: ProcessIdentity) {
@@ -186,6 +204,7 @@ impl LeaseRecord {
             Kind::Dns => &mut self.dns,
             Kind::Gateway => &mut self.gateway,
             Kind::Proxy => &mut self.proxy,
+            Kind::Uplink => &mut self.uplink_helper,
         };
         *slot = Some(identity);
     }
@@ -196,6 +215,7 @@ impl LeaseRecord {
             (Kind::Proxy, &self.proxy),
             (Kind::Gateway, &self.gateway),
             (Kind::Dns, &self.dns),
+            (Kind::Uplink, &self.uplink_helper),
         ]
         .into_iter()
         .filter_map(|(kind, identity)| Some((kind, identity.as_ref()?)))
@@ -208,7 +228,7 @@ pub struct NetworkLease {
     record: LeaseRecord,
     parent: File,
     link: GuestLink,
-    _reservation: UnixListener,
+    _reservation: Option<UnixListener>,
     daemons: Vec<Daemon>,
     before_runtime: bool,
     closed: bool,
@@ -219,7 +239,7 @@ impl NetworkLease {
         plan.verify(attempt)?;
         plan.options.validate()?;
         protection::check_upstream(root, &plan.options)?;
-        preflight::require(preflight::Mode::of(&plan.uplink))?;
+        preflight::require(preflight::Mode::of(&plan.uplink), plan.mode)?;
         if fs::read_dir("/proc/self/task")?.count() != 1 {
             return Err(Error::internal(
                 "network creation requires the single-threaded VM supervisor",
@@ -228,22 +248,37 @@ impl NetworkLease {
 
         command::tool("dnsmasq", &["--version"])?;
         let parent = File::open(THREAD_NAMESPACE)?;
-        let slot = slots::reserve(attempt, plan.uplink.exists())?;
+        let confined = plan.mode == RuntimeMode::Confined;
+        // A confined attempt leaves the node's namespace alone, so it takes no
+        // address slot there, and its own table holds the node addresses it
+        // must not reach, read before it leaves the node's namespace.
+        let slot = (!confined)
+            .then(|| slots::reserve(attempt, plan.uplink.exists()))
+            .transpose()?;
+        let protected = if confined && plan.uplink.exists() {
+            let mut protected =
+                uplink::protected_addresses(Namespace::Current, &plan.options.protected_addresses)?;
+            protected.extend(protection::read_optional(root)?);
+            protected
+        } else {
+            BTreeSet::new()
+        };
         let record = LeaseRecord {
             schema_version: versions::STATE_RECORD,
             attempt,
             host_boot_id: capsid_host::boot_id()?,
             parent_namespace: parent.metadata()?.ino(),
             supervisor: capsid_host::process_identity(process::id())?,
-            slot: slot.number,
+            slot: slot.as_ref().map(|slot| slot.number),
             options: plan.options,
             mib_per_second: plan.mib_per_second,
             uplink: plan.uplink,
             private_context: plan.private,
-            node_addresses: Vec::new(),
+            node_addresses: protected.iter().copied().collect(),
             dns: None,
             gateway: None,
             proxy: None,
+            uplink_helper: None,
         };
         let directory = root.attempt(attempt);
         record.write(&directory)?;
@@ -253,20 +288,32 @@ impl NetworkLease {
             record,
             parent,
             link: plan.link,
-            _reservation: slot.reservation,
+            _reservation: slot.map(|slot| slot.reservation),
             daemons: Vec::new(),
             before_runtime: true,
             closed: false,
         };
         network.fault_point().reach("network_reserved")?;
-        unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
+        if confined {
+            // The uplink has to start in the node's namespaces, which the
+            // supervisor is about to leave for good.
+            if network.record.uplink.exists() {
+                network.spawn_daemon(Kind::Uplink)?;
+            }
+            enter_confined_namespaces()?;
+        } else {
+            unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
+        }
+
         network.fault_point().reach("network_namespace")?;
-        network.configure()?;
-        protection::refresh(
-            &network.root,
-            &network.record,
-            Namespace::Node(&network.parent),
-        )?;
+        network.configure(protected)?;
+        if network.record.node_side() {
+            protection::refresh(
+                &network.root,
+                &network.record,
+                Namespace::Node(&network.parent),
+            )?;
+        }
         Ok(network)
     }
 
@@ -277,15 +324,23 @@ impl NetworkLease {
         }
     }
 
-    fn configure(&mut self) -> Result<()> {
-        let protected = if self.record.uplink.exists() {
+    fn configure(&mut self, protected: BTreeSet<Ipv4Addr>) -> Result<()> {
+        let protected = if self.record.node_side() {
             let fault_point = FaultPoint {
                 root: &self.root,
                 attempt: self.record.attempt,
             };
             uplink::attach(&mut self.record, &self.directory, &self.parent, fault_point)?
         } else {
-            BTreeSet::new()
+            if let Some(uplink) = self
+                .daemons
+                .iter_mut()
+                .find(|daemon| daemon.kind() == Kind::Uplink)
+            {
+                uplink.release()?;
+                self.wait_ready(Kind::Uplink, "network_uplink_ready")?;
+            }
+            protected
         };
         create_link(self.link)?;
         let policy = policy::Instance {
@@ -310,11 +365,19 @@ impl NetworkLease {
         Ok(())
     }
 
-    fn start_daemon(&mut self, kind: Kind, ready: &str) -> Result<()> {
+    fn spawn_daemon(&mut self, kind: Kind) -> Result<()> {
         let daemon = Daemon::spawn(&self.root, &self.directory, self.record.attempt, kind)?;
         self.record.set_daemon(kind, daemon.identity.clone());
         self.daemons.push(daemon);
-        self.record.write(&self.directory)?;
+        self.record.write(&self.directory)
+    }
+
+    fn start_daemon(&mut self, kind: Kind, ready: &str) -> Result<()> {
+        self.spawn_daemon(kind)?;
+        self.wait_ready(kind, ready)
+    }
+
+    fn wait_ready(&mut self, kind: Kind, ready: &str) -> Result<()> {
         let started =
             capsid_core::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
                 self.probe(kind)
@@ -329,7 +392,11 @@ impl NetworkLease {
     }
 
     fn probe(&mut self, kind: Kind) -> Result<Option<()>> {
-        if daemons::listening(kind.address())? {
+        let ready = match kind.address() {
+            Some(address) => daemons::listening(address)?,
+            None => pasta::ready()?,
+        };
+        if ready {
             return Ok(Some(()));
         }
 
@@ -417,16 +484,20 @@ impl NetworkLease {
         while let Some(daemon) = self.daemons.pop() {
             match daemon.kind() {
                 Kind::Proxy => self.stop_proxy(daemon)?,
-                Kind::Dns | Kind::Gateway => daemon.stop()?,
+                Kind::Dns | Kind::Gateway | Kind::Uplink => daemon.stop()?,
             }
         }
 
         self.fault_point().reach("network_dns_stopped")?;
-        // Keep namespace teardown from deleting the veth between the node-side
-        // ownership lookup and explicit deletion after setns.
-        let _private_namespace = File::open(THREAD_NAMESPACE)?;
-        setns(&self.parent, CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
-        cleanup::release(&self.record, Some(self.fault_point()))?;
+        // A confined supervisor can't go back to the node's namespace, and has
+        // nothing there to release.
+        if self.record.slot.is_some() {
+            // Keep namespace teardown from deleting the veth between the
+            // node-side ownership lookup and explicit deletion after setns.
+            let _private_namespace = File::open(THREAD_NAMESPACE)?;
+            setns(&self.parent, CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
+            cleanup::release(&self.record, Some(self.fault_point()))?;
+        }
         self.closed = true;
         Ok(())
     }
@@ -513,4 +584,18 @@ fn create_link(link: GuestLink) -> Result<()> {
         ],
     )?;
     command::tool("sysctl", &["-q", "-w", "net.ipv4.ip_forward=1"])
+}
+
+// Makes the attempt's user namespace, with the supervisor's user as root, and
+// its network namespace inside it, so the supervisor and the tools it runs
+// hold CAP_NET_ADMIN there.
+fn enter_confined_namespaces() -> Result<()> {
+    let (uid, gid) = (geteuid(), getegid());
+    unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
+    // An unprivileged process may map only itself, and only after it gives up
+    // `setgroups` in the namespace.
+    fs::write("/proc/self/setgroups", "deny")?;
+    fs::write("/proc/self/uid_map", format!("0 {} 1", uid.as_raw()))?;
+    fs::write("/proc/self/gid_map", format!("0 {} 1", gid.as_raw()))?;
+    Ok(())
 }

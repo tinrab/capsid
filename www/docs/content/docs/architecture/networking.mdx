@@ -46,6 +46,17 @@ The guest can't touch either rule set, since both are outside the VM.
 
 Capsid's rules only match interfaces that Capsid made, and it never clears or edits anyone else's tables.
 
+## Without root
+
+A [confined](/docs/architecture/runtimes#firecracker) worker, one whose daemon isn't root, can't add rules or interfaces on the host.
+Its supervisor gives the instance's network namespace a user namespace of its own, where the supervisor is root, and connects it to the host through [pasta](https://passt.top/), one for each attempt.
+pasta is an ordinary process on the host that turns the namespace's packets into the host's sockets, so it needs no privileges.
+It forwards no ports in, and doesn't map the host's own address into the namespace, so a guest can't reach services on the host's loopback.
+
+There is only the first rule set, in the instance's namespace, and it holds the host's addresses that the supervisor read when the attempt started.
+A confined worker's traffic leaves through pasta's sockets, so the host's rules for forwarded packets never see it.
+Rules on the host that rewrite what its own programs send, such as a DNAT in the `output` hook, also apply to pasta, and no second check catches them; a server should run jailed.
+
 ## Limits for each instance
 
 So that one guest can't swamp the host, each network has limits:

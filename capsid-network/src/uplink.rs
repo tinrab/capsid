@@ -12,7 +12,7 @@ use crate::{
 
 const MAX_PROTECTED: usize = 1024;
 const MAX_INTERFACE_NAME: usize = 15;
-const GUEST_LINK: &str = "uplink0";
+pub(crate) const GUEST_LINK: &str = "uplink0";
 
 // Connects the new namespace to the node through a veth pair and installs the
 // node-side table for it. Returns the node addresses the instance must not reach.
@@ -48,7 +48,7 @@ pub(crate) fn attach(
         ],
     )?;
     fault_point.reach("network_link_created")?;
-    let node_address = format!("{}/30", record.node_ip());
+    let node_address = format!("{}/30", record.node_ip()?);
     command::ip(node, &["addr", "add", &node_address, "dev", &interface])?;
     let uplink = route_device(node, record.options.dns_upstream)?;
     let protected = protected_addresses(node, &record.options.protected_addresses)?;
@@ -60,14 +60,14 @@ pub(crate) fn attach(
         owner: &owner,
         interface: &interface,
         uplink: &uplink,
-        peer: record.peer_ip(),
+        peer: record.peer_ip()?,
         protected: &protected,
     }
     .render();
     command::nft(node, &rules)?;
     fault_point.reach("network_node_policy")?;
     command::ip(node, &["link", "set", &interface, "up"])?;
-    let peer_address = format!("{}/30", record.peer_ip());
+    let peer_address = format!("{}/30", record.peer_ip()?);
     command::ip(current, &["addr", "add", &peer_address, "dev", GUEST_LINK])?;
     command::ip(current, &["link", "set", GUEST_LINK, "up"])?;
     command::ip(
@@ -77,7 +77,7 @@ pub(crate) fn attach(
             "add",
             "default",
             "via",
-            &record.node_ip().to_string(),
+            &record.node_ip()?.to_string(),
         ],
     )?;
     Ok(protected)
@@ -107,7 +107,10 @@ fn route_device(node: Namespace<'_>, destination: Ipv4Addr) -> Result<String> {
     Ok(device)
 }
 
-fn protected_addresses(node: Namespace<'_>, configured: &[Ipv4Addr]) -> Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn protected_addresses(
+    node: Namespace<'_>,
+    configured: &[Ipv4Addr],
+) -> Result<BTreeSet<Ipv4Addr>> {
     let interfaces: Vec<Interface> = command::ip_json(node, &["-4", "addr", "show"])?;
     let protected: BTreeSet<Ipv4Addr> = configured
         .iter()

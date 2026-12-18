@@ -34,7 +34,6 @@ use capsid_runtime::{
     gvisor::Writable,
 };
 use capsid_task::{Invocation, Task};
-use rustix::process::geteuid;
 
 use crate::{
     files as management, gvisor, host,
@@ -578,11 +577,12 @@ impl Attempt<'_> {
             (RuntimeConfig::Firecracker(_), RuntimeMode::Jailed) => GuestLink::Tap {
                 owner: capsid_host::NOBODY,
             },
-            (RuntimeConfig::Firecracker(_), _) => GuestLink::Tap {
-                owner: geteuid().as_raw(),
-            },
+            // The lease makes the supervisor's user root in the attempt's user
+            // namespace, and the confined VMM keeps that user.
+            (RuntimeConfig::Firecracker(_), RuntimeMode::Confined) => GuestLink::Tap { owner: 0 },
         };
         let plan = NetworkPlan {
+            mode: config.mode,
             options: config.network.clone(),
             mib_per_second: config.network_mib,
             uplink: Uplink::new(public_egress, config.restricted_context.clone()),

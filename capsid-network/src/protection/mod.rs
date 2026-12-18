@@ -109,7 +109,7 @@ pub fn publish(
 
 // Called by a supervisor after it installs its node table.
 pub(crate) fn refresh(root: &StateRoot, lease: &LeaseRecord, node: Namespace<'_>) -> Result<()> {
-    if !lease.uplink.exists() {
+    if !lease.node_side() {
         return Ok(());
     }
 
@@ -153,7 +153,7 @@ fn apply_existing(root: &StateRoot, addresses: &BTreeSet<Ipv4Addr>, apply: Apply
         let Some(lease) = LeaseRecord::read(&directory)? else {
             continue;
         };
-        if lease.host_boot_id != boot || !lease.uplink.exists() {
+        if lease.host_boot_id != boot || !lease.node_side() {
             continue;
         }
 
@@ -213,13 +213,14 @@ fn merged_set(
     addresses: &BTreeSet<Ipv4Addr>,
 ) -> Result<BTreeSet<Ipv4Addr>> {
     let name = lease.table();
+    let peer = lease.peer_ip()?;
     let owned = table
         .table(&name)
         .is_some_and(|table| table.comment.as_deref() == Some(lease.owner().as_str()));
     if !owned
         || !table
             .set(&name, LEASE_SET)
-            .is_some_and(|set| set.holds_only(lease.peer_ip()))
+            .is_some_and(|set| set.holds_only(peer))
     {
         return Err(Error::conflict(
             "refusing to update foreign network protection",

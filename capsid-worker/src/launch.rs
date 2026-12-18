@@ -72,7 +72,7 @@ impl Worker {
 
         // The host runtime shares the host's network and makes none.
         if policy != EgressPolicy::None && runtime != Runtime::Host {
-            network::preflight()?;
+            network::preflight(self.mode)?;
         }
         Ok(())
     }
@@ -110,7 +110,7 @@ impl Worker {
         }
 
         if spec.private_network.is_some() {
-            network::preflight_private()?;
+            network::preflight_private(self.mode)?;
         }
         self.validate_egress(spec.egress, spec.runtime)
     }

@@ -35,6 +35,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::NetworkGateway { attempt } => helper_process::run_gateway(state, attempt),
         Task::NetworkProxy { attempt } => helper_process::run_proxy(state, attempt),
         Task::NetworkDns { attempt } => helper_process::run_dns(state, attempt),
+        Task::NetworkUplink { attempt } => match capsid_network::run_uplink(state, attempt)? {},
         Task::HostUnpack { attempt } => host::run_unpack(state, attempt),
         Task::HostLaunch { attempt } => host::run_launch(state, attempt),
         Task::HostInit { attempt } => host::run_init(state, attempt),

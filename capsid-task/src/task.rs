@@ -58,6 +58,7 @@ named_enum! {
         NetworkGateway = "network-gateway",
         NetworkProxy = "network-proxy",
         NetworkDns = "network-dns",
+        NetworkUplink = "network-uplink",
         HostUnpack = "host-unpack",
         HostLaunch = "host-launch",
         HostInit = "host-init",
@@ -116,6 +117,12 @@ pub enum Task {
     },
 
     NetworkDns {
+        attempt: AttemptId,
+    },
+
+    // Waits in the node's namespaces for a confined attempt's, then becomes the
+    // `pasta` that connects them.
+    NetworkUplink {
         attempt: AttemptId,
     },
 
@@ -184,6 +191,7 @@ impl Task {
             Self::NetworkGateway { .. } => TaskKind::NetworkGateway,
             Self::NetworkProxy { .. } => TaskKind::NetworkProxy,
             Self::NetworkDns { .. } => TaskKind::NetworkDns,
+            Self::NetworkUplink { .. } => TaskKind::NetworkUplink,
             Self::HostUnpack { .. } => TaskKind::HostUnpack,
             Self::HostLaunch { .. } => TaskKind::HostLaunch,
             Self::HostInit { .. } => TaskKind::HostInit,
@@ -230,6 +238,7 @@ impl Task {
             | Self::NetworkGateway { attempt }
             | Self::NetworkProxy { attempt }
             | Self::NetworkDns { attempt }
+            | Self::NetworkUplink { attempt }
             | Self::HostUnpack { attempt }
             | Self::HostLaunch { attempt }
             | Self::HostInit { attempt }
@@ -286,6 +295,9 @@ impl Task {
                 attempt: flags.take(ATTEMPT)?,
             },
             TaskKind::NetworkDns => Self::NetworkDns {
+                attempt: flags.take(ATTEMPT)?,
+            },
+            TaskKind::NetworkUplink => Self::NetworkUplink {
                 attempt: flags.take(ATTEMPT)?,
             },
             TaskKind::HostUnpack => Self::HostUnpack {
@@ -487,6 +499,7 @@ mod tests {
             Task::NetworkGateway { attempt },
             Task::NetworkProxy { attempt },
             Task::NetworkDns { attempt },
+            Task::NetworkUplink { attempt },
             Task::HostUnpack { attempt },
             Task::HostLaunch { attempt },
             Task::HostInit { attempt },

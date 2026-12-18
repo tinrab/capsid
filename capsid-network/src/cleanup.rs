@@ -45,7 +45,7 @@ pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
 // Deletes the node end of the uplink and the node table, after checking that
 // both still carry this lease's ownership marks.
 pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) -> Result<()> {
-    if !lease.uplink.exists() {
+    if !lease.node_side() {
         return Ok(());
     }
 
@@ -86,9 +86,10 @@ pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) 
             ));
         }
 
+        let peer = lease.peer_ip()?;
         if table
             .set(&name, LEASE_SET)
-            .is_some_and(|set| !set.holds_only(lease.peer_ip()))
+            .is_some_and(|set| !set.holds_only(peer))
         {
             return Err(Error::conflict(
                 "network lease uplink does not match its owned table",
@@ -97,7 +98,7 @@ pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) 
 
         // The table pins this subnet throughout deletion, including after a
         // supervisor dies and its abstract socket and interface disappear.
-        command::delete_connections(lease.peer_ip())?;
+        command::delete_connections(peer)?;
         reach("network_conntrack_deleted")?;
         command::nft(
             Namespace::Current,

@@ -3,7 +3,7 @@ use std::{
     net::{SocketAddr, TcpStream},
     os::unix::fs::MetadataExt,
     path::PathBuf,
-    process::{Child, ExitStatus, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio},
     thread::JoinHandle,
     time::Duration,
 };
@@ -28,6 +28,7 @@ pub(crate) enum Kind {
     Dns,
     Gateway,
     Proxy,
+    Uplink,
 }
 
 impl Kind {
@@ -36,6 +37,7 @@ impl Kind {
             Self::Dns => Task::NetworkDns { attempt },
             Self::Gateway => Task::NetworkGateway { attempt },
             Self::Proxy => Task::NetworkProxy { attempt },
+            Self::Uplink => Task::NetworkUplink { attempt },
         }
     }
 
@@ -44,6 +46,7 @@ impl Kind {
             Self::Dns => directory.dns_log(),
             Self::Gateway => directory.gateway_log(),
             Self::Proxy => directory.proxy_log(),
+            Self::Uplink => directory.uplink_log(),
         }
     }
 
@@ -52,20 +55,24 @@ impl Kind {
             Self::Dns => "instance DNS service",
             Self::Gateway => "private service gateway",
             Self::Proxy => "restricted proxy",
+            Self::Uplink => "network uplink",
         }
     }
 
-    pub(crate) fn address(self) -> &'static str {
+    // Where a helper listens once it is ready; the uplink listens nowhere in
+    // the attempt's namespace.
+    pub(crate) fn address(self) -> Option<&'static str> {
         match self {
-            Self::Dns => network::DNS_ADDRESS,
-            Self::Gateway => network::PRIVATE_GATEWAY_ADDRESS,
-            Self::Proxy => network::PROXY_ADDRESS,
+            Self::Dns => Some(network::DNS_ADDRESS),
+            Self::Gateway => Some(network::PRIVATE_GATEWAY_ADDRESS),
+            Self::Proxy => Some(network::PROXY_ADDRESS),
+            Self::Uplink => None,
         }
     }
 
     pub(crate) fn startup_timeout(self) -> Duration {
         match self {
-            Self::Dns | Self::Gateway => STARTUP_TIMEOUT,
+            Self::Dns | Self::Gateway | Self::Uplink => STARTUP_TIMEOUT,
             Self::Proxy => PROXY_STARTUP_TIMEOUT,
         }
     }
@@ -76,6 +83,11 @@ impl Kind {
 pub(crate) struct Daemon {
     kind: Kind,
     child: Child,
+    start: Option<ChildStdin>,
+    // The output of a helper that waits for its start token, captured once it
+    // is released: capturing takes threads, and the supervisor must have one
+    // to make the attempt's user namespace first.
+    output: Option<(ChildStdout, ChildStderr)>,
     log: Option<JoinHandle<capsid_host::Result<()>>>,
     log_path: PathBuf,
     pub identity: ProcessIdentity,
@@ -88,9 +100,16 @@ impl Daemon {
         attempt: AttemptId,
         kind: Kind,
     ) -> Result<Self> {
+        // The uplink waits for a start token, sent once the attempt's namespaces
+        // exist.
+        let stdin = if kind == Kind::Uplink {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
         let mut child = Invocation::new(root, kind.task(attempt))
             .reexec()
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -105,9 +124,20 @@ impl Daemon {
             Err(error) => return Err(abandon(child, error.into())),
         };
         let log_path = kind.log(directory);
+        let start = child.stdin.take();
+        let (output, log) = if start.is_some() {
+            (Some((stdout, stderr)), None)
+        } else {
+            (
+                None,
+                Some(output::capture(stdout, stderr, log_path.clone())),
+            )
+        };
         Ok(Self {
             kind,
-            log: Some(output::capture(stdout, stderr, log_path.clone())),
+            start,
+            output,
+            log,
             child,
             log_path,
             identity,
@@ -116,6 +146,19 @@ impl Daemon {
 
     pub(crate) fn kind(&self) -> Kind {
         self.kind
+    }
+
+    // Lets a helper that waits for its start token go on.
+    pub(crate) fn release(&mut self) -> Result<()> {
+        let mut start = self
+            .start
+            .take()
+            .ok_or_else(|| Error::internal("network helper was already released"))?;
+        if let Some((stdout, stderr)) = self.output.take() {
+            self.log = Some(output::capture(stdout, stderr, self.log_path.clone()));
+        }
+        capsid_host::send_start_token(&mut start)?;
+        Ok(())
     }
 
     // Fails with the tail of the helper's log once it has exited.

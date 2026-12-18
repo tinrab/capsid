@@ -182,11 +182,11 @@ impl Worker {
             capabilities.insert(Capability::WorkspaceData);
         }
 
-        if self.private_socket.is_some() && network::preflight_private().is_ok() {
+        if self.private_socket.is_some() && network::preflight_private(self.mode).is_ok() {
             capabilities.insert(Capability::PrivateNetworks);
         }
 
-        if self.egress.is_some() && network::preflight().is_ok() {
+        if self.egress.is_some() && network::preflight(self.mode).is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
@@ -242,7 +242,7 @@ impl Worker {
             scheduling: Some(Scheduling {
                 labels: Default::default(),
                 taints: Default::default(),
-                public_egress: network::preflight().is_ok(),
+                public_egress: network::preflight(self.mode).is_ok(),
                 overhead_mib: SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: Budget::load()?.memory_mib(),
                 gpu_headroom_percent: self.gpus.headroom_percent,

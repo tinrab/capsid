@@ -180,6 +180,7 @@ directory! {
         dns_log = "dns-log.json";
         gateway_log = "private-gateway-log.json";
         proxy_log = "proxy-log.json";
+        uplink_log = "uplink-log.json";
         launch_intent = "launch.intent";
         network = "network.json";
         // Asks the supervisor to take the attempt off its uplink, and its answer.

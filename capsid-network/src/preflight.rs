@@ -2,6 +2,7 @@ use std::fs;
 
 use capsid_error::{Error, Result};
 use capsid_host::find_executable;
+use capsid_model::RuntimeMode;
 
 use crate::Uplink;
 
@@ -17,6 +18,12 @@ const TOOLS: [&str; 7] = [
     "dnsmasq",
     "sysctl",
 ];
+
+// A confined attempt makes its namespaces itself and leaves the node's alone.
+const CONFINED_TOOLS: [&str; 4] = ["ip", "nft", "dnsmasq", "sysctl"];
+
+// The uplink of a confined attempt.
+pub(crate) const PASTA: &str = "pasta";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
@@ -41,15 +48,28 @@ impl Mode {
     }
 }
 
-pub fn preflight() -> Result<()> {
-    require(Mode::Egress)
+pub fn preflight(runtime: RuntimeMode) -> Result<()> {
+    require(Mode::Egress, runtime)
 }
 
-pub fn preflight_private() -> Result<()> {
-    require(Mode::Private)
+pub fn preflight_private(runtime: RuntimeMode) -> Result<()> {
+    require(Mode::Private, runtime)
 }
 
-pub(crate) fn require(mode: Mode) -> Result<()> {
+pub(crate) fn require(mode: Mode, runtime: RuntimeMode) -> Result<()> {
+    match runtime {
+        RuntimeMode::Jailed => require_jailed(mode),
+        RuntimeMode::Confined => {
+            let egress = matches!(mode, Mode::Egress).then_some(PASTA);
+            CONFINED_TOOLS
+                .into_iter()
+                .chain(egress)
+                .try_for_each(|name| require_tool(mode, name))
+        }
+    }
+}
+
+fn require_jailed(mode: Mode) -> Result<()> {
     let capabilities = capsid_host::effective_capabilities()?;
     let needed = (1 << CAP_NET_ADMIN) | (1 << CAP_SYS_ADMIN);
     if capabilities & needed != needed {
@@ -71,13 +91,17 @@ pub(crate) fn require(mode: Mode) -> Result<()> {
         ));
     }
 
-    for name in TOOLS {
-        if find_executable(name).is_none() {
-            return Err(Error::unsupported(format!(
-                "{} requires host tool {name}; enter nix develop or install the compute-node tools",
-                mode.as_str()
-            )));
-        }
+    TOOLS
+        .into_iter()
+        .try_for_each(|name| require_tool(mode, name))
+}
+
+fn require_tool(mode: Mode, name: &str) -> Result<()> {
+    if find_executable(name).is_none() {
+        return Err(Error::unsupported(format!(
+            "{} requires host tool {name}; enter nix develop or install the compute-node tools",
+            mode.as_str()
+        )));
     }
     Ok(())
 }

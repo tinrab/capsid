@@ -24,8 +24,8 @@ use capsid_egress::{
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
-    time::UnixMillis,
+    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, RuntimeMode, Valid,
+    api::route, time::UnixMillis,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::network::PROXY_ADDRESS;
@@ -70,19 +70,24 @@ fn run_network(path: &OsStr) -> io::Result<()> {
     let attempt = config.context.handle.scope.attempt;
     let root = StateRoot::new(config.root);
     fs::create_dir_all(root.attempt(attempt))?;
+    let mode = capsid_host::runtime_mode().map_err(capsid_host::Error::into_io)?;
+    // A confined lease makes this user root in the attempt's user namespace.
+    let owner = match mode {
+        RuntimeMode::Jailed => geteuid().as_raw(),
+        RuntimeMode::Confined => 0,
+    };
     let mut lease = NetworkLease::start(
         &root,
         attempt,
         NetworkPlan {
+            mode,
             options: config.network,
             mib_per_second: 8,
             uplink: Uplink::Restricted {
                 authority: config.context,
             },
             private: None,
-            link: GuestLink::Tap {
-                owner: geteuid().as_raw(),
-            },
+            link: GuestLink::Tap { owner },
         },
     )
     .map_err(Error::into_io)?;

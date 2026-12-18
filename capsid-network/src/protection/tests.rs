@@ -71,7 +71,7 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         host_boot_id: capsid_host::boot_id()?,
         parent_namespace: daemons::namespace(THREAD_NAMESPACE)?,
         supervisor: capsid_host::process_identity(process::id())?,
-        slot: 1,
+        slot: Some(1),
         options: NetworkOptions::default(),
         mib_per_second: 8,
         uplink: Uplink::Public { broker: None },
@@ -80,11 +80,12 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         dns: None,
         gateway: None,
         proxy: None,
+        uplink_helper: None,
     };
     let table = serde_json::json!({"nftables":[
         {"metainfo":{"version":"1.1.1"}},
         {"table":{"family":"inet","name":lease.table(),"comment":lease.owner()}},
-        {"set":{"family":"inet","table":lease.table(),"name":"lease4","elem":[lease.peer_ip().to_string()]}},
+        {"set":{"family":"inet","table":lease.table(),"name":"lease4","elem":[lease.peer_ip()?.to_string()]}},
         {"set":{"family":"inet","table":lease.table(),"name":"protected4","elem":["1.2.3.4"]}}
     ]});
     let addresses = BTreeSet::from([Ipv4Addr::new(5, 6, 7, 8)]);
