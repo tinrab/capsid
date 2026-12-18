@@ -19,6 +19,9 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
 };
+use rustix::thread::{
+    CapabilitySet, capabilities, remove_capability_from_bounding_set, set_capabilities,
+};
 
 use crate::{
     conversion::{to_i32, to_usize},
@@ -223,6 +226,9 @@ pub(crate) struct Confinement {
     // On the host the namespace maps only root, and the kernel refuses
     // `setgroups` in it, so the process keeps the agent's credentials.
     switch: bool,
+    // Under gVisor the agent holds `CAP_SYS_ADMIN` only to mount datasets;
+    // its processes run without it, as in a container.
+    drop_admin: bool,
     directory: CString,
 }
 
@@ -239,6 +245,7 @@ impl Confinement {
             root: platform::application_root_c(),
             identity: context.identity.clone(),
             switch: !host,
+            drop_admin: platform::current() == Platform::Gvisor,
             directory: CString::new(context.settings.working_directory.as_str())
                 .map_err(|_| Error::invalid("working directory contains NUL"))?,
         })
@@ -247,6 +254,15 @@ impl Confinement {
     // Runs in the forked child. The working directory is resolved after
     // dropping privileges, inside the application root.
     pub(crate) fn enter(&self) -> io::Result<()> {
+        if self.drop_admin {
+            remove_capability_from_bounding_set(CapabilitySet::SYS_ADMIN)?;
+            let mut sets = capabilities(None)?;
+            sets.effective.remove(CapabilitySet::SYS_ADMIN);
+            sets.permitted.remove(CapabilitySet::SYS_ADMIN);
+            sets.inheritable.remove(CapabilitySet::SYS_ADMIN);
+            set_capabilities(None, sets)?;
+        }
+
         chroot(self.root)?;
         chdir(c"/")?;
         if self.switch {

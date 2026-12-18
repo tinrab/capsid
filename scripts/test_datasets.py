@@ -3,6 +3,8 @@
 
 The suite uploads a directory, mounts it read-only in many gVisor sandboxes on one
 copy, writes a new version from a sandbox, and checks which version later ones get.
+A gVisor sandbox changes a writable version through an overlay and writes a new
+version inside it, without the capability to mount.
 A Firecracker VM reads a version from its disk, writes the next, and `dataset get`
 downloads it. It also checks limits, sharing with projects below, and a worker
 killed while it copies.
@@ -23,6 +25,8 @@ from host_prerequisites import runsc
 
 LARGE_MIB = 256
 READERS = 20
+
+CAP_SYS_ADMIN = 21
 
 
 def main():
@@ -211,6 +215,23 @@ def main():
         again = session.json("dataset", "get", "weights", fetched)
         assert again["fetched"] == 0 and again["kept"] == 1, again
         report.check("a_vm_reads_a_version_writes_the_next_and_it_downloads")
+
+        # The agent mounts the overlay with a capability the application lacks.
+        writable = run(
+            "--dataset", "weights:3=/w:rw", "--dataset", "weights:new=/w/out",
+            script="cat /w/weights && echo changed > /w/weights && echo note > /w/out/note"
+            " && /bin/busybox grep CapEff /proc/self/status"
+            " && ! /bin/busybox mount -t tmpfs none /w 2>/dev/null",
+        )  # fmt: skip
+        lines = writable.stdout.split("\n")
+        assert lines[0] == "third weights", writable
+        assert not int(lines[1].split()[1], 16) & 1 << CAP_SYS_ADMIN, writable
+        session.wait(lambda: newest("weights") == 4, timeout=60)
+        read = run("--dataset", "weights:3=/m", script="cat /m/weights")
+        assert read.stdout == "third weights\n", read
+        read = run("--dataset", "weights:4=/m", script="cat /m/note")
+        assert read.stdout == "note\n", read
+        report.check("a_sandbox_changes_a_writable_version_without_changing_it")
 
         large = root / "large"
         large.mkdir()

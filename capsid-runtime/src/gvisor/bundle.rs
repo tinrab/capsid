@@ -26,8 +26,9 @@ const DEVICE_MODE: u32 = 0o666;
 
 const OPEN_FILES: u64 = 1024 * 1024;
 
-// What Docker gives a container, without NET_RAW.
-const CAPABILITIES: [&str; 13] = [
+// What Docker gives a container, without NET_RAW, and SYS_ADMIN, with which
+// the agent mounts writable datasets and drops before it starts a process.
+const CAPABILITIES: [&str; 14] = [
     "CAP_AUDIT_WRITE",
     "CAP_CHOWN",
     "CAP_DAC_OVERRIDE",
@@ -40,6 +41,7 @@ const CAPABILITIES: [&str; 13] = [
     "CAP_SETGID",
     "CAP_SETPCAP",
     "CAP_SETUID",
+    "CAP_SYS_ADMIN",
     "CAP_SYS_CHROOT",
 ];
 
