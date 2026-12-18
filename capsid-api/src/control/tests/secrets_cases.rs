@@ -20,6 +20,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
+    cases.hidden(
+        &[route::SECRET_SHARE],
+        dispatch(
+            secrets::Share {
+                name: "token".into(),
+                shared: true,
+            },
+            &mut world.core,
+        ),
+    );
     cases.empty(
         &[route::KMS_KEYS],
         dispatch(kms_keys::List, &mut world.core),

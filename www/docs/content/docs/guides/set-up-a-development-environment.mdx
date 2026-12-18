@@ -33,6 +33,9 @@ capsid dev run -- node --version
 `dev run` uploads a snapshot of your tree, runs the command in `/work` in a Firecracker VM, streams its output, and exits with the command's status.
 Only files the project doesn't have yet travel, so the second run uploads only what you changed.
 
+`dev lock`, `dev run`, and the other commands below work in your instance: a project of your own below the current one, `dev-` and your name, which the first of them creates.
+The snapshots, the image, and the runs go there, so you don't need to be able to write in the team's project; `--instance NAME` picks another instance.
+
 The snapshot leaves out `.git` and what `.gitignore` names.
 Leave out more, such as build output, with `[sync]`:
 
@@ -73,20 +76,22 @@ inputs = ["package.json", "package-lock.json"]
 
 A step runs in a sandbox and is saved as a layer of the environment's image.
 It runs again only when its script or the files in `inputs` change, so editing your code reuses it.
-The image is built the first time a command needs it, or with `capsid dev build`, and is shared with the projects below the current one, so a teammate's first run reuses yours.
+The image is built the first time a command needs it, or with `capsid dev build`, in your instance, and is shared with the projects below it.
+A lead or CI who builds it in the team's project, with `capsid dev prebuild`, saves every instance below from building it again.
 
 ## Take an instance
 
 A run starts clean each time.
-For the loop of edit, build, and test, take an instance: a project of your own, below the current one, with a box that keeps `/work` between commands.
+For the loop of edit, build, and test, bring up your instance's box, which keeps `/work` between commands.
 
 ```sh
 capsid dev up
 capsid dev exec -- npm test
 ```
 
-`dev up` creates the project `dev-` and your name, and starts the box from the newest snapshot of your tree.
-Creating the project takes a role that may create projects in the current one, such as `admin`.
+`dev up` creates the instance's project if it's missing, and starts the box from the newest snapshot of your tree.
+Creating the project takes a role that may create projects in the current one.
+With [`developer`](/docs/reference/roles#projects-you-create), you administer the instances you create and only read the rest of the team's project.
 
 `dev exec` pushes what changed since the last push, removes what you deleted, then runs the command in the box with a terminal.
 Your laptop's files win, and paths the snapshot leaves out, such as `node_modules/`, belong to the box, so its build caches stay warm.
@@ -120,6 +125,26 @@ capsid dev forward
 
 The ports in `[dev] forward` reach the box's ports of the same number on `localhost` until you stop `dev forward`.
 The server in the box has to listen on `0.0.0.0`.
+
+## Use what the team shares
+
+A team can run a service once and keep its secrets in one place, in its own project.
+An instance reaches them when the team [shares the service](/docs/guides/connect-services#share-with-projects-below) and [the secret](/docs/guides/pass-secrets#share-with-projects-below) with the projects below:
+
+```toml
+[environment]
+secrets = { STRIPE_KEY = "stripe-test-key" }
+
+[dev]
+import = ["shared/search"]
+```
+
+`secrets` sets variables from secrets in the box and in runs, as `[secrets.environment]` does in a manifest.
+The name resolves to the instance's own secret, or the nearest shared one above it.
+The build steps get no secrets, so the image they make holds none.
+
+`import` names services as `NETWORK/SERVICE`.
+The instance's network imports each from the nearest network of that name above that shares it, and the box and the file's services may call it by its name, here `search`.
 
 ## Work with an agent
 
@@ -164,9 +189,10 @@ prebuild = ["cargo fetch", "cargo build"]
 capsid dev prebuild
 ```
 
-`dev prebuild` runs in the current project: it starts a box without services, waits for its first start and the commands, saves it, and removes the box.
-A new box below the project, from `dev up`, then starts from the saved one instead of running the commands, and `dev up` pushes what changed in the tree since.
+`dev prebuild` runs in the current project, the team's, and needs to be able to write there: it builds the image, starts a box without services, waits for its first start and the commands, saves it, and removes the box.
+A new box below the project, from `dev up`, then starts from the saved one instead of running the commands, with the team's snapshot of the tree it started from, and `dev up` pushes what changed in the tree since.
 The saved box matches only the same image, settings, and commands; after a change to any of them, run `dev prebuild` again.
+An instance that built the image itself before the team did keeps its own build, so its box starts without the prebuild, and `dev up` says so.
 A new prebuild replaces the old one, and `dev prebuild --rm` removes it.
 Boxes that started from a prebuild keep running without it.
 
@@ -186,10 +212,10 @@ To run one command per file across many workers, see [Render many files on a clu
 ## Clean up
 
 ```sh
-capsid dev ls              # the instances below the current project
+capsid dev ls              # the instances below the current project, and who created each
 capsid dev down            # stop the box and the services, keep /work
 capsid dev down --purge    # remove the instance's project and its volumes
 ```
 
-Every sandbox, job, and service that `capsid dev` starts is tagged with the environment, your name, and the instance, so `capsid usage --by tag` shows what each one cost.
+Every sandbox, job, and service that `capsid dev` starts is in its instance's project and tagged with the environment, so `capsid usage --by child` shows what each instance cost.
 The [reference](/docs/reference/dev-file) has every field, option, and limit.

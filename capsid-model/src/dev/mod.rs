@@ -11,6 +11,8 @@ use url::Url;
 use crate::{
     Error, Name, Result, Runtime, Validate,
     image::steps::{Step, validate_steps},
+    private_network::{Import, MAX_IMPORTS},
+    secrets::{SecretBindings, validate_secret_bindings},
     workload::Spec,
 };
 
@@ -86,6 +88,11 @@ pub struct Environment {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, String>,
 
+    // Variables from secrets of the instance's project or one above that
+    // shares them, for the box and runs; steps take none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: SecretBindings,
+
     #[serde(default = "default_working_directory")]
     pub working_directory: String,
 
@@ -146,6 +153,11 @@ pub struct Dev {
     // copy of the tree, which `capsid dev prebuild` saves the box after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prebuild: Vec<String>,
+
+    // Services that networks above share, which the instance's network
+    // imports, and the box and the services allow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import: Vec<Import>,
 }
 
 impl Default for Nix {
@@ -288,6 +300,7 @@ impl Validate for File {
 
         validate_steps(&environment.steps)?;
         validate_process_input(&[], &environment.variables)?;
+        validate_secret_bindings(&environment.secrets, &environment.variables)?;
         for name in environment.variables.keys() {
             let valid = name.chars().next().is_some_and(|c| !c.is_ascii_digit())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -342,6 +355,35 @@ impl Validate for File {
             return Err(Error::invalid(format!(
                 "dev.prebuild takes at most {MAX_PREBUILD} commands"
             )));
+        }
+
+        if self.dev.import.len() > MAX_IMPORTS {
+            return Err(Error::invalid(format!(
+                "dev.import takes at most {MAX_IMPORTS} services"
+            )));
+        }
+
+        for (index, import) in self.dev.import.iter().enumerate() {
+            if self.dev.import[..index]
+                .iter()
+                .any(|other| other.service == import.service)
+            {
+                return Err(Error::invalid(format!(
+                    "dev.import names service {} twice",
+                    import.service
+                )));
+            }
+
+            if self
+                .services
+                .keys()
+                .any(|name| name.as_str() == import.service.as_str())
+            {
+                return Err(Error::invalid(format!(
+                    "dev.import: the file's services already provide {}",
+                    import.service
+                )));
+            }
         }
 
         Ok(())

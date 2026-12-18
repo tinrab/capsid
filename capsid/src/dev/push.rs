@@ -22,12 +22,17 @@ use crate::{
     output::Output,
 };
 
-// The file of the box's tree that holds the snapshot version pushed last.
+// The file of the box's tree that holds the snapshot version pushed last, as
+// `PROJECT:NUMBER`: a version of the sources dataset of the project at that
+// path, which is another project's for a box seeded from a prebuild or a fork.
 pub(crate) const VERSION_FILE: &str = ".capsid-version";
 
 // The git directory that records what the laptop pushed, beside the tree, so
 // `dev diff` shows only the box's own changes.
 pub(crate) const GIT_DIRECTORY: &str = ".capsid-git";
+
+// The most of the version file that a push reads, which a project path fits.
+const MARK_BYTES: u64 = 1024;
 
 // How many paths one command in the box takes.
 const PATHS_PER_COMMAND: usize = 512;
@@ -74,39 +79,45 @@ fn difference(old: &Manifest, new: &Manifest) -> Difference {
 
 // Snapshots the tree and brings the box to it, then returns the version.
 pub(crate) async fn push(
-    parent: &Client,
-    child: &Client,
+    client: &Client,
+    project: &str,
     found: &Found,
     box_: &Instance,
     output: Output,
 ) -> Result<u32> {
-    let version = snapshot::take(parent, found, output).await?;
+    let version = snapshot::take(client, found, output).await?;
     let root = &found.file.environment.working_directory;
-    let held = held(child, box_, root).await?;
-    if held == Some(version.number) {
-        return Ok(version.number);
-    }
-
+    let held = held(client, box_, root).await?;
     let sources = found.sources()?;
-    let new = dataset::manifest(parent, &sources, version.number).await?;
     let old = match held {
-        Some(number) => dataset::manifest(parent, &sources, number).await?,
+        Some((from, number)) if from == project && number == version.number => {
+            return Ok(version.number);
+        }
+        Some((from, number)) if from == project => {
+            dataset::manifest(client, &sources, number).await?
+        }
+        Some((from, number)) => {
+            let source = client.clone().in_project(Some(from));
+            dataset::manifest(&source, &sources, number).await?
+        }
         None => Manifest::default(),
     };
+    let new = dataset::manifest(client, &sources, version.number).await?;
     let difference = difference(&old, &new);
     for paths in difference.removed.chunks(PATHS_PER_COMMAND) {
         let mut argv = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
         argv.extend(paths.iter().map(|path| format!("{root}/{path}")));
-        if exec::streamed(child, box_, argv).await? != ExitCode::SUCCESS {
+        if exec::streamed(client, box_, argv).await? != ExitCode::SUCCESS {
             return Err(Error::internal("removing paths in the box failed"));
         }
     }
 
     for batch in batches(&new, &difference.written)? {
-        upload(child, box_, found, &new, &batch, root).await?;
+        upload(client, box_, found, &new, &batch, root).await?;
     }
 
-    record(child, box_, root, &difference, version.number).await?;
+    let mark = version_mark(project, version.number);
+    record(client, box_, root, &difference, &mark).await?;
     output.progress(format_args!(
         "push: {} written, {} removed, version {}",
         difference.written.len(),
@@ -116,12 +127,24 @@ pub(crate) async fn push(
     Ok(version.number)
 }
 
-// The version the box holds, or none for a box that holds none yet.
-async fn held(child: &Client, box_: &Instance, root: &str) -> Result<Option<u32>> {
-    let files = Files::of(child, box_)?;
+// What `VERSION_FILE` holds for `number` of the project at `project`.
+pub(crate) fn version_mark(project: &str, number: u32) -> String {
+    format!("{project}:{number}")
+}
+
+// The project and version the box holds, or none for a box that holds none
+// yet.
+async fn held(client: &Client, box_: &Instance, root: &str) -> Result<Option<(String, u32)>> {
+    let files = Files::of(client, box_)?;
     let path = format!("{root}/{VERSION_FILE}");
-    match files.read(&path, 0, 64).await {
-        Ok((bytes, _)) => Ok(String::from_utf8_lossy(&bytes).trim().parse().ok()),
+    match files.read(&path, 0, MARK_BYTES).await {
+        Ok((bytes, _)) => {
+            let text = String::from_utf8_lossy(&bytes);
+            Ok(text
+                .trim()
+                .rsplit_once(':')
+                .and_then(|(project, number)| Some((project.to_owned(), number.parse().ok()?))))
+        }
         Err(error) if error.is_not_found() => Ok(None),
         Err(error) => Err(error),
     }
@@ -175,7 +198,7 @@ fn parents(path: &str) -> impl Iterator<Item = String> + '_ {
 
 // Sends one batch: a staging tree of the entries, merged into the box's tree.
 async fn upload(
-    child: &Client,
+    client: &Client,
     box_: &Instance,
     found: &Found,
     new: &Manifest,
@@ -202,7 +225,7 @@ async fn upload(
     }
 
     let source = staging.path().join(".");
-    child
+    client
         .copy_into(
             &route::instance_files(box_.id),
             RequestId::new(),
@@ -235,11 +258,11 @@ pub(crate) fn git(root: &str) -> String {
 // git directory, so the box's own changes stay apart. An image without git
 // records only the version.
 async fn record(
-    child: &Client,
+    client: &Client,
     box_: &Instance,
     root: &str,
     difference: &Difference,
-    version: u32,
+    mark: &str,
 ) -> Result<()> {
     let git = git(root);
     let tree = quote(root);
@@ -261,7 +284,7 @@ async fn record(
             "sh".to_owned(),
         ];
         argv.extend(chunk.iter().map(|path| (*path).clone()));
-        if exec::streamed(child, box_, argv).await? != ExitCode::SUCCESS {
+        if exec::streamed(client, box_, argv).await? != ExitCode::SUCCESS {
             return Err(Error::internal(
                 "recording the push in the box's git failed",
             ));
@@ -269,10 +292,12 @@ async fn record(
     }
 
     let script = format!(
-        "if command -v git >/dev/null && [ -d {git_directory} ]; then {git} commit -q --allow-empty -m 'push {version}'; fi\necho {version} > {version_file}"
+        "if command -v git >/dev/null && [ -d {git_directory} ]; then {git} commit -q --allow-empty -m {message}; fi\necho {mark} > {version_file}",
+        message = quote(&format!("push {mark}")),
+        mark = quote(mark),
     );
     let argv = vec!["/bin/sh".to_owned(), "-ec".to_owned(), script];
-    if exec::streamed(child, box_, argv).await? != ExitCode::SUCCESS {
+    if exec::streamed(client, box_, argv).await? != ExitCode::SUCCESS {
         return Err(Error::internal("recording the push in the box failed"));
     }
     Ok(())

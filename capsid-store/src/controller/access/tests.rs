@@ -357,11 +357,11 @@ fn test_a_project_created_with_act_is_administered_by_its_creator_alone() -> Res
         labels: Default::default(),
     };
     let created_by = Principal::Root;
-    let own = store
-        .create_owned_project(&request, NOW, &developer, &created_by)?
-        .id;
+    let own = store.create_project_by(&request, NOW, &created_by, Some(&developer))?;
+    assert_eq!(own.created_by, Some(created_by.clone()));
+    let own = own.id;
     // A repeated request finds the project and writes no second grant.
-    store.create_owned_project(&request, NOW, &developer, &created_by)?;
+    store.create_project_by(&request, NOW, &created_by, Some(&developer))?;
     let sibling = store
         .create_project(
             &CreateRequest {

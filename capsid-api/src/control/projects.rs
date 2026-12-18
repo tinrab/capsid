@@ -206,7 +206,12 @@ impl Request for Create {
             None => None,
         };
         if writes_parent(&context, &self.caller, parent)? {
-            return Ok(context.store.create_project(&self.request, context.wall)?);
+            return Ok(context.store.create_project_by(
+                &self.request,
+                context.wall,
+                &self.caller.principal,
+                None,
+            )?);
         }
 
         // With `project.act`, the creator administers what it creates, under
@@ -221,11 +226,11 @@ impl Request for Create {
             ));
         }
 
-        Ok(context.store.create_owned_project(
+        Ok(context.store.create_project_by(
             &self.request,
             context.wall,
-            subject,
             &self.caller.principal,
+            Some(subject),
         )?)
     }
 }

@@ -151,3 +151,25 @@ fn test_the_lock_follows_what_the_file_pins_and_nothing_else() -> Result {
     assert_ne!(other.closure(), written.closure());
     Ok(())
 }
+
+#[test]
+fn test_imports_and_secrets_parse_and_neither_may_collide() -> Result {
+    let text = format!(
+        "{FULL}import = [\"team/cache\"]\n\n[environment.secrets]\nAPI_KEY = \"api-key\"\n"
+    );
+    let file = parse(&text)?;
+    assert_eq!(file.dev.import, vec!["team/cache".parse()?]);
+    assert_eq!(file.environment.secrets["API_KEY"].secret, "api-key");
+
+    for (from, to) in [
+        (
+            "import = [\"team/cache\"]",
+            "import = [\"team/cache\", \"x/cache\"]",
+        ),
+        ("import = [\"team/cache\"]", "import = [\"team/db\"]"),
+        ("API_KEY = ", "NODE_ENV = "),
+    ] {
+        assert!(parse(&text.replace(from, to)).is_err(), "{to}");
+    }
+    Ok(())
+}

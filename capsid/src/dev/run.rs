@@ -12,7 +12,7 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, RunSpec, Selector,
-    access::{Principal, Whoami},
+    access::Principal,
     api::route,
     dataset::{Entry, Inspection as DatasetInspection, Mount, Selected, Version},
     gpu,
@@ -35,7 +35,11 @@ use tokio::{
 
 use crate::{
     dataset,
-    dev::{Found, build, person, snapshot, tags, tree_path, workload_spec},
+    dev::{
+        Found, build,
+        instance::{self, InstanceArgs},
+        snapshot, tags, tree_path, workload_spec,
+    },
     exit::INTERRUPTED,
     instance::{create, local},
     output::Output,
@@ -49,6 +53,9 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_mins(2);
 
 #[derive(clap::Args)]
 pub(crate) struct RunArgs {
+    #[command(flatten)]
+    selected: InstanceArgs,
+
     #[arg(
         long,
         conflicts_with = "count",
@@ -150,6 +157,7 @@ pub(crate) async fn run(
         .await;
     }
 
+    let client = &instance::enter(client, found, args.selected.instance.clone()).await?;
     if let Some(group) = &args.attach {
         let group: Selector = group.parse()?;
         return follow(client, found, &group, args.out.as_deref(), output).await;
@@ -185,7 +193,6 @@ async fn prepare(
     let snapshot_entries = dataset::manifest(client, &sources, snapshot.number)
         .await?
         .entries;
-    let whoami: Whoami = client.get(route::WHOAMI).await?;
     let working_directory = found.file.environment.working_directory.clone();
     let mut launch = found.launch(image, &lock, runtime, args.gpu.clone());
     launch.datasets = vec![Mount {
@@ -208,7 +215,7 @@ async fn prepare(
     }
 
     launch.egress = args.egress;
-    launch.tags = tags(found, &person(&whoami), None)?;
+    launch.tags = tags(found, None)?;
     Ok(Prepared {
         launch,
         snapshot,
@@ -706,6 +713,7 @@ mod tests {
             ("scenes/deep/c.blend".to_owned(), file()),
         ]);
         let args = RunArgs {
+            selected: InstanceArgs { instance: None },
             each: Some("scenes/*.blend".to_owned()),
             count: None,
             gpu: None,

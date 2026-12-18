@@ -33,8 +33,6 @@ use crate::output::Output;
 // The tags every sandbox, job, and service of `capsid dev` carries.
 pub(crate) const TAG_ENVIRONMENT: &str = "dev.environment";
 
-pub(crate) const TAG_PERSON: &str = "dev.person";
-
 const TAG_INSTANCE: &str = "dev.instance";
 
 // The `PATH` of most images, which the packages' directories go ahead of.
@@ -45,12 +43,12 @@ pub(crate) enum Command {
     #[command(
         about = "Pin the base image and the closure of the packages in capsid.lock; runs Nix in a sandbox to name the store paths"
     )]
-    Lock,
+    Lock(instance::InstanceArgs),
 
     #[command(
-        about = "Build the environment's image if this project and those above it lack it, and print its name"
+        about = "Build the environment's image if the instance's project and those above it lack it, and print its name"
     )]
-    Build,
+    Build(instance::InstanceArgs),
 
     #[command(about = "Run a command on a snapshot of the working tree, once or once per input")]
     Run(run::RunArgs),
@@ -96,11 +94,15 @@ pub(crate) enum Command {
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     let found = Found::load()?;
     match command {
-        Command::Lock => lock::lock(client, &found, output).await,
-        Command::Build => {
+        Command::Lock(selected) => {
+            let instance = instance::enter(client, &found, selected.instance).await?;
+            lock::lock(&instance, &found, output).await
+        }
+        Command::Build(selected) => {
+            let instance = instance::enter(client, &found, selected.instance).await?;
             let lock = found.lock()?;
             let runtime = found.runtime(false);
-            let image = build::build(client, &found, &lock, runtime, output).await?;
+            let image = build::build(&instance, &found, &lock, runtime, output).await?;
             output.show(&image, |out| writeln!(out, "{image}"))?;
             Ok(ExitCode::SUCCESS)
         }
@@ -210,6 +212,7 @@ impl Found {
         let environment = &self.file.environment;
         let mut launch = Launch::new(image);
         launch.environment = self.variables(lock).into_iter().collect();
+        launch.secrets.environment = environment.secrets.clone();
         launch.working_directory = Some(environment.working_directory.clone());
         launch.runtime = runtime;
         launch.resources = Resources {
@@ -269,11 +272,8 @@ pub(crate) fn person(whoami: &Whoami) -> String {
     label.trim_matches('-').to_owned()
 }
 
-pub(crate) fn tags(found: &Found, person: &str, instance: Option<&str>) -> Result<Labels> {
-    let mut pairs = vec![
-        (TAG_ENVIRONMENT.to_owned(), found.name().to_owned()),
-        (TAG_PERSON.to_owned(), person.to_owned()),
-    ];
+pub(crate) fn tags(found: &Found, instance: Option<&str>) -> Result<Labels> {
+    let mut pairs = vec![(TAG_ENVIRONMENT.to_owned(), found.name().to_owned())];
     if let Some(instance) = instance {
         pairs.push((TAG_INSTANCE.to_owned(), instance.to_owned()));
     }

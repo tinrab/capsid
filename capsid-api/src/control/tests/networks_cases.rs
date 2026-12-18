@@ -1,3 +1,5 @@
+use capsid_model::private_network::ShareRequest;
+
 use super::*;
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
@@ -20,6 +22,19 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             networks::Status {
                 target: network_target(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::NETWORK_SHARE],
+        dispatch(
+            networks::Share {
+                target: network_target(),
+                request: ShareRequest {
+                    service: "db".parse()?,
+                    shared: true,
+                },
             },
             &mut world.core,
         ),

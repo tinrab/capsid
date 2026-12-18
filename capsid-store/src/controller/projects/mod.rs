@@ -431,26 +431,28 @@ impl ControllerStore {
     // Creates a project at `request.path` from the caller's own project; at
     // the top of the tree only for a caller on the cluster.
     pub fn create_project(&mut self, request: &CreateRequest, now: UnixMillis) -> Result<Project> {
-        self.insert_project(request, now, None)
+        self.insert_project(request, now, None, None)
     }
 
-    // Creates a project that `owner` administers, as `project.act` does: the
-    // controller writes the grant with the project.
-    pub fn create_owned_project(
+    // Creates a project that records `created_by`; with an `owner`, as
+    // `project.act` does, the controller writes its admin grant with the
+    // project.
+    pub fn create_project_by(
         &mut self,
         request: &CreateRequest,
         now: UnixMillis,
-        owner: &Subject,
         created_by: &Principal,
+        owner: Option<&Subject>,
     ) -> Result<Project> {
-        self.insert_project(request, now, Some((owner, created_by)))
+        self.insert_project(request, now, Some(created_by), owner)
     }
 
     fn insert_project(
         &mut self,
         request: &CreateRequest,
         now: UnixMillis,
-        owner: Option<(&Subject, &Principal)>,
+        created_by: Option<&Principal>,
+        owner: Option<&Subject>,
     ) -> Result<Project> {
         let names = path_names(&request.path)?;
         if let Some(kind) = &request.kind {
@@ -542,10 +544,11 @@ impl ControllerStore {
             suspension: None,
             removal: None,
             script_host: Default::default(),
+            created_by: created_by.cloned(),
             created_at: now,
         };
         insert(&tx, &project)?;
-        if let Some((subject, created_by)) = owner {
+        if let (Some(subject), Some(created_by)) = (owner, created_by) {
             access::insert(
                 &tx,
                 &Relationship {

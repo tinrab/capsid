@@ -11,20 +11,28 @@ A prebuild saves a box after its first start, and a new box starts from it.
 `dev fork --count 2` copies the instance, its service's data and the box's
 files included, into two projects below it.
 
+A token that holds only `developer` on the team's project runs the
+instance's commands, which write in the instance's own project. The team
+shares a secret and a `db` service, and the box reads the one and calls the
+other.
+
 Nix packages need the network and are not covered here. Requires KVM.
 """
 
 import os
+import subprocess
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
+from cluster_fixture import free_endpoint
 
 FILE = """[environment]
 name = "suite"
 image = "base"
 memory_mib = 256
 writable_mib = 256
+secrets = { GREETING = "greeting" }
 
 [[environment.steps]]
 run = "for applet in cp ln; do /bin/busybox ln -sf busybox /bin/$applet; done"
@@ -44,6 +52,7 @@ volumes = { data = { size_mib = 32, path = "/data" } }
 
 [dev]
 prebuild = ["echo $CAPSID_WORKLOAD > /work/prebuilt.txt"]
+import = ["team/db"]
 """
 
 FILES = 20
@@ -53,11 +62,24 @@ def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args, "capsid-dev-") as report:
         root = report.root
+        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
         state = root / "s"
         state.mkdir(mode=0o700)
-        session = CliSession(args.capsid, state, report.directory, args.assets)
+        key = root / "seal.key"
+        session = CliSession(
+            args.capsid, state, report.directory, args.assets,
+            daemon_args=("--api-listen", free_endpoint(), "--seal-file", key),
+        )  # fmt: skip
         report.defer(session.stop_daemon)
+        subprocess.run(
+            [args.capsid, "keyring", "keygen", "--output", key],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
         session.start()
+        # Tokens reach the network API, which a cluster names.
+        session.command("cluster", "init", "--endpoint", free_endpoint())
         session.command(
             "image", "import", "--runtime", "firecracker", args.layout.resolve(),
             "--name", "base",
@@ -65,6 +87,28 @@ def main():
         )  # fmt: skip
         # The service runs the same image from the instance's project.
         session.command("image", "share", "base", "--with", "subtree")
+
+        # The team shares a secret and a `db` service with the projects below,
+        # where a developer may only create projects.
+        session.command("secret", "put", "greeting", input="hello from the team")
+        session.command("secret", "share", "greeting", "--with", "subtree")
+        session.command("network", "create", "team", "--service", "db:8080")
+        session.command(
+            "network", "share", "team", "--service", "db", "--with", "subtree"
+        )
+        session.command(
+            "run", "-d", "--name", "team-db", "--memory-mib", "128",
+            "--writable-mib", "32", "--egress", "none", "--network", "team",
+            "--private-service", "db:8080", "--entrypoint", "/bin/sh", "base", "--",
+            "-c", "mkdir -p /srv && echo team-db > /srv/value && exec /bin/busybox httpd -f -p 8080 -h /srv",
+            timeout=300,
+        )  # fmt: skip
+        credentials = root / "developer.json"
+        session.command(
+            "--project", "default", "token", "create", "suite-dev",
+            "--role", "developer", "--credentials", credentials,
+        )  # fmt: skip
+        developer = session.with_credentials(credentials)
 
         tree = root / "repository"
         (tree / "inputs").mkdir(parents=True)
@@ -79,31 +123,44 @@ def main():
             (tree / "inputs" / f"{index}.txt").write_text(f"input {index}\n")
         os.chdir(tree)
 
-        def dev(*argv, expected=0, timeout=600):
-            return session.execute("dev", *argv, expected=expected, timeout=timeout)
+        def dev(*argv, expected=0, timeout=600, who=developer):
+            return who.execute("dev", *argv, expected=expected, timeout=timeout)
+
+        box = ["--instance", "suite-box"]
+        instance = ["--project", "default/suite-box"]
 
         def shell(script, *options, expected=0):
             return dev(
-                "run", *options, "--", "/bin/sh", "-c", script, expected=expected
+                "run", *box, *options, "--", "/bin/sh", "-c", script, expected=expected
             )
 
-        refused = dev("run", "--", "/bin/sh", "-c", "true", expected=None)
+        refused = dev("run", *box, "--", "/bin/sh", "-c", "true", expected=None)
         assert refused.returncode != 0 and "capsid dev lock" in refused.stderr, refused
-        dev("lock")
+        dev("lock", *box)
         lock = (tree / "capsid.lock").read_text()
         assert "manifest" in lock, lock
         report.check("a_run_without_a_lock_is_refused_and_lock_writes_one")
 
-        first = dev("build").stdout.strip()
-        again = dev("build").stdout.strip()
+        # The team builds the environment and saves a warm box; a developer may
+        # do neither in the team's project, and their builds reuse the team's.
+        developer.refused("dev", "prebuild", contains="may not")
+        prebuilt = dev("prebuild", timeout=1200, who=session).stdout.strip()
+        assert prebuilt.startswith("prebuild-"), prebuilt
+        first = dev("build", *box).stdout.strip()
+        again = dev("build", *box).stdout.strip()
         assert first.startswith("step-") and first == again, (first, again)
-        steps = [
-            image
-            for image in session.json("image", "ls")
-            if str(image.get("name", "")).startswith("step-")
-        ]
-        assert len(steps) == 1, steps
-        report.check("the_environment_is_built_once_and_named_by_its_inputs")
+
+        def steps(who, *scope):
+            return [
+                image
+                for image in who.json(*scope, "image", "ls")
+                if str(image.get("name", "")).startswith("step-")
+            ]
+
+        assert len(steps(session)) == 1, steps(session)
+        seen = steps(developer, *instance)
+        assert seen and all(image.get("shared") for image in seen), seen
+        report.check("the_team_builds_the_environment_once_and_an_instance_reuses_it")
 
         read = shell("cat /work/hello.txt; ls /work")
         assert read.stdout.startswith("from the laptop\n"), read.stdout
@@ -119,12 +176,16 @@ def main():
         assert (tree / "hello.txt").read_text() == "from the laptop\n"
         report.check("a_run_passes_its_status_through_and_writes_only_its_overlay")
 
+        greeting = shell("echo $GREETING")
+        assert greeting.stdout == "hello from the team\n", greeting.stdout
+        report.check("a_run_reads_a_secret_the_team_shares")
+
         shell("echo result > /work/out/result.txt", "--out", "out/")
         assert (tree / "out" / "result.txt").read_text() == "result\n"
         report.check("a_run_writes_an_output_that_downloads_into_the_tree")
 
         fanned = dev(
-            "run", "--each", "inputs/*.txt", "--concurrency", "4", "--out", "results/",
+            "run", *box, "--each", "inputs/*.txt", "--concurrency", "4", "--out", "results/",
             "--", "/bin/sh", "-c", "cat {} > results/{stem}.out; echo $CAPSID_COUNT >> results/{stem}.out",
             timeout=1800,
         )  # fmt: skip
@@ -134,13 +195,17 @@ def main():
             assert got == f"input {index}\n{FILES}\n", (index, got)
         report.check("twenty_runs_fan_out_and_each_output_comes_back")
 
-        prebuilt = dev("prebuild", timeout=1200).stdout.strip()
-        assert prebuilt.startswith("prebuild-"), prebuilt
         dev("up", "suite-box", timeout=1200)
-        box = ["--instance", "suite-box"]
         got = dev("exec", *box, "--", "/bin/cat", "/work/prebuilt.txt")
         assert got.stdout == "prebuild\n", got.stdout
         report.check("a_new_box_starts_from_the_prebuild")
+
+        team = dev(
+            "exec", *box, "--", "/bin/sh", "-c",
+            "echo $GREETING; /bin/busybox wget -qO- http://db:8080/value",
+        )  # fmt: skip
+        assert team.stdout == "hello from the team\nteam-db\n", team.stdout
+        report.check("the_box_reads_the_teams_secret_and_calls_its_shared_service")
 
         (tree / "new.txt").write_text("pushed\n")
         got = dev("exec", *box, "--", "/bin/sh", "-c", "cat /work/new.txt")
@@ -186,9 +251,10 @@ def main():
 
         listed = dev("ls").stdout
         assert "suite-box" in listed and "suite-box/fork-2" in listed, listed
+        assert "token suite-dev" in listed, listed
         dev("down", *box, "--purge", timeout=600)
         report.check("an_instance_lists_and_purges")
-        dev("prebuild", "--rm", timeout=600)
+        dev("prebuild", "--rm", timeout=600, who=session)
         report.succeed()
 
 

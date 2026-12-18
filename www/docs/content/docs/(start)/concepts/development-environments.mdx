@@ -36,13 +36,13 @@ After that Capsid fetches the archives from the caches, checks their signatures 
 ## The environment's image
 
 The environment is an ordinary image, built on the cluster in three parts: the base image, one layer with the packages, and each step in `[[environment.steps]]` committed on top.
-Every part is named by the digest of its inputs, so it is built once, by whoever needs it first, and shared with the projects below the one it was built in.
-A team that runs `dev` in its project builds an environment once for all its members.
+Every part is named by the digest of its inputs, so it is built once in a project and shared with the projects below it.
+A team that builds an environment in its own project, with `capsid dev prebuild`, builds it once for all its members' instances.
 
 ## Snapshots
 
-Each run sees one snapshot of the working tree: a new version of the dataset `dev-src-NAME`, without `.git` and what `.gitignore` and `[sync] exclude` leave out.
-Only files the project doesn't have yet travel, so 30 GB of scenes upload once and a changed file uploads alone.
+Each run sees one snapshot of the working tree: a new version of the dataset `dev-src-NAME` in the instance's project, without `.git` and what `.gitignore` and `[sync] exclude` leave out.
+Only files the dataset doesn't have yet travel, so 30 GB of scenes upload once and a changed file uploads alone.
 A run mounts the snapshot at `/work` with writes going to an overlay, so a run can write beside its inputs without changing the snapshot.
 
 ## Runs
@@ -55,15 +55,16 @@ A run mounts the snapshot at `/work` with writes going to an overlay, so a run c
 ## Instances
 
 An instance is a project of your own below the current one, `dev-PERSON` by default, with the file's services and a box: a sandbox of the environment with `/work` on a volume.
+Every `dev` command that writes, runs included, works in an instance, so a developer needs only to be able to create projects in the team's project, which the `developer` role gives, and administers the instances they create.
 `capsid dev exec -- COMMAND` sends what changed in your tree to the box, then runs the command there, so build caches such as `target/` or `node_modules/` stay warm between commands.
 The services and the box share the instance's private network, so the box reaches `db:5432` by name.
 An agent gets an instance of its own the same way, and `capsid dev diff` gives its work back as a patch.
 
 ## How a team lays it out
 
-The project tree is the organization: a team's project holds its environments and their caches, and each developer's instances sit below it.
-Limits add up through the tree, so instances share the team's quota, and `capsid usage --by tag` splits the bill by `dev.environment`, `dev.person`, and `dev.instance`.
-An instance's services are its own; infrastructure a whole team shares, such as a staging database, runs as services in the team's project.
+The project tree is the organization: a team's project holds its environments, prebuilds, and shared infrastructure, and each developer's instances sit below it.
+Limits add up through the tree, so instances share the team's quota, and `capsid usage --by child` splits the bill by instance.
+An instance's services are its own; infrastructure a whole team shares, such as a staging database, runs in the team's project, which shares the service and its secrets with the projects below, and the file's `[dev] import` and `[environment] secrets` reach them.
 
 The [reference](/docs/reference/dev-file) has every field, option, and limit.
 [Set up a development environment](/docs/guides/set-up-a-development-environment) walks through it from the first file, and two more guides cover [rendering many files](/docs/guides/render-many-files-on-a-cluster) and [testing on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have).

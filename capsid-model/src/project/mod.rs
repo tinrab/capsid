@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     InstanceId, ProjectId, RequestId,
+    access::Principal,
     cluster::Labels,
     edge,
     error::{Error, Result},
@@ -112,6 +113,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "is_default")]
     pub script_host: HostSettings,
 
+    // Who created it through the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Principal>,
+
     pub created_at: UnixMillis,
 }
 
@@ -130,6 +135,7 @@ impl Project {
             suspension: None,
             removal: None,
             script_host: HostSettings::default(),
+            created_by: None,
             created_at,
         }
     }
@@ -407,6 +413,7 @@ mod tests {
             suspension: None,
             removal: None,
             script_host: HostSettings::default(),
+            created_by: None,
             created_at: UnixMillis::from_ms(1),
         }
     }
