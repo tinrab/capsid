@@ -355,12 +355,12 @@ fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment()
             digest: &digest,
             bytes: len_u64(bytes.len()),
         },
-        &Process {
+        Some(&Process {
             argv: &argv,
             working_directory: "/srv",
             user: "1001:1002",
             stop_signal: "SIGTERM".to_owned(),
-        },
+        }),
     )?;
 
     let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
@@ -383,12 +383,12 @@ fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment()
                 digest: &digest,
                 bytes: len_u64(bytes.len()),
             },
-            &Process {
+            Some(&Process {
                 argv: &other,
                 working_directory: "/",
                 user: "0",
                 stop_signal: "SIGTERM".to_owned(),
-            },
+            }),
         )
         .is_err()
     );

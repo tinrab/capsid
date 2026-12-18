@@ -240,6 +240,7 @@ fn planned(
     if launch.disk != DiskSource::Empty
         || !matches!(config.purpose, Purpose::Application)
         || !spec.mounts.is_empty()
+        || matches!(config.runtime, RuntimeConfig::Firecracker(_)) && !spec.datasets.is_empty()
         || !spec.workspaces.is_empty()
         || !config.startup_workspaces.is_empty()
         || spec.private_network.is_some()

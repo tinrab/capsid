@@ -348,6 +348,13 @@ impl StateRoot {
         self.datasets_of(project).trees().join(manifest.hex())
     }
 
+    // A version of a dataset as a read-only ext4 disk, which VMs mount.
+    pub fn dataset_disk(&self, project: ProjectId, manifest: &ContentDigest) -> PathBuf {
+        self.datasets_of(project)
+            .trees()
+            .join(format!("{}.ext4", manifest.hex()))
+    }
+
     pub fn image(&self, id: &ContentDigest) -> ImageDir {
         ImageDir(self.images().join(id.hex()))
     }

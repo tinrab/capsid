@@ -16,7 +16,7 @@ use capsid_file::{
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
-    copy::{self, Ack, Action, Layer, Receipt, Request, Response},
+    copy::{self, Ack, Action, Measured, Receipt, Request, Response},
     fs::{self as file_protocol, Operation, Reply},
     ports, read_bounded, read_frame, reason, write_frame,
 };
@@ -24,7 +24,7 @@ use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::{layer, pause::Pause, platform};
+use crate::{layer, pause::Pause, platform, tree};
 
 const WIRE_POLL: Duration = Duration::from_millis(100);
 
@@ -294,24 +294,38 @@ fn rejected(message: &str) -> Response {
     }
 }
 
-fn valid_request(request: &Request, attempt: AttemptId, owner: Option<Owner>) -> bool {
+// A tree leaves only from an output after the application succeeded; every
+// other action needs the running application's owner.
+fn valid_request(
+    request: &Request,
+    attempt: AttemptId,
+    owner: Option<Owner>,
+    outputs: &[String],
+) -> bool {
+    let allowed = match &request.action {
+        Action::Tree { path } => outputs.iter().any(|output| output.as_bytes() == path),
+        _ => owner.is_some(),
+    };
     request.version == capsid_protocol::VERSION
         && request.attempt_id == attempt
-        && owner.is_some()
+        && allowed
         && request.action.validate().is_ok()
 }
 
 fn transfer(
     mut handshake: Handshake,
     attempt: AttemptId,
-    owner: &Mutex<Option<Owner>>,
+    gate: &Mutex<Gate>,
     disk: &Disk,
     live: Arc<Mutex<Live>>,
     stop: StopFlag,
 ) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
-    let owner = *lock(owner);
-    if !valid_request(&request, attempt, owner) {
+    let (owner, outputs) = {
+        let gate = lock(gate);
+        (gate.owner, gate.outputs.clone())
+    };
+    if !valid_request(&request, attempt, owner, &outputs) {
         return respond(
             &mut handshake,
             &rejected("invalid copy request, inactive application, boot, or service version"),
@@ -355,6 +369,7 @@ fn transfer(
         // Served above, before it would take a slot.
         Action::Fs { .. } => Ok(()),
         Action::Layer => send_layer(&mut wire, request.request_id),
+        Action::Tree { path } => send_tree(&mut wire, request.request_id, path),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
         Action::Upload {
             path,
@@ -519,13 +534,13 @@ fn stream_layer(
         Ok(measured) => measured,
         Err(error) => {
             let message = reason::of(&error);
-            write_frame(&mut *wire, &Layer::Rejected { message })?;
+            write_frame(&mut *wire, &Measured::Rejected { message })?;
             return Ok(());
         }
     };
     write_frame(
         &mut *wire,
-        &Layer::Measured {
+        &Measured::Measured {
             bytes,
             digest: digest.clone(),
         },
@@ -536,6 +551,48 @@ fn stream_layer(
     if sent.length() != bytes || sent.digest() != digest {
         return Err(Error::conflict(
             "the sandbox's files changed while they were committed",
+        ));
+    }
+
+    drop(sent);
+    complete(
+        wire,
+        Receipt {
+            request_id,
+            identity: digest,
+            entries,
+            bytes,
+        },
+    )
+}
+
+// Sends a directory the application wrote, measured first so the host can
+// still be told why it gets none. The application has ended, so nothing should
+// change the files between the two passes; if something did, the host refuses
+// what it got.
+fn send_tree(wire: &mut Wire, request_id: RequestId, path: &[u8]) -> Result<()> {
+    respond(wire, &Response::Ready)?;
+    let mut measure = HashingWriter::new(io::sink());
+    if let Err(error) = tree::write(path, &mut measure, copy::MAX_LAYER_BYTES) {
+        let message = reason::of(&error);
+        write_frame(&mut *wire, &Measured::Rejected { message })?;
+        return Ok(());
+    }
+
+    let (bytes, digest) = (measure.length(), measure.digest());
+    write_frame(
+        &mut *wire,
+        &Measured::Measured {
+            bytes,
+            digest: digest.clone(),
+        },
+    )?;
+    let mut sent = HashingWriter::new(BufWriter::with_capacity(LAYER_BUFFER_BYTES, &mut *wire));
+    let entries = tree::write(path, &mut sent, bytes)?;
+    sent.flush()?;
+    if sent.length() != bytes || sent.digest() != digest {
+        return Err(Error::conflict(
+            "the files of the new version changed while they were sent",
         ));
     }
 
@@ -663,8 +720,16 @@ impl Upload<'_> {
     }
 }
 
+// Who may copy: the running application's owner, and the outputs whose
+// trees may leave.
+#[derive(Default)]
+struct Gate {
+    owner: Option<Owner>,
+    outputs: Vec<String>,
+}
+
 pub(crate) struct Service {
-    owner: Arc<Mutex<Option<Owner>>>,
+    gate: Arc<Mutex<Gate>>,
     server: Server,
 }
 
@@ -675,8 +740,8 @@ impl Service {
             active: BTreeSet::new(),
             history: disk.count()?,
         }));
-        let owner = Arc::new(Mutex::new(None));
-        let context = Arc::clone(&owner);
+        let gate = Arc::new(Mutex::new(Gate::default()));
+        let context = Arc::clone(&gate);
         let server = Server::start(
             transport.listen(ports::COPY)?,
             "file-copy",
@@ -689,11 +754,15 @@ impl Service {
                 result
             },
         )?;
-        Ok(Self { owner, server })
+        Ok(Self { gate, server })
     }
 
     pub(crate) fn set_owner(&self, owner: Option<Owner>) {
-        *lock(&self.owner) = owner;
+        lock(&self.gate).owner = owner;
+    }
+
+    pub(crate) fn set_outputs(&self, outputs: Vec<String>) {
+        lock(&self.gate).outputs = outputs;
     }
 
     pub(crate) fn check(&mut self) -> Result<()> {

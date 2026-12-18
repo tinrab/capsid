@@ -1,0 +1,156 @@
+use capsid_core::testing::Result;
+
+use super::*;
+
+const FULL: &str = r#"
+[environment]
+name = "shop"
+image = "docker.io/library/node:24-bookworm"
+packages = ["blender", "python313Packages.numpy"]
+variables = { NODE_ENV = "development" }
+
+[environment.nix]
+nixpkgs = "nixos-25.11"
+caches = [{ url = "https://cuda.example", key = "cuda:AAAA" }]
+
+[[environment.steps]]
+run = "npm ci"
+inputs = ["package.json", "package-lock.json"]
+
+[sync]
+exclude = ["node_modules/"]
+
+[services.db]
+image = "docker.io/library/postgres:17"
+environment = { POSTGRES_PASSWORD = "dev" }
+exposed_ports = [5432]
+
+[dev]
+forward = [5173]
+"#;
+
+fn parse(text: &str) -> Result<File> {
+    Ok(File::parse(Path::new("capsid.toml"), text)?)
+}
+
+#[test]
+fn test_a_file_parses_with_its_defaults_and_services_become_manifests() -> Result {
+    let file = parse(FULL)?;
+    assert_eq!(file.environment.name.as_str(), "shop");
+    assert_eq!(
+        file.environment.working_directory,
+        DEFAULT_WORKING_DIRECTORY
+    );
+    assert_eq!(file.environment.steps[0].inputs.len(), 2);
+    assert_eq!(file.dev.idle_stop_ms, DEFAULT_IDLE_STOP_MS);
+    let db = file.service(&"db".parse()?)?;
+    assert_eq!(db.template.name, "db");
+    assert_eq!(db.template.launch.exposed_ports[0].get(), 5432);
+
+    let minimal = parse("[environment]\nname = \"art\"\nimage = \"debian\"\n")?;
+    assert_eq!(minimal.environment.nix.nixpkgs, DEFAULT_NIXPKGS);
+    assert!(minimal.services.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_wrong_file_names_itself_and_what_is_wrong() -> Result {
+    let unknown = "[environment]\nname = \"art\"\nimage = \"debian\"\ncolor = 1\n";
+    let error = parse(unknown).err().ok_or("an unknown field must fail")?;
+    let message = error.to_string();
+    assert!(message.starts_with("capsid.toml: "), "{message}");
+    assert!(message.contains("line 4"), "{message}");
+
+    let base = "[environment]\nname = \"art\"\nimage = \"debian\"\n";
+    for (extra, expected) in [
+        ("packages = [\"rm -rf\"]\n", "attribute path"),
+        ("working_directory = \"/\"\n", "working_directory"),
+        ("variables = { \"1X\" = \"y\" }\n", "variable"),
+        ("\n[services.box]\nimage = \"x\"\n", "box"),
+        ("\n[services.db]\nname = \"db\"\nimage = \"x\"\n", "`name`"),
+        (
+            "\n[services.db]\nimage = \"x\"\nreplicas = \"two\"\n",
+            "services.db",
+        ),
+        ("\n[dev]\nidle_stop_ms = 10\n", "idle_stop_ms"),
+        (
+            "\n[environment.nix]\ncaches = [{ url = \"ftp://x\", key = \"a:b\" }]\n",
+            "HTTP",
+        ),
+    ] {
+        let error = parse(&format!("{base}{extra}"))
+            .err()
+            .ok_or_else(|| format!("{extra:?} must fail"))?;
+        assert!(error.to_string().contains(expected), "{extra:?}: {error}");
+    }
+    Ok(())
+}
+
+fn lock(file: &File) -> Lock {
+    Lock {
+        file: file.pinned(),
+        image: LockedImage {
+            reference: file.environment.image.clone(),
+            manifest: ContentDigest::of(b"manifest"),
+        },
+        nix: Some(LockedNix {
+            commit: "b6018f87da91d19d0ab4cf979885689b469cdd41".to_owned(),
+            packages: vec![LockedPackage {
+                attribute: "blender".to_owned(),
+                path: "/nix/store/5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender-5.0.1".to_owned(),
+            }],
+            paths: vec![LockedPath {
+                path: "/nix/store/5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender-5.0.1".to_owned(),
+                nar_hash: "sha256:0000000000000000000000000000000000000000000000000000".to_owned(),
+                nar_size: 1,
+                references: Vec::new(),
+                cache: "https://cache.nixos.org".to_owned(),
+                url: "nar/x.nar.xz".to_owned(),
+                compression: "xz".to_owned(),
+                file_hash: "sha256:1111111111111111111111111111111111111111111111111111".to_owned(),
+                file_size: 1,
+            }],
+        }),
+    }
+}
+
+#[test]
+fn test_the_lock_follows_what_the_file_pins_and_nothing_else() -> Result {
+    let file = parse(FULL)?;
+    let written = lock(&file);
+    assert!(written.matches(&file));
+    let read = Lock::parse(Path::new("capsid.lock"), &written.write()?)?;
+    assert_eq!(read, written);
+
+    let mut changed = file.clone();
+    changed.environment.steps[0].run = "npm install".to_owned();
+    changed.environment.variables.clear();
+    changed.environment.vcpus = 16;
+    changed.services.clear();
+    changed.sync.exclude.clear();
+    assert!(written.matches(&changed));
+
+    let pinned: [fn(&mut File); 5] = [
+        |file| file.environment.image = "docker.io/library/node:25".to_owned(),
+        |file| file.environment.packages.push("ffmpeg".to_owned()),
+        |file| file.environment.nix.nixpkgs = "nixos-unstable".to_owned(),
+        |file| file.environment.nix.allow_unfree = true,
+        |file| file.environment.nix.caches.clear(),
+    ];
+    for change in pinned {
+        let mut changed = file.clone();
+        change(&mut changed);
+        assert!(!written.matches(&changed), "{:?}", changed.environment);
+    }
+
+    assert_eq!(
+        written.path_prefix(),
+        ["/nix/store/5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender-5.0.1/bin"]
+    );
+    let mut other = written.clone();
+    if let Some(nix) = &mut other.nix {
+        nix.paths[0].nar_hash = "sha256:2".to_owned();
+    }
+    assert_ne!(other.closure(), written.closure());
+    Ok(())
+}

@@ -44,6 +44,7 @@ members = [
     "capsid-membership",
     "capsid-model",
     "capsid-network",
+    "capsid-nix",
     "capsid-oidc",
     "capsid-oci-spec",
     "capsid-p2p",
@@ -115,6 +116,7 @@ default-members = [
     "capsid-membership",
     "capsid-model",
     "capsid-network",
+    "capsid-nix",
     "capsid-oidc",
     "capsid-oci-spec",
     "capsid-p2p",
@@ -152,6 +154,7 @@ include = ["src/**", "/Cargo.toml", "/README.md"]
 
 [workspace.dependencies]
 capsid-authority = { version = "0.1.0-alpha.3", path = "capsid-authority" }
+capsid-nix = { version = "0.1.0-alpha.3", path = "capsid-nix" }
 capsid-worker-journal = { version = "0.1.0-alpha.3", path = "capsid-worker-journal" }
 capsid-image-catalog = { version = "0.1.0-alpha.3", path = "capsid-image-catalog" }
 capsid-database = { version = "0.1.0-alpha.3", path = "capsid-database" }
@@ -225,6 +228,7 @@ croner = { version = "5.0.1", default-features = false, features = ["std", "jiff
 flate2 = "1"
 fluent-uri = "0.4"
 futures-util = "0.3"
+globset = "0.4"
 goblin = "0.10"
 hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio"] }
 http = "1"
@@ -244,6 +248,7 @@ crc32fast = "1.5"
 jsonschema = { version = "0.59", default-features = false }
 kvm-ioctls = "0.25.1"
 libp2p = { version = "=0.57.1", default-features = false }
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
 nix = "0.31.3"
 openraft = "0.9.21"
 percent-encoding = "2"

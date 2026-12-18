@@ -27,12 +27,12 @@ const READ_ONLY: u32 = 0o444;
 
 const READ_ONLY_EXECUTABLE: u32 = 0o555;
 
-fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
+pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
     root.datasets_of(project).objects().join(digest.hex())
 }
 
 // What an interrupted copy of a file left, which the next one goes on from.
-fn partial(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
+pub(crate) fn partial(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
     root.datasets_of(project)
         .objects()
         .join(format!("{}.partial", digest.hex()))
@@ -147,7 +147,7 @@ pub fn receive(
 }
 
 // Moves a complete copy of a file into place, read-only, where nothing changes it again.
-fn publish(path: &Path, stored: &Path) -> Result<()> {
+pub(crate) fn publish(path: &Path, stored: &Path) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(READ_ONLY))?;
     Ok(capsid_host::rename_durable(path, stored)?)
 }
@@ -162,6 +162,19 @@ fn read_piece(path: &Path, offset: u64, limit: usize) -> Result<Vec<u8>> {
 
 pub(crate) fn read_manifest(root: &StateRoot, key: &Key) -> Result<Vec<u8>> {
     fs::read(manifest_path(root, key)).map_err(absent)
+}
+
+// One file of a version that this host holds, to read whole.
+pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
+    let manifest = Manifest::decode(&read_manifest(root, key)?)?;
+    let listed = manifest
+        .entries
+        .values()
+        .any(|entry| matches!(entry, Entry::File { digest, .. } if digest == file));
+    if !listed {
+        return Err(Error::not_found(format!("the version has no file {file}")));
+    }
+    File::open(object(root, key.project, file)).map_err(absent)
 }
 
 // A piece of the manifest, or of one of the version's files.

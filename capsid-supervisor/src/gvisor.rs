@@ -165,13 +165,16 @@ fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox
         let Some(pinned) = mount.pinned.as_ref().filter(|_| mount.writes()) else {
             continue;
         };
+        let writer = dataset::Writer {
+            instance: config.instance,
+            attempt: config.attempt,
+            dataset: pinned.dataset,
+            project: pinned.project,
+        };
         if let Err(error) = dataset::collect(
             state,
             &sandbox.written_dataset(index),
-            config.instance,
-            config.attempt,
-            pinned.dataset,
-            pinned.project,
+            &writer,
             mib(u64::from(config.spec.resources.writable_mib)),
         ) {
             diagnostic::error!(

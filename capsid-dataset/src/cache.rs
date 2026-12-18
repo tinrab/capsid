@@ -14,7 +14,7 @@ use capsid_protocol::ContentDigest;
 use rustix::fs::statvfs;
 use serde::{Deserialize, Serialize};
 
-use crate::{Key, files};
+use crate::{Key, disk::remove_disk, files};
 
 // A file that no version names yet may belong to an upload that goes on.
 const UPLOAD_GRACE: Duration = Duration::from_millis(DAY_MS);
@@ -57,11 +57,17 @@ fn versions(root: &StateRoot) -> Result<Vec<Stored>> {
                 continue;
             };
             let key = Key { project, manifest };
-            let tree = fs::metadata(files::checked_out(root, &key)).ignore_not_found()?;
-            let used = match tree {
-                Some(tree) => tree.modified()?,
-                None => entry.metadata()?.modified()?,
-            };
+            // A version is used through its tree or its disk.
+            let mut used = entry.metadata()?.modified()?;
+            for copy in [
+                files::checked_out(root, &key),
+                root.dataset_disk(project, &key.manifest),
+            ] {
+                if let Some(metadata) = fs::metadata(copy).ignore_not_found()? {
+                    used = used.max(metadata.modified()?);
+                }
+            }
+
             stored.push(Stored { key, used });
         }
     }
@@ -72,7 +78,7 @@ fn remove_version(root: &StateRoot, key: &Key) -> Result<()> {
     let directory = key.directory(root);
     fs::remove_file(directory.manifests().join(key.manifest.hex())).ignore_not_found()?;
     fs::remove_dir_all(files::checked_out(root, key)).ignore_not_found()?;
-    Ok(())
+    remove_disk(root, key)
 }
 
 // Removes the files that no stored version names and that were last written

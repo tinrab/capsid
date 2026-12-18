@@ -38,6 +38,7 @@ impl Attachments {
         self.sessions.check()?;
         self.copy.check()?;
         self.copy.set_owner(agent.copy_owner()?);
+        self.copy.set_outputs(agent.finished_outputs());
         self.forwarding.set_ready(agent.publication_ready());
         self.forwarding.set_active(agent.forwarding_active());
         Ok(())

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Publish versions of datasets and read them from gVisor sandboxes on two workers.
+"""Publish versions of datasets and read them from sandboxes on two workers.
 
-The suite uploads a directory, mounts it read-only in many sandboxes on one copy,
-writes a new version from a sandbox, and checks which version later ones get. It
-also checks limits, sharing with projects below, and a worker killed while it copies.
+The suite uploads a directory, mounts it read-only in many gVisor sandboxes on one
+copy, writes a new version from a sandbox, and checks which version later ones get.
+A Firecracker VM reads a version from its disk, writes the next, and `dataset get`
+downloads it. It also checks limits, sharing with projects below, and a worker
+killed while it copies.
 
-Requires `runsc`.
+Requires `runsc` and KVM.
 """
 
 import hashlib
@@ -59,15 +61,17 @@ def main():
             cluster.join(index)
             start(index)
         first, second = cluster.nodes
-        session.command(
-            "image",
-            "import",
-            "--runtime",
-            "gvisor",
-            args.layout.resolve(),
-            "--name",
-            "base",
-        )
+        for runtime in ["gvisor", "firecracker"]:
+            session.command(
+                "image",
+                "import",
+                "--runtime",
+                runtime,
+                args.layout.resolve(),
+                "--name",
+                "base",
+                timeout=600,
+            )
 
         # A model as Hugging Face keeps it: content, and links to it.
         model = root / "model"
@@ -187,14 +191,26 @@ def main():
             assert told != allowed, (project, outcome)
         report.check("only_projects_below_mount_a_shared_dataset")
 
-        session.refused(
-            "run",
-            "--dataset",
-            "weights=/m",
-            "base",
-            contains="a VM cannot mount datasets",
-        )
-        report.check("a_vm_refuses_datasets")
+        vm = session.execute(
+            "run", "--rm", "--memory-mib", "256", "--dataset", "weights:2=/in",
+            "--dataset", "weights:new=/out", "--entrypoint", "/bin/busybox", "base", "--",
+            "sh", "-c",
+            "cat /in/weights; ! touch /in/x 2>/dev/null && set -- $(ls -ln /in/weights) && echo $3"
+            " && mkdir /out/vm && echo third weights > /out/vm/weights"
+            " && /bin/busybox ln -s vm/weights /out/weights",
+            timeout=300,
+        )  # fmt: skip
+        assert vm.stdout == "second weights\n0\n", vm
+        session.wait(lambda: newest("weights") == 3, timeout=60)
+        fetched = root / "fetched"
+        (fetched / "stale").mkdir(parents=True)
+        got = session.json("dataset", "get", "weights", fetched, "--delete")
+        assert got["version"] == 3 and got["removed"] == 1, got
+        assert (fetched / "weights").read_text() == "third weights\n"
+        assert (fetched / "weights").is_symlink()
+        again = session.json("dataset", "get", "weights", fetched)
+        assert again["fetched"] == 0 and again["kept"] == 1, again
+        report.check("a_vm_reads_a_version_writes_the_next_and_it_downloads")
 
         large = root / "large"
         large.mkdir()

@@ -1,0 +1,25 @@
+[package]
+name = "capsid-nix"
+description = "Nix store paths, binary cache metadata, signatures, and archives, read without Nix."
+version = "0.1.0-alpha.3"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-nix"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "nix", "nar", "narinfo"]
+categories = ["encoding"]
+include.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+capsid-protocol.workspace = true
+lzma-rust2.workspace = true
+ruzstd.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

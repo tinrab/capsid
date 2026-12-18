@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, fs, io::Read, path::Path, time::Duration};
 
 use capsid_core::{IgnoreNotFound, files, units::DAY_MS};
 use capsid_error::{Error, Result};
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Key,
+    archive::read_tree,
     cache::limit,
     files::{adopt, read_manifest},
     scan,
@@ -39,36 +40,64 @@ impl Output {
     }
 }
 
+// The attempt and the dataset that a new version belongs to.
+pub struct Writer {
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+
+    pub dataset: DatasetId,
+
+    pub project: ProjectId,
+}
+
 // Keeps what a sandbox wrote in `directory`, which is about to be unmounted. It
 // wrote at most `most` bytes, unless its files have holes.
-pub fn collect(
-    root: &StateRoot,
-    directory: &Path,
-    instance: InstanceId,
-    attempt: AttemptId,
-    dataset: DatasetId,
-    project: ProjectId,
-    most: u64,
-) -> Result<()> {
+pub fn collect(root: &StateRoot, directory: &Path, writer: &Writer, most: u64) -> Result<()> {
     let scanned = scan(directory, most)?;
-    let mut waiting = scanned.manifest.bytes();
+    make_room(root, scanned.manifest.bytes())?;
+    let key = adopt(root, writer.project, &scanned)?;
+    keep(root, writer, key)
+}
+
+// Keeps what a VM sent of a directory it wrote, as a tar of at most `most`
+// bytes of files. `finish` reads what is left of the stream and says whether
+// it was all that was promised; only then does the version count.
+pub fn collect_archive<R: Read>(
+    root: &StateRoot,
+    mut tar: R,
+    writer: &Writer,
+    most: u64,
+    finish: impl FnOnce(R) -> Result<()>,
+) -> Result<()> {
+    make_room(root, 0)?;
+    let key = read_tree(root, writer.project, &mut tar, most)?;
+    finish(tar)?;
+    keep(root, writer, key)
+}
+
+// Nothing can evict new versions, so they leave room for what sandboxes read.
+fn make_room(root: &StateRoot, adding: u64) -> Result<()> {
+    let mut waiting = adding;
     for output in outputs(root)? {
         waiting =
             waiting.saturating_add(Manifest::decode(&read_manifest(root, &output.key)?)?.bytes());
     }
 
-    // Nothing can evict these, so they leave room for what sandboxes read.
     if waiting > limit(root, None)? / 2 {
         return Err(Error::quota_exceeded(
             "too many new versions wait on this worker to be published",
         ));
     }
+    Ok(())
+}
 
+fn keep(root: &StateRoot, writer: &Writer, key: Key) -> Result<()> {
     let output = Output {
-        instance,
-        attempt,
-        dataset,
-        key: adopt(root, project, &scanned)?,
+        instance: writer.instance,
+        attempt: writer.attempt,
+        dataset: writer.dataset,
+        key,
         wanted: false,
     };
     files::private_directory(&root.dataset_outputs())?;

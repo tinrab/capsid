@@ -57,7 +57,7 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 | `gpu`               | none                                                   | Such as `"any"`, `"h100-80gb:2"`, or `"h100-80gb,a100-80gb"` in the order you prefer                                  |
 | `shm_mib`           | as in a [manifest](/docs/reference/manifest#resources) | The size of `/dev/shm`                                                                                                |
 | `datasets`          | none                                                   | Directories with [datasets](#datasetname-versionnone), such as `{"/model": "smollm:3"}`                               |
-| `runtime`           | `"firecracker"`                                        | `"gvisor"` is the default with `gpu` or `datasets`                                                                    |
+| `runtime`           | `"firecracker"`                                        | `"gvisor"` is the default with `gpu`                                                                                  |
 | `egress`            | `"none"`                                               | `"public"` for internet access                                                                                        |
 | `env`               | none                                                   | Variables                                                                                                             |
 | `secrets`           | none                                                   | Variables from secrets, such as `{"API_KEY": "api-key"}`                                                              |
@@ -194,7 +194,7 @@ image = (
 | `pip(*packages, index_url=None)` | Installs Python packages                           |
 | `run(script, ...)`               | Runs a shell script and keeps the files it changed |
 
-Each step runs in a sandbox, and prints its output.
+`capsid image build-steps` runs the steps, each in a sandbox, as [Images from steps](/docs/concepts/images#images-from-steps) describes.
 Its result is kept as an image, so the step runs again only if the base image, the step, or one before it changes.
 
 `run` also takes `cpus`, `memory_mib`, `writable_mib`, `gpu`, `secrets`, `timeout`, and `egress="none"` for a step that needs no internet.
@@ -369,7 +369,7 @@ finally:
 | `writable_mib` | 1,024           |                                                           |
 | `gpu`          | none            | As for a function                                         |
 | `datasets`     | none            | As for a function                                         |
-| `runtime`      | `"firecracker"` | `"gvisor"` is the default with `gpu` or `datasets`        |
+| `runtime`      | `"firecracker"` | `"gvisor"` is the default with `gpu`                      |
 | `egress`       | `"none"`        | `"public"` for internet access                            |
 | `env`          | none            | Variables                                                 |
 | `secrets`      | none            | Variables from secrets                                    |

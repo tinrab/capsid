@@ -5,6 +5,7 @@ mod guest;
 pub mod gvisor;
 pub mod host;
 mod monitor;
+mod outputs;
 pub mod snapshot;
 mod startup;
 

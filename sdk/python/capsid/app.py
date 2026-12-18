@@ -581,7 +581,7 @@ class App:
             egress=egress,
             environment=dict(env or {}),
             secrets=dict(secrets or {}),
-            runtime=runtime or ("gvisor" if gpu or datasets else "firecracker"),
+            runtime=runtime or ("gvisor" if gpu else "firecracker"),
             gpu=gpu,
             shm_mib=shm_mib,
             datasets=dict(datasets or {}),
@@ -607,7 +607,7 @@ class App:
         if roots:
             self._code = self._push(roots.pop())
         for image, runtime in dict.fromkeys(item.options.source for item in declared):
-            self._images[image, runtime] = build(image, runtime, self.labels, self.cli)
+            self._images[image, runtime] = build(image, runtime, self.cli)
 
     def _push(self, root):
         import tempfile

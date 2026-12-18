@@ -28,7 +28,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::output;
+use crate::output::{self, Output};
 
 enum Source {
     Regular(File),
@@ -94,7 +94,27 @@ impl Drop for ReaderTask {
 pub(crate) struct Terminal {
     input: Option<Source>,
     console: Option<Console>,
-    events: bool,
+    sink: Sink,
+}
+
+// Where a command's output goes: to this process's stdout and stderr, as
+// `--json` events on stdout, or all to stderr, which leaves stdout to what the
+// CLI prints itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sink {
+    Streams,
+    Events,
+    Stderr,
+}
+
+impl Sink {
+    pub(crate) fn of(output: Output) -> Self {
+        if output.json {
+            Self::Events
+        } else {
+            Self::Streams
+        }
+    }
 }
 
 // One line of `capsid exec --json`: output keeps its stream, so a caller can
@@ -139,8 +159,8 @@ pub(crate) fn write_event(out: &mut impl Write, event: &OutputEvent) -> Result<(
 }
 
 impl Terminal {
-    pub(crate) fn events(mut self, events: bool) -> Self {
-        self.events = events;
+    pub(crate) fn sink(mut self, sink: Sink) -> Self {
+        self.sink = sink;
         self
     }
 
@@ -226,7 +246,7 @@ impl Terminal {
         Ok(Self {
             input,
             console,
-            events: false,
+            sink: Sink::Streams,
         })
     }
 
@@ -277,7 +297,7 @@ impl Terminal {
             }
         }));
         let mut exchange = Exchange {
-            events: self.events,
+            sink: self.sink,
             offset,
             pending: None,
             next_size: None,
@@ -351,7 +371,7 @@ impl Terminal {
 const HUNG_UP: &str = "local terminal hung up; guest command remains running";
 
 struct Exchange {
-    events: bool,
+    sink: Sink,
     offset: u64,
     pending: Option<Input>,
     next_size: Option<Size>,
@@ -394,24 +414,26 @@ impl Exchange {
                 self.offset = offset
                     .checked_add(len_u64(bytes.len()))
                     .ok_or_else(|| Error::internal("output offset overflow"))?;
-                if self.events {
-                    write_event(
+                match self.sink {
+                    Sink::Events => write_event(
                         &mut output::stdout(),
                         &OutputEvent::data(stderr, start, bytes),
-                    )?;
-                } else if stderr {
-                    let mut stderr = io::stderr();
-                    stderr.write_all(&bytes)?;
-                    stderr.flush()?;
-                } else {
-                    let mut stdout = output::stdout();
-                    stdout.write_all(&bytes)?;
-                    stdout.flush()?;
+                    )?,
+                    Sink::Streams if !stderr => {
+                        let mut stdout = output::stdout();
+                        stdout.write_all(&bytes)?;
+                        stdout.flush()?;
+                    }
+                    Sink::Streams | Sink::Stderr => {
+                        let mut stderr = io::stderr();
+                        stderr.write_all(&bytes)?;
+                        stderr.flush()?;
+                    }
                 }
                 Ok(None)
             }
             Event::Gap { offset: first } if first >= offset => {
-                if self.events {
+                if self.sink == Sink::Events {
                     write_event(
                         &mut output::stdout(),
                         &OutputEvent::Gap {
@@ -427,7 +449,7 @@ impl Exchange {
                 Ok(None)
             }
             Event::Exit { outcome } => {
-                if self.events {
+                if self.sink == Sink::Events {
                     write_event(&mut output::stdout(), &OutputEvent::Exit { outcome })?;
                 }
                 Ok(Some(outcome))

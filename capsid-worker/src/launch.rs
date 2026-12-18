@@ -142,8 +142,13 @@ impl Worker {
         drop(validation);
         // The cache evicts the images that were unused for the longest first.
         ArtifactCache::open(&self.root).mark_used(&instance.spec.image)?;
+        // A VM mounts a version as a disk, a container as a directory.
         for key in instance.spec.datasets.iter().filter_map(dataset::Key::of) {
-            dataset::check_out(&self.root, &key)?;
+            if instance.spec.runtime == Runtime::Firecracker {
+                dataset::disk(&self.root, &key)?;
+            } else {
+                dataset::check_out(&self.root, &key)?;
+            }
         }
 
         let directory = self.root.attempt(instance.attempt);

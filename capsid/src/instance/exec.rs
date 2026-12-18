@@ -20,7 +20,7 @@ use tokio::time::{self, Instant};
 use crate::{
     cli::{RequestArgs, parse},
     exit,
-    instance::terminal::{self, Terminal},
+    instance::terminal::{self, Sink, Terminal},
     output::{self, Output},
     wait,
 };
@@ -108,7 +108,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
             attempt: args.attempt.unwrap_or(instance.attempt),
             request,
         };
-        let terminal = Terminal::prepare(false, false)?.events(output.json);
+        let terminal = Terminal::prepare(false, false)?.sink(Sink::of(output));
         return reattach(client, &selected, terminal, args.output_offset).await;
     }
 
@@ -152,7 +152,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
         stdin: args.interactive,
         tty: args.tty,
     };
-    let terminal = Terminal::prepare(args.interactive, args.tty)?.events(output.json);
+    let terminal = Terminal::prepare(args.interactive, args.tty)?.sink(Sink::of(output));
     let exec = Session {
         terminal,
         options,
@@ -346,13 +346,12 @@ pub(crate) async fn finish(
 }
 
 // Runs `argv` in an instance's current attempt with its output streamed to
-// this terminal, as `capsid exec` does without options, and returns its exit
-// code.
+// stderr, so that stdout keeps what the command prints of its own, and
+// returns its exit code.
 pub(crate) async fn streamed(
     client: &Client,
     instance: &Instance,
     argv: Vec<String>,
-    output: Output,
 ) -> Result<ExitCode> {
     let selected = Selected {
         instance: instance.id,
@@ -360,7 +359,7 @@ pub(crate) async fn streamed(
         request: RequestId::new(),
     };
     let exec = Session {
-        terminal: Terminal::prepare(false, false)?.events(output.json),
+        terminal: Terminal::prepare(false, false)?.sink(Sink::Stderr),
         options: session::Options {
             stdin: false,
             tty: false,

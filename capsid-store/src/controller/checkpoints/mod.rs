@@ -238,6 +238,12 @@ pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instanc
             "checkpoints with private-network attachments are not supported",
         ));
     }
+
+    if !instance.spec.datasets.is_empty() {
+        return Err(StoreError::conflict(
+            "checkpoints of a VM that mounts datasets are not supported",
+        ));
+    }
     Ok(())
 }
 

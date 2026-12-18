@@ -34,16 +34,16 @@ pub struct Process<'a> {
 }
 
 // Adds `layer` on top of the image `manifest` names in the OCI layout at
-// `root`, with `process` as its defaults, and leaves the layout naming only
-// the new image. The environment stays the base image's, so values a sandbox
-// got at launch, such as secrets, never enter the image. Returns the new
-// manifest's digest.
+// `root`, with `process`, if any, as its defaults, and leaves the layout
+// naming only the new image. The environment stays the base image's, so
+// values a sandbox got at launch, such as secrets, never enter the image.
+// Returns the new manifest's digest.
 pub fn extend(
     root: &Path,
     reference: Option<&str>,
     manifest: &ContentDigest,
     layer: &Layer<'_>,
-    process: &Process<'_>,
+    process: Option<&Process<'_>>,
 ) -> Result<ContentDigest> {
     let layout = Layout::open(root)?;
     let descriptor = selected(&layout, reference, manifest)?;
@@ -61,19 +61,21 @@ pub fn extend(
             ..History::default()
         });
     configuration.created = None;
-    let config = configuration.config.get_or_insert_with(Default::default);
-    let entrypoint = config.entrypoint.clone().unwrap_or_default();
-    match process.argv.strip_prefix(entrypoint.as_slice()) {
-        Some(command) if !entrypoint.is_empty() => config.cmd = Some(command.to_vec()),
-        _ => {
-            config.entrypoint = None;
-            config.cmd = Some(process.argv.to_vec());
+    if let Some(process) = process {
+        let config = configuration.config.get_or_insert_with(Default::default);
+        let entrypoint = config.entrypoint.clone().unwrap_or_default();
+        match process.argv.strip_prefix(entrypoint.as_slice()) {
+            Some(command) if !entrypoint.is_empty() => config.cmd = Some(command.to_vec()),
+            _ => {
+                config.entrypoint = None;
+                config.cmd = Some(process.argv.to_vec());
+            }
         }
-    }
 
-    config.working_dir = Some(process.working_directory.to_owned());
-    config.user = Some(process.user.to_owned());
-    config.stop_signal = Some(process.stop_signal.clone());
+        config.working_dir = Some(process.working_directory.to_owned());
+        config.user = Some(process.user.to_owned());
+        config.stop_signal = Some(process.stop_signal.clone());
+    }
 
     let configuration = write_blob(&layout.root, &json::to_vec(&configuration)?)?;
     base.media_type = Some(MediaType::ImageManifest);

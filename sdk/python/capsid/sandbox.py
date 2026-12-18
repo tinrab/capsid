@@ -362,7 +362,7 @@ class Sandbox:
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
         command += ["--egress", egress]
         if runtime is None:
-            runtime = "gvisor" if gpu or datasets else "firecracker"
+            runtime = "gvisor" if gpu else "firecracker"
         command += ["--runtime", runtime]
         if gpu is not None:
             command += ["--gpu", gpu]

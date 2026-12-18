@@ -2,7 +2,7 @@ pub mod route;
 
 use std::borrow::Cow;
 
-use capsid_core::{Category, encoding, len_u64};
+use capsid_core::{Category, encoding, is_default, len_u64};
 use capsid_protocol::{ExecOverrides, copy, forwarding, fs, session};
 use serde::{Deserialize, Serialize};
 
@@ -368,6 +368,11 @@ pub struct CommitRequest {
     // The runtime to prepare the image for; the sandbox's own by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
+
+    // The image runs what its base runs, rather than the sandbox's command,
+    // working directory, and user.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub base_process: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

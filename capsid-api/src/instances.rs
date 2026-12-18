@@ -295,6 +295,11 @@ async fn copy_files(
                 "an operation on one file goes to the instance's `fs` route",
             ));
         }
+        copy::Action::Tree { .. } => {
+            return Err(Error::invalid(
+                "a new version of a dataset leaves the sandbox when its program succeeds",
+            ));
+        }
         copy::Action::Download { .. } | copy::Action::Upload { .. } => {}
     }
 

@@ -267,6 +267,19 @@ pub struct Missing {
     pub offset: u64,
 }
 
+// A piece of a version's manifest, or of one of its files, that a client reads
+// from `offset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Piece {
+    pub manifest: ContentDigest,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ContentDigest>,
+
+    pub offset: u64,
+}
+
 // Publishes a version whose files were all uploaded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

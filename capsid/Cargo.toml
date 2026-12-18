@@ -44,6 +44,7 @@ capsid-recovery.workspace = true
 capsid-task.workspace = true
 clap.workspace = true
 futures-util.workspace = true
+globset.workspace = true
 rmcp.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 schemars.workspace = true

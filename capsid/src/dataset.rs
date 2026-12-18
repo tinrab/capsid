@@ -1,22 +1,26 @@
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    path::PathBuf,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use capsid_client::Client;
+use capsid_core::{IgnoreNotFound, Scratch, len_u64};
 use capsid_dataset::scan;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name, Selector,
+    Name, Selector, Validate as _,
     api::route,
     dataset::{
-        CHUNK_BYTES, CreateRequest, Dataset, Inspection, Missing, PublishRequest, RemoveRequest,
-        ShareRequest, Version,
+        CHUNK_BYTES, CreateRequest, Dataset, Entry, Inspection, Manifest, Missing, PublishRequest,
+        RemoveRequest, ShareRequest, Version,
     },
 };
+use capsid_protocol::{ContentDigest, HashingWriter};
 use clap::{Subcommand, ValueEnum};
+use serde::Serialize;
 use tokio::task;
 
 use crate::{
@@ -51,6 +55,22 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         request: RequestArgs,
+    },
+
+    #[command(about = "Download a version into a directory, skipping files it holds already")]
+    Get {
+        dataset: Selector,
+
+        directory: PathBuf,
+
+        #[arg(long, help = "The version to download; the newest by default")]
+        version: Option<u32>,
+
+        #[arg(
+            long,
+            help = "Remove what the directory holds that the version doesn't"
+        )]
+        delete: bool,
     },
 
     Ls,
@@ -90,6 +110,25 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             directory,
             request,
         } => put(client, &dataset, directory, request, output).await?,
+        Command::Get {
+            dataset,
+            directory,
+            version,
+            delete,
+        } => {
+            let got = get(client, &dataset, &directory, version, delete).await?;
+            output.show(&got, |out| {
+                writeln!(
+                    out,
+                    "{dataset}:{} into {}: {} files fetched, {} kept, {} removed",
+                    got.version,
+                    directory.display(),
+                    got.fetched,
+                    got.kept,
+                    got.removed
+                )
+            })?;
+        }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
             let found: Inspection = client.get(&route::dataset(&args.target)).await?;
@@ -190,4 +229,186 @@ async fn put(
         writeln!(out, "{dataset}:{}", version.number)
     })?;
     Ok(())
+}
+
+#[derive(Serialize)]
+pub(crate) struct Got {
+    pub(crate) version: u32,
+
+    pub(crate) fetched: u64,
+
+    pub(crate) kept: u64,
+
+    pub(crate) removed: u64,
+}
+
+// Downloads a version into `directory`. A file that is there with the same
+// contents stays; a link in the way of a directory is replaced, so nothing is
+// written outside `directory`.
+pub(crate) async fn get(
+    client: &Client,
+    dataset: &Selector,
+    directory: &Path,
+    version: Option<u32>,
+    delete: bool,
+) -> Result<Got> {
+    let found: Inspection = client.get(&route::dataset(dataset)).await?;
+    let chosen = match version {
+        Some(number) => found.versions.iter().find(|found| found.number == number),
+        None => found.versions.first(),
+    }
+    .ok_or_else(|| Error::not_found(format!("{dataset} has no such version")))?;
+    let manifest = Manifest::decode(&read_manifest(client, dataset, &chosen.manifest).await?)?;
+    manifest.validate()?;
+    fs::create_dir_all(directory)?;
+    let mut got = Got {
+        version: chosen.number,
+        fetched: 0,
+        kept: 0,
+        removed: 0,
+    };
+    for (name, entry) in &manifest.entries {
+        let path = directory.join(name);
+        match entry {
+            Entry::Directory => match fs::symlink_metadata(&path).ignore_not_found()? {
+                Some(metadata) if metadata.is_dir() => {}
+                Some(_) => {
+                    fs::remove_file(&path)?;
+                    fs::create_dir(&path)?;
+                }
+                None => fs::create_dir(&path)?,
+            },
+            Entry::Link { target } => {
+                if fs::read_link(&path).ok().as_deref() != Some(Path::new(target)) {
+                    remove_any(&path)?;
+                    symlink(target, &path)?;
+                }
+            }
+            Entry::File {
+                digest, executable, ..
+            } => {
+                if holds(&path, digest)? {
+                    got.kept += 1;
+                } else {
+                    download(client, dataset, &chosen.manifest, digest, &path).await?;
+                    got.fetched += 1;
+                }
+
+                let mode = if *executable { 0o755 } else { 0o644 };
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+            }
+        }
+    }
+
+    if delete {
+        got.removed = remove_unlisted(directory, "", &manifest)?;
+    }
+    Ok(got)
+}
+
+fn piece_path(
+    dataset: &Selector,
+    manifest: &ContentDigest,
+    file: Option<&ContentDigest>,
+    offset: u64,
+) -> String {
+    let target = format!(
+        "{}?manifest={manifest}&offset={offset}",
+        route::dataset_files(dataset)
+    );
+    match file {
+        Some(file) => format!("{target}&file={file}"),
+        None => target,
+    }
+}
+
+async fn read_manifest(
+    client: &Client,
+    dataset: &Selector,
+    manifest: &ContentDigest,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        let piece = client
+            .get_bytes(&piece_path(dataset, manifest, None, len_u64(bytes.len())))
+            .await?;
+        if piece.is_empty() {
+            return Ok(bytes);
+        }
+
+        bytes.extend_from_slice(&piece);
+    }
+}
+
+// Writes a file beside where it goes and moves it there once its contents
+// match their digest.
+async fn download(
+    client: &Client,
+    dataset: &Selector,
+    manifest: &ContentDigest,
+    digest: &ContentDigest,
+    path: &Path,
+) -> Result<()> {
+    let staging = Scratch::new(path.with_file_name(format!(".{}.capsid-part", digest.hex())));
+    let mut writer = HashingWriter::new(File::create(staging.path())?);
+    loop {
+        let offset = writer.length();
+        let piece = client
+            .get_bytes(&piece_path(dataset, manifest, Some(digest), offset))
+            .await?;
+        if piece.is_empty() {
+            break;
+        }
+
+        writer.write_all(&piece)?;
+    }
+
+    if writer.digest() != *digest {
+        return Err(Error::internal(format!(
+            "{} differs from its digest",
+            path.display()
+        )));
+    }
+
+    writer.into_inner().sync_all()?;
+    remove_any(path)?;
+    staging.persist(path)?;
+    Ok(())
+}
+
+fn holds(path: &Path, digest: &ContentDigest) -> Result<bool> {
+    match fs::symlink_metadata(path).ignore_not_found()? {
+        Some(metadata) if metadata.is_file() => {
+            Ok(ContentDigest::read(File::open(path)?)? == *digest)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn remove_any(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path).ignore_not_found()? {
+        Some(metadata) if metadata.is_dir() => fs::remove_dir_all(path)?,
+        Some(_) => fs::remove_file(path)?,
+        None => {}
+    }
+    Ok(())
+}
+
+fn remove_unlisted(directory: &Path, prefix: &str, manifest: &Manifest) -> Result<u64> {
+    let mut removed = 0;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        match manifest.entries.get(&name) {
+            None => {
+                remove_any(&entry.path())?;
+                removed += 1;
+            }
+            Some(Entry::Directory) => {
+                removed += remove_unlisted(&entry.path(), &format!("{name}/"), manifest)?;
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(removed)
 }

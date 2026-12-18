@@ -4,6 +4,7 @@ use std::{
     io,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
+    process::Command,
     sync::Mutex,
     time::{Duration, SystemTime},
 };
@@ -16,6 +17,7 @@ use capsid_model::{
     dataset::{Entry, Missing},
 };
 use capsid_protocol::ContentDigest;
+use tar::EntryType;
 
 use super::*;
 use crate::files::adopt;
@@ -216,15 +218,13 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
     let (instance, attempt) = (InstanceId::new(), AttemptId::new());
     let written = directory.path().join("model");
     let project = ProjectId::DEFAULT;
-    collect(
-        &worker,
-        &written,
+    let writer = Writer {
         instance,
         attempt,
-        DatasetId::new(),
+        dataset: DatasetId::new(),
         project,
-        u64::MAX,
-    )?;
+    };
+    collect(&worker, &written, &writer, u64::MAX)?;
     settle(&worker, attempt, true)?;
     let output = outputs(&worker)?.pop().ok_or("no output")?;
     assert!(output.wanted);
@@ -239,15 +239,7 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
     discard(&worker, &output)?;
     assert_eq!(outputs(&worker)?.len(), 0);
 
-    collect(
-        &worker,
-        &written,
-        instance,
-        attempt,
-        DatasetId::new(),
-        project,
-        u64::MAX,
-    )?;
+    collect(&worker, &written, &writer, u64::MAX)?;
     settle(&worker, attempt, false)?;
     assert_eq!(outputs(&worker)?.len(), 0);
     Ok(())
@@ -315,5 +307,84 @@ fn test_one_copy_serves_every_name_of_a_program() -> Result {
         fs::metadata(tree.join("a"))?.permissions().mode() & 0o777,
         0o555
     );
+    Ok(())
+}
+
+fn archive(entries: &[(&str, EntryType, &str)]) -> Result<Vec<u8>> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, kind, content) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(*kind);
+        let script = Path::new(name).extension().is_some_and(|extension| extension == "sh");
+        header.set_mode(if script { 0o755 } else { 0o644 });
+        match kind {
+            EntryType::Symlink | EntryType::Link => {
+                header.set_size(0);
+                builder.append_link(&mut header, name, content)?;
+            }
+            _ => {
+                header.set_size(content.len() as u64);
+                builder.append_data(&mut header, name, content.as_bytes())?;
+            }
+        }
+    }
+    Ok(builder.into_inner()?)
+}
+
+#[test]
+fn test_a_tree_from_a_guest_becomes_a_version() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let tar = archive(&[
+        ("renders", EntryType::Directory, ""),
+        ("renders/a.png", EntryType::Regular, "pixels"),
+        ("renders/run.sh", EntryType::Regular, "#!/bin/sh"),
+        ("latest.png", EntryType::Symlink, "renders/a.png"),
+    ])?;
+    let key = read_tree(&root, ProjectId::DEFAULT, tar.as_slice(), u64::MAX)?;
+    let tree = check_out(&root, &key)?;
+    assert_eq!(fs::read_to_string(tree.join("latest.png"))?, "pixels");
+    assert_eq!(
+        fs::metadata(tree.join("renders/run.sh"))?.mode() & 0o777,
+        0o555
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_tree_from_a_guest_may_hold_only_files_directories_and_inner_links() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    for entries in [
+        vec![("escape", EntryType::Symlink, "../../etc/passwd")],
+        vec![("fifo", EntryType::Fifo, "")],
+        vec![
+            ("a", EntryType::Regular, "one"),
+            ("b", EntryType::Link, "a"),
+        ],
+        vec![("big", EntryType::Regular, "more than ten bytes")],
+    ] {
+        let tar = archive(&entries)?;
+        assert!(read_tree(&root, ProjectId::DEFAULT, tar.as_slice(), 10).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_version_becomes_one_disk_owned_by_root() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let scanned = model(directory.path(), "weights of a model")?;
+    let key = adopt(&root, ProjectId::DEFAULT, &scanned)?;
+    let disk = disk(&root, &key)?;
+    assert_eq!(super::disk(&root, &key)?, disk);
+    assert_eq!(fs::metadata(&disk)?.mode() & 0o777, 0o444);
+    let listing = Command::new("debugfs")
+        .args(["-R", "stat /blobs/weights"])
+        .arg(&disk)
+        .output()?;
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(listing.contains("User:     0"), "{listing}");
+    assert!(listing.contains("Size: 18"), "{listing}");
     Ok(())
 }

@@ -56,9 +56,16 @@ pub enum Action {
     },
 
     // The changes the running application made to its image, as an
-    // uncompressed OCI layer: the guest answers `Ready`, a `Layer`, the tar
-    // bytes, and `Complete`, and keeps the application paused meanwhile.
+    // uncompressed OCI layer: the guest answers `Ready`, a `Measured`, the
+    // tar bytes, and `Complete`, and keeps the application paused meanwhile.
     Layer,
+
+    // A directory the application wrote, as a tar of its directories, files,
+    // and links: the guest answers as for `Layer`.
+    Tree {
+        #[serde(with = "encoding")]
+        path: Vec<u8>,
+    },
 
     // One operation on the running application's files: the guest answers
     // one `fs::Reply`, takes no copy slot, and keeps no receipt.
@@ -70,14 +77,14 @@ pub enum Action {
 impl Action {
     pub fn path(&self) -> Option<&[u8]> {
         match self {
-            Self::Download { path } | Self::Upload { path, .. } => Some(path),
+            Self::Download { path } | Self::Upload { path, .. } | Self::Tree { path } => Some(path),
             Self::Layer | Self::Fs { .. } => None,
         }
     }
 
     pub fn deadline(&self) -> Duration {
         match self {
-            Self::Layer => LAYER_DEADLINE,
+            Self::Layer | Self::Tree { .. } => LAYER_DEADLINE,
             Self::Fs { .. } => fs::DEADLINE,
             Self::Download { .. } | Self::Upload { .. } => DEADLINE,
         }
@@ -124,12 +131,12 @@ pub enum Response {
     Uncertain { message: String },
 }
 
-// What follows a layer's `Ready`: the size and SHA-256 of the tar bytes
-// after it, which is also the layer's OCI digest and diff ID, or why the
-// guest could not write the layer.
+// What follows the `Ready` of a layer or a tree: the size and SHA-256 of the
+// tar bytes after it, which for a layer is also its OCI digest and diff ID, or
+// why the guest could not write the tar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Layer {
+pub enum Measured {
     Measured { bytes: u64, digest: ContentDigest },
 
     Rejected { message: String },

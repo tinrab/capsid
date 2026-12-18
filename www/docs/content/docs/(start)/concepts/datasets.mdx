@@ -9,7 +9,7 @@ Use it for files that many sandboxes read and that rarely change, such as the we
 ```sh
 capsid dataset create weights
 capsid dataset put weights ./model
-capsid run --rm --runtime gvisor --dataset weights=/models IMAGE -- ls /models
+capsid run --rm --dataset weights=/models IMAGE -- ls /models
 ```
 
 A [volume](/docs/concepts/storage#volumes) is the opposite: one instance uses it at a time and can write to it.
@@ -39,12 +39,24 @@ If the project has no room for the new version, the worker keeps the files and t
 The files together can't be larger than the sandbox's writable disk, and a file with holes counts in full.
 New versions that wait on a worker can take half of its room for datasets.
 One that doesn't fit is dropped.
-Only the `gvisor` runtime can write versions.
+The `gvisor` and `firecracker` runtimes can write versions.
+
+## Download a version
+
+`capsid dataset get` copies the newest version, or the one `--version` names, into a directory:
+
+```sh
+capsid dataset get weights ./model
+```
+
+Files that are there with the same contents stay, so a second `get` fetches only what changed.
+`--delete` also removes what the directory holds that the version doesn't.
 
 ## Where the files are
 
 The controllers keep every version.
 A worker copies a version when the first sandbox there needs it, and all sandboxes on the worker share that copy.
+For VMs, the worker also makes one read-only disk of the version, which every VM there that reads it gets as a drive.
 An interrupted copy or upload goes on where it stopped, and every file is checked against its SHA-256 digest.
 
 Capsid prefers a worker that has the version already.
@@ -68,7 +80,7 @@ They can't write to it or list its files through the API.
 | ------------- | ---- | ------------------- |
 | `gvisor`      | Yes  | Yes                 |
 | `docker`      | Yes  | No                  |
-| `firecracker` | No   | No                  |
+| `firecracker` | Yes  | Yes                 |
 | `host`        | No   | No                  |
 
 A version has at most 20,000 files and directories, and a file at most 1 TiB.

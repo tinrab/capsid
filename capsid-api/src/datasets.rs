@@ -4,7 +4,7 @@ use axum::{
     Json,
     body::{self, Body},
     extract::{Path, Query},
-    routing::{get, post, put},
+    routing::{get, post},
 };
 use capsid_core::units::MIB;
 use capsid_dataset as dataset;
@@ -15,7 +15,7 @@ use capsid_model::{
     api::route,
     dataset::{
         CHUNK_BYTES, CreateRequest, Dataset, Inspection, MAX_MANIFEST_BYTES, Manifest, Missing,
-        PublishRequest, RemoveRequest, ShareRequest, Version,
+        Piece, PublishRequest, RemoveRequest, ShareRequest, Version,
     },
 };
 use serde::de::DeserializeOwned;
@@ -129,6 +129,39 @@ async fn receive(
     .await?
 }
 
+// A piece of a version that a client downloads. The manifest must be one of
+// the dataset's versions, so nothing else of the project is read through it.
+async fn read(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(piece): Query<Piece>,
+) -> Result<Vec<u8>> {
+    let found: Inspection = state.call(control::Inspect { target }).await?;
+    if !found
+        .versions
+        .iter()
+        .any(|version| version.manifest == piece.manifest)
+    {
+        return Err(Error::not_found("the dataset has no such version"));
+    }
+
+    let key = dataset::Key {
+        project: found.dataset.project,
+        manifest: piece.manifest,
+    };
+    let root = Arc::clone(&state.root);
+    task::spawn_blocking(move || {
+        dataset::read(
+            &root,
+            &key,
+            piece.file.as_ref(),
+            piece.offset,
+            to_usize(CHUNK_BYTES, "dataset piece limit")?,
+        )
+    })
+    .await?
+}
+
 async fn publish(state: ApiState, Path(target): Path<String>, body: Body) -> Result<Json<Version>> {
     let request: PublishRequest = large(body).await?;
     request.manifest.validate()?;
@@ -173,7 +206,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DATASET_FILES,
             record(ObjectKind::Dataset),
-            put(receive),
+            get(read).put(receive),
         )
         .route(
             route::DATASET_VERSIONS,

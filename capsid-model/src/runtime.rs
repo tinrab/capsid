@@ -41,11 +41,6 @@ impl Runtime {
         let missing = match self {
             Self::Host => return validate_host(demand),
             Self::Firecracker if demand.gpus => Some("gpus"),
-            Self::Firecracker if !demand.datasets.is_empty() => {
-                return Err(Error::unsupported(
-                    "a VM cannot mount datasets yet; use the gvisor or docker runtime, or a volume",
-                ));
-            }
             Self::Firecracker if demand.vcpus > MAX_VM_VCPUS => {
                 return Err(Error::unsupported(format!(
                     "a VM has at most {MAX_VM_VCPUS} vCPUs; the gvisor runtime takes more"

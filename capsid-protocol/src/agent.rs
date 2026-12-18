@@ -52,8 +52,12 @@ pub enum GuestAction {
         user: String,
     },
 
+    // Mounts the drives, and makes the empty directories where the application
+    // writes new versions of datasets.
     MountVolumes {
         mounts: Vec<volume::Mount>,
+
+        outputs: Vec<String>,
     },
 
     // Syncs and freezes one mounted volume so the host can copy a consistent

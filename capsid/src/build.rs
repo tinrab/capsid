@@ -162,7 +162,7 @@ async fn build(
     }
 
     argv.extend(["--output".to_owned(), format!("type=oci,dest={OUTPUT}")]);
-    if exec::streamed(client, sandbox, argv, output).await? != ExitCode::SUCCESS {
+    if exec::streamed(client, sandbox, argv).await? != ExitCode::SUCCESS {
         return Err(Error::invalid(
             "the build failed; BuildKit's output is above",
         ));

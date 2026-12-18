@@ -90,7 +90,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
             Some(snapshot)
         }
         CopyAction::Download { .. } => None,
-        CopyAction::Layer => {
+        CopyAction::Layer | CopyAction::Tree { .. } => {
             return Err(Error::invalid(
                 "a stopped sandbox has no running changes to commit",
             ));

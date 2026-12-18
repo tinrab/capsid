@@ -35,6 +35,7 @@ use capsid_transfer::MANIFEST;
 use crate::{
     boot::Attempt,
     guest::{configure_volumes, stage_bundles},
+    outputs,
     snapshot::{self, Failure, Use},
     startup,
 };
@@ -539,6 +540,11 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 self.observe(ObservedState::Stopped {
                     outcome: Some(outcome),
                 });
+                // The state comes again on every poll; the versions leave once.
+                if outcome.succeeded() && self.deadlines.terminal.is_none() {
+                    outputs::collect(&self.channel, self.attempt.state, self.attempt.config);
+                }
+
                 let writes = self.attempt.config.spec.datasets.iter().any(Mount::writes);
                 let grace = if writes && outcome.succeeded() {
                     DATASET_GRACE

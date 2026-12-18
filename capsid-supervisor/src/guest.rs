@@ -42,34 +42,50 @@ pub(crate) fn stage_bundles(
 }
 
 pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {
-    // Docker and the gVisor launcher mount the volumes themselves, and the host
-    // runtime has none.
-    if config.spec.mounts.is_empty()
-        || matches!(
-            config.runtime,
-            RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_)
-        )
+    // Docker and the gVisor launcher mount volumes and datasets themselves,
+    // and the host runtime has none.
+    if matches!(
+        config.runtime,
+        RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_)
+    ) || config.spec.mounts.is_empty() && config.spec.datasets.is_empty()
     {
         return Ok(());
     }
 
-    let mounts = config
+    // The drives follow the boot order: volumes, then the versions it reads.
+    let volumes = config
         .spec
         .mounts
         .iter()
+        .map(|mount| (mount.target.clone(), mount.read_only));
+    let read = config
+        .spec
+        .datasets
+        .iter()
+        .filter(|mount| !mount.writes())
+        .map(|mount| (mount.target.clone(), true));
+    let mounts = volumes
+        .chain(read)
         .enumerate()
-        .map(|(index, mount)| {
+        .map(|(index, (target, read_only))| {
             Ok(Mount {
-                device: to_u8(index, "volume device index")?,
-                target: mount.target.clone(),
-                read_only: mount.read_only,
+                device: to_u8(index, "guest drive index")?,
+                target,
+                read_only,
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let outputs = config
+        .spec
+        .datasets
+        .iter()
+        .filter(|mount| mount.writes())
+        .map(|mount| mount.target.clone())
+        .collect();
     match channel.request(
         config.attempt,
         label::VOLUME_MOUNTS,
-        GuestAction::MountVolumes { mounts },
+        GuestAction::MountVolumes { mounts, outputs },
     )? {
         GuestResult::State {
             state: GuestState::Ready,

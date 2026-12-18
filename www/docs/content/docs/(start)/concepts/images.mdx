@@ -63,11 +63,43 @@ capsid run --rm my-numpy -- python3 -c 'import numpy; print(numpy.__version__)'
 ```
 
 The new image has the files you changed.
+It runs the sandbox's command, working directory, and user; `--base-process` keeps the base image's instead.
 It works for sandboxes of the `firecracker` and `gvisor` runtimes.
 The image is prepared for the same runtime, unless you name another with `--runtime`.
 
 Secrets that Capsid put in `/run/capsid` stay out of the image.
 If your program copied one to another file, it's in there.
+
+## Images from steps
+
+`capsid image build-steps` runs shell scripts one after another on a base image and saves each result as an image.
+List the steps in a TOML file:
+
+```toml title="steps.toml"
+[[steps]]
+run = "apt-get update && apt-get install -y ffmpeg"
+
+[[steps]]
+run = "pip install -r requirements.txt"
+inputs = ["requirements.txt"]
+secrets = { PIP_INDEX_URL = "pypi-mirror" }
+```
+
+```sh
+capsid image build-steps --base docker.io/library/python:3.13-slim --steps steps.toml
+```
+
+The command prints the name of the last step's image, `step-` and a SHA-256.
+That key comes from the key of the step before (the base image's manifest for the first), the script, and the contents of the step's `inputs`.
+A step whose image exists in your project, or one above it that [shares it](#sharing-with-other-projects), doesn't run again, so changing one step runs only that step and the ones after it.
+Resources, egress, and secrets aren't in the key.
+
+Each step runs with `/bin/sh -ec` in a Firecracker sandbox of the image before, unless `--runtime` names another.
+`inputs` are paths and globs relative to the file; they're copied in, the script starts in their directory, and they're removed before the commit.
+A step has public egress unless `egress = "none"`, and its `secrets` map environment variables to secrets of the project.
+It also takes `cpus` (2), `memory_mib` (2048), `writable_mib` (16384), `gpu`, and `timeout_s` (1800).
+Its output goes to standard error; a failed step stops the build and leaves no image.
+The images keep the base image's command, working directory, user, and environment.
 
 ## Code bundles
 

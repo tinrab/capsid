@@ -1,5 +1,6 @@
 pub mod prune;
 pub mod pull;
+pub mod steps;
 
 use capsid_core::{is_default, named_enum};
 use capsid_protocol::{

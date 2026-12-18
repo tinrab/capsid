@@ -1,7 +1,6 @@
 """Images that an app builds from steps, each saved as an image of its own."""
 
 import json
-import uuid
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -94,81 +93,46 @@ class Image:
         return Image(self.base, _steps=(*self.steps, step))
 
 
-def build(image: Image, runtime: str, labels: Mapping[str, str], cli: "Cli") -> str:
-    """The name of an image that holds every step, after running those that are missing."""
-    found = _find(cli, image.base, runtime)
-    if found is None:
-        cli.output("pull", "--runtime", runtime, image.base, timeout=BUILD_TIMEOUT)
-    if not image.steps:
-        return image.base
-    found = found or _find(cli, image.base, runtime)
+def build(image: Image, runtime: str, cli: "Cli") -> str:
+    """The name of an image that holds every step, after running those that are missing.
 
-    names = _names(found, image.steps)
-    start = len(names)
-    while start and _find(cli, names[start - 1], runtime) is None:
-        start -= 1
-    for index in range(start, len(names)):
-        source = names[index - 1] if index else image.base
-        _run_step(source, names[index], image.steps[index], runtime, labels, cli)
-    return names[-1]
+    `capsid image build-steps` pulls the base if the project lacks it and keys
+    each step by the one before it and its script.
+    """
+    import tempfile
+    from pathlib import Path
 
-
-def _find(cli, name, runtime):
-    """The digest of an image's manifest, if the image is ready for a runtime."""
-    for entry in cli.json("image", "ls"):
-        preparation = entry["preparation"]
-        ready = preparation["state"].get("image")
-        if ready and (entry["name"], preparation["request"]["runtime"]) == (
-            name,
+    with tempfile.TemporaryDirectory() as directory:
+        steps = Path(directory) / "steps.toml"
+        steps.write_text("".join(_table(step) for step in image.steps))
+        built = cli.json(
+            "image",
+            "build-steps",
+            "--base",
+            image.base,
+            "--steps",
+            steps,
+            "--runtime",
             runtime,
-        ):
-            return ready["manifest"]
-    return None
+            timeout=BUILD_TIMEOUT * (len(image.steps) + 1),
+        )
+    return built["image"]
 
 
-def _names(base, steps):
-    """One name for each step, from the content of the base and the steps so far."""
-    import hashlib
+def _table(step: Step) -> str:
+    """One `[[steps]]` table of the file `build-steps` reads."""
+    lines = ["[[steps]]", f"run = {_string(step.script)}"]
+    lines += [f"cpus = {step.cpus}", f"memory_mib = {step.memory_mib}"]
+    lines += [f"writable_mib = {step.writable_mib}", f"egress = {_string(step.egress)}"]
+    lines.append(f"timeout_s = {max(1, int(step.timeout))}")
+    if step.gpu is not None:
+        lines.append(f"gpu = {_string(step.gpu)}")
+    if step.secrets:
+        pairs = ", ".join(f"{_string(k)} = {_string(v)}" for k, v in step.secrets)
+        lines.append(f"secrets = {{ {pairs} }}")
+    return "\n".join(lines) + "\n\n"
 
-    names, key = [], base
-    for step in steps:
-        # What a step may use doesn't change what it makes.
-        key = hashlib.sha256(json.dumps([key, step.script]).encode()).hexdigest()
-        names.append(f"build-{key[:24]}")
-    return names
 
-
-def _run_step(source, name, step, runtime, labels, cli):
-    from capsid.errors import CapsidError
-    from capsid.remote import RemoteError
-    from capsid.sandbox import ExecError, Sandbox, SandboxError
-
-    try:
-        with Sandbox.create(
-            source,
-            name=f"{name}-{uuid.uuid4().hex[:8]}",
-            cpus=step.cpus,
-            memory_mib=step.memory_mib,
-            writable_mib=step.writable_mib,
-            gpu=step.gpu,
-            runtime=runtime,
-            secrets=dict(step.secrets),
-            egress=step.egress,
-            labels=labels,
-            cli=cli,
-        ) as builder:
-            builder.exec(
-                "/bin/sh",
-                "-ec",
-                step.script,
-                timeout=step.timeout,
-                stream=True,
-                check=True,
-            )
-            builder.commit(name)
-    except (CapsidError, ExecError, SandboxError, TimeoutError) as error:
-        # Another process may have built the same image meanwhile.
-        if _find(cli, name, runtime) is None:
-            raise RemoteError(
-                "capsid.ImageBuild", f"`{step.script}` on {source} failed: {error}"
-            ) from error
+def _string(value: str) -> str:
+    """A TOML basic string; JSON's escapes are TOML's, short of surrogate pairs."""
+    return json.dumps(value, ensure_ascii=False)

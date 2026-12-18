@@ -44,6 +44,9 @@ pub struct BootFiles {
 
     // Volume backing files in the order of the instance's mounts.
     pub volumes: Vec<PathBuf>,
+
+    // Read-only disks of the dataset versions it reads, after the volumes.
+    pub datasets: Vec<PathBuf>,
 }
 
 // What a runtime reads to prepare and start one attempt.

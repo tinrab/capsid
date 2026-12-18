@@ -313,6 +313,17 @@ impl Agent {
         }
     }
 
+    // The directories whose trees may leave as new versions of datasets: the
+    // outputs, once the application has exited 0.
+    pub(crate) fn finished_outputs(&self) -> Vec<String> {
+        match (self.state(), &self.volumes) {
+            (GuestState::Exited { outcome }, Some(volumes)) if outcome.succeeded() => {
+                volumes.outputs.clone()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn forwarding_active(&self) -> bool {
         self.main.running().is_some() && self.stop_deadline.is_none() && self.checkpoint.is_none()
     }
@@ -477,7 +488,7 @@ impl Agent {
             }),
             GuestAction::ManageFiles { user } => self.manage_files(user),
             GuestAction::StageFiles { user } => self.stage_files(user),
-            GuestAction::MountVolumes { mounts } => self.mount_volumes(mounts),
+            GuestAction::MountVolumes { mounts, outputs } => self.mount_volumes(mounts, outputs),
             GuestAction::FreezeVolume {
                 device,
                 thaw_after_ms,

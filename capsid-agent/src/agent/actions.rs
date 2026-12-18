@@ -152,7 +152,11 @@ impl Agent {
         Ok(self.state_result())
     }
 
-    pub(crate) fn mount_volumes(&mut self, mounts: Vec<volume::Mount>) -> Result<GuestResult> {
+    pub(crate) fn mount_volumes(
+        &mut self,
+        mounts: Vec<volume::Mount>,
+        outputs: Vec<String>,
+    ) -> Result<GuestResult> {
         if self.workspaces.is_some()
             && mounts
                 .iter()
@@ -164,7 +168,7 @@ impl Agent {
         }
 
         if let Some(old) = &self.volumes {
-            return if old.bindings == mounts {
+            return if old.bindings == mounts && old.outputs == outputs {
                 Ok(self.state_result())
             } else {
                 Err(Error::conflict(
@@ -183,7 +187,7 @@ impl Agent {
             ));
         }
 
-        match volumes::configure(mounts) {
+        match volumes::configure(mounts, outputs) {
             Ok(mounted) => {
                 self.volumes = Some(mounted);
                 Ok(GuestResult::State {

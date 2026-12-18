@@ -1,3 +1,5 @@
+mod steps;
+
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
@@ -52,6 +54,12 @@ pub(crate) struct CommitArgs {
         help = "The runtime to prepare the image for; the sandbox's own by default"
     )]
     runtime: Option<Runtime>,
+
+    #[arg(
+        long,
+        help = "Keep the base image's command, working directory, and user instead of the sandbox's"
+    )]
+    base_process: bool,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -123,6 +131,11 @@ pub(crate) enum ImageCommand {
         with: Share,
     },
 
+    #[command(
+        about = "Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`; prints the last step's image"
+    )]
+    BuildSteps(steps::BuildStepsArgs),
+
     Usage,
 
     Prune {
@@ -172,6 +185,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.describe(&image)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Image(ImageCommand::BuildSteps(args)) => {
+            steps::build_steps(client, args, output).await
+        }
         Command::Image(ImageCommand::Usage) => usage(client, output).await,
         Command::Image(ImageCommand::Prune { all, request }) => {
             prune(client, all, request, output).await
@@ -184,6 +200,7 @@ async fn commit(client: &Client, args: CommitArgs, output: Output) -> Result<Exi
         request_id: args.request.announce("commit", output),
         name: args.name,
         runtime: args.runtime,
+        base_process: args.base_process,
     };
     let preparation: Preparation = client
         .post(&route::instance_commit(&args.sandbox), &request)
@@ -198,10 +215,25 @@ async fn commit(client: &Client, args: CommitArgs, output: Output) -> Result<Exi
 }
 
 async fn pull(client: &Client, args: PullArgs, output: Output) -> Result<ExitCode> {
+    let request_id = args.request.announce("pull", output);
+    let reference = args.image.clone();
+    let operation = fetch(client, args.image, args.runtime, request_id, output).await?;
+    output.show(&operation, |out| writeln!(out, "{reference}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// Pulls an image into the project and waits until it is prepared.
+pub(crate) async fn fetch(
+    client: &Client,
+    reference: RegistryReference,
+    runtime: Runtime,
+    request_id: RequestId,
+    output: Output,
+) -> Result<PullOperation> {
     let request = PullRequest {
-        request_id: args.request.announce("pull", output),
-        reference: args.image,
-        runtime: args.runtime,
+        request_id,
+        reference,
+        runtime,
         project: None,
     };
     let first = client.post(route::IMAGE_PULLS, &request).await?;
@@ -245,8 +277,7 @@ async fn pull(client: &Client, args: PullArgs, output: Output) -> Result<ExitCod
         ));
     }
 
-    output.show(&operation, |out| writeln!(out, "{}", request.reference))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(operation)
 }
 
 fn pull_stage(state: &pull::State) -> String {

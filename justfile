@@ -335,7 +335,7 @@ test-gpus *args:
 test-gpu-cluster *args:
     {{ python }} scripts/test_gpu_cluster.py "$@"
 
-# Publish datasets and read them from gVisor sandboxes on two workers; needs runsc.
+# Publish datasets and read and write them from gVisor sandboxes and Firecracker VMs on two workers; needs runsc and KVM.
 [positional-arguments]
 test-datasets *args:
     {{ python }} scripts/test_datasets.py "$@"

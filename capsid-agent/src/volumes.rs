@@ -1,23 +1,9 @@
-use std::{
-    collections::BTreeMap,
-    ffi::c_int,
-    fs,
-    os::unix::fs::FileTypeExt,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    thread,
-    time::Duration,
-};
+use std::{collections::BTreeMap, ffi::c_int, fs, os::{fd::OwnedFd, unix::fs::FileTypeExt}, path::{Path, PathBuf}, sync::{Arc, Mutex}, thread, time::Duration};
 
 use capsid_core::{files, poll_until, sync::lock};
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::volume::{Mount, validate_mounts};
-use rustix::{
-    fs::{Mode, OFlags, open, syncfs},
-    io::{self, Errno},
-    ioctl::{Opcode, Updater, ioctl, opcode},
-    mount::{MountFlags, UnmountFlags, mount, unmount},
-};
+use rustix::{fs::{Mode, OFlags, fchmod, open, syncfs}, io::{self, Errno}, ioctl::{Opcode, Updater, ioctl, opcode}, mount::{MountFlags, UnmountFlags, mount, unmount}};
 
 use crate::platform;
 
@@ -25,12 +11,15 @@ const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const UNMOUNT_RETRY: Duration = Duration::from_millis(20);
 
+const OUTPUT_MODE: u32 = 0o777;
+
 const FIFREEZE: Opcode = opcode::read_write::<c_int>(b'X', 119);
 
 const FITHAW: Opcode = opcode::read_write::<c_int>(b'X', 120);
 
 pub(crate) struct Mounted {
     pub bindings: Vec<Mount>,
+    pub outputs: Vec<String>,
     roots: Vec<fs::File>,
     // Frozen devices and the freeze each belongs to, so a deadline thaws
     // only the freeze that set it.
@@ -38,8 +27,8 @@ pub(crate) struct Mounted {
     freezes: u64,
 }
 
-pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
-    validate_mounts(&bindings)?;
+pub(crate) fn configure(bindings: Vec<Mount>, outputs: Vec<String>) -> Result<Mounted> {
+    validate_mounts(&bindings, &outputs)?;
     let root = open(
         platform::application_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -80,6 +69,10 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
                 Mode::empty(),
             )?));
         }
+
+        for output in &outputs {
+            make_output(&root, output)?;
+        }
         Ok(())
     })();
     if let Err(error) = result {
@@ -91,10 +84,24 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
     }
     Ok(Mounted {
         bindings,
+        outputs,
         roots,
         frozen: Arc::default(),
         freezes: 0,
     })
+}
+
+// An empty directory that any user of the application may write into, whose
+// files become a new version of a dataset when the application succeeds.
+fn make_output(root: &OwnedFd, target: &str) -> Result<()> {
+    let mut directory = root.try_clone()?;
+    for component in target.trim_start_matches('/').split('/') {
+        files::ensure_directory_at(&directory, component, 0o755)?;
+        directory = files::directory_at(&directory, component)?;
+    }
+
+    fchmod(&directory, Mode::from_raw_mode(OUTPUT_MODE))?;
+    Ok(())
 }
 
 #[expect(

@@ -80,8 +80,11 @@ async fn commit(
     let runtime = request.runtime.unwrap_or(base.runtime);
     let root = Arc::clone(&state.root);
     let directory = scratch.path().to_owned();
-    let object =
-        task::spawn_blocking(move || compose(&root, &directory, &base, &digest, bytes)).await??;
+    let base_process = request.base_process;
+    let object = task::spawn_blocking(move || {
+        compose(&root, &directory, &base, &digest, bytes, base_process)
+    })
+    .await??;
 
     let archive = object.digest.clone();
     let transfer = TransferId::new();
@@ -154,9 +157,9 @@ async fn receive(
     request_id: RequestId,
     path: &Path,
 ) -> Result<(ContentDigest, u64)> {
-    let (bytes, digest) = match read_frame::<copy::Layer>(stream).await? {
-        copy::Layer::Measured { bytes, digest } => (bytes, digest),
-        copy::Layer::Rejected { message } => return Err(Error::conflict(message)),
+    let (bytes, digest) = match read_frame::<copy::Measured>(stream).await? {
+        copy::Measured::Measured { bytes, digest } => (bytes, digest),
+        copy::Measured::Rejected { message } => return Err(Error::conflict(message)),
     };
     if bytes > copy::MAX_LAYER_BYTES {
         return Err(Error::invalid(
@@ -200,13 +203,15 @@ async fn receive(
 }
 
 // Unpacks the base archive beside the layer, extends it, and packs the
-// result; returns the new archive's size and digest.
+// result; returns the new archive's size and digest. The image runs the
+// sandbox's process unless `base_process` keeps the base's.
 fn compose(
     root: &StateRoot,
     directory: &Path,
     base: &Base,
     digest: &ContentDigest,
     bytes: u64,
+    base_process: bool,
 ) -> Result<ObjectSpec> {
     let layout = directory.join(LAYOUT_DIRECTORY);
     unpack_transport(
@@ -223,12 +228,14 @@ fn compose(
             digest,
             bytes,
         },
-        &Process {
-            argv: &base.argv,
-            working_directory: &base.process.working_directory,
-            user: &base.process.user,
-            stop_signal: base.process.stop_signal.to_string(),
-        },
+        (!base_process)
+            .then(|| Process {
+                argv: &base.argv,
+                working_directory: &base.process.working_directory,
+                user: &base.process.user,
+                stop_signal: base.process.stop_signal.to_string(),
+            })
+            .as_ref(),
     )?;
 
     // Read back for its digest after packing.

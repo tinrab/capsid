@@ -199,6 +199,15 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
         let id = format!("volume-{index}");
         vm = vm.drive(Drive::cached(&id, guest_path(&name), mount.read_only));
     }
+
+    for (index, disk) in files.datasets.iter().enumerate() {
+        let name = dataset_disk(index);
+        fs::hard_link(disk, root.join(&name))?;
+        vm = vm.drive(Drive::read_only(
+            &format!("dataset-{index}"),
+            guest_path(&name),
+        ));
+    }
     Ok(vm)
 }
 
@@ -279,6 +288,10 @@ impl Firecracker {
 // The VM root's link to the backing file of the instance's volume `index`.
 pub fn volume_disk(index: usize) -> String {
     format!("volume-{index}.ext4")
+}
+
+pub fn dataset_disk(index: usize) -> String {
+    format!("dataset-{index}.ext4")
 }
 
 pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {

@@ -12,6 +12,7 @@ use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{pages::PageServer, restore};
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
+use capsid_dataset as dataset;
 use capsid_disk::{self as disk, Disk, DiskClaims};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
@@ -153,7 +154,20 @@ fn boot_files(state: &StateRoot, config: &SupervisorConfig) -> Result<BootFiles>
         runtime: image.runtime,
         application: image.application,
         volumes: volume_backings(state, config),
+        datasets: dataset_disks(state, config),
     })
+}
+
+// The disks of the versions the instance reads, in the order of its datasets;
+// a new version is written on the private disk and has none.
+fn dataset_disks(state: &StateRoot, config: &SupervisorConfig) -> Vec<PathBuf> {
+    config
+        .spec
+        .datasets
+        .iter()
+        .filter_map(dataset::Key::of)
+        .map(|key| state.dataset_disk(key.project, &key.manifest))
+        .collect()
 }
 
 fn volume_backings(state: &StateRoot, config: &SupervisorConfig) -> Vec<PathBuf> {

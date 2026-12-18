@@ -336,17 +336,16 @@ def fake(argv):
         return 0
     if command == "bundle" and rest[0] == "import":
         return import_bundle(state, Path(rest[1]))
-    if command == "image" and rest[0] == "ls":
-        print(json.dumps(images(state)))
-        return 0
-    if command in ("commit", "pull"):
-        manifest = "sha256:" + hashlib.sha256(rest[-1].encode()).hexdigest()
-        preparation = {
-            "request": {"runtime": "firecracker"},
-            "state": {"kind": "ready", "image": {"manifest": manifest}},
-        }
-        names = [*images(state), {"name": rest[-1], "preparation": preparation}]
-        (state / "images.json").write_text(json.dumps(names))
+    if command == "image" and rest[0] == "build-steps":
+        options = dict(zip(rest[1::2], rest[2::2], strict=True))
+        steps = tomllib.loads(Path(options["--steps"]).read_text()).get("steps", [])
+        name = options["--base"]
+        if steps:
+            key = hashlib.sha256(json.dumps([name, steps]).encode()).hexdigest()
+            name = f"step-{key}"
+        with (state / "steps.jsonl").open("a") as built:
+            built.write(json.dumps({"base": options["--base"], "steps": steps}) + "\n")
+        print(json.dumps({"image": name, "built": len(steps), "kept": 0}))
         return 0
     if command == "inspect":
         print(json.dumps({"name": rest[0], "observed": {"kind": "running"}}))
@@ -362,11 +361,6 @@ def fake(argv):
         return 0
     print(f"capsid: fake has no {command}", file=sys.stderr)
     return 2
-
-
-def images(state):
-    path = state / "images.json"
-    return json.loads(path.read_text()) if path.exists() else []
 
 
 def import_bundle(state, source):
@@ -961,8 +955,11 @@ class Sdk(unittest.TestCase):
         self.assertEqual(spec["environment"]["CAPSID_FUNCTION"], "tasks:add")
         # The result of `remote` is gone once its caller has it.
         self.assertEqual(self.daemon.calls, {})
-        commands = [command[0] for command in self.commands()]
-        self.assertEqual(commands, ["bundle", "image", "pull", "api"])
+        commands = [command[:2] for command in self.commands()]
+        self.assertEqual(commands[1], ["image", "build-steps"])
+        self.assertEqual(
+            [command[0] for command in commands], ["bundle", "image", "api"]
+        )
 
     def test_a_remote_exception_is_raised_with_its_remote_traceback(self):
         tasks = self.module("tasks", TASKS)
@@ -1176,26 +1173,24 @@ class Sdk(unittest.TestCase):
         self.assertFalse((stored / ".venv").exists())
         self.assertFalse((stored / "data.bin").exists())
 
-    def test_each_step_of_an_image_runs_once(self):
+    def test_an_image_hands_its_steps_to_the_cli(self):
         packages = self.module("packages", PACKAGES)
         with packages.app.run():
             self.assertEqual(packages.version.remote(), "installed")
             self.assertEqual(packages.plain.remote(), "plain")
             specs = {spec["spec"]["image"] for spec in self.daemon.functions.values()}
-        packages.app.deploy()
-        commands = self.commands()
-        commits = [command[-1] for command in commands if command[0] == "commit"]
-        self.assertEqual(len(commits), 2)
-        self.assertEqual(specs, set(commits))
-        runs = [command for command in commands if command[0] == "run"]
-        # The second step starts from what the first one left.
-        self.assertIn("base:1", runs[0])
-        self.assertIn(commits[0], runs[1])
-        self.assertIn("TOKEN=hub", runs[1])
-        self.assertIn("--gpu", runs[1])
-        scripts = [command[-1] for command in commands if command[0] == "exec"]
-        self.assertTrue(scripts[0].endswith(" pkg-b==2"))
-        self.assertEqual(scripts[1], "make model")
+        lines = (self.state / "steps.jsonl").read_text().splitlines()
+        builds = [json.loads(line) for line in lines]
+        self.assertEqual({build["base"] for build in builds}, {"base:1"})
+        self.assertEqual(len({json.dumps(build["steps"]) for build in builds}), 2)
+        self.assertEqual(len(specs), 2)
+        self.assertTrue(all(spec.startswith("step-") for spec in specs))
+        longest = max(builds, key=lambda build: len(build["steps"]))["steps"]
+        self.assertTrue(longest[0]["run"].endswith(" pkg-b==2"))
+        self.assertEqual(longest[0]["egress"], "public")
+        self.assertEqual(longest[1]["run"], "make model")
+        self.assertEqual(longest[1]["gpu"], "any")
+        self.assertEqual(longest[1]["secrets"], {"TOKEN": "hub"})
 
     def test_an_object_has_its_parameters_and_only_marked_methods(self):
         classes = self.module("classes", CLASSES)
@@ -1211,7 +1206,7 @@ class Sdk(unittest.TestCase):
                 if "model" in name
             ]
         self.assertTrue(spec["reuse"])
-        self.assertEqual(spec["runtime"], "gvisor")
+        self.assertEqual(spec["runtime"], "firecracker")
         self.assertEqual(
             spec["datasets"],
             [{"dataset": "weights", "target": "/models", "version": 3}],

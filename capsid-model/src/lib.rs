@@ -11,6 +11,7 @@ pub mod checkpoint;
 pub mod cluster;
 mod conversion;
 pub mod dataset;
+pub mod dev;
 pub mod drain;
 pub mod durable;
 pub mod edge;

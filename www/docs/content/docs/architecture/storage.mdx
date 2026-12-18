@@ -1,6 +1,6 @@
 ---
 title: Storage
-description: How Capsid creates disks, makes sure only one VM writes to each, backs up a volume that's in use, copies disks between hosts, and keeps the objects of buckets on the controllers.
+description: How Capsid creates disks, makes sure only one VM writes to each, backs up a volume that's in use, copies disks between hosts, gives datasets to VMs, and keeps the objects of buckets on the controllers.
 ---
 
 Every disk a VM sees is a file on the host.
@@ -97,6 +97,18 @@ A controller that is asked for an object it lacks, such as a new leader, copies 
 A sweep removes a blob that no row names once it is a day old, and an upload that wasn't finished after the same day.
 It checks the age and deletes under the file's lock, and a put that finds the blob already there touches it under the same lock, so a put never names a blob that the sweep is deleting.
 
+## Datasets in a VM
+
+A [dataset](/docs/concepts/datasets) version is files stored by their SHA-256, which a worker lays out as a directory of hard links for gVisor and Docker to mount.
+A VM can't mount a host directory, so the worker also makes one read-only ext4 disk of the version and gives it to every VM there that reads the version, after its volumes.
+`mkfs.ext4` fills the disk from a tar of the version whose entries root owns, so the files are root's in the guest though the worker may not be root, and the host never mounts it.
+The disk goes with the version when the worker needs the room.
+
+A VM that writes a new version writes it to its private disk.
+When the program exits with status 0, the supervisor asks the guest agent for that directory as a tar, before the VM stops.
+The agent opens every name without following a link, so the tar holds only what lies under the directory, and sends it twice: once to measure it and once for real.
+The worker keeps only directories, files, and links that stay inside the version, and stores the files under their digests without writing the tree anywhere.
+
 ## Where the code is
 
 | Crate             | What it holds                                        |
@@ -104,5 +116,6 @@ It checks the age and deletes under the file's lock, and a put that finds the bl
 | `capsid-disk`     | Creating, formatting, and claiming disks             |
 | `capsid-volume`   | Volumes, backups, and moves                          |
 | `capsid-transfer` | Copying files in pieces                              |
+| `capsid-dataset`  | Dataset versions, their trees, and their disks       |
 | `capsid-artifact` | Blobs of buckets, in its `blob` module               |
 | `capsid-cluster`  | Holding blobs on a majority, in `controllers::blobs` |

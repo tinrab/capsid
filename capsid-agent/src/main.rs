@@ -17,6 +17,7 @@ mod platform;
 mod process;
 mod sessions;
 mod storage;
+mod tree;
 mod volumes;
 mod wakefulness;
 mod workspaces;

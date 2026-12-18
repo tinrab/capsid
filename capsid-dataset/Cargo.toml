@@ -20,6 +20,7 @@ capsid-model.workspace = true
 capsid-protocol.workspace = true
 rustix.workspace = true
 serde.workspace = true
+tar.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
