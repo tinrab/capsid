@@ -18,6 +18,7 @@ use capsid_model::{
         Piece, PublishRequest, RemoveRequest, ShareRequest, Version,
     },
 };
+use capsid_protocol::ContentDigest;
 use serde::de::DeserializeOwned;
 use tokio::task;
 
@@ -129,35 +130,40 @@ async fn receive(
     .await?
 }
 
-// A piece of a version that a client downloads. The manifest must be one of
-// the dataset's versions, so nothing else of the project is read through it.
+// The key of one of the dataset's versions, so nothing else of the project is
+// read through it.
+pub(crate) async fn version(
+    state: &ApiState,
+    target: String,
+    manifest: ContentDigest,
+) -> Result<dataset::Key> {
+    let found: Inspection = state.call(control::Inspect { target }).await?;
+    if !found
+        .versions
+        .iter()
+        .any(|version| version.manifest == manifest)
+    {
+        return Err(Error::not_found("the dataset has no such version"));
+    }
+
+    Ok(dataset::Key {
+        project: found.dataset.project,
+        manifest,
+    })
+}
+
+// A piece of a version that a client downloads: its manifest, or one of the
+// files the manifest lists.
 async fn read(
     state: ApiState,
     Path(target): Path<String>,
     Query(piece): Query<Piece>,
 ) -> Result<Vec<u8>> {
-    let found: Inspection = state.call(control::Inspect { target }).await?;
-    if !found
-        .versions
-        .iter()
-        .any(|version| version.manifest == piece.manifest)
-    {
-        return Err(Error::not_found("the dataset has no such version"));
-    }
-
-    let key = dataset::Key {
-        project: found.dataset.project,
-        manifest: piece.manifest,
-    };
+    let key = version(&state, target, piece.manifest).await?;
     let root = Arc::clone(&state.root);
+    let limit = to_usize(CHUNK_BYTES, "dataset piece limit")?;
     task::spawn_blocking(move || {
-        dataset::read(
-            &root,
-            &key,
-            piece.file.as_ref(),
-            piece.offset,
-            to_usize(CHUNK_BYTES, "dataset piece limit")?,
-        )
+        dataset::read(&root, &key, piece.file.as_ref(), piece.offset, limit)
     })
     .await?
 }

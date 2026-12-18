@@ -390,11 +390,14 @@ impl Mount {
     // version may be written.
     pub fn inside_writable(mounts: &[Self], target: &str) -> bool {
         mounts.iter().any(|mount| {
-            mount.writable
-                && target
-                    .strip_prefix(mount.target.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
+            mount.writable && mount.target != target && path::within(&mount.target, target)
         })
+    }
+
+    // Whether runsc binds the mount out of view, for the agent to assemble: a
+    // writable version, or a new one inside a writable version.
+    pub fn hidden(&self, mounts: &[Self]) -> bool {
+        self.writable || (self.writes() && Self::inside_writable(mounts, &self.target))
     }
 
     pub fn content(&self) -> Option<(ProjectId, &Content)> {
@@ -413,6 +416,8 @@ impl Mount {
         }
 
         let mut targets: Vec<&str> = others.into_iter().collect();
+        // New versions inside writable ones overlap those, but not each other.
+        let mut nested_targets: Vec<&str> = Vec::new();
         let mut written = BTreeSet::new();
         for mount in mounts {
             if !path::is_guest_target(&mount.target, &RESERVED) {
@@ -426,10 +431,10 @@ impl Mount {
             }
 
             let nested = mount.writes() && Self::inside_writable(mounts, &mount.target);
-            if !nested
-                && targets
-                    .iter()
-                    .any(|other| path::overlap(other, &mount.target))
+            let overlapped = if nested { &nested_targets } else { &targets };
+            if overlapped
+                .iter()
+                .any(|other| path::overlap(other, &mount.target))
             {
                 return Err(Error::invalid(format!(
                     "dataset target {} overlaps another mount",
@@ -443,7 +448,9 @@ impl Mount {
                 ));
             }
 
-            if !nested {
+            if nested {
+                nested_targets.push(&mount.target);
+            } else {
                 targets.push(&mount.target);
             }
         }
@@ -569,6 +576,29 @@ mod tests {
         assert!(Mount::validate_all(&mounts[..1], ["/m"]).is_err());
         assert!(Mount::validate_all(&mounts[..1], ["/data"]).is_ok());
         assert!(Mount::validate_all(&["a=/proc/x".parse()?], []).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_new_versions_inside_a_writable_one_do_not_overlap_each_other() -> Result {
+        let writable: Mount = "a=/work:rw".parse()?;
+        let nested = [
+            writable.clone(),
+            "b:new=/work/out".parse()?,
+            "c:new=/work/logs".parse()?,
+        ];
+        Mount::validate_all(&nested, [])?;
+        assert!(nested[1].hidden(&nested));
+        assert!(writable.hidden(&nested));
+        for target in ["/work/out", "/work/out/inner"] {
+            let mounts = [
+                writable.clone(),
+                "b:new=/work/out".parse()?,
+                format!("c:new={target}").parse()?,
+            ];
+            assert!(Mount::validate_all(&mounts, []).is_err(), "{target}");
+        }
+        assert!(!"b:new=/work".parse::<Mount>()?.hidden(&nested));
         Ok(())
     }
 }

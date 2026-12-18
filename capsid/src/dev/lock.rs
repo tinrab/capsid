@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::{files, millis, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, RequestId, Resources, RunSpec, Runtime, Selector,
+    EgressPolicy, Instance, Launch, Resources, Runtime,
     dev::{LOCK, Lock, LockedImage, LockedNix, LockedPackage, Nix},
 };
 use capsid_nix::StorePath;
@@ -12,9 +12,9 @@ use serde::Serialize;
 use tokio::time;
 
 use crate::{
-    dev::{Found, nix},
+    dev::{Found, nix, quote},
     image::steps::base_manifest,
-    instance::{self, Change, create, exec, files::Files},
+    instance::{create, exec, files::Files},
     output::Output,
 };
 
@@ -31,8 +31,6 @@ const SYSTEM: &str = "x86_64-linux";
 // What the evaluation writes: the commit on the first line, then one store
 // path per package.
 const RESULT: &str = "/tmp/capsid-lock";
-
-const IDLE: &str = "while :; do sleep 3600; done";
 
 // Most of it is fetching nixpkgs the first time.
 const EVALUATION_TIMEOUT: Duration = Duration::from_mins(20);
@@ -134,8 +132,6 @@ async fn evaluate(
         nix.nixpkgs
     ));
     let mut launch = Launch::new(NIX_IMAGE.to_owned());
-    launch.entrypoint = Some("/bin/sh".to_owned());
-    launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
     launch.egress = EgressPolicy::Public;
     launch.lifetime_ms = Some(millis(SANDBOX_LIFETIME));
     launch.runtime = Runtime::Firecracker;
@@ -145,27 +141,10 @@ async fn evaluate(
         writable_mib: EVALUATION_WRITABLE_MIB,
         ..Resources::default()
     };
-    let request = RequestId::new().to_string();
-    let run = RunSpec {
-        name: format!("nix-eval-{}", &request[..8]).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        launch,
-    };
-    let sandbox = create::start(client, run, output).await?;
-    let evaluated = read_evaluation(client, &sandbox, nix, packages).await;
-    let stopped = instance::change(
-        client,
-        sandbox.id,
-        Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
-    let evaluated = evaluated?;
-    stopped?;
-    Ok(evaluated)
+    create::with_sandbox(client, "nix-eval", launch, output, async |sandbox| {
+        read_evaluation(client, sandbox, nix, packages).await
+    })
+    .await
 }
 
 async fn read_evaluation(
@@ -194,12 +173,7 @@ async fn read_evaluation(
         ));
     }
 
-    let selector: Selector = sandbox.id.to_string().parse()?;
-    let files = Files {
-        client,
-        target: selector,
-        attempt: Some(sandbox.attempt),
-    };
+    let files = Files::of(client, sandbox)?;
     let (bytes, end) = files.read(RESULT, 0, MAX_RESULT_BYTES).await?;
     if !end {
         return Err(Error::invalid("Nix printed more than the lock can hold"));
@@ -236,11 +210,6 @@ fn script(nix: &Nix, packages: &[String]) -> String {
         lines.push(format!("echo >> {RESULT}"));
     }
     lines.join("\n")
-}
-
-// `value` in single quotes for the shell.
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 fn parse_evaluation(text: &str, packages: usize) -> Result<(String, Vec<String>)> {

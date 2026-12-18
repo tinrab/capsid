@@ -7,7 +7,7 @@ use capsid_client::Client;
 use capsid_core::{Category, len_u64};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Selector,
+    AttemptId, Instance, Selector,
     api::{FsOperation, FsReply, FsRequest, route},
 };
 use capsid_protocol::fs::{Entry, Kind, MAX_DATA_BYTES};
@@ -123,7 +123,16 @@ pub(crate) struct Files<'a> {
     pub(crate) attempt: Option<AttemptId>,
 }
 
-impl Files<'_> {
+impl<'a> Files<'a> {
+    // The files of `instance`'s current attempt.
+    pub(crate) fn of(client: &'a Client, instance: &Instance) -> Result<Self> {
+        Ok(Self {
+            client,
+            target: instance.id.to_string().parse()?,
+            attempt: Some(instance.attempt),
+        })
+    }
+
     pub(crate) async fn call(&self, operation: FsOperation) -> Result<FsReply> {
         Ok(self
             .client

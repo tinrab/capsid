@@ -32,7 +32,7 @@ pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDiges
 }
 
 // What an interrupted copy of a file left, which the next one goes on from.
-pub(crate) fn partial(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
+fn partial(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
     root.datasets_of(project)
         .objects()
         .join(format!("{}.partial", digest.hex()))
@@ -152,8 +152,7 @@ pub(crate) fn publish(path: &Path, stored: &Path) -> Result<()> {
     Ok(capsid_host::rename_durable(path, stored)?)
 }
 
-fn read_piece(path: &Path, offset: u64, limit: usize) -> Result<Vec<u8>> {
-    let mut file = File::open(path).map_err(absent)?;
+fn read_piece(mut file: File, offset: u64, limit: usize) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(limit);
     file.take(len_u64(limit)).read_to_end(&mut bytes)?;
@@ -164,7 +163,7 @@ pub(crate) fn read_manifest(root: &StateRoot, key: &Key) -> Result<Vec<u8>> {
     fs::read(manifest_path(root, key)).map_err(absent)
 }
 
-// One file of a version that this host holds, to read whole.
+// One file that a version this host holds lists.
 pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
     let manifest = Manifest::decode(&read_manifest(root, key)?)?;
     let listed = manifest
@@ -177,7 +176,7 @@ pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
     File::open(object(root, key.project, file)).map_err(absent)
 }
 
-// A piece of the manifest, or of one of the version's files.
+// A piece of the manifest, or of one of the files it lists.
 pub fn read(
     root: &StateRoot,
     key: &Key,
@@ -186,8 +185,12 @@ pub fn read(
     limit: usize,
 ) -> Result<Vec<u8>> {
     match file {
-        Some(digest) => read_piece(&object(root, key.project, digest), offset, limit),
-        None => read_piece(&manifest_path(root, key), offset, limit),
+        Some(digest) => read_piece(open(root, key, digest)?, offset, limit),
+        None => read_piece(
+            File::open(manifest_path(root, key)).map_err(absent)?,
+            offset,
+            limit,
+        ),
     }
 }
 

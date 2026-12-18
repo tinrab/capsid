@@ -11,6 +11,9 @@ use capsid_model::volume::Filesystem;
 use rustix::fs::{FallocateFlags, fallocate};
 use uuid::Uuid;
 
+// The inode ratio of a quota volume whose caller sets none.
+const QUOTA_BYTES_PER_INODE: u32 = 16_384;
+
 // Creates a private backing file with its whole size physically allocated.
 pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
     let file = OpenOptions::new()
@@ -93,12 +96,14 @@ impl Ext4<'_> {
             command.arg("-U").arg(uuid.to_string());
         }
 
-        if self.filesystem == Filesystem::Ext4Quota {
+        let quota = self.filesystem == Filesystem::Ext4Quota;
+        if quota {
             extended.push_str(",quotatype=usrquota");
-            command.args(["-O", "quota", "-m", "10", "-i", "16384"]);
+            command.args(["-O", "quota", "-m", "10"]);
         }
 
-        if let Some(ratio) = self.bytes_per_inode {
+        let default_ratio = quota.then_some(QUOTA_BYTES_PER_INODE);
+        if let Some(ratio) = self.bytes_per_inode.or(default_ratio) {
             command.arg("-i").arg(ratio.to_string());
         }
 

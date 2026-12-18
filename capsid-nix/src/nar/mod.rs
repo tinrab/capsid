@@ -4,6 +4,7 @@
 
 use std::io::{self, Read, Write};
 
+use capsid_core::len_u64;
 use lzma_rust2::XzReader;
 use ruzstd::decoding::StreamingDecoder;
 use tar::{Builder, EntryType, Header};
@@ -13,9 +14,13 @@ use crate::{Error, Result};
 const MAGIC: &[u8] = b"nix-archive-1";
 
 // The longest string other than a file's contents: a name or a link target.
-const MAX_TOKEN_BYTES: u64 = 4096;
+const MAX_TOKEN_BYTES: usize = 4096;
 
 const MAX_DEPTH: usize = 256;
+
+const STORE_DIRECTORIES: [&str; 2] = ["nix", "nix/store"];
+
+const STORE_DIRECTORY_MODE: u32 = 0o755;
 
 // What a NAR's tree becomes. Paths are relative to the root, which is "".
 pub trait Sink {
@@ -84,13 +89,15 @@ impl<R: Read> Reader<R> {
 
     fn token(&mut self) -> Result<Vec<u8>> {
         let length = self.length()?;
-        if length > MAX_TOKEN_BYTES {
+        if length > len_u64(MAX_TOKEN_BYTES) {
             return Err(Error::invalid(format!(
                 "a string of {length} bytes where at most {MAX_TOKEN_BYTES} fit"
             )));
         }
 
-        let mut bytes = vec![0; usize::try_from(length).map_err(|_| Error::invalid("length"))?];
+        let size = usize::try_from(length)
+            .map_err(|error| Error::out_of_range("a string's length").with_source(error))?;
+        let mut bytes = vec![0; size];
         self.source.read_exact(&mut bytes)?;
         self.padding(length)?;
         Ok(bytes)
@@ -234,6 +241,16 @@ fn header(kind: EntryType, mode: u32, size: u64) -> Header {
     header.set_gid(0);
     header.set_mtime(1);
     header
+}
+
+// The `nix` and `nix/store` directories that a tar of `TarSink` entries
+// under `nix/store/` starts with.
+pub fn write_store_directories<W: Write>(builder: &mut Builder<W>) -> Result<()> {
+    for directory in STORE_DIRECTORIES {
+        let mut header = header(EntryType::Directory, STORE_DIRECTORY_MODE, 0);
+        builder.append_data(&mut header, directory, io::empty())?;
+    }
+    Ok(())
 }
 
 impl<W: Write> Sink for TarSink<'_, W> {

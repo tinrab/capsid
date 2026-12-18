@@ -60,17 +60,18 @@ pub fn collect(root: &StateRoot, directory: &Path, writer: &Writer, most: u64) -
     keep(root, writer, key)
 }
 
-// Keeps what a VM sent of a directory it wrote, as a tar of at most `most`
-// bytes of files. `finish` reads what is left of the stream and says whether
-// it was all that was promised; only then does the version count.
+// Keeps what a VM sent of a directory it wrote, as a tar of `bytes` that holds
+// at most `most` bytes of files. `finish` reads what is left of the stream and
+// says whether it was all that was promised; only then does the version count.
 pub fn collect_archive<R: Read>(
     root: &StateRoot,
     mut tar: R,
     writer: &Writer,
+    bytes: u64,
     most: u64,
     finish: impl FnOnce(R) -> Result<()>,
 ) -> Result<()> {
-    make_room(root, 0)?;
+    make_room(root, bytes)?;
     let key = read_tree(root, writer.project, &mut tar, most)?;
     finish(tar)?;
     keep(root, writer, key)

@@ -35,15 +35,15 @@ const LARGEST: usize = 8;
 const INDEX_VERSION: u32 = 1;
 
 // The files and directories of a working tree, and where each content is.
-pub(crate) struct Tree {
-    pub(crate) manifest: Manifest,
+struct Tree {
+    manifest: Manifest,
 
-    pub(crate) sources: BTreeMap<ContentDigest, PathBuf>,
+    sources: BTreeMap<ContentDigest, PathBuf>,
 }
 
 // A file as the index last saw it: when its size, time, and inode are the
 // same, its digest is too.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Seen {
     bytes: u64,
 
@@ -82,10 +82,10 @@ enum Kind {
 pub(crate) async fn take(client: &Client, found: &Found, output: Output) -> Result<Version> {
     let root = found.root.clone();
     let exclude = found.file.sync.exclude.clone();
-    let tree = task::spawn_blocking(move || walk(&root, &exclude)).await??;
-    let name = found.sources();
-    ensure_dataset(client, &name).await?;
-    let selector: Selector = name.parse()?;
+    let tree =
+        task::spawn_blocking(move || walk(&root, &exclude, index_path(&root).as_deref())).await??;
+    let selector = found.sources()?;
+    ensure_dataset(client, &selector).await?;
     output.progress(format_args!(
         "snapshot: {} entries of {}",
         tree.manifest.entries.len(),
@@ -105,20 +105,23 @@ pub(crate) async fn take(client: &Client, found: &Found, output: Output) -> Resu
         },
     )
     .await?;
-    output.progress(format_args!("snapshot: {name}:{}", version.number));
+    output.progress(format_args!("snapshot: {selector}:{}", version.number));
     Ok(version)
 }
 
 // Creates the dataset `name` in the client's project unless it is there.
-pub(crate) async fn ensure_dataset(client: &Client, name: &str) -> Result<()> {
+pub(crate) async fn ensure_dataset(client: &Client, name: &Selector) -> Result<()> {
     let datasets: Vec<Dataset> = client.get(route::DATASETS).await?;
-    if datasets.iter().any(|dataset| dataset.name.as_str() == name) {
+    if datasets
+        .iter()
+        .any(|dataset| dataset.name.as_str() == name.as_str())
+    {
         return Ok(());
     }
 
     let request = CreateRequest {
         request_id: RequestId::new(),
-        name: name.parse()?,
+        name: name.as_str().parse()?,
     };
     match client.post::<_, Dataset>(route::DATASETS, &request).await {
         Ok(_) => Ok(()),
@@ -129,13 +132,12 @@ pub(crate) async fn ensure_dataset(client: &Client, name: &str) -> Result<()> {
 
 // The tree below `root`, without `.git`, what the ignore files name, and
 // `exclude`. Symlinks stay links; a link that leads out of the tree, or to
-// something left out, is left out too, with a warning.
-pub(crate) fn walk(root: &Path, exclude: &[String]) -> Result<Tree> {
+// something left out, is left out too, with a warning. A file that has not
+// changed since the walk that saved `index_path` keeps the digest it had.
+fn walk(root: &Path, exclude: &[String], index_path: Option<&Path>) -> Result<Tree> {
     let listed = list(root, exclude)?;
     check_limits(&listed)?;
-    let index_path = index_path(root);
     let mut index = index_path
-        .as_deref()
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Index>(&bytes).ok())
         .filter(|index| index.version == INDEX_VERSION)
@@ -176,11 +178,11 @@ pub(crate) fn walk(root: &Path, exclude: &[String]) -> Result<Tree> {
     }
 
     // A link may lead to another link, so links are kept until no more are.
-    let mut dropped = links;
+    let mut pending = links;
     loop {
-        let before = dropped.len();
+        let before = pending.len();
         let mut left = Vec::new();
-        for (name, target) in dropped {
+        for (name, target) in pending {
             let found = resolve(&name, &target)
                 .is_some_and(|path| path.is_empty() || tree.manifest.entries.contains_key(&path));
             if found {
@@ -190,17 +192,17 @@ pub(crate) fn walk(root: &Path, exclude: &[String]) -> Result<Tree> {
             }
         }
 
-        dropped = left;
-        if dropped.len() == before {
+        pending = left;
+        if pending.len() == before {
             break;
         }
     }
 
-    if !dropped.is_empty() {
+    if !pending.is_empty() {
         eprintln!(
             "snapshot: {} links lead out of the tree and stay behind, such as {}",
-            dropped.len(),
-            dropped[0].0
+            pending.len(),
+            pending[0].0
         );
     }
 
@@ -212,7 +214,7 @@ pub(crate) fn walk(root: &Path, exclude: &[String]) -> Result<Tree> {
     }
 
     if let Some(path) = index_path {
-        save_index(&path, seen)?;
+        save_index(path, seen)?;
     }
     Ok(tree)
 }
@@ -242,14 +244,14 @@ pub(crate) fn fingerprint(root: &Path, exclude: &[String]) -> Result<ContentDige
 fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
     let mut overrides = OverrideBuilder::new(root);
     for pattern in exclude {
-        overrides
-            .add(&format!("!{pattern}"))
-            .map_err(|error| Error::invalid(format!("sync.exclude {pattern:?}: {error}")))?;
+        overrides.add(&format!("!{pattern}")).map_err(|error| {
+            Error::invalid(format!("sync.exclude {pattern:?}")).with_source(error)
+        })?;
     }
 
     let overrides = overrides
         .build()
-        .map_err(|error| Error::invalid(format!("sync.exclude: {error}")))?;
+        .map_err(|error| Error::invalid("sync.exclude").with_source(error))?;
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .parents(false)
@@ -262,7 +264,7 @@ fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
         .build();
     let mut listed = Vec::new();
     for entry in walker {
-        let entry = entry.map_err(|error| Error::invalid(format!("walking the tree: {error}")))?;
+        let entry = entry.map_err(|error| Error::invalid("walking the tree").with_source(error))?;
         if entry.depth() == 0 {
             continue;
         }
@@ -433,7 +435,7 @@ mod tests {
         fs::write(root.join("scene.blend1"), "backup")?;
         fs::write(root.join(".env.example"), "A=1")?;
 
-        let tree = walk(root, &["renders/".to_owned(), "*.blend1".to_owned()])?;
+        let tree = walk(root, &["renders/".to_owned(), "*.blend1".to_owned()], None)?;
         assert_eq!(
             names(&tree),
             [".env.example", ".gitignore", "src", "src/main.rs"]
@@ -453,7 +455,7 @@ mod tests {
         symlink("/etc/passwd", root.join("outside"))?;
         symlink("missing", root.join("dangling"))?;
 
-        let tree = walk(root, &[])?;
+        let tree = walk(root, &[], None)?;
         assert_eq!(names(&tree), ["README", "bin", "bin/run.sh", "run"]);
         assert!(matches!(
             tree.manifest.entries["bin/run.sh"],
@@ -487,7 +489,7 @@ mod tests {
             fs::write(root.join(format!("node_modules/left-pad/{index}")), "")?;
         }
 
-        let error = walk(root, &[]).err().ok_or("the walk passed")?;
+        let error = walk(root, &[], None).err().ok_or("the walk passed")?;
         assert!(
             error.to_string().contains("node_modules/left-pad/"),
             "{error}"

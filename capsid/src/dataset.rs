@@ -285,14 +285,9 @@ pub(crate) async fn get(
     version: Option<u32>,
     delete: bool,
 ) -> Result<Got> {
-    let found: Inspection = client.get(&route::dataset(dataset)).await?;
-    let chosen = match version {
-        Some(number) => found.versions.iter().find(|found| found.number == number),
-        None => found.versions.first(),
-    }
-    .ok_or_else(|| Error::not_found(format!("{dataset} has no such version")))?;
-    let manifest = Manifest::decode(&read_manifest(client, dataset, &chosen.manifest).await?)?;
-    manifest.validate()?;
+    let (chosen, manifest) = read_version(client, dataset, version)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("{dataset} has no version")))?;
     fs::create_dir_all(directory)?;
     let mut got = Got {
         version: chosen.number,
@@ -341,15 +336,10 @@ pub(crate) async fn get(
 
 // The files of version `number`.
 pub(crate) async fn manifest(client: &Client, dataset: &Selector, number: u32) -> Result<Manifest> {
-    let found: Inspection = client.get(&route::dataset(dataset)).await?;
-    let version = found
-        .versions
-        .iter()
-        .find(|version| version.number == number)
+    let (_, manifest) = read_version(client, dataset, Some(number))
+        .await?
         .ok_or_else(|| Error::not_found(format!("{dataset} has no version {number}")))?;
-    Ok(Manifest::decode(
-        &read_manifest(client, dataset, &version.manifest).await?,
-    )?)
+    Ok(manifest)
 }
 
 // The files of the newest version, if the dataset has one.
@@ -357,13 +347,35 @@ pub(crate) async fn newest_manifest(
     client: &Client,
     dataset: &Selector,
 ) -> Result<Option<Manifest>> {
+    Ok(read_version(client, dataset, None)
+        .await?
+        .map(|(_, manifest)| manifest))
+}
+
+// Version `number` of `dataset`, or its newest without one, with its checked
+// files; none when the dataset has no version at all.
+async fn read_version(
+    client: &Client,
+    dataset: &Selector,
+    number: Option<u32>,
+) -> Result<Option<(Version, Manifest)>> {
     let found: Inspection = client.get(&route::dataset(dataset)).await?;
-    let Some(version) = found.versions.first() else {
+    let version = match number {
+        Some(number) => Some(
+            found
+                .versions
+                .into_iter()
+                .find(|version| version.number == number)
+                .ok_or_else(|| Error::not_found(format!("{dataset} has no version {number}")))?,
+        ),
+        None => found.versions.into_iter().next(),
+    };
+    let Some(version) = version else {
         return Ok(None);
     };
-    Ok(Some(Manifest::decode(
-        &read_manifest(client, dataset, &version.manifest).await?,
-    )?))
+    let manifest = Manifest::decode(&read_manifest(client, dataset, &version.manifest).await?)?;
+    manifest.validate()?;
+    Ok(Some((version, manifest)))
 }
 
 fn piece_path(
@@ -424,7 +436,7 @@ async fn download(
     }
 
     if writer.digest() != *digest {
-        return Err(Error::internal(format!(
+        return Err(Error::corrupt(format!(
             "{} differs from its digest",
             path.display()
         )));

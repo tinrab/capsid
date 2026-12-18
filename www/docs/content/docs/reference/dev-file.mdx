@@ -73,17 +73,17 @@ A cache's `key` is its Ed25519 public key as Nix writes it, `NAME:BASE64`.
 Each step is a shell script that runs in a sandbox of the image so far and is committed as an image of its own.
 A step's image is named `step-` and the SHA-256 of the previous step's key, the script, and the contents of its inputs, so a step runs again only when one of those changes.
 
-| Field          | Default  | Range or values  | Meaning                                                                                                                    |
-| -------------- | -------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `run`          | required | at most 64 KiB   | Runs with `/bin/sh -e`                                                                                                     |
-| `inputs`       | none     | at most 64       | Paths and globs relative to the file's directory; a directory names every file below it                                    |
-| `egress`       | `public` |                  | What the step may reach                                                                                                    |
-| `secrets`      | none     |                  | Secrets of the project as variables, as a [manifest's `secrets`](/docs/reference/manifest#secrets-and-identity) binds them |
-| `cpus`         | `2`      |                  |                                                                                                                            |
-| `memory_mib`   | `2048`   |                  |                                                                                                                            |
-| `writable_mib` | `16384`  |                  |                                                                                                                            |
-| `gpu`          | none     | as `--gpu` takes | A GPU for the step                                                                                                         |
-| `timeout_s`    | `1800`   |                  | The script fails after this long                                                                                           |
+| Field             | Default  | Range or values  | Meaning                                                                                                                    |
+| ----------------- | -------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `run`             | required | at most 64 KiB   | Runs with `/bin/sh -e`                                                                                                     |
+| `inputs`          | none     | at most 64       | Paths and globs relative to the file's directory; a directory names every file below it                                    |
+| `egress`          | `public` |                  | What the step may reach                                                                                                    |
+| `secrets`         | none     |                  | Secrets of the project as variables, as a [manifest's `secrets`](/docs/reference/manifest#secrets-and-identity) binds them |
+| `vcpus`           | `2`      |                  |                                                                                                                            |
+| `memory_mib`      | `2048`   |                  |                                                                                                                            |
+| `writable_mib`    | `16384`  |                  |                                                                                                                            |
+| `gpu`             | none     | as `--gpu` takes | A GPU for the step                                                                                                         |
+| `timeout_seconds` | `1800`   |                  | The script fails after this long                                                                                           |
 
 The inputs are copied to `/tmp/capsid-step`, where the script starts, and removed before the commit.
 A file has at most 64 steps, and a step reads at most 4,096 files.

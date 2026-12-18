@@ -7,10 +7,10 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{millis, units::KIB};
+use capsid_core::{IgnoreNotFound, millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, Launch, RegistryReference, RequestId, Resources, RunSpec, Runtime, Selector,
+    Instance, Launch, RegistryReference, RequestId, Resources, Runtime, Validate as _,
     api::{CommitRequest, route},
     bundle::Mount,
     image::{
@@ -25,7 +25,7 @@ use tokio::time;
 
 use crate::{
     image::{fetch, wait_preparation},
-    instance::{self, Change, create, exec},
+    instance::{create, exec},
     output::Output,
 };
 
@@ -34,9 +34,6 @@ const MAX_STEPS_FILE_BYTES: u64 = 256 * KIB;
 // Where a step's inputs are, and the directory its script starts in. The
 // directory goes before the commit, so the image doesn't keep it.
 const INPUTS: &str = "/tmp/capsid-step";
-
-// What the sandbox runs between a step's commands.
-const IDLE: &str = "while :; do sleep 3600; done";
 
 // The sandbox outlives a step's own timeout by this much, for the commit.
 const COMMIT_MARGIN: Duration = Duration::from_mins(10);
@@ -172,8 +169,9 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
             .map_err(|error| {
                 Error::failure(
                     error.category(),
-                    format!("step {} of {}: {error}", index + 1, chain.file.display()),
+                    format!("step {} of {}", index + 1, chain.file.display()),
                 )
+                .with_source(error)
             })?;
         source.clone_from(&planned.image);
         committed.push(planned.image.clone());
@@ -239,7 +237,7 @@ fn inputs(directory: &Path, patterns: &[String]) -> Result<Vec<Input>> {
         let matcher = GlobBuilder::new(pattern)
             .literal_separator(true)
             .build()
-            .map_err(|error| Error::invalid(format!("input {pattern:?}: {error}")))?
+            .map_err(|error| Error::invalid(format!("input {pattern:?}")).with_source(error))?
             .compile_matcher();
         let literal = literal_prefix(pattern);
         let start = directory.join(&literal);
@@ -298,7 +296,7 @@ fn literal_prefix(pattern: &str) -> PathBuf {
 
 // The regular files at or below `path`; links are not followed.
 fn walk(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
+    let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? else {
         return Ok(());
     };
     if metadata.is_file() {
@@ -346,9 +344,7 @@ async fn run_step(
         }];
     }
 
-    let timeout = Duration::from_secs(step.timeout_s);
-    launch.entrypoint = Some("/bin/sh".to_owned());
-    launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
+    let timeout = Duration::from_secs(step.timeout_seconds);
     launch.egress = step.egress;
     launch.secrets = secrets::Delivery {
         environment: step.secrets.clone(),
@@ -357,33 +353,16 @@ async fn run_step(
     launch.lifetime_ms = Some(millis(timeout + COMMIT_MARGIN));
     launch.runtime = runtime;
     launch.resources = Resources {
-        vcpus: step.cpus,
+        vcpus: step.vcpus,
         memory_mib: step.memory_mib,
         writable_mib: step.writable_mib,
         gpu: step.gpu_request()?,
         ..Resources::default()
     };
-    let request = RequestId::new().to_string();
-    let run = RunSpec {
-        name: format!("step-{}", &request[..8]).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        launch,
-    };
-    let sandbox = create::start(client, run, output).await?;
-    let built = commit_step(client, &sandbox, planned, runtime, timeout, output).await;
-    let stopped = instance::change(
-        client,
-        sandbox.id,
-        Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
-    built?;
-    stopped?;
-    Ok(())
+    create::with_sandbox(client, "step", launch, output, async |sandbox| {
+        commit_step(client, sandbox, planned, runtime, timeout, output).await
+    })
+    .await
 }
 
 async fn commit_step(
@@ -423,9 +402,8 @@ async fn commit_step(
         runtime: Some(runtime),
         base_process: true,
     };
-    let selector: Selector = sandbox.id.to_string().parse()?;
     let preparation: Preparation = client
-        .post(&route::instance_commit(&selector), &request)
+        .post(&route::instance_commit(sandbox.id), &request)
         .await?;
     wait_preparation(client, preparation, output).await?;
     Ok(())

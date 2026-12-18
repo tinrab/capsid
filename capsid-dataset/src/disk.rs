@@ -27,12 +27,17 @@ const BLOCK_BYTES: u64 = 4096;
 // beyond the blocks of the files themselves.
 const OVERHEAD_BYTES: u64 = 32 * MIB;
 
+// The disk has a tenth more room than its files' blocks take.
+const SLACK_DIVISOR: u64 = 10;
+
 // Inodes beyond one for each entry, for what mkfs makes itself.
 const SPARE_INODES: usize = 64;
 
 const DISK_MODE: u32 = 0o444;
 
 const DIRECTORY_MODE: u32 = 0o755;
+
+const LINK_MODE: u32 = 0o777;
 
 const FILE_MODE: u32 = 0o644;
 
@@ -57,7 +62,9 @@ pub fn disk(root: &StateRoot, key: &Key) -> Result<PathBuf> {
     let staging = Scratch::new(path.with_extension("ext4.tmp"));
     File::create(staging.path())?.set_len(disk_bytes(&manifest))?;
     let status = Command::new("mkfs.ext4")
-        .args(["-q", "-F", "-b", "4096", "-m", "0", "-O", "^has_journal"])
+        .args(["-q", "-F", "-b"])
+        .arg(BLOCK_BYTES.to_string())
+        .args(["-m", "0", "-O", "^has_journal"])
         .arg("-N")
         .arg((manifest.entries.len() + SPARE_INODES).to_string())
         .args(["-E", "root_owner=0:0,lazy_itable_init=0,nodiscard"])
@@ -95,7 +102,8 @@ fn disk_bytes(manifest: &Manifest) -> u64 {
             Entry::Directory | Entry::Link { .. } => 1,
         })
         .sum();
-    blocks * BLOCK_BYTES + blocks * BLOCK_BYTES / 10 + OVERHEAD_BYTES
+    let data = blocks * BLOCK_BYTES;
+    data + data / SLACK_DIVISOR + OVERHEAD_BYTES
 }
 
 // The version's entries in name order, so a directory comes before what it
@@ -121,7 +129,7 @@ fn write_archive(
             }
             Entry::Link { target } => {
                 header.set_entry_type(EntryType::Symlink);
-                header.set_mode(DIRECTORY_MODE);
+                header.set_mode(LINK_MODE);
                 header.set_size(0);
                 builder.append_link(&mut header, name, target)?;
             }

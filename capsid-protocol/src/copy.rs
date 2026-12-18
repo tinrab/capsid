@@ -137,7 +137,7 @@ pub enum Response {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Measured {
-    Measured { bytes: u64, digest: ContentDigest },
+    Ready { bytes: u64, digest: ContentDigest },
 
     Rejected { message: String },
 }

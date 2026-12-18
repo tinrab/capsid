@@ -10,6 +10,6 @@ mod store_path;
 
 pub use error::{Error, Result};
 pub use hash::{format_sha256, parse_sha256};
-pub use nar::{Sink, TarSink, decompress, read as read_nar};
+pub use nar::{Sink, TarSink, decompress, read as read_nar, write_store_directories};
 pub use narinfo::{NarInfo, PublicKey};
 pub use store_path::{STORE, StorePath};

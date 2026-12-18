@@ -102,7 +102,7 @@ impl From<capsid_nix::Error> for Error {
     fn from(error: capsid_nix::Error) -> Self {
         match error {
             capsid_nix::Error::Io(error) => Self::Io(error),
-            error => Self::Nix(error),
+            error @ capsid_nix::Error::Failure(_) => Self::Nix(error),
         }
     }
 }
@@ -267,7 +267,8 @@ impl Error {
             Self::Model(error) => error.category(),
             Self::Io(error) => io_category(error),
             Self::Json(error) if error.is_io() => Category::Internal,
-            Self::Json(_) | Self::Digest(_) | Self::Nix(_) => Category::InvalidInput,
+            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
+            Self::Nix(error) => error.category(),
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
             Self::Registry(error) => error.category(),

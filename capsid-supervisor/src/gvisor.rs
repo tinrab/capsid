@@ -22,7 +22,7 @@ use capsid_runtime::{
 };
 use capsid_task::{Invocation, Task};
 
-use crate::host::read_config;
+use crate::{host::read_config, outputs};
 
 const NAMESPACE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -162,14 +162,8 @@ pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 // reported: the application has ended and its result stands.
 fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox) {
     for (index, mount) in config.spec.datasets.iter().enumerate() {
-        let Some(pinned) = mount.pinned.as_ref().filter(|_| mount.writes()) else {
+        let Some(writer) = outputs::writer(config, mount) else {
             continue;
-        };
-        let writer = dataset::Writer {
-            instance: config.instance,
-            attempt: config.attempt,
-            dataset: pinned.dataset,
-            project: pinned.project,
         };
         if let Err(error) = dataset::collect(
             state,

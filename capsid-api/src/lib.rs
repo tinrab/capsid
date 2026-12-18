@@ -28,6 +28,7 @@ mod instances;
 mod issuers;
 mod keyring;
 mod kms;
+mod layers;
 mod ledgers;
 mod log_sinks;
 mod metrics;

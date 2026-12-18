@@ -7,21 +7,25 @@ mod run;
 mod snapshot;
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::Write as _,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::ExitCode,
 };
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Runtime,
+    Launch, Resources, Runtime, Selector,
     access::{Principal, Whoami},
-    api::route,
     cluster::Labels,
     dev::{FILE, File, LOCK, Lock, MAX_FILE_BYTES, MAX_LOCK_BYTES},
+    gpu,
+    job::Settings,
+    workload::{self, Kind, Template},
 };
+use capsid_protocol::read_bounded;
 use clap::Subcommand;
 
 use crate::output::Output;
@@ -32,6 +36,9 @@ pub(crate) const TAG_ENVIRONMENT: &str = "dev.environment";
 pub(crate) const TAG_PERSON: &str = "dev.person";
 
 const TAG_INSTANCE: &str = "dev.instance";
+
+// The `PATH` of most images, which the packages' directories go ahead of.
+const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -97,8 +104,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Shell(selected) => instance::shell(client, &found, selected, output).await,
         Command::Sync(args) => instance::sync(client, &found, args, output).await,
         Command::Pull(args) => instance::pull(client, &found, args, output).await,
-        Command::Diff(selected) => instance::diff(client, &found, selected, output).await,
-        Command::Forward(args) => instance::forward(client, &found, args, output).await,
+        Command::Diff(selected) => instance::diff(client, &found, selected).await,
+        Command::Forward(args) => instance::forward(client, &found, args).await,
     }
 }
 
@@ -125,7 +132,7 @@ impl Found {
                     start.display()
                 ))
             })?;
-        let text = read_bounded(&path, MAX_FILE_BYTES)?;
+        let text = read_text(&path, MAX_FILE_BYTES)?;
         let file = File::parse(&path, &text)?;
         let root = path
             .parent()
@@ -148,7 +155,7 @@ impl Found {
             )));
         }
 
-        let lock = Lock::parse(&path, &read_bounded(&path, MAX_LOCK_BYTES)?)?;
+        let lock = Lock::parse(&path, &read_text(&path, MAX_LOCK_BYTES)?)?;
         if !lock.matches(&self.file) {
             return Err(Error::precondition_failed(format!(
                 "{LOCK} was written for another image or other packages than {FILE} names; run `capsid dev lock`"
@@ -162,13 +169,13 @@ impl Found {
     }
 
     // The dataset that holds the snapshots of the working tree.
-    pub(crate) fn sources(&self) -> String {
-        format!("dev-src-{}", self.name())
+    pub(crate) fn sources(&self) -> Result<Selector> {
+        Ok(format!("dev-src-{}", self.name()).parse()?)
     }
 
     // The dataset that runs write their outputs to.
-    pub(crate) fn outputs(&self) -> String {
-        format!("dev-out-{}", self.name())
+    pub(crate) fn outputs(&self) -> Result<Selector> {
+        Ok(format!("dev-out-{}", self.name()).parse()?)
     }
 
     // The runtime of a run: the file's, or gVisor for a GPU, since Firecracker
@@ -179,6 +186,30 @@ impl Found {
             (None, true) => Runtime::Gvisor,
             (None, false) => Runtime::Firecracker,
         }
+    }
+
+    // What the runs and the box start from: the image with the environment's
+    // variables, working directory, and resources.
+    pub(crate) fn launch(
+        &self,
+        image: String,
+        lock: &Lock,
+        runtime: Runtime,
+        gpu: Option<gpu::Request>,
+    ) -> Launch {
+        let environment = &self.file.environment;
+        let mut launch = Launch::new(image);
+        launch.environment = self.variables(lock).into_iter().collect();
+        launch.working_directory = Some(environment.working_directory.clone());
+        launch.runtime = runtime;
+        launch.resources = Resources {
+            vcpus: environment.vcpus,
+            memory_mib: environment.memory_mib,
+            writable_mib: environment.writable_mib,
+            gpu,
+            ..Resources::default()
+        };
+        launch
     }
 
     // The variables of the environment, with the packages' `bin` ahead of the
@@ -207,25 +238,17 @@ impl Found {
     }
 }
 
-// The `PATH` of most images, which the packages' directories go ahead of.
-const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-
-fn read_bounded(path: &Path, most: u64) -> Result<String> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > most {
-        return Err(Error::invalid(format!(
-            "{} is larger than {most} bytes",
-            path.display()
-        )));
-    }
-    Ok(fs::read_to_string(path)?)
+fn read_text(path: &Path, most: u64) -> Result<String> {
+    let bytes = read_bounded(fs::File::open(path)?, most)?;
+    String::from_utf8(bytes).map_err(|error| {
+        Error::invalid(format!("{} is not UTF-8", path.display())).with_source(error)
+    })
 }
 
 // Who runs `capsid dev`: the signed-in person, or `$USER`.
-pub(crate) async fn person(client: &Client) -> Result<String> {
-    let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let name = match whoami.principal {
-        Principal::Person { name, .. } => name,
+pub(crate) fn person(whoami: &Whoami) -> String {
+    let name = match &whoami.principal {
+        Principal::Person { name, .. } => name.clone(),
         _ => env::var("USER").unwrap_or_else(|_| "dev".to_owned()),
     };
     let label: String = name
@@ -233,7 +256,7 @@ pub(crate) async fn person(client: &Client) -> Result<String> {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    Ok(label.trim_matches('-').to_owned())
+    label.trim_matches('-').to_owned()
 }
 
 pub(crate) fn tags(found: &Found, person: &str, instance: Option<&str>) -> Result<Labels> {
@@ -245,4 +268,71 @@ pub(crate) fn tags(found: &Found, person: &str, instance: Option<&str>) -> Resul
         pairs.push((TAG_INSTANCE.to_owned(), instance.to_owned()));
     }
     Ok(Labels::from_pairs(pairs)?)
+}
+
+// One replica of `launch` as a workload of `kind`.
+pub(crate) fn workload_spec(
+    name: &str,
+    kind: Kind,
+    job: Option<Settings>,
+    launch: Launch,
+) -> workload::Spec {
+    workload::Spec {
+        failover: Default::default(),
+        autoscale: None,
+        disruption: None,
+        replicas: 1,
+        template: Template {
+            name: name.to_owned(),
+            kind,
+            tcp: Default::default(),
+            job,
+            update: Default::default(),
+            volumes: BTreeMap::new(),
+            ordering: Default::default(),
+            actions: BTreeMap::new(),
+            launch,
+        },
+    }
+}
+
+// `path` is relative and stays inside the tree: no `.`, `..`, or root.
+pub(crate) fn tree_path(path: &str, what: &str) -> Result<()> {
+    let parsed = Path::new(path);
+    if path.is_empty()
+        || parsed.is_absolute()
+        || parsed
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(Error::invalid(format!(
+            "{what} is a path of the tree relative to its root, such as renders/"
+        )));
+    }
+    Ok(())
+}
+
+// `value` in single quotes for the shell.
+pub(crate) fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_tree_path_is_relative_and_stays_inside() {
+        assert!(tree_path("renders/", "--out").is_ok());
+        assert!(tree_path("out/frames", "--out").is_ok());
+        for path in ["", "/tmp", "../up", "a/../b", "./renders"] {
+            assert!(tree_path(path, "--out").is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn test_quote_closes_and_reopens_around_a_single_quote() {
+        assert_eq!(quote("/work"), "'/work'");
+        assert_eq!(quote("it's"), r"'it'\''s'");
+    }
 }

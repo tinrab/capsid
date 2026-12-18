@@ -1,26 +1,16 @@
-use std::{
-    fs::File,
-    io::{Seek, SeekFrom},
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use axum::{Json, extract::Path as Target, routing::post};
-use capsid_artifact::Upload;
 use capsid_attachment::Operation;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_host::{
-    StateRoot,
-    net::{read_frame, write_frame},
-};
-use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, Process, pack_layout, unpack_transport};
+use capsid_host::net::{read_frame, write_frame};
+use capsid_image::Process;
 use capsid_model::{
-    RequestId, TransferId,
+    RequestId,
     access::ObjectKind,
     api::{CommitRequest, route},
-    image::{ImportRequest, ObjectSpec, Preparation},
+    image::{ImportRequest, Preparation},
 };
 use capsid_protocol::{ContentDigest, Hasher, copy};
 use tokio::{
@@ -28,29 +18,18 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     task,
 };
-use tokio_util::io::ReaderStream;
 
 use crate::{
     ApiState,
     access::{Routes, record},
-    control::{
-        commits::{Base, Source},
-        images::Import,
-    },
+    control::commits::{Base, Source},
     conversion::to_usize,
-    images::stage,
-    scratch,
+    layers, scratch,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LAYER_BUFFER_BYTES: usize = 256 * 1024;
-
-const LAYER_FILE: &str = "layer.tar";
-
-const LAYOUT_DIRECTORY: &str = "layout";
-
-const ARCHIVE_FILE: &str = "archive.tar";
 
 // Reads the sandbox's changes as a layer while its guest keeps it paused,
 // adds the layer to the base image's source archive, and imports the result,
@@ -69,11 +48,15 @@ async fn commit(
         })
         .await?;
     let scratch = scratch::create(&state.root, "commit")?;
-    let layer_path = scratch.path().join(LAYER_FILE);
     let (digest, bytes) = capsid_host::with_deadline(
         copy::LAYER_DEADLINE,
         "sandbox layer transfer",
-        read_layer(&state, &base, request.request_id, &layer_path),
+        read_layer(
+            &state,
+            &base,
+            request.request_id,
+            &layers::layer_path(scratch.path()),
+        ),
     )
     .await??;
 
@@ -82,34 +65,37 @@ async fn commit(
     let directory = scratch.path().to_owned();
     let base_process = request.base_process;
     let object = task::spawn_blocking(move || {
-        compose(&root, &directory, &base, &digest, bytes, base_process)
+        let process = Process {
+            argv: &base.argv,
+            working_directory: &base.process.working_directory,
+            user: &base.process.user,
+            stop_signal: base.process.stop_signal.to_string(),
+        };
+        let extended = layers::Base {
+            archive: &base.archive,
+            reference: base.reference.as_deref(),
+            manifest: &base.manifest,
+        };
+        layers::compose(
+            &root,
+            &directory,
+            &extended,
+            &digest,
+            bytes,
+            (!base_process).then_some(&process),
+        )
     })
     .await??;
-
-    let archive = object.digest.clone();
-    let transfer = TransferId::new();
-    let cache = state.cache.clone();
-    let reused = object.clone();
-    let (upload, permit) = task::spawn_blocking(move || {
-        Upload::reuse(&cache, transfer, &reused).map(|upload| (upload, permit))
-    })
-    .await??;
-    let (upload, permit) = match upload {
-        Some(upload) => (upload, permit),
-        None => stage(&state, transfer, object, permit).await?,
-    };
-    let file = fs::File::open(scratch.path().join(ARCHIVE_FILE)).await?;
-    upload.receive(ReaderStream::new(file), permit).await?;
 
     let request = ImportRequest {
         request_id: request.request_id,
-        archive,
+        archive: object.digest.clone(),
         name: request.name,
         reference: None,
         manifest: None,
         runtime,
     };
-    state.reply(Import { request, transfer }).await
+    layers::import(&state, scratch.path(), object, permit, request).await
 }
 
 async fn read_layer(
@@ -158,7 +144,7 @@ async fn receive(
     path: &Path,
 ) -> Result<(ContentDigest, u64)> {
     let (bytes, digest) = match read_frame::<copy::Measured>(stream).await? {
-        copy::Measured::Measured { bytes, digest } => (bytes, digest),
+        copy::Measured::Ready { bytes, digest } => (bytes, digest),
         copy::Measured::Rejected { message } => return Err(Error::conflict(message)),
     };
     if bytes > copy::MAX_LAYER_BYTES {
@@ -200,58 +186,6 @@ async fn receive(
         }
         response => Err(refused(response)),
     }
-}
-
-// Unpacks the base archive beside the layer, extends it, and packs the
-// result; returns the new archive's size and digest. The image runs the
-// sandbox's process unless `base_process` keeps the base's.
-fn compose(
-    root: &StateRoot,
-    directory: &Path,
-    base: &Base,
-    digest: &ContentDigest,
-    bytes: u64,
-    base_process: bool,
-) -> Result<ObjectSpec> {
-    let layout = directory.join(LAYOUT_DIRECTORY);
-    unpack_transport(
-        File::open(root.artifact(&base.archive))?,
-        &layout,
-        &ImageLimits::DIRECTORY,
-    )?;
-    capsid_image::extend(
-        &layout,
-        base.reference.as_deref(),
-        &base.manifest,
-        &capsid_image::Layer {
-            path: &directory.join(LAYER_FILE),
-            digest,
-            bytes,
-        },
-        (!base_process)
-            .then(|| Process {
-                argv: &base.argv,
-                working_directory: &base.process.working_directory,
-                user: &base.process.user,
-                stop_signal: base.process.stop_signal.to_string(),
-            })
-            .as_ref(),
-    )?;
-
-    // Read back for its digest after packing.
-    let mut archive = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(directory.join(ARCHIVE_FILE))?;
-    pack_layout(&layout, &mut archive, MAX_SOURCE_BYTES)?;
-    archive.sync_all()?;
-    let bytes = archive.seek(SeekFrom::End(0))?;
-    archive.rewind()?;
-    Ok(ObjectSpec {
-        digest: ContentDigest::read(&mut archive)?,
-        bytes,
-    })
 }
 
 // A commit reads the sandbox's files; its handler also checks that the

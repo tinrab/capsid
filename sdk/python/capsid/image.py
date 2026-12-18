@@ -122,9 +122,9 @@ def build(image: Image, runtime: str, cli: "Cli") -> str:
 def _table(step: Step) -> str:
     """One `[[steps]]` table of the file `build-steps` reads."""
     lines = ["[[steps]]", f"run = {_string(step.script)}"]
-    lines += [f"cpus = {step.cpus}", f"memory_mib = {step.memory_mib}"]
+    lines += [f"vcpus = {step.cpus}", f"memory_mib = {step.memory_mib}"]
     lines += [f"writable_mib = {step.writable_mib}", f"egress = {_string(step.egress)}"]
-    lines.append(f"timeout_s = {max(1, int(step.timeout))}")
+    lines.append(f"timeout_seconds = {max(1, int(step.timeout))}")
     if step.gpu is not None:
         lines.append(f"gpu = {_string(step.gpu)}")
     if step.secrets:

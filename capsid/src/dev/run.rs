@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, IsTerminal as _, Write as _},
     num::NonZeroU16,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
@@ -11,11 +11,10 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, Resources, RunSpec, Selector,
-    access::Principal,
+    EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, RunSpec, Selector,
+    access::{Principal, Whoami},
     api::route,
     dataset::{Entry, Inspection as DatasetInspection, Mount, Selected, Version},
-    dev::Lock,
     gpu,
     job::{
         RetryPolicy, Settings, State as JobState,
@@ -24,7 +23,7 @@ use capsid_model::{
             Spec as GroupSpec, SubmitRequest,
         },
     },
-    workload::{self, Inspection as WorkloadInspection},
+    workload::{Inspection as WorkloadInspection, Kind},
 };
 use capsid_protocol::ContentDigest;
 use globset::GlobBuilder;
@@ -35,8 +34,9 @@ use tokio::{
 };
 
 use crate::{
-    dataset::{self, get},
-    dev::{Found, build, person, snapshot, tags},
+    dataset,
+    dev::{Found, build, person, snapshot, tags, tree_path, workload_spec},
+    exit::INTERRUPTED,
     instance::{create, local},
     output::Output,
 };
@@ -46,9 +46,6 @@ const POLL: Duration = Duration::from_secs(2);
 
 // How long a finished run's output may take to be published.
 const OUTPUT_TIMEOUT: Duration = Duration::from_mins(2);
-
-// The status of a run that Ctrl-C left running, as a shell reports SIGINT.
-const INTERRUPTED: u8 = 130;
 
 #[derive(clap::Args)]
 pub(crate) struct RunArgs {
@@ -138,7 +135,7 @@ pub(crate) async fn run(
     output: Output,
 ) -> Result<ExitCode> {
     if let Some(out) = &args.out {
-        check_out(out)?;
+        tree_path(out, "--out")?;
     }
 
     if args.local {
@@ -164,22 +161,6 @@ pub(crate) async fn run(
     once(client, found, &args, output).await
 }
 
-// `--out` is a relative path inside the tree.
-fn check_out(out: &str) -> Result<()> {
-    let path = Path::new(out);
-    if out.is_empty()
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
-        return Err(Error::invalid(
-            "--out is a directory of the tree, such as renders/",
-        ));
-    }
-    Ok(())
-}
-
 // What every run of a `dev run` shares: the image, the snapshot, and the
 // launch they start from.
 struct Prepared {
@@ -196,27 +177,29 @@ async fn prepare(
     args: &RunArgs,
     output: Output,
 ) -> Result<Prepared> {
-    let lock: Lock = found.lock()?;
+    let lock = found.lock()?;
     let runtime = found.runtime(args.gpu.is_some());
     let image = build::build(client, found, &lock, runtime, output).await?;
     let snapshot = snapshot::take(client, found, output).await?;
-    let sources: Selector = found.sources().parse()?;
+    let sources = found.sources()?;
     let snapshot_entries = dataset::manifest(client, &sources, snapshot.number)
         .await?
         .entries;
-    let environment = &found.file.environment;
-    let working_directory = environment.working_directory.clone();
-    let mut datasets = vec![Mount {
-        dataset: found.sources().parse()?,
+    let whoami: Whoami = client.get(route::WHOAMI).await?;
+    let working_directory = found.file.environment.working_directory.clone();
+    let mut launch = found.launch(image, &lock, runtime, args.gpu.clone());
+    launch.datasets = vec![Mount {
+        dataset: sources.as_str().parse()?,
         version: Selected::Version(snapshot.number),
         target: working_directory.clone(),
         writable: true,
         pinned: None,
     }];
     if let Some(out) = &args.out {
-        snapshot::ensure_dataset(client, &found.outputs()).await?;
-        datasets.push(Mount {
-            dataset: found.outputs().parse()?,
+        let outputs = found.outputs()?;
+        snapshot::ensure_dataset(client, &outputs).await?;
+        launch.datasets.push(Mount {
+            dataset: outputs.as_str().parse()?,
             version: Selected::New,
             target: format!("{working_directory}/{}", out.trim_end_matches('/')),
             writable: false,
@@ -224,21 +207,8 @@ async fn prepare(
         });
     }
 
-    let person = person(client).await?;
-    let mut launch = Launch::new(image);
-    launch.environment = found.variables(&lock).into_iter().collect();
-    launch.working_directory = Some(working_directory);
-    launch.datasets = datasets;
     launch.egress = args.egress;
-    launch.runtime = runtime;
-    launch.resources = Resources {
-        vcpus: environment.vcpus,
-        memory_mib: environment.memory_mib,
-        writable_mib: environment.writable_mib,
-        gpu: args.gpu.clone(),
-        ..Resources::default()
-    };
-    launch.tags = tags(found, &person, None)?;
+    launch.tags = tags(found, &person(&whoami), None)?;
     Ok(Prepared {
         launch,
         snapshot,
@@ -255,13 +225,21 @@ fn command(launch: &mut Launch, argv: &[String]) -> Result<()> {
     Ok(())
 }
 
+// The name of a run, or of a fanned-out run's group.
+fn run_name(found: &Found) -> String {
+    format!(
+        "dev-{}-{}",
+        found.name(),
+        &RequestId::new().to_string()[..8]
+    )
+}
+
 // One run in the foreground: a run is urgent, since someone waits for it.
 async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) -> Result<ExitCode> {
     let mut prepared = prepare(client, found, args, output).await?;
     command(&mut prepared.launch, &args.command)?;
-    let request = RequestId::new().to_string();
     let run = RunSpec {
-        name: format!("dev-{}-{}", found.name(), &request[..8]).parse()?,
+        name: run_name(found).parse()?,
         auto_remove: true,
         sleep_after_ms: None,
         launch: prepared.launch,
@@ -270,47 +248,22 @@ async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) ->
     if let Some(out) = &args.out
         && code == ExitCode::SUCCESS
     {
-        let outputs: Selector = found.outputs().parse()?;
-        let wanted = BTreeSet::from([instance.id]);
-        // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
-        let version = time::timeout(OUTPUT_TIMEOUT, async {
-            loop {
-                if let Some(version) = written(client, &outputs, &wanted, &BTreeSet::new())
-                    .await?
-                    .into_iter()
-                    .next()
-                {
-                    return Ok::<_, Error>(version);
-                }
-
-                time::sleep(POLL).await;
-            }
-        })
-        .await
-        .map_err(|_| Error::timed_out("the run's output was not published"))??;
+        let outputs = found.outputs()?;
         let mut downloader = Downloader::new(found.root.join(out));
-        downloader.take(client, &outputs, &version).await?;
+        downloader
+            .wait_for(client, &outputs, &BTreeSet::from([instance.id]))
+            .await?;
         downloader.report(output)?;
     }
     Ok(code)
 }
 
-// The versions of `outputs` that `instances` wrote, other than `seen`.
-async fn written(
-    client: &Client,
-    outputs: &Selector,
-    instances: &BTreeSet<InstanceId>,
-    seen: &BTreeSet<u32>,
-) -> Result<Vec<Version>> {
-    let found: DatasetInspection = client.get(&route::dataset(outputs)).await?;
-    Ok(found
-        .versions
-        .into_iter()
-        .filter(|version| !seen.contains(&version.number))
-        .filter(|version| {
-            matches!(&version.created_by, Some(Principal::Guest { instance }) if instances.contains(instance))
-        })
-        .collect())
+// The instance that wrote a version, when a guest did.
+fn writer(version: &Version) -> Option<InstanceId> {
+    match &version.created_by {
+        Some(Principal::Guest { instance }) => Some(*instance),
+        _ => None,
+    }
 }
 
 // Downloads outputs into one directory, and remembers what each path held so
@@ -322,7 +275,10 @@ struct Downloader {
 
     conflicts: BTreeSet<String>,
 
-    versions: Vec<u32>,
+    versions: BTreeSet<u32>,
+
+    // The instances whose versions were taken.
+    writers: BTreeSet<InstanceId>,
 
     files: u64,
 }
@@ -333,9 +289,58 @@ impl Downloader {
             directory,
             written: BTreeMap::new(),
             conflicts: BTreeSet::new(),
-            versions: Vec::new(),
+            versions: BTreeSet::new(),
+            writers: BTreeSet::new(),
             files: 0,
         }
+    }
+
+    // Takes the versions of `outputs` that `instances` wrote and that it has
+    // not taken yet.
+    async fn take_written(
+        &mut self,
+        client: &Client,
+        outputs: &Selector,
+        instances: &BTreeSet<InstanceId>,
+    ) -> Result<()> {
+        let found: DatasetInspection = client.get(&route::dataset(outputs)).await?;
+        for version in found.versions {
+            let Some(instance) = writer(&version).filter(|instance| instances.contains(instance))
+            else {
+                continue;
+            };
+            if self.versions.contains(&version.number) {
+                continue;
+            }
+
+            self.take(client, outputs, &version).await?;
+            self.writers.insert(instance);
+        }
+        Ok(())
+    }
+
+    // Takes what `instances` write until each has written a version; a run's
+    // output is published a little after it ends.
+    async fn wait_for(
+        &mut self,
+        client: &Client,
+        outputs: &Selector,
+        instances: &BTreeSet<InstanceId>,
+    ) -> Result<()> {
+        // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
+        time::timeout(OUTPUT_TIMEOUT, async {
+            loop {
+                self.take_written(client, outputs, instances).await?;
+                if instances.is_subset(&self.writers) {
+                    return Ok::<_, Error>(());
+                }
+
+                time::sleep(POLL).await;
+            }
+        })
+        .await
+        .map_err(|_| Error::timed_out("a finished run's output was not published"))??;
+        Ok(())
     }
 
     async fn take(&mut self, client: &Client, outputs: &Selector, version: &Version) -> Result<()> {
@@ -354,7 +359,7 @@ impl Downloader {
             }
         }
 
-        let got = get(
+        let got = dataset::get(
             client,
             outputs,
             &self.directory,
@@ -363,14 +368,14 @@ impl Downloader {
         )
         .await?;
         self.files += got.fetched + got.kept;
-        self.versions.push(version.number);
+        self.versions.insert(version.number);
         Ok(())
     }
 
     fn report(&self, output: Output) -> Result<()> {
         let downloaded = Downloaded {
             directory: self.directory.display().to_string(),
-            versions: self.versions.clone(),
+            versions: self.versions.iter().copied().collect(),
             files: self.files,
         };
         output.show(&downloaded, |out| {
@@ -407,7 +412,7 @@ fn jobs(args: &RunArgs, entries: &BTreeMap<String, Entry>) -> Result<Vec<Job>> {
         let matcher = GlobBuilder::new(pattern)
             .literal_separator(true)
             .build()
-            .map_err(|error| Error::invalid(format!("--each {pattern:?}: {error}")))?
+            .map_err(|error| Error::invalid(format!("--each {pattern:?}")).with_source(error))?
             .compile_matcher();
         let jobs: Vec<Job> = entries
             .iter()
@@ -458,8 +463,7 @@ async fn fan_out(
 ) -> Result<ExitCode> {
     let prepared = prepare(client, found, args, output).await?;
     let jobs = jobs(args, &prepared.snapshot_entries)?;
-    let request = RequestId::new().to_string();
-    let name = format!("dev-{}-{}", found.name(), &request[..8]);
+    let name = run_name(found);
     if u64::try_from(jobs.len()).is_ok_and(|jobs| jobs > MAX_MEMBERS) {
         return Err(Error::quota_exceeded(format!(
             "a fanned-out run has at most {MAX_MEMBERS} jobs, and this one has {}",
@@ -512,7 +516,12 @@ async fn fan_out(
             max_attempts: args.retries.saturating_add(1),
             ..Settings::default()
         };
-        let spec = job_spec(&format!("{name}-{}", job.index), launch, settings)?;
+        let spec = workload_spec(
+            &format!("{name}-{}", job.index),
+            Kind::Job,
+            Some(settings),
+            launch,
+        );
         let submit = SubmitRequest {
             request_id: RequestId::new(),
             spec,
@@ -545,18 +554,6 @@ async fn fan_out(
     follow(client, found, &group, args.out.as_deref(), output).await
 }
 
-// A job's manifest, as `capsid job-group submit` reads it from a file.
-fn job_spec(name: &str, launch: Launch, settings: Settings) -> Result<workload::Spec> {
-    let mut value = serde_json::to_value(&launch)?;
-    let fields = value
-        .as_object_mut()
-        .ok_or_else(|| Error::internal("a launch is not an object"))?;
-    fields.insert("name".to_owned(), name.into());
-    fields.insert("kind".to_owned(), "job".into());
-    fields.insert("job".to_owned(), serde_json::to_value(&settings)?);
-    Ok(serde_json::from_value(value)?)
-}
-
 // Follows a group until every job ended, downloading each job's output as it
 // finishes. Ctrl-C asks whether to cancel the group or leave it running.
 async fn follow(
@@ -566,9 +563,8 @@ async fn follow(
     out: Option<&str>,
     output: Output,
 ) -> Result<ExitCode> {
-    let outputs: Selector = found.outputs().parse()?;
+    let outputs = found.outputs()?;
     let mut downloader = out.map(|out| Downloader::new(found.root.join(out)));
-    let mut seen = BTreeSet::new();
     let mut interrupts = signal(SignalKind::interrupt())?;
     let mut previous = String::new();
     loop {
@@ -585,10 +581,9 @@ async fn follow(
                 .iter()
                 .filter_map(|member| member.instance)
                 .collect();
-            for version in written(client, &outputs, &instances, &seen).await? {
-                seen.insert(version.number);
-                downloader.take(client, &outputs, &version).await?;
-            }
+            downloader
+                .take_written(client, &outputs, &instances)
+                .await?;
         }
 
         if inspection.progress != Progress::Pending {
@@ -604,7 +599,16 @@ async fn follow(
                 }
             }
 
-            if let Some(downloader) = &downloader {
+            // A job that ended since the last look may not have published its
+            // output yet.
+            if let Some(downloader) = &mut downloader {
+                let succeeded: BTreeSet<InstanceId> = inspection
+                    .members
+                    .iter()
+                    .filter(|member| succeeded(member))
+                    .filter_map(|member| member.instance)
+                    .collect();
+                downloader.wait_for(client, &outputs, &succeeded).await?;
                 downloader.report(output)?;
             }
             return Ok(match inspection.progress {
@@ -631,6 +635,10 @@ fn failed(member: &Member) -> bool {
     matches!(&member.run.state, JobState::Finished { result } if result.failed())
 }
 
+fn succeeded(member: &Member) -> bool {
+    matches!(&member.run.state, JobState::Finished { result } if !result.failed())
+}
+
 fn status(inspection: &Inspection) -> String {
     let mut queued = 0;
     let mut running = 0;
@@ -638,7 +646,7 @@ fn status(inspection: &Inspection) -> String {
     let mut failures = 0;
     for member in &inspection.members {
         match &member.run.state {
-            JobState::Finished { result } if result.failed() => failures += 1,
+            _ if failed(member) => failures += 1,
             JobState::Finished { .. } => done += 1,
             JobState::Pending => queued += 1,
             _ => running += 1,
@@ -719,14 +727,5 @@ mod tests {
         assert_eq!(substitute("{}", &jobs[0]), "scenes/a.blend");
         assert_eq!(substitute("--part={index}", &jobs[1]), "--part=1");
         Ok(())
-    }
-
-    #[test]
-    fn test_out_is_a_directory_inside_the_tree() {
-        assert!(check_out("renders/").is_ok());
-        assert!(check_out("out/frames").is_ok());
-        for out in ["", "/tmp", "../up", "a/../b", "./renders"] {
-            assert!(check_out(out).is_err(), "{out}");
-        }
     }
 }

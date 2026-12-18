@@ -14,7 +14,7 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DatasetId, InstanceId, ProjectId,
-    dataset::{Entry, Missing},
+    dataset::{Entry, Manifest, Missing},
 };
 use capsid_protocol::ContentDigest;
 use tar::EntryType;
@@ -147,15 +147,32 @@ fn test_a_file_with_other_content_is_dropped() -> Result {
     assert!(receive(&root, project, &file, b"ong", None).is_err());
     file.offset = 0;
     assert_eq!(receive(&root, project, &file, b"right", None)?, 5);
-    let key = |project| Key {
-        project,
-        manifest: ContentDigest::of(b""),
+    let manifest = Manifest {
+        entries: [(
+            "right".to_owned(),
+            Entry::File {
+                digest: file.digest.clone(),
+                bytes: 5,
+                executable: false,
+            },
+        )]
+        .into(),
     };
-    let piece = read(&root, &key(project), Some(&file.digest), 1, 3)?;
+    let key = store_manifest(&root, project, &manifest)?;
+    let piece = read(&root, &key, Some(&file.digest), 1, 3)?;
     assert_eq!(piece, b"igh");
+    // A version reads only the files it lists.
+    let unlisted = read(&root, &key, Some(&ContentDigest::of(b"other")), 0, 3);
+    assert_eq!(
+        unlisted.err().map(|error| error.category()),
+        Some(Category::NotFound)
+    );
     // Another project does not see it.
-    let other = ProjectId::new();
-    let unseen = read(&root, &key(other), Some(&file.digest), 0, 3);
+    let other = Key {
+        project: ProjectId::new(),
+        manifest: key.manifest.clone(),
+    };
+    let unseen = read(&root, &other, Some(&file.digest), 0, 3);
     assert_eq!(
         unseen.err().map(|error| error.category()),
         Some(Category::Busy)

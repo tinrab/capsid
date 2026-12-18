@@ -17,6 +17,8 @@ const ANY_EXECUTE: u32 = 0o111;
 
 const DIRECTORY_MODE: u32 = 0o755;
 
+const LINK_MODE: u32 = 0o777;
+
 const FILE_MODE: u32 = 0o644;
 
 const EXECUTABLE_MODE: u32 = 0o755;
@@ -106,7 +108,7 @@ impl<W: Write> Tree<W> {
                 FileType::Symlink => {
                     let target = readlinkat(directory, name.as_slice(), Vec::new())?;
                     header.set_entry_type(EntryType::Symlink);
-                    header.set_mode(DIRECTORY_MODE);
+                    header.set_mode(LINK_MODE);
                     self.builder.append_link(
                         &mut header,
                         &path,

@@ -97,7 +97,7 @@ Resources, egress, and secrets aren't in the key.
 Each step runs with `/bin/sh -ec` in a Firecracker sandbox of the image before, unless `--runtime` names another.
 `inputs` are paths and globs relative to the file; they're copied in, the script starts in their directory, and they're removed before the commit.
 A step has public egress unless `egress = "none"`, and its `secrets` map environment variables to secrets of the project.
-It also takes `cpus` (2), `memory_mib` (2048), `writable_mib` (16384), `gpu`, and `timeout_s` (1800).
+It also takes `vcpus` (2), `memory_mib` (2048), `writable_mib` (16384), `gpu`, and `timeout_seconds` (1800).
 Its output goes to standard error; a failed step stops the build and leaves no image.
 The images keep the base image's command, working directory, user, and environment.
 

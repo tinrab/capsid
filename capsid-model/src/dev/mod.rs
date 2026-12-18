@@ -1,12 +1,16 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, num::NonZeroU16, path::Path};
 
-use capsid_core::units::KIB;
-use capsid_protocol::{ContentDigest, MAX_ENVIRONMENT};
+use capsid_core::{
+    is_default,
+    units::{KIB, MIB},
+};
+use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_input};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{
     Error, Name, Result, Runtime, Validate,
-    image::steps::{MAX_STEPS, Step, Steps},
+    image::steps::{Step, validate_steps},
     workload::Spec,
 };
 
@@ -16,22 +20,22 @@ pub const LOCK: &str = "capsid.lock";
 
 pub const MAX_FILE_BYTES: u64 = 64 * KIB;
 
-pub const MAX_LOCK_BYTES: u64 = 4 * 1024 * KIB;
+pub const MAX_LOCK_BYTES: u64 = 4 * MIB;
 
-pub const MAX_PACKAGES: usize = 256;
+const MAX_PACKAGES: usize = 256;
 
-pub const MAX_CACHES: usize = 8;
+const MAX_CACHES: usize = 8;
 
-pub const MAX_SERVICES: usize = 16;
+const MAX_SERVICES: usize = 16;
 
-pub const MAX_FORWARDS: usize = 16;
+const MAX_FORWARDS: usize = 16;
 
-pub const MAX_EXCLUDES: usize = 256;
+const MAX_EXCLUDES: usize = 256;
 
 // The nixpkgs a file that names packages without a revision gets.
-pub const DEFAULT_NIXPKGS: &str = "nixos-25.11";
+const DEFAULT_NIXPKGS: &str = "nixos-25.11";
 
-pub const DEFAULT_WORKING_DIRECTORY: &str = "/work";
+const DEFAULT_WORKING_DIRECTORY: &str = "/work";
 
 // The service of an instance that runs the environment, with `/work`.
 pub const BOX: &str = "box";
@@ -48,14 +52,14 @@ const DEFAULT_WRITABLE_MIB: u32 = 16 * 1024;
 pub struct File {
     pub environment: Environment,
 
-    #[serde(default, skip_serializing_if = "is_empty_sync")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub sync: Sync,
 
     // Service manifests without `name` and `kind`, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<Name, toml::Table>,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub dev: Dev,
 }
 
@@ -134,7 +138,7 @@ pub struct Sync {
 pub struct Dev {
     // Ports of the box that `capsid dev forward` forwards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub forward: Vec<u16>,
+    pub forward: Vec<NonZeroU16>,
 }
 
 impl Default for Nix {
@@ -256,7 +260,7 @@ impl Validate for File {
         }
 
         for cache in &nix.caches {
-            if !cache.url.starts_with("https://") && !cache.url.starts_with("http://") {
+            if !Url::parse(&cache.url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
                 return Err(Error::invalid(format!(
                     "cache {} is not an HTTP URL",
                     cache.url
@@ -275,22 +279,8 @@ impl Validate for File {
             }
         }
 
-        if environment.steps.len() > MAX_STEPS {
-            return Err(Error::invalid(format!(
-                "environment.steps takes at most {MAX_STEPS} steps"
-            )));
-        }
-
-        Steps {
-            steps: environment.steps.clone(),
-        }
-        .validate()?;
-        if environment.variables.len() > MAX_ENVIRONMENT {
-            return Err(Error::invalid(format!(
-                "environment.variables takes at most {MAX_ENVIRONMENT} variables"
-            )));
-        }
-
+        validate_steps(&environment.steps)?;
+        validate_process_input(&[], &environment.variables)?;
         for name in environment.variables.keys() {
             let valid = name.chars().next().is_some_and(|c| !c.is_ascii_digit())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -301,13 +291,7 @@ impl Validate for File {
             }
         }
 
-        if !environment.working_directory.starts_with('/')
-            || environment.working_directory == "/"
-            || environment
-                .working_directory
-                .split('/')
-                .any(|part| part == "..")
-        {
+        if !is_guest_target(&environment.working_directory, &[]) {
             return Err(Error::invalid(
                 "environment.working_directory is an absolute path below /",
             ));
@@ -341,9 +325,9 @@ impl Validate for File {
             self.service(name)?;
         }
 
-        if self.dev.forward.len() > MAX_FORWARDS || self.dev.forward.contains(&0) {
+        if self.dev.forward.len() > MAX_FORWARDS {
             return Err(Error::invalid(format!(
-                "dev.forward takes at most {MAX_FORWARDS} ports from 1 to 65535"
+                "dev.forward takes at most {MAX_FORWARDS} ports"
             )));
         }
 
@@ -428,7 +412,7 @@ impl Lock {
 
     pub fn write(&self) -> Result<String> {
         let body = toml::to_string(self)
-            .map_err(|error| Error::internal(format!("writing the lock: {error}")))?;
+            .map_err(|error| Error::internal("writing the lock").with_source(error))?;
         Ok(format!(
             "# Written by `capsid dev lock` from {FILE}; commit it with the file.\n\n{body}"
         ))
@@ -461,10 +445,6 @@ impl Lock {
             .map(|package| format!("{}/bin", package.path))
             .collect()
     }
-}
-
-fn is_empty_sync(sync: &Sync) -> bool {
-    sync.exclude.is_empty()
 }
 
 fn default_working_directory() -> String {

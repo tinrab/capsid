@@ -42,6 +42,13 @@ pub fn overlap(left: &str, right: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+// Whether `target` is `parent` or lies below it.
+pub fn within(parent: &str, target: &str) -> bool {
+    target
+        .strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +92,13 @@ mod tests {
         assert!(overlap("/data/cache", "/data"));
         assert!(!overlap("/data", "/database"));
         assert!(!overlap("/data/a", "/data/b"));
+    }
+
+    #[test]
+    fn test_a_path_is_within_itself_and_what_holds_it() {
+        assert!(within("/data", "/data"));
+        assert!(within("/data", "/data/cache"));
+        assert!(!within("/data/cache", "/data"));
+        assert!(!within("/data", "/database"));
     }
 }

@@ -35,7 +35,7 @@ const DEFAULT_KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFG
 
 // The dataset that keeps the compressed archives of store paths, in the
 // project environments are built in.
-pub(crate) const STORE_DATASET: &str = "nix-store";
+const STORE_DATASET: &str = "nix-store";
 
 const MAX_CLOSURE: usize = 16 * 1024;
 
@@ -45,10 +45,41 @@ const FETCHES: usize = 16;
 // The directory of the store dataset that holds the archives.
 const ARCHIVES: &str = "nar";
 
+const USER_AGENT: &str = concat!("capsid/", env!("CARGO_PKG_VERSION"));
+
 struct Trusted {
     url: String,
 
     key: PublicKey,
+}
+
+// The store dataset's version that holds a closure's archives, and the file
+// of each store path's archive in it.
+pub(crate) struct Stored {
+    manifest: ContentDigest,
+
+    files: BTreeMap<String, ContentDigest>,
+}
+
+struct Archive {
+    digest: ContentDigest,
+
+    bytes: u64,
+
+    // Where it was fetched to, when the dataset's newest version lacked it.
+    staged: Option<PathBuf>,
+}
+
+pub(crate) struct LayerRequest<'a> {
+    pub(crate) base: &'a str,
+
+    pub(crate) image: &'a str,
+
+    pub(crate) runtime: Runtime,
+
+    pub(crate) nix: &'a LockedNix,
+
+    pub(crate) stored: &'a Stored,
 }
 
 // The caches in the order they are asked: the file's, then the default.
@@ -66,9 +97,9 @@ fn trusted(caches: &[Cache]) -> Result<Vec<Trusted>> {
         .collect()
 }
 
-pub(crate) fn http() -> Result<reqwest::Client> {
+fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("capsid")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|error| Error::internal("the HTTP client failed to start").with_source(error))
 }
@@ -124,7 +155,7 @@ pub(crate) async fn closure(caches: &[Cache], roots: &[String]) -> Result<Vec<Lo
             info.store_path.clone(),
             LockedPath {
                 path: info.store_path.to_string(),
-                nar_hash: format_sha256(&info.nar_hash)?,
+                nar_hash: format_sha256(&info.nar_hash),
                 nar_size: info.nar_size,
                 references,
                 cache,
@@ -187,28 +218,11 @@ fn fetch_error(url: &str, error: reqwest::Error) -> Error {
     Error::busy(format!("fetching {url}")).with_source(error)
 }
 
-// The store dataset's version that holds a closure's archives, and the file
-// of each store path's archive in it.
-pub(crate) struct Stored {
-    manifest: ContentDigest,
-
-    files: BTreeMap<String, ContentDigest>,
-}
-
-struct Archive {
-    digest: ContentDigest,
-
-    bytes: u64,
-
-    // Where it was fetched to, when the dataset's newest version lacked it.
-    staged: Option<PathBuf>,
-}
-
 // Publishes the closure's archives as a version of the store dataset,
 // fetching from the caches only the archives its newest version lacks.
 pub(crate) async fn store(client: &Client, nix: &LockedNix, output: Output) -> Result<Stored> {
-    ensure_dataset(client, STORE_DATASET).await?;
     let dataset: Selector = STORE_DATASET.parse()?;
+    ensure_dataset(client, &dataset).await?;
     // The archives are shared with the projects below, which check every one
     // against their own lock.
     let _: Dataset = client
@@ -378,16 +392,4 @@ pub(crate) async fn layer(
     let preparation: Preparation = client.post(route::NIX_LAYERS, &body).await?;
     wait_preparation(client, preparation, output).await?;
     Ok(())
-}
-
-pub(crate) struct LayerRequest<'a> {
-    pub(crate) base: &'a str,
-
-    pub(crate) image: &'a str,
-
-    pub(crate) runtime: Runtime,
-
-    pub(crate) nix: &'a LockedNix,
-
-    pub(crate) stored: &'a Stored,
 }

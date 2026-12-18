@@ -7,10 +7,9 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, RequestId, Selector,
+    Instance, RequestId,
     api::route,
     dataset::{Entry, Manifest},
 };
@@ -18,12 +17,12 @@ use capsid_protocol::copy::{MAX_BYTES, MAX_ENTRIES};
 
 use crate::{
     dataset,
-    dev::{Found, snapshot},
+    dev::{Found, quote, snapshot},
     instance::{exec, files::Files},
     output::Output,
 };
 
-// Where the box keeps the working tree, and the snapshot version it holds.
+// The file of the box's tree that holds the snapshot version pushed last.
 pub(crate) const VERSION_FILE: &str = ".capsid-version";
 
 // The git directory that records what the laptop pushed, beside the tree, so
@@ -35,17 +34,17 @@ const PATHS_PER_COMMAND: usize = 512;
 
 // What a push changes in the box: the paths to remove first, and the entries
 // of the new snapshot to write.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Difference {
-    pub(crate) removed: Vec<String>,
+#[derive(Default)]
+struct Difference {
+    removed: Vec<String>,
 
-    pub(crate) written: Vec<String>,
+    written: Vec<String>,
 }
 
 // The laptop wins: an entry the box holds differently is written again, and
 // an entry the snapshot lost is removed. Paths the snapshot never held, such
 // as excluded build directories, are not touched.
-pub(crate) fn difference(old: &Manifest, new: &Manifest) -> Difference {
+fn difference(old: &Manifest, new: &Manifest) -> Difference {
     let mut difference = Difference::default();
     let mut removed: Vec<&String> = Vec::new();
     for (path, entry) in &old.entries {
@@ -88,7 +87,7 @@ pub(crate) async fn push(
         return Ok(version.number);
     }
 
-    let sources: Selector = found.sources().parse()?;
+    let sources = found.sources()?;
     let new = dataset::manifest(parent, &sources, version.number).await?;
     let old = match held {
         Some(number) => dataset::manifest(parent, &sources, number).await?,
@@ -119,21 +118,13 @@ pub(crate) async fn push(
 
 // The version the box holds, or none for a box that holds none yet.
 async fn held(child: &Client, box_: &Instance, root: &str) -> Result<Option<u32>> {
-    let files = box_files(child, box_)?;
+    let files = Files::of(child, box_)?;
     let path = format!("{root}/{VERSION_FILE}");
     match files.read(&path, 0, 64).await {
         Ok((bytes, _)) => Ok(String::from_utf8_lossy(&bytes).trim().parse().ok()),
-        Err(error) if error.category() == Category::NotFound => Ok(None),
+        Err(error) if error.is_not_found() => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn box_files<'a>(child: &'a Client, box_: &Instance) -> Result<Files<'a>> {
-    Ok(Files {
-        client: child,
-        target: box_.id.to_string().parse()?,
-        attempt: Some(box_.attempt),
-    })
 }
 
 // The written entries in groups that one upload carries. A file larger than
@@ -231,6 +222,15 @@ fn stage_file(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+// The git command of the box's pushed tree, with `root` quoted for the shell.
+pub(crate) fn git(root: &str) -> String {
+    format!(
+        "git --git-dir={} --work-tree={} -c user.name=capsid -c user.email=capsid@localhost",
+        quote(&format!("{root}/{GIT_DIRECTORY}")),
+        quote(root)
+    )
+}
+
 // Records the version in the box, and commits what was pushed to the box's
 // git directory, so the box's own changes stay apart. An image without git
 // records only the version.
@@ -241,9 +241,10 @@ async fn record(
     difference: &Difference,
     version: u32,
 ) -> Result<()> {
-    let git = format!(
-        "git --git-dir={root}/{GIT_DIRECTORY} --work-tree={root} -c user.name=capsid -c user.email=capsid@localhost"
-    );
+    let git = git(root);
+    let tree = quote(root);
+    let git_directory = quote(&format!("{root}/{GIT_DIRECTORY}"));
+    let version_file = quote(&format!("{root}/{VERSION_FILE}"));
     let paths: Vec<&String> = difference
         .removed
         .iter()
@@ -251,7 +252,7 @@ async fn record(
         .collect();
     for chunk in paths.chunks(PATHS_PER_COMMAND) {
         let script = format!(
-            "command -v git >/dev/null && [ -d {root}/{GIT_DIRECTORY} ] || exit 0\ncd {root}\n{git} add -A -- \"$@\""
+            "command -v git >/dev/null && [ -d {git_directory} ] || exit 0\ncd {tree}\n{git} add -A -- \"$@\""
         );
         let mut argv = vec![
             "/bin/sh".to_owned(),
@@ -268,7 +269,7 @@ async fn record(
     }
 
     let script = format!(
-        "if command -v git >/dev/null && [ -d {root}/{GIT_DIRECTORY} ]; then {git} commit -q --allow-empty -m 'push {version}'; fi\necho {version} > {root}/{VERSION_FILE}"
+        "if command -v git >/dev/null && [ -d {git_directory} ]; then {git} commit -q --allow-empty -m 'push {version}'; fi\necho {version} > {version_file}"
     );
     let argv = vec!["/bin/sh".to_owned(), "-ec".to_owned(), script];
     if exec::streamed(child, box_, argv).await? != ExitCode::SUCCESS {

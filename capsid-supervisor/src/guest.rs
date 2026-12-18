@@ -115,13 +115,17 @@ fn vm_layout(config: &SupervisorConfig) -> Result<Layout> {
 // the new version into it.
 fn container_layout(datasets: &[dataset::Mount]) -> Layout {
     let mut layout = Layout::default();
-    for (index, mount) in datasets.iter().enumerate() {
+    let hidden = datasets
+        .iter()
+        .enumerate()
+        .filter(|(_, mount)| mount.hidden(datasets));
+    for (index, mount) in hidden {
         if mount.writable {
             layout.overlays.push(Overlay {
                 lower: Lower::Bound(hidden_lower(index)),
                 target: mount.target.clone(),
             });
-        } else if mount.writes() && dataset::Mount::inside_writable(datasets, &mount.target) {
+        } else {
             layout.binds.push(Bind {
                 source: hidden_output(index),
                 target: mount.target.clone(),

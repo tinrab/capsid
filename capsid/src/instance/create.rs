@@ -37,6 +37,7 @@ use crate::{
     cli::{PlacementArgs, RequestArgs, parse},
     egress,
     instance::{
+        Change, change,
         logs::{self, Follow},
         wait_operation,
     },
@@ -47,6 +48,9 @@ use crate::{
 const RUN_TIMEOUT: Duration = Duration::from_secs(420);
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
+
+// What a sandbox that commands drive runs between them.
+pub(crate) const IDLE: &str = "while :; do sleep 3600; done";
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -399,10 +403,6 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
     let detach = args.detach;
     let auto_remove = args.auto_remove;
     let creation = launch(client, args, output).await?;
-    let attempt = creation
-        .operation
-        .attempt
-        .or(Some(creation.instance.attempt));
     if detach {
         output.show(&creation, |out| {
             writeln!(out, "{}", creation.instance.spec.name)
@@ -410,30 +410,7 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
         return Ok(ExitCode::SUCCESS);
     }
 
-    if matches!(creation.instance.observed, ObservedState::Removed)
-        && creation.instance.completion.is_none()
-    {
-        return Err(Error::conflict(
-            "instance was removed; retained logs and application outcome are unavailable",
-        ));
-    }
-
-    let outcome = logs::follow(
-        client,
-        creation.instance.id,
-        Follow {
-            offset: 0,
-            serial: false,
-            stop_on_interrupt: true,
-            attempt,
-            output,
-        },
-    )
-    .await?;
-    if auto_remove {
-        wait_removed(client, creation.instance.id).await?;
-    }
-    Ok(outcome)
+    follow_to_end(client, &creation, auto_remove, output).await
 }
 
 // Submits the run and waits until its instance is created and launched.
@@ -443,12 +420,8 @@ pub(crate) async fn launch(client: &Client, args: RunArgs, output: Output) -> Re
     let pull_policy = args.pull_policy;
     let entrypoint = args.entrypoint.clone();
     let settings = settings(client, args, request_id).await?;
-    let request = RunRequest {
-        request_id,
-        run: run_spec(settings, image, pull_policy, entrypoint),
-    };
-    let response: RunResponse = client.post(route::RUNS, &request).await?;
-    let creation = wait_run(client, request_id, response).await?;
+    let run = run_spec(settings, image, pull_policy, entrypoint);
+    let creation = submit(client, request_id, run).await?;
     output.progress(format_args!(
         "instance {} attempt {} operation {}",
         creation.instance.id, creation.instance.attempt, creation.operation.id
@@ -626,34 +599,33 @@ fn run_spec(
     }
 }
 
-// Starts an instance that a command drives afterwards, and waits until it runs.
-pub(crate) async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
-    let request_id = RequestId::new();
+// Sends the run and waits until its instance is created.
+async fn submit(client: &Client, request_id: RequestId, run: RunSpec) -> Result<Creation> {
     let request = RunRequest { request_id, run };
     let response: RunResponse = client.post(route::RUNS, &request).await?;
-    let creation = wait_run(client, request_id, response).await?;
-    wait_operation(client, creation.operation, output).await?;
-    Ok(creation.instance)
+    wait_run(client, request_id, response).await
 }
 
-// Runs `run` in the foreground: its output streams until it ends, an
-// interrupt stops it, and its exit status is the command's. Returns the
-// instance with the status.
-pub(crate) async fn foreground(
+// Streams a launched instance's output until it ends, and waits for its
+// removal when the run removes it. Returns the application's exit status.
+async fn follow_to_end(
     client: &Client,
-    run: RunSpec,
+    creation: &Creation,
+    auto_remove: bool,
     output: Output,
-) -> Result<(Instance, ExitCode)> {
-    let auto_remove = run.auto_remove;
-    let request_id = RequestId::new();
-    let request = RunRequest { request_id, run };
-    let response: RunResponse = client.post(route::RUNS, &request).await?;
-    let creation = wait_run(client, request_id, response).await?;
+) -> Result<ExitCode> {
+    if matches!(creation.instance.observed, ObservedState::Removed)
+        && creation.instance.completion.is_none()
+    {
+        return Err(Error::conflict(
+            "instance was removed; retained logs and application outcome are unavailable",
+        ));
+    }
+
     let attempt = creation
         .operation
         .attempt
         .or(Some(creation.instance.attempt));
-    wait_operation(client, creation.operation, output).await?;
     let outcome = logs::follow(
         client,
         creation.instance.id,
@@ -669,6 +641,63 @@ pub(crate) async fn foreground(
     if auto_remove {
         wait_removed(client, creation.instance.id).await?;
     }
+    Ok(outcome)
+}
+
+// Starts an instance that a command drives afterwards, and waits until it runs.
+pub(crate) async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
+    let creation = submit(client, RequestId::new(), run).await?;
+    wait_operation(client, creation.operation, output).await?;
+    Ok(creation.instance)
+}
+
+// Starts a sandbox of `launch` named `PREFIX-XXXXXXXX` that idles while
+// `work` drives it, then stops it, which removes it. The work's error is
+// reported ahead of the stop's.
+pub(crate) async fn with_sandbox<T>(
+    client: &Client,
+    prefix: &str,
+    mut launch: Launch,
+    output: Output,
+    work: impl AsyncFnOnce(&Instance) -> Result<T>,
+) -> Result<T> {
+    launch.entrypoint = Some("/bin/sh".to_owned());
+    launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
+    let request = RequestId::new().to_string();
+    let run = RunSpec {
+        name: format!("{prefix}-{}", &request[..8]).parse()?,
+        auto_remove: true,
+        sleep_after_ms: None,
+        launch,
+    };
+    let sandbox = start(client, run, output).await?;
+    let worked = work(&sandbox).await;
+    let stopped = change(
+        client,
+        sandbox.id,
+        Change::Stop,
+        RequestId::new(),
+        None,
+        output,
+    )
+    .await;
+    let value = worked?;
+    stopped?;
+    Ok(value)
+}
+
+// Runs `run` in the foreground: its output streams until it ends, an
+// interrupt stops it, and its exit status is the command's. Returns the
+// instance with the status.
+pub(crate) async fn foreground(
+    client: &Client,
+    run: RunSpec,
+    output: Output,
+) -> Result<(Instance, ExitCode)> {
+    let auto_remove = run.auto_remove;
+    let creation = submit(client, RequestId::new(), run).await?;
+    wait_operation(client, creation.operation.clone(), output).await?;
+    let outcome = follow_to_end(client, &creation, auto_remove, output).await?;
     Ok((creation.instance, outcome))
 }
 

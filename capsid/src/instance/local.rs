@@ -23,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    image,
+    exit, image,
     instance::{
         Change, change,
         create::{self, RunArgs},
@@ -51,9 +51,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(90);
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 const POLL: Duration = Duration::from_millis(200);
-
-// The status of a process that SIGINT ended, as a shell reports it.
-const INTERRUPTED: u8 = 130;
 
 // Runs an image on this machine, in a Firecracker VM unless the run asks for
 // another runtime. A daemon of its own serves the run from a state directory
@@ -101,6 +98,10 @@ pub(crate) async fn with_daemon<T>(
 ) -> Result<T> {
     let state = state_directory()?;
     files::private_directory(&state)?;
+    // As in `run`: the daemon is in a process group of its own, so a Ctrl-C
+    // reaches only this process; listening before it starts keeps one from
+    // ending this process and leaving the daemon behind.
+    let _interrupts = signal(SignalKind::interrupt())?;
     let daemon = Daemon::start(&state, assets).await?;
     let result = async {
         let admin = daemon.client();
@@ -144,7 +145,7 @@ async fn serve(
         _ = async {
             interrupts.recv().await;
             interrupts.recv().await
-        } => (Ok(ExitCode::from(INTERRUPTED)), true),
+        } => (Ok(ExitCode::from(exit::INTERRUPTED)), true),
     };
     // An interrupted or failed run may leave the instance behind; the daemon
     // is about to stop, so stop it and, without --keep, remove it. This is

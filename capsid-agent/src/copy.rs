@@ -540,7 +540,7 @@ fn stream_layer(
     };
     write_frame(
         &mut *wire,
-        &Measured::Measured {
+        &Measured::Ready {
             bytes,
             digest: digest.clone(),
         },
@@ -582,7 +582,7 @@ fn send_tree(wire: &mut Wire, request_id: RequestId, path: &[u8]) -> Result<()> 
     let (bytes, digest) = (measure.length(), measure.digest());
     write_frame(
         &mut *wire,
-        &Measured::Measured {
+        &Measured::Ready {
             bytes,
             digest: digest.clone(),
         },

@@ -140,7 +140,7 @@ def main():
         assert gone.stdout == "box\n", gone.stdout
         report.check("a_removed_file_leaves_the_box_and_an_excluded_directory_stays")
 
-        listed = session.execute("dev", "ls").stdout
+        listed = dev("ls").stdout
         assert "suite-box" in listed, listed
         dev("down", *box, "--purge", timeout=600)
         report.check("an_instance_lists_and_purges")

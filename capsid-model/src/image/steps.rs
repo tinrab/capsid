@@ -1,24 +1,25 @@
 use std::path::Path;
 
+use capsid_core::{len_u64, units::KIB};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Error, Result, gpu,
+    EgressPolicy, Error, Result, Validate, gpu,
     secrets::{SecretBindings, validate_secret_bindings},
 };
 
-pub const MAX_STEPS: usize = 64;
+const MAX_STEPS: usize = 64;
 
-pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
+const MAX_SCRIPT_BYTES: u64 = 64 * KIB;
 
 // Patterns per step; each may match many files.
-pub const MAX_INPUT_PATTERNS: usize = 64;
+const MAX_INPUT_PATTERNS: usize = 64;
 
 pub const MAX_INPUT_FILES: usize = 4096;
 
 // The name of the image a step makes, from its key.
-pub const STEP_PREFIX: &str = "step-";
+const STEP_PREFIX: &str = "step-";
 
 const DEFAULT_VCPUS: u8 = 2;
 
@@ -26,7 +27,7 @@ const DEFAULT_MEMORY_MIB: u32 = 2048;
 
 const DEFAULT_WRITABLE_MIB: u32 = 16 * 1024;
 
-const DEFAULT_TIMEOUT_S: u64 = 30 * 60;
+const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
 
 // Scripts that run one after another on a base image, each saved as an image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +57,7 @@ pub struct Step {
     pub secrets: SecretBindings,
 
     #[serde(default = "default_vcpus")]
-    pub cpus: u8,
+    pub vcpus: u8,
 
     #[serde(default = "default_memory_mib")]
     pub memory_mib: u32,
@@ -68,36 +69,19 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
 
-    #[serde(default = "default_timeout_s")]
-    pub timeout_s: u64,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
 }
 
-impl Steps {
-    pub fn parse(text: &str) -> Result<Self> {
-        let steps: Self = toml::from_str(text)
-            .map_err(|error| Error::invalid(error.to_string().trim_end().to_owned()))?;
-        steps.validate()?;
-        Ok(steps)
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.steps.len() > MAX_STEPS {
-            return Err(Error::invalid(format!(
-                "an image takes at most {MAX_STEPS} steps"
-            )));
-        }
-
-        for (index, step) in self.steps.iter().enumerate() {
-            step.validate()
-                .map_err(|error| Error::invalid(format!("step {}: {error}", index + 1)))?;
-        }
-        Ok(())
+impl Validate for Steps {
+    fn validate(&self) -> Result<()> {
+        validate_steps(&self.steps)
     }
 }
 
-impl Step {
-    pub fn validate(&self) -> Result<()> {
-        if self.run.trim().is_empty() || self.run.len() > MAX_SCRIPT_BYTES {
+impl Validate for Step {
+    fn validate(&self) -> Result<()> {
+        if self.run.trim().is_empty() || len_u64(self.run.len()) > MAX_SCRIPT_BYTES {
             return Err(Error::invalid(format!(
                 "`run` takes a script of 1 to {MAX_SCRIPT_BYTES} bytes"
             )));
@@ -122,16 +106,22 @@ impl Step {
         }
 
         validate_secret_bindings(&self.secrets, &Default::default())?;
-        if self.cpus == 0 || self.memory_mib == 0 || self.writable_mib == 0 || self.timeout_s == 0 {
+        if self.vcpus == 0
+            || self.memory_mib == 0
+            || self.writable_mib == 0
+            || self.timeout_seconds == 0
+        {
             return Err(Error::invalid(
-                "`cpus`, `memory_mib`, `writable_mib`, and `timeout_s` are positive",
+                "`vcpus`, `memory_mib`, `writable_mib`, and `timeout_seconds` are positive",
             ));
         }
 
         self.gpu_request()?;
         Ok(())
     }
+}
 
+impl Step {
     pub fn gpu_request(&self) -> Result<Option<gpu::Request>> {
         self.gpu.as_deref().map(str::parse).transpose()
     }
@@ -148,6 +138,20 @@ impl Step {
         let canonical = serde_json::json!([previous, self.run, inputs]).to_string();
         ContentDigest::of(canonical.as_bytes())
     }
+}
+
+pub fn validate_steps(steps: &[Step]) -> Result<()> {
+    if steps.len() > MAX_STEPS {
+        return Err(Error::invalid(format!(
+            "an image takes at most {MAX_STEPS} steps"
+        )));
+    }
+
+    for (index, step) in steps.iter().enumerate() {
+        step.validate()
+            .map_err(|error| Error::invalid(format!("step {}: {error}", index + 1)))?;
+    }
+    Ok(())
 }
 
 pub fn step_image(key: &ContentDigest) -> String {
@@ -170,8 +174,8 @@ fn default_writable_mib() -> u32 {
     DEFAULT_WRITABLE_MIB
 }
 
-fn default_timeout_s() -> u64 {
-    DEFAULT_TIMEOUT_S
+fn default_timeout_seconds() -> u64 {
+    DEFAULT_TIMEOUT_SECONDS
 }
 
 #[cfg(test)]
@@ -180,9 +184,15 @@ mod tests {
 
     use super::*;
 
+    fn parse(text: &str) -> Result<Steps> {
+        let steps: Steps = toml::from_str(text)?;
+        steps.validate()?;
+        Ok(steps)
+    }
+
     #[test]
     fn test_steps_parse_with_defaults_and_refuse_escaping_inputs() -> Result {
-        let steps = Steps::parse(
+        let steps = parse(
             r#"
             [[steps]]
             run = "apt-get install -y ffmpeg"
@@ -196,24 +206,26 @@ mod tests {
         )?;
         assert_eq!(steps.steps.len(), 2);
         assert_eq!(steps.steps[0].egress, EgressPolicy::Public);
-        assert_eq!(steps.steps[0].cpus, DEFAULT_VCPUS);
+        assert_eq!(steps.steps[0].vcpus, DEFAULT_VCPUS);
+        assert_eq!(steps.steps[0].timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
         assert_eq!(steps.steps[1].egress, EgressPolicy::None);
         assert_eq!(steps.steps[1].secrets["TOKEN"].secret, "pypi");
 
         for inputs in [r#"["../secret"]"#, r#"["/etc/passwd"]"#, r#"[""]"#] {
             let text = format!("[[steps]]\nrun = \"true\"\ninputs = {inputs}\n");
-            assert!(Steps::parse(&text).is_err(), "{inputs}");
+            assert!(parse(&text).is_err(), "{inputs}");
         }
 
-        assert!(Steps::parse("[[steps]]\nrun = \" \"\n").is_err());
-        assert!(Steps::parse("[[steps]]\nrun = \"true\"\ngpu = \"any:x\"\n").is_err());
-        assert!(Steps::parse("[[steps]]\nrun = \"true\"\nshell = \"bash\"\n").is_err());
+        assert!(parse("[[steps]]\nrun = \" \"\n").is_err());
+        assert!(parse("[[steps]]\nrun = \"true\"\ngpu = \"any:x\"\n").is_err());
+        assert!(parse("[[steps]]\nrun = \"true\"\nshell = \"bash\"\n").is_err());
+        assert!(parse("[[steps]]\nrun = \"true\"\ntimeout_seconds = 0\n").is_err());
         Ok(())
     }
 
     #[test]
     fn test_a_step_key_follows_the_previous_key_the_script_and_the_inputs_only() -> Result {
-        let mut step = Steps::parse("[[steps]]\nrun = \"make\"\n")?.steps.remove(0);
+        let mut step = parse("[[steps]]\nrun = \"make\"\n")?.steps.remove(0);
         let inputs = vec![("Makefile".to_owned(), ContentDigest::of(b"all:"))];
         let key = step.key("base", &inputs);
         assert_eq!(key, step.key("base", &inputs));
@@ -222,7 +234,7 @@ mod tests {
         let changed = vec![("Makefile".to_owned(), ContentDigest::of(b"all: x"))];
         assert_ne!(key, step.key("base", &changed));
 
-        step.cpus = 8;
+        step.vcpus = 8;
         step.egress = EgressPolicy::None;
         assert_eq!(key, step.key("base", &inputs));
         step.run = "make all".to_owned();

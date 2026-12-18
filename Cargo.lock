@@ -1706,6 +1706,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "capsid-core",
  "capsid-protocol",
  "lzma-rust2",
  "ruzstd",

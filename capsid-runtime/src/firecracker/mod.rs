@@ -200,6 +200,19 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
         vm = vm.drive(Drive::cached(&id, guest_path(&name), mount.read_only));
     }
 
+    // The guest numbers a drive for every dataset it reads.
+    let read = launch
+        .spec
+        .datasets
+        .iter()
+        .filter(|mount| !mount.writes())
+        .count();
+    if files.datasets.len() != read {
+        return Err(Error::internal(
+            "dataset disks do not match the datasets the instance reads",
+        ));
+    }
+
     for (index, disk) in files.datasets.iter().enumerate() {
         let name = dataset_disk(index);
         fs::hard_link(disk, root.join(&name))?;
@@ -290,7 +303,7 @@ pub fn volume_disk(index: usize) -> String {
     format!("volume-{index}.ext4")
 }
 
-pub fn dataset_disk(index: usize) -> String {
+fn dataset_disk(index: usize) -> String {
     format!("dataset-{index}.ext4")
 }
 

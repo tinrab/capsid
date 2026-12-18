@@ -13,6 +13,10 @@ const PREFIX: &str = "sha256:";
 
 const HEX_LENGTH: usize = 64;
 
+const DIGEST_BYTES: usize = 32;
+
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DigestError {
     #[error("only sha256 digests are supported")]
@@ -50,8 +54,36 @@ impl ContentDigest {
         Ok(Self(hex.to_owned()))
     }
 
+    pub fn from_bytes(bytes: [u8; DIGEST_BYTES]) -> Self {
+        let hex = bytes
+            .iter()
+            .fold(String::with_capacity(HEX_LENGTH), |mut hex, byte| {
+                hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+                hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+                hex
+            });
+        Self(hex)
+    }
+
+    pub fn to_bytes(&self) -> [u8; DIGEST_BYTES] {
+        let mut bytes = [0; DIGEST_BYTES];
+        let (pairs, _) = self.0.as_bytes().as_chunks::<2>();
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = (hex_value(*high) << 4) | hex_value(*low);
+        }
+        bytes
+    }
+
     pub fn hex(&self) -> &str {
         &self.0
+    }
+}
+
+// A digit that `from_hex` admitted: `0-9` or `a-f`.
+fn hex_value(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        _ => digit - b'a' + 10,
     }
 }
 
@@ -199,6 +231,8 @@ mod tests {
         let digest: ContentDigest = format!("sha256:{hex}").parse()?;
         assert_eq!(digest.hex(), hex);
         assert_eq!(digest.to_string(), format!("sha256:{hex}"));
+        assert_eq!(ContentDigest::from_bytes(digest.to_bytes()), digest);
+        assert_eq!(ContentDigest::of(b"").to_bytes()[0], 0xe3);
         assert_eq!(hex.parse::<ContentDigest>(), Err(DigestError::Algorithm));
         assert_eq!(
             format!("sha512:{hex}").parse::<ContentDigest>(),

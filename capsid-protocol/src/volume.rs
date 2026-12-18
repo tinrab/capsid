@@ -7,9 +7,13 @@ use crate::{Error, Result, path};
 pub const MAX_MOUNTS: usize = 8;
 
 // Volumes and the dataset versions a VM reads, each on a drive of its own.
-pub const MAX_DEVICES: usize = 16;
+const MAX_DEVICES: usize = 16;
 
 const RESERVED: [&str; 3] = ["/dev", "/proc", "/sys"];
+
+// Where a container runtime binds what the agent assembles, beside the
+// agent's own directories.
+const HIDDEN: &str = "/.capsid/";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,11 +115,9 @@ impl Layout {
             .collect();
         distinct(mounted.iter().copied(), MAX_DEVICES + MAX_MOUNTS)?;
         let inside = |target: &str| {
-            self.overlays.iter().any(|overlay| {
-                target
-                    .strip_prefix(overlay.target.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
+            self.overlays
+                .iter()
+                .any(|overlay| overlay.target != target && path::within(&overlay.target, target))
         };
         let placed: Vec<&str> = self
             .binds
@@ -130,7 +132,7 @@ impl Layout {
                 .all(|other| !path::overlap(other, target));
             if !path::is_guest_target(target, &RESERVED) || !(apart || inside(target)) {
                 return Err(Error::invalid(format!(
-                    "dataset output {target} overlaps another mount"
+                    "mount target {target} is reserved or overlaps another mount"
                 )));
             }
         }
@@ -172,10 +174,6 @@ impl Layout {
         Ok(())
     }
 }
-
-// Where a container runtime binds what the agent assembles, beside the
-// agent's own directories.
-pub const HIDDEN: &str = "/.capsid/";
 
 // Where a container runtime binds the writable dataset at `index` of an
 // instance's mounts, for the agent's overlay.

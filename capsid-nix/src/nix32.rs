@@ -5,7 +5,7 @@ use crate::{Error, Result};
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
-pub(crate) fn encoded_len(bytes: usize) -> usize {
+fn encoded_len(bytes: usize) -> usize {
     (bytes * 8).div_ceil(5)
 }
 

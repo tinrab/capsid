@@ -9,7 +9,7 @@ use std::{
 
 use capsid_core::files;
 use capsid_host::StateRoot;
-use capsid_model::{InstanceId, RuntimeMode, dataset};
+use capsid_model::{InstanceId, RuntimeMode};
 use capsid_protocol::{
     ContentDigest,
     boot::{BOOT_FILE, Network, Platform},
@@ -208,10 +208,7 @@ impl Sandbox {
                         .content()
                         .map(|(project, content)| state.dataset_tree(project, &content.manifest)),
                     target: mount.target.clone(),
-                    placement: if mount.writable
-                        || mount.writes()
-                            && dataset::Mount::inside_writable(&launch.spec.datasets, &mount.target)
-                    {
+                    placement: if mount.hidden(&launch.spec.datasets) {
                         Placement::Hidden
                     } else {
                         Placement::Target

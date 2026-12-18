@@ -71,7 +71,7 @@ fn test_a_wrong_file_names_itself_and_what_is_wrong() -> Result {
             "\n[services.db]\nimage = \"x\"\nreplicas = \"two\"\n",
             "services.db",
         ),
-        ("\n[dev]\nforward = [0]\n", "dev.forward"),
+        ("\n[dev]\nforward = [0]\n", "nonzero"),
         (
             "\n[environment.nix]\ncaches = [{ url = \"ftp://x\", key = \"a:b\" }]\n",
             "HTTP",

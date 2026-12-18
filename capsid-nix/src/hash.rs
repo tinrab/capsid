@@ -1,5 +1,3 @@
-use std::fmt::Write;
-
 use capsid_protocol::ContentDigest;
 
 use crate::{Error, Result, nix32};
@@ -18,22 +16,15 @@ pub fn parse_sha256(text: &str) -> Result<ContentDigest> {
     }
 
     let bytes = nix32::decode(encoded, SHA256_BYTES)?;
-    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    });
-    ContentDigest::from_hex(&hex).map_err(|error| Error::invalid(error.to_string()))
+    let bytes = <[u8; SHA256_BYTES]>::try_from(bytes.as_slice()).map_err(|error| {
+        Error::internal("nix32 decoded a sha256 hash to the wrong length").with_source(error)
+    })?;
+    Ok(ContentDigest::from_bytes(bytes))
 }
 
 // The hash as Nix writes it: `sha256:` and nix32.
-pub fn format_sha256(digest: &ContentDigest) -> Result<String> {
-    let hex = digest.hex();
-    let bytes = (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16))
-        .collect::<Result<Vec<u8>, _>>()
-        .map_err(|error| Error::invalid(error.to_string()))?;
-    Ok(format!("{SHA256}{}", nix32::encode(&bytes)))
+pub fn format_sha256(digest: &ContentDigest) -> String {
+    format!("{SHA256}{}", nix32::encode(&digest.to_bytes()))
 }
 
 #[cfg(test)]
@@ -55,7 +46,7 @@ mod tests {
         for (nix, hex) in [(NAR_HASH, NAR_HEX), (FILE_HASH, FILE_HEX)] {
             let digest = parse_sha256(nix)?;
             assert_eq!(digest.hex(), hex);
-            assert_eq!(format_sha256(&digest)?, nix);
+            assert_eq!(format_sha256(&digest), nix);
             assert_eq!(parse_sha256(&format!("{SHA256}{hex}"))?, digest);
         }
 

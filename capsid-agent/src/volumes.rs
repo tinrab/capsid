@@ -114,6 +114,7 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
                 options.push_str(",userxattr");
             }
 
+            // no-slop-allow: no-discarded-error -- a NulError says only where the NUL byte is
             let options = CString::new(options)
                 .map_err(|_| Error::invalid("an overlay's directories hold a NUL byte"))?;
             let target = directory(&root, &overlay.target)?;

@@ -5,6 +5,7 @@ use capsid_core::{ErrorReport, diagnostic, units::mib};
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
+use capsid_model::dataset::Mount;
 use capsid_protocol::{
     HashingReader, RequestId,
     copy::{self, Ack, Action, Measured, Request, Response},
@@ -22,14 +23,8 @@ pub(crate) fn collect(channel: &Channel, state: &StateRoot, config: &SupervisorC
     }
 
     for mount in &config.spec.datasets {
-        let Some(pinned) = mount.pinned.as_ref().filter(|_| mount.writes()) else {
+        let Some(writer) = writer(config, mount) else {
             continue;
-        };
-        let writer = dataset::Writer {
-            instance: config.instance,
-            attempt: config.attempt,
-            dataset: pinned.dataset,
-            project: pinned.project,
         };
         let most = mib(u64::from(config.spec.resources.writable_mib));
         if let Err(error) = receive(channel, state, config, &mount.target, &writer, most) {
@@ -40,6 +35,17 @@ pub(crate) fn collect(channel: &Channel, state: &StateRoot, config: &SupervisorC
             );
         }
     }
+}
+
+// The writer of the new version that `mount` takes, when it takes one.
+pub(crate) fn writer(config: &SupervisorConfig, mount: &Mount) -> Option<dataset::Writer> {
+    let pinned = mount.pinned.as_ref().filter(|_| mount.writes())?;
+    Some(dataset::Writer {
+        instance: config.instance,
+        attempt: config.attempt,
+        dataset: pinned.dataset,
+        project: pinned.project,
+    })
 }
 
 fn receive(
@@ -77,7 +83,7 @@ fn receive(
     }
 
     let (bytes, digest) = match read_frame::<Measured>(&mut guest)? {
-        Measured::Measured { bytes, digest } => (bytes, digest),
+        Measured::Ready { bytes, digest } => (bytes, digest),
         Measured::Rejected { message } => return Err(Error::conflict(message)),
     };
     if bytes > copy::MAX_LAYER_BYTES {
@@ -87,7 +93,7 @@ fn receive(
     }
 
     let tar = HashingReader::new(Read::take(&mut guest, bytes));
-    dataset::collect_archive(state, tar, writer, most, |mut tar| {
+    dataset::collect_archive(state, tar, writer, bytes, most, |mut tar| {
         io::copy(&mut tar, &mut io::sink())?;
         if tar.length() != bytes || tar.digest() != digest {
             return Err(Error::internal("the new version differs from its measure"));

@@ -8,14 +8,13 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{Category, millis};
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Name, RequestId, Resources, Selector,
+    EgressPolicy, Instance, Name, RequestId, Selector,
     access::Whoami,
     api::route,
-    cluster::Labels,
     dataset::{Dataset, Mount, Selected, ShareRequest},
     dev::BOX,
     gpu,
@@ -27,7 +26,7 @@ use capsid_model::{
         RemoveRequest as ProjectRemoval,
     },
     volume::Claim,
-    workload::{DeployRequest, Inspection as WorkloadInspection, RemoveRequest, Spec},
+    workload::{DeployRequest, Inspection as WorkloadInspection, Kind, RemoveRequest, Spec},
 };
 use capsid_protocol::lifecycle::InitStep;
 use clap::Args;
@@ -38,10 +37,10 @@ use tokio::time;
 use crate::{
     dev::{
         Found, TAG_ENVIRONMENT, TAG_PERSON, build, person,
-        push::{self, GIT_DIRECTORY, VERSION_FILE},
-        snapshot, tags,
+        push::{self, GIT_DIRECTORY, VERSION_FILE, git},
+        quote, snapshot, tags, tree_path, workload_spec,
     },
-    instance::{exec, forward},
+    instance::{create::IDLE, exec, forward},
     output::{Output, Table},
     private_network,
     workload::follow,
@@ -52,8 +51,6 @@ const NETWORK: &str = "dev";
 
 // Where the box sees the snapshot it starts from, to copy into `/work`.
 const SNAPSHOT_TARGET: &str = "/mnt/dev-snapshot";
-
-const IDLE: &str = "while :; do sleep 3600; done";
 
 // How often `dev sync --watch` looks for changes, and how long the tree must
 // stay unchanged before a push.
@@ -140,10 +137,8 @@ struct Target {
 
 async fn target(client: &Client, name: Option<Name>) -> Result<Target> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let parent = whoami.project.ok_or_else(|| {
-        Error::precondition_failed("select the project that instances go below, with --project")
-    })?;
-    let person = person(client).await?;
+    let person = person(&whoami);
+    let parent = whoami.project.ok_or_else(no_project)?;
     let name = match name {
         Some(name) => name,
         None => format!("dev-{person}").parse()?,
@@ -156,6 +151,10 @@ async fn target(client: &Client, name: Option<Name>) -> Result<Target> {
         person,
         client: instance,
     })
+}
+
+fn no_project() -> Error {
+    Error::precondition_failed("select the project that instances go below, with --project")
 }
 
 #[derive(Serialize)]
@@ -182,7 +181,7 @@ pub(crate) async fn up(
     let runtime = found.runtime(args.gpu.is_some());
     let image = build::build(client, found, &lock, runtime, output).await?;
     let version = snapshot::take(client, found, output).await?;
-    let sources: Selector = found.sources().parse()?;
+    let sources = found.sources()?;
     let _: Dataset = client
         .post(
             &route::dataset_share(&sources),
@@ -197,10 +196,11 @@ pub(crate) async fn up(
     } else {
         Some(ensure_network(&target.client, &provided).await?)
     };
+    let tagged = tags(found, &target.person, Some(target.name.as_str()))?;
     let mut services = Vec::new();
     for name in found.file.services.keys() {
         let mut spec = found.file.service(name)?;
-        spec.template.launch.tags = tags(found, &target.person, Some(target.name.as_str()))?;
+        spec.template.launch.tags = tagged.clone();
         if let Some(network) = &network {
             let own: Vec<ServicePort> = provided
                 .iter()
@@ -222,31 +222,15 @@ pub(crate) async fn up(
         services.push(name.to_string());
     }
 
-    let mut launch = Launch::new(image.clone());
     let environment = &found.file.environment;
     let root = environment.working_directory.clone();
+    let mut launch = found.launch(image.clone(), &lock, runtime, args.gpu);
     launch.entrypoint = Some("/bin/sh".to_owned());
     launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
-    launch.environment = found.variables(&lock).into_iter().collect();
-    launch.working_directory = Some(root.clone());
     launch.egress = EgressPolicy::Public;
-    launch.runtime = runtime;
-    launch.resources = Resources {
-        vcpus: environment.vcpus,
-        memory_mib: environment.memory_mib,
-        writable_mib: environment.writable_mib,
-        gpu: args.gpu,
-        ..Resources::default()
-    };
-    launch.exposed_ports = found
-        .file
-        .dev
-        .forward
-        .iter()
-        .filter_map(|port| NonZeroU16::new(*port))
-        .collect();
+    launch.exposed_ports = found.file.dev.forward.clone();
     launch.datasets = vec![Mount {
-        dataset: found.sources().parse()?,
+        dataset: sources.as_str().parse()?,
         version: Selected::Version(version.number),
         target: SNAPSHOT_TARGET.to_owned(),
         writable: false,
@@ -264,7 +248,7 @@ pub(crate) async fn up(
         working_directory: None,
         timeout_ms: Some(millis(SETUP_TIMEOUT)),
     }];
-    launch.tags = tags(found, &target.person, Some(target.name.as_str()))?;
+    launch.tags = tagged;
     if let Some(network) = &network {
         launch.private_network = private_network::attachment(
             &target.client,
@@ -277,7 +261,7 @@ pub(crate) async fn up(
         .await?;
     }
 
-    let mut spec = service_spec(BOX, launch)?;
+    let mut spec = workload_spec(BOX, Kind::Service, None, launch);
     spec.template.volumes = BTreeMap::from([(
         "work".parse()?,
         Claim {
@@ -302,19 +286,21 @@ pub(crate) async fn up(
 // The box's first start copies the snapshot into `/work`, and records it as
 // the first push; a restart finds the version file and leaves `/work` alone.
 fn first_start(root: &str, version: u32) -> String {
-    let git = format!(
-        "git --git-dir={root}/{GIT_DIRECTORY} --work-tree={root} -c user.name=capsid -c user.email=capsid@localhost"
-    );
+    let git = git(root);
+    let tree = quote(root);
+    let git_directory = quote(&format!("{root}/{GIT_DIRECTORY}"));
+    let version_file = quote(&format!("{root}/{VERSION_FILE}"));
+    let snapshot = quote(&format!("{SNAPSHOT_TARGET}/."));
     format!(
-        "[ -e {root}/{VERSION_FILE} ] && exit 0\n\
-         cp -a {SNAPSHOT_TARGET}/. {root}/\n\
+        "[ -e {version_file} ] && exit 0\n\
+         cp -a {snapshot} {tree}/\n\
          if command -v git >/dev/null; then\n\
          {git} init -q\n\
-         printf '/{GIT_DIRECTORY}\\n/{VERSION_FILE}\\n' > {root}/{GIT_DIRECTORY}/info/exclude\n\
+         printf '/{GIT_DIRECTORY}\\n/{VERSION_FILE}\\n' > {git_directory}/info/exclude\n\
          {git} add -A\n\
          {git} commit -q --allow-empty -m 'snapshot {version}'\n\
          fi\n\
-         echo {version} > {root}/{VERSION_FILE}\n"
+         echo {version} > {version_file}\n"
     )
 }
 
@@ -334,16 +320,6 @@ fn provided(found: &Found) -> Result<Vec<ServicePort>> {
     Ok(ports)
 }
 
-fn service_spec(name: &str, launch: Launch) -> Result<Spec> {
-    let mut value = serde_json::to_value(&launch)?;
-    let fields = value
-        .as_object_mut()
-        .ok_or_else(|| Error::internal("a launch is not an object"))?;
-    fields.insert("name".to_owned(), name.into());
-    fields.insert("kind".to_owned(), "service".into());
-    Ok(serde_json::from_value(value)?)
-}
-
 async fn deploy(client: &Client, spec: Spec, output: Output) -> Result<()> {
     let name = spec.template.name.clone();
     output.progress(format_args!("up: deploying {name}"));
@@ -358,22 +334,16 @@ async fn deploy(client: &Client, spec: Spec, output: Output) -> Result<()> {
 }
 
 async fn ensure_project(client: &Client, found: &Found, target: &Target) -> Result<()> {
-    let existing: Result<ProjectInspection, _> = client
-        .get(&route::project(route::project_target(&target.path)))
-        .await;
-    match existing {
+    let path = route::project(route::project_target(&target.path));
+    match client.get::<ProjectInspection>(&path).await {
         Ok(_) => Ok(()),
         Err(error) if error.is_not_found() => {
-            let labels = Labels::from_pairs([
-                (TAG_ENVIRONMENT.to_owned(), found.name().to_owned()),
-                (TAG_PERSON.to_owned(), target.person.clone()),
-            ])?;
             let request = ProjectRequest {
                 request_id: RequestId::new(),
                 path: target.path.clone(),
                 kind: None,
                 profile: None,
-                labels,
+                labels: tags(found, &target.person, None)?,
             };
             let _: Project = client.post(route::PROJECTS, &request).await?;
             Ok(())
@@ -482,7 +452,7 @@ pub(crate) async fn down(
 // The instances below the current project.
 pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let parent = whoami.project.unwrap_or_default();
+    let parent = whoami.project.ok_or_else(no_project)?;
     let projects: Vec<Project> = client.get(route::PROJECTS).await?;
     let instances: Vec<&Project> = projects
         .iter()
@@ -515,7 +485,7 @@ async fn find_box(target: &Target) -> Result<Instance> {
     let inspection: WorkloadInspection = match target.client.get(&route::workload(&selector)).await
     {
         Ok(inspection) => inspection,
-        Err(error) if error.category() == Category::NotFound => {
+        Err(error) if error.is_not_found() => {
             return Err(Error::not_found(format!(
                 "{} has no box; run `capsid dev up`",
                 target.path
@@ -622,20 +592,19 @@ pub(crate) async fn pull(
     client: &Client,
     found: &Found,
     args: PullArgs,
-    _output: Output,
+    output: Output,
 ) -> Result<ExitCode> {
     let relative = args
         .path
         .to_str()
-        .filter(|path| {
-            !path.is_empty() && !path.starts_with('/') && !path.split('/').any(|part| part == "..")
-        })
-        .ok_or_else(|| Error::invalid("pull takes a path of the tree, relative to its root"))?
+        .ok_or_else(|| Error::invalid("the path to pull is not UTF-8"))?
         .trim_end_matches('/')
         .to_owned();
+    tree_path(&relative, "the path to pull")?;
     let target = target(client, args.selected.instance).await?;
     let box_ = find_box(&target).await?;
     let source = format!("{}/{relative}", found.file.environment.working_directory);
+    let destination = found.root.join(&relative);
     let receipt = target
         .client
         .copy_out(
@@ -643,15 +612,19 @@ pub(crate) async fn pull(
             RequestId::new(),
             Some(box_.attempt),
             source.into_bytes(),
-            &found.root.join(&relative),
+            &destination,
         )
         .await?;
-    eprintln!(
-        "pulled {} entries ({} bytes) into {}",
-        receipt.entries,
-        receipt.bytes,
-        found.root.join(&relative).display()
-    );
+    if output.json {
+        output.describe(&receipt)?;
+    } else {
+        eprintln!(
+            "pulled {} entries ({} bytes) into {}",
+            receipt.entries,
+            receipt.bytes,
+            destination.display()
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -660,33 +633,22 @@ pub(crate) async fn diff(
     client: &Client,
     found: &Found,
     selected: InstanceArgs,
-    _output: Output,
 ) -> Result<ExitCode> {
     let target = target(client, selected.instance).await?;
     let box_ = find_box(&target).await?;
     let root = &found.file.environment.working_directory;
-    let git = format!("git --git-dir={root}/{GIT_DIRECTORY} --work-tree={root}");
+    let git = git(root);
     let script = format!(
-        "command -v git >/dev/null || {{ echo 'the box has no git' >&2; exit 1; }}\ncd {root}\n{git} add -A -N\n{git} diff --binary"
+        "command -v git >/dev/null || {{ echo 'the box has no git' >&2; exit 1; }}\ncd {}\n{git} add -A -N\n{git} diff --binary",
+        quote(root)
     );
     let argv = vec!["/bin/sh".to_owned(), "-ec".to_owned(), script];
     exec::terminal(&target.client, &box_, argv).await
 }
 
-pub(crate) async fn forward(
-    client: &Client,
-    found: &Found,
-    args: ForwardArgs,
-    _output: Output,
-) -> Result<ExitCode> {
-    let ports: Vec<NonZeroU16> = if args.ports.is_empty() {
-        found
-            .file
-            .dev
-            .forward
-            .iter()
-            .filter_map(|port| NonZeroU16::new(*port))
-            .collect()
+pub(crate) async fn forward(client: &Client, found: &Found, args: ForwardArgs) -> Result<ExitCode> {
+    let ports = if args.ports.is_empty() {
+        found.file.dev.forward.clone()
     } else {
         args.ports
     };

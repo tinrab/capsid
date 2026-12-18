@@ -1,9 +1,9 @@
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{Scratch, files};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -16,9 +16,8 @@ use tar::EntryType;
 use crate::{
     Key,
     files::{object, publish, store_manifest},
+    scan::ANY_EXECUTE,
 };
-
-const ANY_EXECUTE: u32 = 0o111;
 
 // Stores the files of a tar that a guest sent as a version of `project`, and
 // returns its key. The guest wrote the tar, so only directories, regular
@@ -107,26 +106,15 @@ fn keep_file(
 ) -> Result<ContentDigest> {
     let objects = root.datasets_of(project).objects();
     // Several outputs may hold the same content at once.
-    let staging = objects.join(format!("{}.receiving", RequestId::new()));
-    let written = (|| {
-        let mut writer = HashingWriter::new(File::create(&staging)?);
-        io::copy(content, &mut writer)?;
-        let digest = writer.digest();
-        writer.into_inner().sync_all()?;
-        Ok::<_, Error>(digest)
-    })();
-    let digest = match written {
-        Ok(digest) => digest,
-        Err(error) => {
-            fs::remove_file(&staging).ignore_not_found()?;
-            return Err(error);
-        }
-    };
+    let staging = Scratch::new(objects.join(format!("{}.receiving", RequestId::new())));
+    let mut writer = HashingWriter::new(File::create(staging.path())?);
+    io::copy(content, &mut writer)?;
+    let digest = writer.digest();
+    writer.into_inner().sync_all()?;
     let stored = object(root, project, &digest);
-    if stored.is_file() {
-        fs::remove_file(&staging)?;
-    } else {
-        publish(&staging, &stored)?;
+    // What is stored already stays, and the scratch copy goes when it drops.
+    if !stored.is_file() {
+        publish(staging.path(), &stored)?;
     }
     Ok(digest)
 }

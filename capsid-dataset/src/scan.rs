@@ -14,7 +14,7 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, HashingReader};
 use rustix::fs::{Mode, OFlags, open};
 
-const ANY_EXECUTE: u32 = 0o111;
+pub(crate) const ANY_EXECUTE: u32 = 0o111;
 
 // The files of a directory, and where each content was found.
 pub struct Scanned {

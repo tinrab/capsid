@@ -377,7 +377,7 @@ pub struct CommitRequest {
 
 // Adds one layer to an image the project sees, with store paths unpacked
 // under /nix/store from the compressed NARs of a dataset's version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NixLayerRequest {
     pub request_id: RequestId,
@@ -396,7 +396,7 @@ pub struct NixLayerRequest {
     pub paths: Vec<NixPath>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NixPath {
     // A full store path, such as /nix/store/HASH-NAME.

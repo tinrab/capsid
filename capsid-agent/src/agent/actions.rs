@@ -153,15 +153,13 @@ impl Agent {
     }
 
     pub(crate) fn mount_volumes(&mut self, layout: volume::Layout) -> Result<GuestResult> {
-        let targets = layout
+        let mut targets = layout
             .mounts
             .iter()
             .map(|mount| &mount.target)
             .chain(layout.overlays.iter().map(|overlay| &overlay.target));
         if self.workspaces.is_some()
-            && targets
-                .into_iter()
-                .any(|target| path::overlap(target, workspace::GUEST_ROOT))
+            && targets.any(|target| path::overlap(target, workspace::GUEST_ROOT))
         {
             return Err(Error::invalid(
                 "block volume target overlaps the reserved workspace tree",

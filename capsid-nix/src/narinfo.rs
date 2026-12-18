@@ -35,10 +35,6 @@ impl PublicKey {
             key,
         })
     }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,25 +111,23 @@ impl NarInfo {
         })
     }
 
-    pub fn fingerprint(&self) -> Result<String> {
+    fn fingerprint(&self) -> String {
         let mut references: Vec<String> = self.references.iter().map(ToString::to_string).collect();
         references.sort();
-        Ok(format!(
+        format!(
             "1;{};{};{};{}",
             self.store_path,
-            format_sha256(&self.nar_hash)?,
+            format_sha256(&self.nar_hash),
             self.nar_size,
             references.join(",")
-        ))
+        )
     }
 
     // Passes when a signature by one of `keys` holds.
     pub fn verify(&self, keys: &[PublicKey]) -> Result<()> {
-        let fingerprint = self.fingerprint()?;
-        let refused = |reason: String| Error::Signature {
-            path: self.store_path.to_string(),
-            reason,
-        };
+        let fingerprint = self.fingerprint();
+        let refused =
+            |reason: String| Error::denied(format!("signature of {}: {reason}", self.store_path));
         let mut names = Vec::new();
         for (name, signature) in &self.signatures {
             if let Some(key) = keys.iter().find(|key| &key.name == name) {
