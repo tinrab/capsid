@@ -100,7 +100,7 @@ The other controllers keep copies of the archives of named images, so commit als
 ## Packages from nixpkgs
 
 `capsid dev build` adds the store paths of a [development environment](/docs/concepts/development-environments)'s packages to its base image as one layer.
-The CLI fetches each path's compressed archive from the binary cache that signed it, checks its `FileHash`, and stores it as a file of the project's `nix-store` dataset, so a path is fetched once per project and the projects below.
+The CLI fetches each path's compressed archive from the binary cache that signed it, checks that it decompresses to the signed `NarHash` and `NarSize` (a cache may serve other bytes than the unsigned `FileHash` names), and stores it in the project's `nix-store` dataset under that `NarHash`, so a path is fetched once per project and the projects below.
 The controller then reads the archives from that dataset, decompresses them, and writes their entries as a tar layer under `nix/store`, checking each archive's `NarHash` and `NarSize` against the lock; `capsid-nix` reads the Nix archive format from its specification, without Nix.
 Nothing of an archive is written to the host as a tree, and the result is imported like a commit.
 

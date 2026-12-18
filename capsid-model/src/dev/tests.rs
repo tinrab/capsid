@@ -106,8 +106,6 @@ fn lock(file: &File) -> Lock {
                 cache: "https://cache.nixos.org".to_owned(),
                 url: "nar/x.nar.xz".to_owned(),
                 compression: "xz".to_owned(),
-                file_hash: "sha256:1111111111111111111111111111111111111111111111111111".to_owned(),
-                file_size: 1,
             }],
         }),
     }

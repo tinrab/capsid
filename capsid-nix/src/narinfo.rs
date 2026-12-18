@@ -50,10 +50,6 @@ pub struct NarInfo {
 
     pub compression: String,
 
-    pub file_hash: ContentDigest,
-
-    pub file_size: u64,
-
     pub nar_hash: ContentDigest,
 
     pub nar_size: u64,
@@ -69,8 +65,6 @@ impl NarInfo {
         let mut store_path = None;
         let mut url = None;
         let mut compression = None;
-        let mut file_hash = None;
-        let mut file_size = None;
         let mut nar_hash = None;
         let mut nar_size = None;
         let mut references = Vec::new();
@@ -83,8 +77,6 @@ impl NarInfo {
                 "StorePath" => store_path = Some(StorePath::parse(value)?),
                 "URL" => url = Some(value.to_owned()),
                 "Compression" => compression = Some(value.to_owned()),
-                "FileHash" => file_hash = Some(parse_sha256(value)?),
-                "FileSize" => file_size = Some(number(value)?),
                 "NarHash" => nar_hash = Some(parse_sha256(value)?),
                 "NarSize" => nar_size = Some(number(value)?),
                 "References" => {
@@ -116,8 +108,6 @@ impl NarInfo {
             url,
             // The protocol's default when the field is missing.
             compression: compression.unwrap_or_else(|| "bzip2".to_owned()),
-            file_hash: file_hash.ok_or_else(|| missing("FileHash"))?,
-            file_size: file_size.ok_or_else(|| missing("FileSize"))?,
             nar_hash: nar_hash.ok_or_else(|| missing("NarHash"))?,
             nar_size: nar_size.ok_or_else(|| missing("NarSize"))?,
             references,
@@ -182,7 +172,6 @@ mod tests {
         assert_eq!(info.store_path.name(), "blender-5.0.1");
         assert_eq!(info.compression, "xz");
         assert_eq!(info.nar_size, 282_840_632);
-        assert_eq!(info.file_size, 76_331_728);
         assert_eq!(info.references.len(), 62);
         info.verify(&[PublicKey::parse(NIXOS)?])?;
 

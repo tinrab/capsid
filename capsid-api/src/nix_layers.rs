@@ -137,8 +137,7 @@ fn write_layer(
     for path in sorted {
         let store_path = StorePath::parse(&path.path)?;
         let file = dataset::open(root, key, &path.file)?;
-        let mut compressed = HashingReader::new(file);
-        let mut nar = HashingReader::new(decompress(&path.compression, &mut compressed)?);
+        let mut nar = HashingReader::new(decompress(&path.compression, file)?);
         let prefix = format!("nix/store/{}", store_path.base_name());
         read_nar(&mut nar, &mut TarSink::new(&mut builder, &prefix)).map_err(|error| {
             Error::invalid(format!("{}: {error}", path.path)).with_source(error)
@@ -146,14 +145,6 @@ fn write_layer(
         if (nar.digest(), nar.length()) != (path.nar_hash.clone(), path.nar_size) {
             return Err(Error::invalid(format!(
                 "{} differs from its NarHash or NarSize",
-                path.path
-            )));
-        }
-
-        drop(nar);
-        if compressed.digest() != path.file {
-            return Err(Error::invalid(format!(
-                "the archive of {} differs from its FileHash",
                 path.path
             )));
         }

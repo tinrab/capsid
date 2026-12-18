@@ -352,6 +352,20 @@ pub(crate) async fn manifest(client: &Client, dataset: &Selector, number: u32) -
     )?)
 }
 
+// The files of the newest version, if the dataset has one.
+pub(crate) async fn newest_manifest(
+    client: &Client,
+    dataset: &Selector,
+) -> Result<Option<Manifest>> {
+    let found: Inspection = client.get(&route::dataset(dataset)).await?;
+    let Some(version) = found.versions.first() else {
+        return Ok(None);
+    };
+    Ok(Some(Manifest::decode(
+        &read_manifest(client, dataset, &version.manifest).await?,
+    )?))
+}
+
 fn piece_path(
     dataset: &Selector,
     manifest: &ContentDigest,

@@ -413,10 +413,6 @@ pub struct LockedPath {
     pub url: String,
 
     pub compression: String,
-
-    pub file_hash: String,
-
-    pub file_size: u64,
 }
 
 impl Lock {

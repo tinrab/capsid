@@ -62,7 +62,7 @@ pub(crate) async fn build(
                     image: &image,
                     runtime,
                     nix: locked,
-                    manifest: stored,
+                    stored: &stored,
                 };
                 nix::layer(client, request, output).await?;
                 committed.push(image.clone());

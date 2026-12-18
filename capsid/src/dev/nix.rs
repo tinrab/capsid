@@ -1,12 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    io::Write as _,
-    path::Path,
+    fs::File,
+    io::{self, Write as _},
+    path::{Path, PathBuf},
     slice,
 };
 
 use capsid_client::Client;
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId, Runtime, Selector,
@@ -15,12 +16,13 @@ use capsid_model::{
     dev::{Cache, LockedNix, LockedPath},
     image::Preparation,
 };
-use capsid_nix::{NarInfo, PublicKey, StorePath, format_sha256, parse_sha256};
-use capsid_protocol::{ContentDigest, HashingWriter};
+use capsid_nix::{NarInfo, PublicKey, StorePath, decompress, format_sha256, parse_sha256};
+use capsid_protocol::{ContentDigest, HashingReader, HashingWriter};
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use tokio::task;
 
 use crate::{
-    dataset::{publish, send_file},
+    dataset::{newest_manifest, publish, send_file},
     dev::snapshot::ensure_dataset,
     image::wait_preparation,
     output::Output,
@@ -128,8 +130,6 @@ pub(crate) async fn closure(caches: &[Cache], roots: &[String]) -> Result<Vec<Lo
                 cache,
                 url: info.url,
                 compression: info.compression,
-                file_hash: format_sha256(&info.file_hash)?,
-                file_size: info.file_size,
             },
         );
     }
@@ -187,14 +187,26 @@ fn fetch_error(url: &str, error: reqwest::Error) -> Error {
     Error::busy(format!("fetching {url}")).with_source(error)
 }
 
+// The store dataset's version that holds a closure's archives, and the file
+// of each store path's archive in it.
+pub(crate) struct Stored {
+    manifest: ContentDigest,
+
+    files: BTreeMap<String, ContentDigest>,
+}
+
+struct Archive {
+    digest: ContentDigest,
+
+    bytes: u64,
+
+    // Where it was fetched to, when the dataset's newest version lacked it.
+    staged: Option<PathBuf>,
+}
+
 // Publishes the closure's archives as a version of the store dataset,
-// fetching from the caches only what the project lacks, and returns the
-// version's manifest.
-pub(crate) async fn store(
-    client: &Client,
-    nix: &LockedNix,
-    output: Output,
-) -> Result<ContentDigest> {
+// fetching from the caches only the archives its newest version lacks.
+pub(crate) async fn store(client: &Client, nix: &LockedNix, output: Output) -> Result<Stored> {
     ensure_dataset(client, STORE_DATASET).await?;
     let dataset: Selector = STORE_DATASET.parse()?;
     // The archives are shared with the projects below, which check every one
@@ -205,60 +217,88 @@ pub(crate) async fn store(
             &ShareRequest { shared: true },
         )
         .await?;
+    let newest = newest_manifest(client, &dataset).await?.unwrap_or_default();
+    let http = http()?;
+    let staging = tempfile::tempdir()?;
     let mut manifest = Manifest::default();
     manifest
         .entries
         .insert(ARCHIVES.to_owned(), Entry::Directory);
-    let mut sources = BTreeMap::new();
+    let mut archives: BTreeMap<String, Archive> = BTreeMap::new();
     for path in &nix.paths {
-        let digest = parse_sha256(&path.file_hash)?;
-        manifest.entries.insert(
-            format!("{ARCHIVES}/{}", digest.hex()),
-            Entry::File {
+        let name = archive_name(path)?;
+        let archive = if let Some(Entry::File { digest, bytes, .. }) = newest.entries.get(&name) {
+            Archive {
                 digest: digest.clone(),
-                bytes: path.file_size,
+                bytes: *bytes,
+                staged: None,
+            }
+        } else {
+            output.progress(format_args!("nix: fetching {}", path.path));
+            let file = staging.path().join(archives.len().to_string());
+            let (digest, bytes) = download(&http, path, &file).await?;
+            Archive {
+                digest,
+                bytes,
+                staged: Some(file),
+            }
+        };
+        manifest.entries.insert(
+            name,
+            Entry::File {
+                digest: archive.digest.clone(),
+                bytes: archive.bytes,
                 executable: false,
             },
         );
-        sources.insert(digest, path);
+        archives.insert(path.path.clone(), archive);
     }
 
-    let http = http()?;
-    let staging = tempfile::tempdir()?;
-    let total = sources.len();
-    let mut fetched = 0;
     let version = publish(
         client,
         &dataset,
         manifest,
         RequestId::new(),
         async |missing| {
-            let path = sources
-                .get(&missing.digest)
-                .ok_or_else(|| Error::internal("the controller asks for an unknown archive"))?;
-            fetched += 1;
-            output.progress(format_args!(
-                "nix: fetching {} ({fetched} of what {total} paths lack)",
-                path.path
-            ));
-            let file = staging.path().join(missing.digest.hex());
-            download(&http, path, &missing.digest, &file).await?;
-            let sent = send_file(client, &dataset, &file, missing).await;
-            fs::remove_file(&file)?;
-            sent
+            // An archive the newest version lists is one the controller has.
+            let file = archives
+                .values()
+                .find(|archive| archive.digest == missing.digest)
+                .and_then(|archive| archive.staged.as_ref())
+                .ok_or_else(|| {
+                    Error::internal("the controller lacks an archive the store dataset lists")
+                })?;
+            send_file(client, &dataset, file, missing).await
         },
     )
     .await?;
-    Ok(version.manifest)
+    Ok(Stored {
+        manifest: version.manifest,
+        files: archives
+            .into_iter()
+            .map(|(path, archive)| (path, archive.digest))
+            .collect(),
+    })
 }
 
-// Fetches a compressed archive and checks it against its `FileHash`.
+// An archive is named by its NAR's hash, since a cache may compress the same
+// NAR again into other bytes.
+fn archive_name(path: &LockedPath) -> Result<String> {
+    Ok(format!(
+        "{ARCHIVES}/{}.{}",
+        parse_sha256(&path.nar_hash)?.hex(),
+        path.compression
+    ))
+}
+
+// Fetches a compressed archive and checks that it decompresses to the NAR its
+// signed `.narinfo` describes; the `FileHash` there is not signed, and caches
+// serve archives that differ from it. Returns the archive's digest and size.
 async fn download(
     http: &reqwest::Client,
     path: &LockedPath,
-    digest: &ContentDigest,
     file: &Path,
-) -> Result<()> {
+) -> Result<(ContentDigest, u64)> {
     let url = format!("{}/{}", path.cache, path.url);
     let mut response = http
         .get(&url)
@@ -266,6 +306,8 @@ async fn download(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| fetch_error(&url, error))?;
+    // No compression makes an archive much larger than its NAR.
+    let limit = path.nar_size + path.nar_size / 8 + MIB;
     let mut writer = HashingWriter::new(File::create(file)?);
     while let Some(chunk) = response
         .chunk()
@@ -273,21 +315,33 @@ async fn download(
         .map_err(|error| fetch_error(&url, error))?
     {
         writer.write_all(&chunk)?;
-        if writer.length() > path.file_size {
-            break;
+        if writer.length() > limit {
+            return Err(Error::corrupt(format!(
+                "{url} is larger than its NAR could compress to"
+            )));
         }
     }
 
-    if writer.length() != path.file_size || writer.digest() != *digest {
+    let archive = (writer.digest(), writer.length());
+    let nar = (parse_sha256(&path.nar_hash)?, path.nar_size);
+    let source = file.to_owned();
+    let compression = path.compression.clone();
+    let found = task::spawn_blocking(move || -> Result<(ContentDigest, u64)> {
+        let mut reader = HashingReader::new(decompress(&compression, File::open(source)?)?);
+        io::copy(&mut reader, &mut io::sink())?;
+        Ok((reader.digest(), reader.length()))
+    })
+    .await??;
+    if found != nar {
         return Err(Error::corrupt(format!(
-            "{url} differs from the FileHash and FileSize its signed .narinfo gives"
+            "{url} differs from the NarHash and NarSize its signed .narinfo gives"
         )));
     }
-    Ok(())
+    Ok(archive)
 }
 
 // The layer of the closure over `base`, made by the controller from the store
-// dataset's version `manifest` and named `image`.
+// dataset's version and named `image`.
 pub(crate) async fn layer(
     client: &Client,
     request: LayerRequest<'_>,
@@ -300,7 +354,12 @@ pub(crate) async fn layer(
         .map(|path| {
             Ok(NixPath {
                 path: path.path.clone(),
-                file: parse_sha256(&path.file_hash)?,
+                file: request
+                    .stored
+                    .files
+                    .get(&path.path)
+                    .cloned()
+                    .ok_or_else(|| Error::internal("a locked path has no archive"))?,
                 compression: path.compression.clone(),
                 nar_hash: parse_sha256(&path.nar_hash)?,
                 nar_size: path.nar_size,
@@ -313,7 +372,7 @@ pub(crate) async fn layer(
         name: request.image.to_owned(),
         runtime: request.runtime,
         dataset: STORE_DATASET.parse()?,
-        manifest: request.manifest,
+        manifest: request.stored.manifest.clone(),
         paths,
     };
     let preparation: Preparation = client.post(route::NIX_LAYERS, &body).await?;
@@ -330,5 +389,5 @@ pub(crate) struct LayerRequest<'a> {
 
     pub(crate) nix: &'a LockedNix,
 
-    pub(crate) manifest: ContentDigest,
+    pub(crate) stored: &'a Stored,
 }

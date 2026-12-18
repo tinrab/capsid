@@ -113,7 +113,7 @@ A file declares at most 16 services, and none may be named `box`.
 `capsid dev lock` writes the lock from the file:
 
 - the base image's manifest digest;
-- with packages, the nixpkgs commit, each package's store path, and every store path of their closure, with its `NarHash`, `NarSize`, references, the cache that signed it, and the compressed archive's URL, `FileHash`, and `FileSize`;
+- with packages, the nixpkgs commit, each package's store path, and every store path of their closure, with its `NarHash`, `NarSize`, references, the cache that signed it, and the compressed archive's URL and compression;
 - a digest of the fields it pinned, which tells whether the lock still matches the file.
 
 Every `dev` command but `lock` refuses a lock that doesn't match the file, and says to run `capsid dev lock`.
