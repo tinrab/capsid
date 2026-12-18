@@ -249,6 +249,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         gid: spec.gid,
         uuid: Some(config.id.as_uuid()),
         source: None,
+        bytes_per_inode: None,
     }
     .mkfs(stage);
     command

@@ -64,6 +64,10 @@ pub struct Ext4<'a> {
     pub uuid: Option<Uuid>,
 
     pub source: Option<&'a Path>,
+
+    // One inode for this many bytes, for a disk of many small files; mke2fs
+    // picks by the disk's size when not set.
+    pub bytes_per_inode: Option<u32>,
 }
 
 impl Ext4<'_> {
@@ -74,6 +78,7 @@ impl Ext4<'_> {
             gid: 0,
             uuid: None,
             source: None,
+            bytes_per_inode: None,
         }
     }
 
@@ -91,6 +96,10 @@ impl Ext4<'_> {
         if self.filesystem == Filesystem::Ext4Quota {
             extended.push_str(",quotatype=usrquota");
             command.args(["-O", "quota", "-m", "10", "-i", "16384"]);
+        }
+
+        if let Some(ratio) = self.bytes_per_inode {
+            command.arg("-i").arg(ratio.to_string());
         }
 
         command.arg("-E").arg(extended);

@@ -77,6 +77,8 @@ const INPUT_REFERENCE: &str = "reference";
 
 const WORK_DISK: &str = "work.ext4";
 
+const WORK_BYTES_PER_INODE: u32 = 4096;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
     pub id: PreparationId,
@@ -314,7 +316,10 @@ fn stage_vm(
         snapshot,
         &input_disk,
         disks.input_mib,
-        Some(&input),
+        Ext4 {
+            source: Some(&input),
+            ..Ext4::root()
+        },
     )?;
     let work_disk = vm.join(WORK_DISK);
     format_disk(
@@ -324,7 +329,13 @@ fn stage_vm(
         snapshot,
         &work_disk,
         disks.work_mib,
-        None,
+        // The unpacked layers can be tens of thousands of small files, such
+        // as the copy of nixpkgs in docker.io/nixos/nix, which run out of
+        // inodes at mke2fs's ratio for a disk this size.
+        Ext4 {
+            bytes_per_inode: Some(WORK_BYTES_PER_INODE),
+            ..Ext4::root()
+        },
     )?;
     disk::allocate(&vm.join(APPLICATION_DISK), mib(disks.output_mib))?;
     for name in [INPUT_DISK, WORK_DISK, APPLICATION_DISK] {
@@ -769,7 +780,12 @@ struct Disks {
 }
 
 impl Disks {
-    const EXPANSION: u64 = 4;
+    // How much larger than its compressed archive an image may grow on disk.
+    // A tree of many small files, such as the copy of nixpkgs in
+    // docker.io/nixos/nix, takes a block and an inode each and needs more
+    // than a tree of large files; the output is sized from the measured tree,
+    // so this only bounds the scratch space.
+    const EXPANSION: u64 = 8;
 
     fn for_archive(bytes: u64) -> Self {
         let archive = bytes.div_ceil(MIB);
@@ -791,14 +807,10 @@ fn format_disk(
     snapshot: &mut Snapshot,
     path: &Path,
     size_mib: u64,
-    source: Option<&Path>,
+    format: Ext4<'_>,
 ) -> Result<()> {
     disk::allocate(path, mib(size_mib))?;
-    let mut command = Ext4 {
-        source,
-        ..Ext4::root()
-    }
-    .mkfs(path);
+    let mut command = format.mkfs(path);
     command.stdin(Stdio::null());
     snapshot.state = ExecutionState::Preparing {
         stage: Stage::Formatting,
