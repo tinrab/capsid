@@ -1,6 +1,7 @@
 // The Web APIs a script sees, built on the host's ops. Evaluated once per
-// isolate, it returns the function that runs one invocation.
-(ops, values, durables, guest) => {
+// isolate, it returns the function that runs one invocation. `streams` is the
+// factory of `streams.js`.
+(ops, streams, values, durables, guest) => {
   "use strict";
 
   const BYTES = Symbol("bytes");
@@ -126,9 +127,52 @@
     }
   }
 
+  // The second bytes that the standard allows after these lead bytes, where
+  // it allows fewer than 0x80 to 0xbf.
+  const SECOND_BYTES = {
+    0xe0: [0xa0, 0xbf],
+    0xed: [0x80, 0x9f],
+    0xf0: [0x90, 0xbf],
+    0xf4: [0x80, 0x8f],
+  };
+
+  // How many bytes a character has that begins with `lead`.
+  const characterBytes = (lead) => {
+    if (lead >= 0xc2 && lead <= 0xdf) return 2;
+    if (lead >= 0xe0 && lead <= 0xef) return 3;
+    return lead >= 0xf0 && lead <= 0xf4 ? 4 : 1;
+  };
+
+  // How many bytes at the end of `bytes` are the start of a character whose
+  // rest may still come.
+  const unfinished = (bytes) => {
+    for (let count = 1; count <= Math.min(3, bytes.length); count++) {
+      const at = bytes.length - count;
+      const lead = bytes[at];
+      if (lead >= 0x80 && lead <= 0xbf) continue;
+      if (characterBytes(lead) <= count) return 0;
+      const [first, last] = SECOND_BYTES[lead] ?? [0x80, 0xbf];
+      return count > 1 && (bytes[at + 1] < first || bytes[at + 1] > last) ? 0 : count;
+    }
+    return 0;
+  };
+
+  const joined = (chunks) => {
+    const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
+  };
+
   class TextDecoder {
     #fatal;
     #ignoreBOM;
+    // The start of a character, kept between calls with `stream`.
+    #left = new Uint8Array();
+    #started = false;
     constructor(label = "utf-8", options = {}) {
       const normalized = String(label).trim().toLowerCase();
       if (!["utf-8", "utf8", "unicode-1-1-utf-8"].includes(normalized)) {
@@ -146,11 +190,15 @@
     get ignoreBOM() {
       return this.#ignoreBOM;
     }
-    decode(input = new Uint8Array()) {
+    decode(input = new Uint8Array(), options = {}) {
       let bytes = viewBytes(input);
-      if (!this.#ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-        bytes = bytes.subarray(3);
-      }
+      if (this.#left.length > 0) bytes = joined([this.#left, bytes]);
+      const end = options?.stream ? bytes.length - unfinished(bytes) : bytes.length;
+      this.#left = bytes.slice(end);
+      bytes = bytes.subarray(0, end);
+      const marked = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+      if (marked && !this.#started && !this.#ignoreBOM) bytes = bytes.subarray(3);
+      this.#started = Boolean(options?.stream) && (this.#started || end > 0);
       return ops.decode(bytes, this.#fatal);
     }
   }
@@ -330,6 +378,75 @@
     }
     abort(reason) {
       this.#signal[ABORT](reason);
+    }
+  }
+
+  // Streams
+
+  const { classes: streamClasses } = streams(AbortController, AbortSignal);
+  const { TransformStream } = streamClasses;
+
+  // The stream classes of text have the two ends of a transform, and no
+  // controller a script could reach.
+  class TextEncoderStream {
+    #transform;
+    constructor() {
+      // The first half of a character whose second half may still come.
+      let half = "";
+      this.#transform = new TransformStream({
+        transform(chunk, controller) {
+          let text = half + String(chunk);
+          half = /[\uD800-\uDBFF]$/.test(text) ? text.slice(-1) : "";
+          if (half !== "") text = text.slice(0, -1);
+          if (text !== "") controller.enqueue(encodeText(text));
+        },
+        flush(controller) {
+          if (half !== "") controller.enqueue(encodeText(half));
+        },
+      });
+    }
+    get encoding() {
+      return "utf-8";
+    }
+    get readable() {
+      return this.#transform.readable;
+    }
+    get writable() {
+      return this.#transform.writable;
+    }
+  }
+
+  class TextDecoderStream {
+    #decoder;
+    #transform;
+    constructor(label = "utf-8", options = {}) {
+      const decoder = new TextDecoder(label, options);
+      this.#decoder = decoder;
+      this.#transform = new TransformStream({
+        transform(chunk, controller) {
+          const text = decoder.decode(viewBytes(chunk), { stream: true });
+          if (text !== "") controller.enqueue(text);
+        },
+        flush(controller) {
+          const text = decoder.decode();
+          if (text !== "") controller.enqueue(text);
+        },
+      });
+    }
+    get encoding() {
+      return this.#decoder.encoding;
+    }
+    get fatal() {
+      return this.#decoder.fatal;
+    }
+    get ignoreBOM() {
+      return this.#decoder.ignoreBOM;
+    }
+    get readable() {
+      return this.#transform.readable;
+    }
+    get writable() {
+      return this.#transform.writable;
     }
   }
 
@@ -1018,6 +1135,9 @@
     DOMException,
     TextEncoder,
     TextDecoder,
+    ...streamClasses,
+    TextEncoderStream,
+    TextDecoderStream,
     atob,
     btoa,
     Event,

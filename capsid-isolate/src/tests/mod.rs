@@ -1,6 +1,7 @@
 mod durables;
 mod gates;
 mod sockets;
+mod streams;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

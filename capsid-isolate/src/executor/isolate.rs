@@ -22,6 +22,8 @@ use crate::{
 
 const RUNTIME: &str = include_str!("../../js/runtime.js");
 
+const STREAMS: &str = include_str!("../../js/streams.js");
+
 // The version's durable bindings, by name in `env`, as the runtime layer
 // takes them.
 #[derive(Serialize)]
@@ -223,6 +225,15 @@ impl ScriptIsolate {
     }
 }
 
+// The value of a script in `js/`.
+fn evaluate<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let source = v8::String::new(scope, source)?;
+    v8::Script::compile(scope, source, None)?.run(scope)
+}
+
 // Evaluates the runtime layer, which defines the Web APIs and returns the
 // function that runs one invocation.
 fn runtime<'s>(
@@ -278,8 +289,7 @@ fn runtime<'s>(
         metadata_prefix: METADATA_HEADER_PREFIX,
         request_header: REQUEST_HEADER,
     })?;
-    let (Some(source), Some(values), Some(durables), Some(guest)) = (
-        v8::String::new(tc, RUNTIME),
+    let (Some(values), Some(durables), Some(guest)) = (
         v8::String::new(tc, &values),
         v8::String::new(tc, &durables),
         v8::String::new(tc, &guest),
@@ -298,11 +308,7 @@ fn runtime<'s>(
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
-    let Some(script) = v8::Script::compile(tc, source, None) else {
-        let exception = tc.exception();
-        return Err(failed(tc, exception));
-    };
-    let Some(factory) = script.run(tc) else {
+    let (Some(streams), Some(factory)) = (evaluate(tc, STREAMS), evaluate(tc, RUNTIME)) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
@@ -312,7 +318,8 @@ fn runtime<'s>(
         ));
     };
     let receiver = v8::undefined(tc).into();
-    let Some(dispatch) = factory.call(tc, receiver, &[ops.into(), values, durables, guest]) else {
+    let arguments = [ops.into(), streams, values, durables, guest];
+    let Some(dispatch) = factory.call(tc, receiver, &arguments) else {
         let exception = tc.exception();
         return Err(failed(tc, exception));
     };
