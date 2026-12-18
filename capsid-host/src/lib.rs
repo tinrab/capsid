@@ -6,6 +6,7 @@ mod error;
 mod files;
 mod layout;
 mod lock_file;
+mod mode;
 pub mod net;
 pub mod output;
 mod process;
@@ -36,11 +37,12 @@ pub use layout::{
     PublisherDir, StateRoot, VolumeDir, VolumeExportDir,
 };
 pub use lock_file::{FileLock, lock_file, lock_state, try_lock_file, try_lock_file_shared};
+pub use mode::runtime_mode;
 pub use process::{
     bind_to_owner, boot_id, boot_time, detach_supervisor_session, effective_capabilities,
-    inspect_process, limit_resources, process_identity, process_is_live, raise_descriptor_limit,
-    reap, receive_start_token, send_start_token, terminate_and_confirm, terminate_process,
-    wait_bounded,
+    inspect_process, join_namespaces, limit_resources, process_identity, process_is_live,
+    raise_descriptor_limit, reap, receive_start_token, send_start_token, terminate_and_confirm,
+    terminate_process, wait_bounded,
 };
 pub use shutdown::Shutdown;
 pub use space::{StorageLimits, StorageOptions, available_disk_bytes};

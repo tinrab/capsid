@@ -26,7 +26,7 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-st-") as report:
         root = report.root
@@ -36,7 +36,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -185,7 +184,7 @@ def main():
         session.command("volume", "rm", "web-data-0")
         report.check("a_volume_with_a_claimed_name_and_another_owner_is_refused")
 
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

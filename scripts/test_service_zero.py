@@ -23,7 +23,7 @@ DOWN_WINDOW = 4
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-sz-") as report:
         root, output = report.root, report.directory
@@ -34,7 +34,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             worker=False,
         )
@@ -158,7 +157,6 @@ connections_per_replica = 1
             cluster.start(
                 index,
                 ingress=f"127.0.0.{index + 2}:{unused_port()}",
-                unjailed=args.diagnostic_unjailed,
             )
         session.command(
             "image", "import", REPO / "fixtures/oci/hello", "--name", "base"

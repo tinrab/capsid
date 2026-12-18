@@ -102,7 +102,7 @@ def listening(port):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args, "capsid-ssh-") as report:
         if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
@@ -124,7 +124,6 @@ def main():
             args.capsid.resolve(),
             state,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--seal-file", seal, "--ssh-listen", f"127.0.0.1:{port}"),
         )

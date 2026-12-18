@@ -19,9 +19,20 @@ Firecracker is a small program that runs a VM.
 It was made for this job and leaves out most of what a desktop VM has: no graphics, no USB, just disks, a network card, and vsock.
 Less code means fewer places to attack.
 
-Capsid starts it through the **jailer**, which comes with Firecracker.
+How Capsid contains the Firecracker process depends on whether its daemon runs as root.
+`capsid cluster nodes` shows each worker's mode.
+
+**Jailed**, when the daemon is root: Capsid starts Firecracker through the **jailer**, which comes with Firecracker.
 The jailer moves the process into a directory that holds only this VM's files, puts it under the limits of the supervisor's systemd service, and gives up root to run as `nobody`.
 If someone breaks out of the VM and into Firecracker, they're an unprivileged user in an almost empty directory.
+
+**Confined**, when it isn't: Capsid starts Firecracker through its own `capsid internal confine`.
+It makes a user namespace and a mount namespace, mounts this VM's directory as the root with only `/dev/kvm`, `/dev/null`, `/dev/urandom`, and, when the VM needs them, `/dev/net/tun` and `/dev/userfaultfd`, drops every capability, sets `no_new_privs`, and runs Firecracker.
+The supervisor runs as a unit of the user's systemd manager, with the same memory, CPU, and task limits as a jailed one.
+Someone who breaks out of the VM is the daemon's user, with no capabilities, in an almost empty directory.
+That user still owns the daemon's files, which `nobody` doesn't, so a server should run jailed.
+
+In both modes Firecracker keeps its own seccomp filters, and sees its files at the same paths, so a checkpoint taken in one mode restores in the other.
 
 A VM sees these disks:
 
@@ -49,9 +60,9 @@ The supervisor starts a **launcher** in namespaces of its own.
 The launcher mounts the image's files read-only, puts the instance's writable files on top, and starts `runsc` there.
 When the launcher or the supervisor dies, the sandbox ends with it.
 
-Workers that run as root use a private disk, as for a VM, so `writable_mib` is a hard limit and volumes work.
-Their systemd service limits the sandbox's memory, CPUs, and processes.
-Workers that run as a normal user keep the writable files in a directory.
+Jailed workers use a private disk, as for a VM, so `writable_mib` is a hard limit and volumes work.
+A systemd unit limits the sandbox's memory, CPUs, and processes: the system's on a jailed worker, and the user's on a confined one that has a user manager.
+Confined workers keep the writable files in a directory.
 That has no size limit, and volumes don't work there.
 
 `/proc/meminfo` in a sandbox shows the host's memory.

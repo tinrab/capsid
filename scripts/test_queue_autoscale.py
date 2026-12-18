@@ -10,20 +10,21 @@ from acceptance_process import terminal, terminate_owned
 from acceptance_suite import REPO, suite
 from cli_session import FAILURE, CliSession
 from guest_images import digest
+from host_prerequisites import jailed
 from node_observer import NodeObserver
 from prepared_queue import Coordinator
 from registry_fixture import RegistryFixture
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     with suite(
         args,
         "qs",
         faults=args.faults,
-        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        native_mode="jailed" if jailed() else "confined",
         assets_sha256=digest(args.assets),
     ) as report:
         assert shutil.disk_usage(REPO).free >= 20 * 1024**3
@@ -34,7 +35,6 @@ def main():
             args.capsid.resolve(),
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -283,7 +283,7 @@ def main():
         )
         session.command("--json", "workload", "rm", "workers")
         session.wait(lambda: terminal(root), timeout=45)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

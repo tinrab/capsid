@@ -22,6 +22,7 @@ from committed_image import (
     import_python,
 )
 from guest_images import digest
+from host_prerequisites import jailed
 from node_observer import NodeObserver
 
 IDLE = """import os, pathlib, sys, time
@@ -58,7 +59,6 @@ def main():
         "capsid",
         "assets",
         "wheel",
-        "diagnostic-unjailed",
         python_layout=PYTHON_LAYOUT,
     )
     parser.add_argument("--faults", action="store_true")
@@ -74,7 +74,7 @@ def main():
         faults=args.faults,
         assets_sha256=digest(args.assets),
         dependency_sha256=digest(args.wheel),
-        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        native_mode="jailed" if jailed() else "confined",
         helper_sha256={
             name: digest(REPO / "scripts" / name)
             for name in (
@@ -92,7 +92,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         observer, limits = NodeObserver(session), ResourceLimits()

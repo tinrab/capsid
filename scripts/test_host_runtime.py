@@ -61,9 +61,7 @@ def main():
     )
     args = parser.parse_args()
     # Short enough for the guest channel sockets below the state directory.
-    with suite(
-        args, "capsid-h-", requires=lambda unjailed: user_namespaces()
-    ) as report:
+    with suite(args, "capsid-h-", requires=user_namespaces) as report:
         root, output = report.root, report.directory
         state = root / "s"
         state.mkdir(mode=0o700)
@@ -72,7 +70,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            True,
             args.assets.resolve(),
             default_egress="public",
         )

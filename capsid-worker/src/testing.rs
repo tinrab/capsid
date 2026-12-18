@@ -8,7 +8,7 @@ use crate::{Host, Worker, WorkerConfig};
 pub fn worker(state: &StateRoot) -> capsid_error::Result<Worker> {
     Worker::open(WorkerConfig::new(Host::new(
         state.clone(),
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         drivers(),
     )))
 }

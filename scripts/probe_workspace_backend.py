@@ -12,13 +12,12 @@ from guest_vm import Guest, finish, launch
 
 
 def main():
-    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=HELLO)
+    parser = suite_parser(__doc__, prepared=HELLO)
     args = parser.parse_args()
     with suite(
         args,
         "capsid-ws-kernel-",
         scope="guest kernel prerequisites only; no shared filesystem qualification",
-        diagnostic_unjailed=args.diagnostic_unjailed,
         prepared_sha256=digest(args.prepared),
         cleanup=[],
     ) as report:
@@ -43,7 +42,7 @@ def main():
                     report.fail()
                     report["cleanup"].append({"stopped": False, "error": str(error)})
 
-        guest = Guest(report.root, args.prepared, args.diagnostic_unjailed, guests)
+        guest = Guest(report.root, args.prepared, guests)
         launch(guest, "guest-kernel")
         result = guest.execute(
             [

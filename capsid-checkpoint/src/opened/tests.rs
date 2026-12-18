@@ -46,7 +46,7 @@ fn link_into(root: &StateRoot, manifest: &Manifest, vm: &Path) -> Result<()> {
         &directory(root, manifest.id),
         vm,
         &vm.join(PRIVATE_DISK),
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         &lock,
     )?;
     Ok(())

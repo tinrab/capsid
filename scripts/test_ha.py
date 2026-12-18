@@ -55,7 +55,7 @@ def listening(endpoint):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     failovers = []
     with suite(args, "capsid-ha-", failovers=failovers) as report:
@@ -87,7 +87,6 @@ def main():
                 args.capsid,
                 state,
                 logs,
-                args.diagnostic_unjailed,
                 args.assets,
                 # No `--api-listen`: each daemon serves the network API at the
                 # address its membership stores, from `cluster init` or
@@ -389,7 +388,6 @@ def main():
             root,
             execution,
             report.directory,
-            diagnostic_unjailed=args.diagnostic_unjailed,
             initialize=False,
         )
         first.wait(lambda: node_epoch(first), 60)
@@ -998,7 +996,7 @@ def main():
             lambda: all(not process(record) for record in identities.values()), 60
         )
         report.check("all_owned_instances_and_observed_processes_are_removed")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 def serve_proxy(controller, root, report_dir, public):

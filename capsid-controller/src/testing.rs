@@ -17,7 +17,7 @@ use crate::{Admission, Core};
 pub fn core(state: &StateRoot) -> Result<Core> {
     let images = preparation::Controller::open(
         state,
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         drivers(),
         None,
         BuilderConcurrency::default(),

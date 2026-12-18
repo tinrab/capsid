@@ -35,7 +35,6 @@ OPTIONS = {
     "layout": {"type": Path, "default": LAYOUT},
     "app": {"type": Path, "default": APP},
     "wheel": {"type": Path, "default": WHEEL},
-    "diagnostic-unjailed": {"action": "store_true"},
 }
 
 

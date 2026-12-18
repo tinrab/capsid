@@ -19,7 +19,7 @@ TOLERANCE_SECONDS = 75
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-usage-") as report:
         root = report.root
@@ -27,7 +27,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             guest_assets=args.assets,
         )
         report.defer(session.stop_daemon)

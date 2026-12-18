@@ -2,9 +2,9 @@ use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_checkpoint::restore;
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, systemd};
+use capsid_host::AttemptDir;
 use capsid_model::{
-    Instance, Runtime, RuntimeMode,
+    Instance, Runtime,
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
@@ -40,24 +40,28 @@ impl Worker {
             ));
         }
 
-        if self.mode == RuntimeMode::DiagnosticUnjailed
-            && snapshot.is_none_or(|s| s.host_boot_id == self.boot && s.creation_uncertain())
-            && self.root.attempt(instance.attempt).launch_intent().exists()
-        {
-            return Err(Error::internal(
-                "VMM creation has no authoritative result; termination remains uncertain",
-            ));
-        }
-
-        if self.mode == RuntimeMode::Jailed {
-            if !systemd::is_inactive(instance.attempt)? {
+        match &self.drivers.systemd {
+            Some(manager) => {
+                if !manager.is_inactive(instance.attempt)? {
+                    return Err(Error::internal(
+                        "systemd has not confirmed the VM service stopped",
+                    ));
+                }
+                if manager.cgroup_directory(instance.attempt).exists() {
+                    return Err(Error::internal("VM cgroup cleanup remains pending"));
+                }
+            }
+            // Without a unit, only the supervisor knew whether the runtime it
+            // started is still running.
+            None if snapshot
+                .is_none_or(|s| s.host_boot_id == self.boot && s.creation_uncertain())
+                && self.root.attempt(instance.attempt).launch_intent().exists() =>
+            {
                 return Err(Error::internal(
-                    "systemd has not confirmed the VM service stopped",
+                    "runtime creation has no authoritative result; termination remains uncertain",
                 ));
             }
-            if systemd::cgroup_directory(instance.attempt).exists() {
-                return Err(Error::internal("VM cgroup cleanup remains pending"));
-            }
+            None => {}
         }
 
         network::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
@@ -124,14 +128,14 @@ impl Worker {
             return Ok(());
         }
 
-        if self.mode == RuntimeMode::Jailed {
+        if let Some(manager) = &self.drivers.systemd {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.
             let snapshot = capsid_host::read_json_optional::<Snapshot>(&directory.status())?;
             if let Some(snapshot) = snapshot
                 && !capsid_host::process_is_live(&snapshot.supervisor)?
             {
-                systemd::stop(instance.attempt)?;
+                manager.stop(instance.attempt)?;
             }
         } else if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
             && snapshot.host_boot_id == self.boot

@@ -12,7 +12,7 @@ use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
-    ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime,
+    ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
@@ -186,7 +186,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
         guest_assets: None,
-        diagnostic_unjailed: true,
+        mode: RuntimeMode::Confined,
         settled_at: Default::default(),
         capacity: Capacity {
             logical_cpus: 1,

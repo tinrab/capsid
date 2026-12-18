@@ -219,7 +219,6 @@ def cluster_suite(args):
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         cluster = Cluster(report, session, 3, cpus=None)
@@ -335,7 +334,7 @@ def cluster_suite(args):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument(
         "--cluster",
@@ -352,7 +351,6 @@ def main():
             args.capsid.resolve(),
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)

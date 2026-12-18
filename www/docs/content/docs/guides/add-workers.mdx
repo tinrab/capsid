@@ -81,9 +81,9 @@ sudo capsid cluster nodes
 ```
 
 ```txt
-NODE                                  STATE   SCHEDULING  ARCH    CPUS  LABELS  TAINTS
-5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10  online  enabled     x86_64  16    -       -
-ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  16    zone=a  -
+NODE                                  STATE   SCHEDULING  ARCH    MODE    CPUS  CHECKPOINTS  LABELS  TAINTS
+5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10  online  enabled     x86_64  jailed  16    0/50GiB      -       -
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  jailed  16    2/50GiB      zone=a  -
 ```
 
 ## Run something there

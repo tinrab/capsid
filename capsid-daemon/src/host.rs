@@ -26,8 +26,6 @@ use capsid_worker::Host;
 
 // The instance runtimes a host offers, as its command line chose them.
 pub struct RuntimeOptions {
-    pub diagnostic_unjailed: bool,
-
     pub guest_assets: Option<PathBuf>,
 
     pub docker_socket: Option<PathBuf>,
@@ -71,9 +69,10 @@ pub(crate) struct Runtime {
 
 impl RuntimeOptions {
     pub(crate) fn resolve(self, root: StateRoot) -> Result<Runtime> {
-        if self.diagnostic_unjailed {
-            diagnostic::warning!(
-                "DIAGNOSTIC ONLY: trusted fixtures run without jailer or host cgroup containment"
+        let mode = capsid_host::runtime_mode()?;
+        if mode == RuntimeMode::Confined {
+            diagnostic::info!(
+                "Firecracker VMs run confined, without the jailer; run the daemon as root to jail them"
             );
         }
 
@@ -98,7 +97,6 @@ impl RuntimeOptions {
                 })
             })
             .transpose()?;
-        let mode = RuntimeMode::selected(self.diagnostic_unjailed);
         let gvisor = gvisor(self.runsc, loaded.as_ref(), mode)?;
         let host_runtime = self
             .allow_host_runtime
@@ -117,6 +115,7 @@ impl RuntimeOptions {
                 mode,
                 drivers: Drivers::discover(
                     capsid_task::executable()?,
+                    mode,
                     loaded.as_ref(),
                     gvisor,
                     docker,

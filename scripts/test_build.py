@@ -31,7 +31,7 @@ RUN ["/bin/busybox", "sh", "-c", "echo step-output-marker; exit 3"]
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     busybox = os.environ.get("CAPSID_GUEST_BUSYBOX")
     if not busybox:
@@ -46,7 +46,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=["--registry-http-loopback", registry.authority],
         )

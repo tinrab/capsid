@@ -1,10 +1,12 @@
-use std::ffi::OsString;
+use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
 
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
+use capsid_model::ProcessIdentity;
 use capsid_preparation as preparation;
 use capsid_proxy::ingress::Remotes;
 use capsid_publication as publication;
+use capsid_runtime::firecracker;
 use capsid_supervisor::{gvisor, host};
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
@@ -40,5 +42,19 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::GvisorLaunch { attempt } => gvisor::run_launch(state, attempt),
         Task::GvisorInit { attempt } => gvisor::run_init(state, attempt),
         Task::GvisorSave { attempt } => gvisor::run_save(state, attempt),
+        Task::Confine {
+            root,
+            devices,
+            program,
+        } => match firecracker::confine(&root, &devices, &program)? {},
+        Task::Join { owner, program } => join(&owner, &program),
     }
+}
+
+fn join(owner: &ProcessIdentity, program: &[OsString]) -> Result<()> {
+    let (executable, arguments) = program
+        .split_first()
+        .ok_or_else(|| Error::invalid("internal join names no program"))?;
+    capsid_host::join_namespaces(owner)?;
+    Err(Command::new(executable).args(arguments).exec().into())
 }

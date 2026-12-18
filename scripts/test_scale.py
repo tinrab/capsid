@@ -30,7 +30,7 @@ SETTLE_TIMEOUT = 600
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument("--replicas", type=int, default=REPLICAS)
     parser.add_argument("--settle-timeout", type=int, default=SETTLE_TIMEOUT)
     args = parser.parse_args()
@@ -59,7 +59,6 @@ def main():
                 args.capsid,
                 state,
                 logs,
-                args.diagnostic_unjailed,
                 args.assets,
                 worker=False,
             )
@@ -196,7 +195,7 @@ def main():
             current.command("workload", "rm", f"many-{index}", timeout=settle)
         current.wait(lambda: instances(current) == [], settle, interval=0.5)
         report.check("every_replica_is_removed")
-        report.succeed(args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

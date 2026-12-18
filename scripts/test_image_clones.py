@@ -22,6 +22,7 @@ from committed_image import (
     import_python,
 )
 from guest_images import digest
+from host_prerequisites import jailed
 from node_observer import NodeObserver
 
 TASK = """import json, os, pathlib, stat, sys, time
@@ -51,7 +52,6 @@ def main():
         "capsid",
         "assets",
         "wheel",
-        "diagnostic-unjailed",
         python_layout=PYTHON_LAYOUT,
     )
     parser.add_argument("--faults", action="store_true")
@@ -60,7 +60,7 @@ def main():
         args,
         "ic",
         faults=args.faults,
-        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        native_mode="jailed" if jailed() else "confined",
     ) as report:
         assert digest(args.wheel) == WHEEL_SHA256, "unexpected dependency wheel"
         assert shutil.disk_usage(REPO).free >= 20 * 1024**3
@@ -73,7 +73,6 @@ def main():
             args.capsid.resolve(),
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         observer = NodeObserver(session)

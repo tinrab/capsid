@@ -32,7 +32,7 @@ def main():
         state.mkdir(mode=0o700)
         assets = args.assets.resolve()
         session = CliSession(
-            args.capsid.resolve(), state, report.directory, True, assets, worker=False
+            args.capsid.resolve(), state, report.directory, assets, worker=False
         )
         cluster = Cluster(report, session, 2, cpus=None)
 

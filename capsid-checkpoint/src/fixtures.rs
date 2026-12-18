@@ -72,7 +72,7 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
     fs::write(folder.join("machine"), b"vcpu state")?;
     fs::write(folder.join("private.ext4"), b"filesystem")?;
     let manifest = Manifest {
-        mode: RuntimeMode::DiagnosticUnjailed,
+        mode: RuntimeMode::Confined,
         version: versions::CHECKPOINT,
         id,
         project: ProjectId::DEFAULT,

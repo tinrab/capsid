@@ -143,14 +143,12 @@ def unmount(guest, binding, *, force=False):
 
 
 def main():
-    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=WORKSPACE)
+    parser = suite_parser(__doc__, prepared=WORKSPACE)
     args = parser.parse_args()
-    if not args.diagnostic_unjailed:
-        parser.error("requires explicit --diagnostic-unjailed")
     with suite(
         args,
         "capsid-ws-mounts-",
-        scope="init-owned mount lifecycle; three real diagnostic VMs; fixture data routing, no controller mount integration",
+        scope="init-owned mount lifecycle; three real VMs; fixture data routing, no controller mount integration",
         prepared_sha256=digest(args.prepared),
         inputs=json.loads((args.prepared.parent / "inputs.json").read_text()),
         source_sha256={
@@ -218,8 +216,8 @@ def main():
             timeout=30,
         )
         storage = storage_guest(work, args.prepared, disk, guests)
-        parent = Guest(work, args.prepared, True, guests, attempt_id=identity())
-        child = Guest(work, args.prepared, True, guests, attempt_id=identity())
+        parent = Guest(work, args.prepared, guests, attempt_id=identity())
+        child = Guest(work, args.prepared, guests, attempt_id=identity())
         for client, name in [(parent, "parent"), (child, "child")]:
             launch(client, name)
             capability = client.request({"kind": "capabilities"})

@@ -50,7 +50,6 @@ class CliSession:
         capsid,
         root,
         report_dir,
-        diagnostic_unjailed,
         guest_assets=ASSETS,
         image_storage_mib=None,
         daemon_args=(),
@@ -77,7 +76,6 @@ class CliSession:
         self.root = root
         self.socket_path = root / "api.sock"
         self.report_dir = report_dir
-        self.diagnostic_unjailed = diagnostic_unjailed
         self.guest_assets = guest_assets
         self.image_storage_mib = image_storage_mib
         self.daemon_args = tuple(daemon_args)
@@ -241,8 +239,6 @@ class CliSession:
             "--state-dir",
             str(self.root),
         ]
-        if self.diagnostic_unjailed:
-            argv.append("--diagnostic-unjailed")
         if self.guest_assets is not None:
             argv += ["--guest-assets", str(self.guest_assets)]
         if self.image_storage_mib is not None:

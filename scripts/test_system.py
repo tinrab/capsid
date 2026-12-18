@@ -48,7 +48,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            True,
             args.assets.resolve(),
             worker=False,
         )

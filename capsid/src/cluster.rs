@@ -544,7 +544,7 @@ fn members(ids: &[u64]) -> String {
 fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
     writeln!(
         out,
-        "NODE\tSTATE\tSCHEDULING\tARCH\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS"
+        "NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS"
     )?;
     for node in nodes {
         let state = match node.availability {
@@ -554,8 +554,15 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
             Availability::Offline => "offline",
             Availability::Revoked => "revoked",
         };
-        let (arch, cpus, checkpoints) = node.report.as_ref().map_or_else(
-            || ("-".to_owned(), "-".to_owned(), "-".to_owned()),
+        let (arch, mode, cpus, checkpoints) = node.report.as_ref().map_or_else(
+            || {
+                (
+                    "-".to_owned(),
+                    "-".to_owned(),
+                    "-".to_owned(),
+                    "-".to_owned(),
+                )
+            },
             |report| {
                 let capacity = &report.capacity;
                 let used = capacity
@@ -563,6 +570,7 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
                     .saturating_sub(capacity.checkpoint_free_bytes);
                 (
                     report.architecture.clone(),
+                    report.mode.to_string(),
                     capacity.logical_cpus.to_string(),
                     format!(
                         "{}/{}GiB",
@@ -582,7 +590,7 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
         };
         writeln!(
             out,
-            "{}\t{}\t{}\t{arch}\t{cpus}\t{checkpoints}\t{}\t{}",
+            "{}\t{}\t{}\t{arch}\t{mode}\t{cpus}\t{checkpoints}\t{}\t{}",
             node.id,
             state,
             if node.draining { "disabled" } else { "enabled" },

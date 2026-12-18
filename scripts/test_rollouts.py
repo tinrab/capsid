@@ -40,7 +40,7 @@ def details(events, kind):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-r-") as report:
         root = report.root
@@ -50,7 +50,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -213,7 +212,7 @@ def main():
 
         for name in ("web", "live", "gated"):
             session.command("workload", "rm", name, timeout=300)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

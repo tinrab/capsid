@@ -40,7 +40,7 @@ def transport_processes(root=None):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument(
         "--readiness-probe",
         action="store_true",
@@ -90,14 +90,12 @@ def main():
             args.capsid,
             root / "node",
             directory,
-            args.diagnostic_unjailed,
             args.assets,
         )
         decoy = CliSession(
             args.capsid,
             root / "decoy",
             directory,
-            args.diagnostic_unjailed,
             args.assets,
         )
         # Keep the two daemon log sequences separate.
@@ -607,7 +605,7 @@ def main():
         report.check(
             "ssh_outage_preserves_workload_and_target_then_stopped_copy_and_removal_confirm_cleanup"
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

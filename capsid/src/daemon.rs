@@ -29,9 +29,6 @@ use crate::cli::parse;
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
-    #[arg(long)]
-    diagnostic_unjailed: bool,
-
     #[arg(long, env = "CAPSID_GUEST_ASSETS")]
     guest_assets: Option<PathBuf>,
 
@@ -142,7 +139,6 @@ fn overcommit(value: &str) -> Result<NonZeroU8> {
 impl From<RuntimeArgs> for RuntimeOptions {
     fn from(args: RuntimeArgs) -> Self {
         Self {
-            diagnostic_unjailed: args.diagnostic_unjailed,
             guest_assets: args.guest_assets,
             docker_socket: args.docker_socket,
             runsc: args.runsc,

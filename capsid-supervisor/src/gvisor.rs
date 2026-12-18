@@ -131,7 +131,7 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let image = image::container_image(state, &config.spec.image)?;
     let owners = match config.mode {
         RuntimeMode::Jailed => Owners::Kept,
-        RuntimeMode::DiagnosticUnjailed => Owners::Dropped,
+        RuntimeMode::Confined => Owners::Dropped,
     };
     Ok(host::unpack(
         &image.archive,

@@ -40,7 +40,7 @@ fn image(root: &StateRoot, cache: &ArtifactCache) -> Result<(ContentDigest, Obje
 fn catalog(root: &StateRoot) -> Result<Controller> {
     Ok(Controller::open(
         root,
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         testing::drivers(),
         None,
         BuilderConcurrency::default(),
@@ -162,10 +162,10 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             attempt,
             spec: created.instance.spec,
             lifetime_ends: None,
-            mode: RuntimeMode::DiagnosticUnjailed,
+            mode: RuntimeMode::Confined,
             runtime: RuntimeConfig::Firecracker(Firecracker {
                 firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
+                jailer: None,
                 guest: Guest {
                     kernel: ContentDigest::of(b"kernel"),
                     runtime: ContentDigest::of(b"runtime"),

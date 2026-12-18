@@ -61,7 +61,6 @@ def create_session(report, state, args, *daemon_args):
         args.capsid.resolve(),
         state,
         report.directory,
-        True,
         args.assets.resolve(),
         daemon_args=["--gpu-headroom", "0", *daemon_args],
     )

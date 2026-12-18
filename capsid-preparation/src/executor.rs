@@ -149,7 +149,7 @@ struct Negotiated {
 
 pub(crate) fn runtime_dir(root: &StateRoot, config: &Config) -> PathBuf {
     match config.mode {
-        RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
+        RuntimeMode::Confined => root.preparation(config.id).vm(),
         RuntimeMode::Jailed => root.jail(config.attempt).join(JAIL_ROOT),
     }
 }
@@ -341,7 +341,7 @@ fn stage_vm(
 }
 
 fn vmm_config(config: &Config) -> VmConfig {
-    let path = |name: &str| firecracker::guest_path(config.mode, name);
+    let path = |name: &str| firecracker::guest_path(name);
     VmConfig::new(
         path(KERNEL),
         &format!("{KERNEL_ARGUMENT}={}", config.attempt),
@@ -372,8 +372,9 @@ fn builder_command(root: &StateRoot, config: &Config, vm: &Path) -> Result<Comma
     let files = VmmFiles {
         api_socket: false,
         config_file: true,
+        tap: false,
     };
-    let mut command = firecracker.command(root, config.mode, config.attempt, vm, files);
+    let mut command = firecracker.command(root, config.mode, config.attempt, vm, files)?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

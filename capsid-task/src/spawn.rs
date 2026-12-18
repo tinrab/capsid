@@ -1,23 +1,25 @@
 use std::{
+    iter,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{self, Child, Stdio},
 };
 
-use capsid_host::systemd::{self, UnitLimits};
+use capsid_host::systemd::{Manager, UnitLimits};
 use capsid_model::{AttemptId, WorkloadId};
 
-use crate::Invocation;
+use crate::{Invocation, Task};
 
 // Where a helper task runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
+pub enum Placement<'a> {
     // A transient systemd unit with the attempt's limits.
     Unit {
+        manager: &'a Manager,
         attempt: AttemptId,
         limits: UnitLimits,
     },
 
-    // A transient systemd unit for the ports of a workload.
+    // A transient unit of the system's manager for the ports of a workload.
     Publisher {
         workload: WorkloadId,
     },
@@ -35,12 +37,40 @@ pub fn spawn_helper(
     placement: Placement,
 ) -> capsid_host::Result<Option<Child>> {
     let mut command = match placement {
-        Placement::Unit { attempt, limits } => systemd::run_command(attempt, limits, executable),
-        Placement::Publisher { workload } => systemd::run_publisher(workload, executable),
-        Placement::Child => Command::new(executable),
+        Placement::Unit {
+            manager: manager @ Manager::User { .. },
+            attempt,
+            limits,
+        } => {
+            // The helper runs in this process's namespaces, which the user's
+            // manager doesn't share when this process runs in its own.
+            let mut command = manager.run_command(attempt, limits, executable);
+            let join = Task::Join {
+                owner: capsid_host::process_identity(process::id())?,
+                program: iter::once(executable.as_os_str().to_owned())
+                    .chain(invocation.args())
+                    .collect(),
+            };
+            command.args(Invocation::new(&invocation.state_dir, join).args());
+            command
+        }
+        Placement::Unit {
+            manager,
+            attempt,
+            limits,
+        } => {
+            let mut command = manager.run_command(attempt, limits, executable);
+            command.args(invocation.args());
+            command
+        }
+        Placement::Publisher { workload } => {
+            let mut command = Manager::System.run_publisher(workload, executable);
+            command.args(invocation.args());
+            command
+        }
+        Placement::Child => invocation.command(executable),
     };
     command
-        .args(invocation.args())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -19,9 +19,10 @@ pub fn drivers() -> Drivers {
     Drivers {
         executable: "/unused/capsid".into(),
         guest_assets: None,
+        systemd: None,
         firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            jailer: None,
             guest: Guest {
                 kernel: image_id('1'),
                 runtime: image_id('2'),

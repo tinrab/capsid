@@ -441,16 +441,14 @@ def versions(report, session, ciphertext):
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", python_layout=PYTHON_LAYOUT
-    )
+    parser = suite_parser(__doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT)
     args = parser.parse_args()
 
-    def missing(unjailed):
+    def missing():
         for tool in ("openssl", "ssh-keygen"):
             if shutil.which(tool) is None:
                 return f"{tool} is not on PATH; it comes with the dev shell"
-        return runsc(unjailed)
+        return runsc()
 
     with suite(args, "capsid-kms-", requires=missing) as report:
         root = report.root
@@ -466,7 +464,6 @@ def main():
             args.capsid.resolve(),
             root / "state",
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--seal-file", seal),
         )
@@ -478,7 +475,7 @@ def main():
         authorities(report, session, root, python)
         ssh(report, session, root, python)
         versions(report, session, ciphertext)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

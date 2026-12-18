@@ -17,7 +17,7 @@ from service_programs import PROGRAM
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
     with suite(
         args,
@@ -25,9 +25,7 @@ def main():
         guest_assets=json.loads(args.assets.read_bytes()),
     ) as report:
         root = report.root
-        session = CliSession(
-            args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
-        )
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         identities, children = {}, []
         held = None
 
@@ -334,7 +332,7 @@ def main():
 
         assert session.json("ps") == []
         print(f"PASS: {len(report.checks)} readiness checks through real CLI and KVM")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

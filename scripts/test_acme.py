@@ -93,14 +93,14 @@ def served(port, host, cafile):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
 
-    def missing(unjailed):
+    def missing():
         for tool in ("pebble", "pebble-challtestsrv", "openssl"):
             if shutil.which(tool) is None:
                 return f"{tool} is not on PATH; it comes with the dev shell"
-        return prerequisites(unjailed)
+        return prerequisites()
 
     with suite(args, "capsid-acme-", requires=missing) as report:
         root, output = report.root, report.directory
@@ -178,7 +178,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=[
                 *("--seal-file", key),
@@ -328,7 +327,7 @@ port = 8080
         session.command("cluster", "init", "--endpoint", free_endpoint())
         node = cluster.join(0, timeout=90)
         worker_edge = ["--edge", f"127.0.0.1:{second}", "--edge-acme"]
-        cluster.start(0, unjailed=args.diagnostic_unjailed, arguments=worker_edge)
+        cluster.start(0, arguments=worker_edge)
         session.command("node", "allow-edge", node)
         session.wait(
             lambda: served(second, web, issuer) == served(edge, web, issuer), timeout=60
@@ -339,7 +338,6 @@ port = 8080
         kept = served(second, web, issuer)
         cluster.restart(
             0,
-            unjailed=args.diagnostic_unjailed,
             arguments=worker_edge,
             expect_online=False,
         )

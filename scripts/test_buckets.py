@@ -338,7 +338,6 @@ def single(args):
             args.capsid.resolve(),
             root / "state",
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)
@@ -351,7 +350,7 @@ def single(args):
             "a project purge removes its buckets",
             all(bucket["name"] != "limited" for bucket in session.json("bucket", "ls")),
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 def cluster(args):
@@ -374,7 +373,6 @@ def cluster(args):
                 args.capsid,
                 state,
                 logs,
-                args.diagnostic_unjailed,
                 args.assets,
                 daemon_args=(("--seal-file", seal) if index == 0 else ()),
                 worker=False,
@@ -463,13 +461,11 @@ def cluster(args):
             "a controller that was down gets the objects written meanwhile",
             read == later,
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "diagnostic-unjailed", python_layout=PYTHON_LAYOUT
-    )
+    parser = suite_parser(__doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT)
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
     if args.cluster:

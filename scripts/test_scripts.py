@@ -49,7 +49,6 @@ def main():
         __doc__,
         "capsid",
         "assets",
-        "diagnostic-unjailed",
         python_layout=PYTHON_LAYOUT,
     )
     args = parser.parse_args()
@@ -65,7 +64,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=[
                 "--seal-file",

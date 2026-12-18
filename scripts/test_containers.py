@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Run instances in containers through the Capsid CLI and daemon.
 
-`--runtime` chooses Docker or gVisor. The suite runs jailed as root and
-unjailed otherwise; an unjailed gVisor instance mounts no volumes.
+`--runtime` chooses Docker or gVisor. The suite runs jailed as root on the host
+and confined otherwise; a confined gVisor instance mounts no volumes.
 """
 
 import json
-import os
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -16,6 +15,7 @@ from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
+from host_prerequisites import jailed
 from terminal_session import interactive
 
 IMAGE = "docker.io/library/alpine:3.22"
@@ -170,11 +170,10 @@ def main():
     parser.add_argument("--runtime", choices=["docker", "gvisor"], default="docker")
     args = parser.parse_args()
     gvisor = args.runtime == "gvisor"
-    jailed = os.geteuid() == 0
     before = set() if gvisor else containers()
     # Docker bind-mounts state below this root, so the daemon must see it.
     with suite(
-        args, "capsid-ct-", requires=None, runtime=args.runtime, jailed=jailed
+        args, "capsid-ct-", requires=None, runtime=args.runtime, jailed=jailed()
     ) as report:
         base = report.root
 
@@ -195,7 +194,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            diagnostic_unjailed=not jailed,
             guest_assets=args.assets,
             daemon_args=[
                 *([] if gvisor else ["--docker-socket", args.docker_socket]),
@@ -247,7 +245,7 @@ def main():
         assert "secret-ok" in result.stdout, result
         report.check("secret_environment_reaches_the_container")
 
-        if jailed or not gvisor:
+        if jailed() or not gvisor:
             check_volumes(session, args.runtime, report)
 
         endpoint = free_endpoint()

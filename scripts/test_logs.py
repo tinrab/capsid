@@ -110,7 +110,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
     with suite(args, "clg", image=args.image) as report:
@@ -122,7 +122,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--seal-file", key),
         )

@@ -1052,7 +1052,6 @@ def single(args, report):
         args.capsid.resolve(),
         root,
         report.directory,
-        args.diagnostic_unjailed,
         args.assets.resolve(),
         daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
@@ -1115,7 +1114,6 @@ def start_controllers(args, report):
             args.capsid.resolve(),
             state,
             logs,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--taint", HOST_TAINT),
         )
@@ -1300,7 +1298,7 @@ def cluster(args, report):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--packages", action="store_true")
     parser.add_argument("--models", action="store_true", help="check only classes")

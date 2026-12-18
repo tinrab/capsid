@@ -65,7 +65,7 @@ def lab(args):
         root = report.root
         report["guest_assets"] = json.loads(args.assets.read_bytes())
         session = CliSession(
-            args.capsid, root, report.directory, True, args.assets, default_egress=None
+            args.capsid, root, report.directory, args.assets, default_egress=None
         )
         report.defer(session.stop_daemon)
         faults = root / "faults"
@@ -355,7 +355,7 @@ def lab(args):
         assert counter["packets"] == 7 and counter["bytes"] == 777
         report.check("unrelated_host_rules_and_counters_are_unchanged")
         print(f"PASS: {len(report.checks)} network crash recovery checks")
-        report.succeed(diagnostic=True)
+        report.succeed()
 
 
 def main():

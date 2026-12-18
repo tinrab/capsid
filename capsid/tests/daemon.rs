@@ -26,7 +26,6 @@ fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
         .arg(&socket)
         .args(["daemon", "--state-dir"])
         .arg(root.path())
-        .arg("--diagnostic-unjailed")
         .arg("--guest-assets")
         .arg(&assets)
         .env("PATH", &binaries)

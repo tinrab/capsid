@@ -121,21 +121,13 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeMode {
-    Jailed,
-
-    DiagnosticUnjailed,
-}
-
-impl RuntimeMode {
-    pub fn selected(diagnostic_unjailed: bool) -> Self {
-        if diagnostic_unjailed {
-            Self::DiagnosticUnjailed
-        } else {
-            Self::Jailed
-        }
+// How a host contains its Firecracker VMs: through Firecracker's jailer when
+// the daemon is root, or with what an ordinary user may use otherwise.
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum RuntimeMode {
+        Jailed = "jailed",
+        Confined = "confined",
     }
 }
 

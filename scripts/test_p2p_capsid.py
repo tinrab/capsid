@@ -32,8 +32,8 @@ from service_programs import PROGRAM
 FREE_DISK_BYTES = 20 * 1024**3
 
 
-def host_capacity(unjailed):
-    if reason := prerequisites(unjailed):
+def host_capacity():
+    if reason := prerequisites():
         return reason
     if shutil.disk_usage(REPO).free < FREE_DISK_BYTES:
         return f"the native workflow needs {FREE_DISK_BYTES} free bytes beside the checkout"
@@ -119,7 +119,7 @@ def main():
         files_selected=args.files,
         private_services_selected=args.private_services,
         peer_replacement_selected=args.replace_peer,
-        scope="One kernel, disposable user and network namespace, unjailed application evidence. No physical-host containment or internet NAT qualification.",
+        scope="One kernel, disposable user and network namespace, confined application evidence. No physical-host containment or internet NAT qualification.",
     ) as report:
         root, output = report.root, report.directory
         started = time.monotonic()
@@ -183,7 +183,6 @@ def main():
             args.capsid.resolve(strict=True),
             controller,
             output,
-            True,
             args.assets.resolve(),
             environment=environment,
             worker=False,
@@ -530,7 +529,6 @@ def main():
                 "--state-dir",
                 worker,
                 *worker_ingress["worker"],
-                "--diagnostic-unjailed",
                 "--guest-assets",
                 args.assets.resolve(),
                 "--label",
@@ -572,7 +570,6 @@ def main():
                     "--state-dir",
                     roles["client_worker"],
                     *worker_ingress["client_worker"],
-                    "--diagnostic-unjailed",
                     "--guest-assets",
                     args.assets.resolve(),
                     "--label",
@@ -1373,7 +1370,7 @@ def main():
             digest(REPO / name) == expected
             for name, expected in report["source"].items()
         ), "source changed during the workflow"
-        report.succeed(diagnostic=True)
+        report.succeed()
 
 
 if __name__ == "__main__":

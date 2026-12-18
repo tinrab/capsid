@@ -140,7 +140,7 @@ def holds(directory, needle):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--runtime", default="firecracker")
     parser.add_argument("--gpu", help="also a class that has memory on a GPU")
@@ -154,7 +154,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=(
                 ["--gpu-headroom", "0", "--accept-gpu-driver", args.accept_gpu_driver]

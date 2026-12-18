@@ -25,7 +25,7 @@ def main():
         args,
         "capsid-drain-",
         actual_separate_machine=False,
-        scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",
+        scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; confined",
     ) as report:
         root, output = report.root, report.directory
         shutil.copyfile(__file__, output / "driver.py")
@@ -36,7 +36,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            True,
             args.assets.resolve(),
             worker=False,
         )

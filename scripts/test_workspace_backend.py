@@ -370,19 +370,17 @@ EXPORT {
 
 
 def main():
-    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=SSHFS)
+    parser = suite_parser(__doc__, prepared=SSHFS)
     parser.add_argument("--backend", choices=("sshfs", "nfs"), default="sshfs")
     parser.add_argument("--workspace-quotas", action="store_true")
     args = parser.parse_args()
-    if not args.diagnostic_unjailed:
-        parser.error("this prototype requires explicit --diagnostic-unjailed")
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3, (
         "reserve three GiB of scratch space while keeping twenty GiB free"
     )
     with suite(
         args,
         "capsid-ws-backend-",
-        scope="three real VMs on one kernel; diagnostic unjailed; fixed local vsock routes",
+        scope="three real VMs on one kernel; fixed local vsock routes",
         prepared_sha256=digest(args.prepared),
         backend=args.backend,
         workspace_quotas=args.workspace_quotas,
@@ -467,7 +465,6 @@ def main():
         storage = Guest(
             work,
             args.prepared,
-            True,
             guests,
             extra_drives=[
                 {
@@ -479,8 +476,8 @@ def main():
             ],
             memory_mib=512,
         )
-        parent = Guest(work, args.prepared, True, guests, memory_mib=512)
-        child = Guest(work, args.prepared, True, guests)
+        parent = Guest(work, args.prepared, guests, memory_mib=512)
+        child = Guest(work, args.prepared, guests)
         for index, guest in enumerate(guests):
             launch(guest, f"workspace-{index}")
         execute(

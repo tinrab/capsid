@@ -3,17 +3,18 @@
 
 With `--runtime gvisor` (the default), every containment check must pass.
 With `--runtime docker`, the run documents what a plain container exposes and
-exits 0. The suite runs jailed as root and unjailed otherwise; unjailed, nothing
-on the host bounds processes and memory, so those checks are left out.
+exits 0. The suite runs jailed as root on the host and confined otherwise;
+confined, nothing on the host bounds processes and memory, so those checks are
+left out.
 """
 
 import json
-import os
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
+from host_prerequisites import jailed
 
 IMAGE = "docker.io/library/python:3.13-alpine"
 CHECKS = REPO / "scripts/containment_checks.py"
@@ -26,9 +27,8 @@ def main():
     parser.add_argument("--runtime", choices=["docker", "gvisor"], default="gvisor")
     args = parser.parse_args()
     gvisor = args.runtime == "gvisor"
-    jailed = os.geteuid() == 0
     with suite(
-        args, "capsid-gvisor-", requires=None, runtime=args.runtime, jailed=jailed
+        args, "capsid-gvisor-", requires=None, runtime=args.runtime, jailed=jailed()
     ) as report:
         root = report.root / "state"
         root.mkdir(mode=0o700)
@@ -36,7 +36,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            diagnostic_unjailed=not jailed,
             guest_assets=args.assets,
             daemon_args=[] if gvisor else ["--docker-socket", args.docker_socket],
         )
@@ -80,7 +79,7 @@ def main():
             ("processes", "process_count_is_bounded"),
             ("memory", "memory_is_bounded"),
         ]
-        if gvisor and not jailed:
+        if gvisor and not jailed():
             limits = []
         for mode, name in limits:
             outcome = run(IMAGE, "--", "python", "-c", program, mode)

@@ -1,6 +1,8 @@
 use std::{
-    fs,
+    fs::{self, File},
     io::{self, Read, Write},
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
     process::{Child, ExitStatus},
     time::Duration,
 };
@@ -10,6 +12,7 @@ use capsid_model::{ProcessIdentity, time::BootId};
 use rustix::{
     io::Errno,
     process::{self, Pid, PidfdFlags, Resource, Rlimit, Signal},
+    thread::{self, LinkNameSpaceType},
     time::{self, ClockId},
 };
 
@@ -26,6 +29,8 @@ const START_TOKEN: [u8; 1] = *b"G";
 // Short-lived commands, such as the network setup tools, exit within a few
 // milliseconds, so their exit is checked often.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+const OWN_NAMESPACES: &str = "/proc/self/ns";
 
 pub fn boot_id() -> io::Result<BootId> {
     Ok(BootId::new(procfs::boot_id()?.to_string()))
@@ -64,6 +69,36 @@ pub fn detach_supervisor_session() -> io::Result<()> {
             Ok(())
         }
     }
+}
+
+// Moves this process into the user and network namespaces of `owner`, where
+// they differ from its own. Joining a user namespace needs a process with one
+// thread.
+pub fn join_namespaces(owner: &ProcessIdentity) -> Result<()> {
+    let directory = PathBuf::from(format!("/proc/{}/ns", owner.pid));
+    let mut namespaces = Vec::new();
+    for (kind, name) in [
+        (LinkNameSpaceType::User, "user"),
+        (LinkNameSpaceType::Network, "net"),
+    ] {
+        namespaces.push((kind, name, File::open(directory.join(name))?));
+    }
+    // The descriptors name the owner's namespaces only if it was still the
+    // owner after they were opened.
+    if !process_is_live(owner)? {
+        return Err(Error::internal(
+            "the process whose namespaces a unit joins has exited",
+        ));
+    }
+
+    for (kind, name, namespace) in namespaces {
+        let theirs = namespace.metadata()?;
+        let ours = fs::metadata(Path::new(OWN_NAMESPACES).join(name))?;
+        if (theirs.dev(), theirs.ino()) != (ours.dev(), ours.ino()) {
+            thread::move_into_link_name_space(namespace.as_fd(), Some(kind))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn terminate_process(identity: &ProcessIdentity) -> Result<()> {

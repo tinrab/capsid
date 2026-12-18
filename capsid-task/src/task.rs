@@ -1,8 +1,8 @@
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    fs, io,
-    path::PathBuf,
+    fs, io, mem,
+    path::{Path, PathBuf},
     process::Command,
     str::FromStr,
 };
@@ -38,6 +38,13 @@ const OWNER_PID: &str = "owner-pid";
 
 const OWNER_START_TICKS: &str = "owner-start-ticks";
 
+const ROOT: &str = "root";
+
+const DEVICES: &str = "devices";
+
+// What follows it is the program a task runs, and its arguments.
+const PROGRAM: &str = "--";
+
 named_enum! {
     // The name of each task on the command line.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +65,8 @@ named_enum! {
         GvisorLaunch = "gvisor-launch",
         GvisorInit = "gvisor-init",
         GvisorSave = "gvisor-save",
+        Confine = "confine",
+        Join = "join",
     }
 }
 
@@ -146,6 +155,21 @@ pub enum Task {
     GvisorSave {
         attempt: AttemptId,
     },
+
+    // Shuts a program in `root` with only `devices` of the host's `/dev`, and
+    // runs it with no capabilities, as the jailer does for a jailed VMM.
+    Confine {
+        root: PathBuf,
+        devices: Vec<String>,
+        program: Vec<OsString>,
+    },
+
+    // Joins the user and network namespaces of `owner`, then runs a program:
+    // a user systemd manager starts its units in namespaces of its own.
+    Join {
+        owner: ProcessIdentity,
+        program: Vec<OsString>,
+    },
 }
 
 impl Task {
@@ -167,20 +191,22 @@ impl Task {
             Self::GvisorLaunch { .. } => TaskKind::GvisorLaunch,
             Self::GvisorInit { .. } => TaskKind::GvisorInit,
             Self::GvisorSave { .. } => TaskKind::GvisorSave,
+            Self::Confine { .. } => TaskKind::Confine,
+            Self::Join { .. } => TaskKind::Join,
         }
     }
 
-    fn flags(&self) -> Vec<(&'static str, String)> {
+    fn flags(&self) -> Vec<(&'static str, OsString)> {
         let owner = |owner: &ProcessIdentity| {
             [
-                (OWNER_PID, owner.pid.to_string()),
-                (OWNER_START_TICKS, owner.start_ticks.to_string()),
+                (OWNER_PID, owner.pid.to_string().into()),
+                (OWNER_START_TICKS, owner.start_ticks.to_string().into()),
             ]
         };
         match self {
-            Self::PrepareImage { id } => vec![(ID, id.to_string())],
+            Self::PrepareImage { id } => vec![(ID, id.to_string().into())],
             Self::PrepareImageWorker { id, owner: process } => {
-                let mut flags = vec![(ID, id.to_string())];
+                let mut flags = vec![(ID, id.to_string().into())];
                 flags.extend(owner(process));
                 flags
             }
@@ -191,15 +217,15 @@ impl Task {
                 owner: process,
             } => {
                 let mut flags = vec![
-                    (ATTEMPT, attempt.to_string()),
-                    (INSTANCE, instance.to_string()),
-                    (STAGING, staging.to_string()),
+                    (ATTEMPT, attempt.to_string().into()),
+                    (INSTANCE, instance.to_string().into()),
+                    (STAGING, staging.to_string().into()),
                 ];
                 flags.extend(owner(process));
                 flags
             }
-            Self::PrepareVolume { id } => vec![(ID, id.to_string())],
-            Self::PublishService { workload } => vec![(WORKLOAD, workload.to_string())],
+            Self::PrepareVolume { id } => vec![(ID, id.to_string().into())],
+            Self::PublishService { workload } => vec![(WORKLOAD, workload.to_string().into())],
             Self::Supervise { attempt }
             | Self::NetworkGateway { attempt }
             | Self::NetworkProxy { attempt }
@@ -210,7 +236,19 @@ impl Task {
             | Self::GvisorUnpack { attempt }
             | Self::GvisorLaunch { attempt }
             | Self::GvisorInit { attempt }
-            | Self::GvisorSave { attempt } => vec![(ATTEMPT, attempt.to_string())],
+            | Self::GvisorSave { attempt } => vec![(ATTEMPT, attempt.to_string().into())],
+            Self::Confine { root, devices, .. } => vec![
+                (ROOT, root.as_os_str().to_owned()),
+                (DEVICES, devices.join(",").into()),
+            ],
+            Self::Join { owner: process, .. } => owner(process).to_vec(),
+        }
+    }
+
+    fn program(&self) -> &[OsString] {
+        match self {
+            Self::Confine { program, .. } | Self::Join { program, .. } => program,
+            _ => &[],
         }
     }
 
@@ -271,6 +309,20 @@ impl Task {
             TaskKind::GvisorSave => Self::GvisorSave {
                 attempt: flags.take(ATTEMPT)?,
             },
+            TaskKind::Confine => Self::Confine {
+                root: Path::new(&flags.take_raw(ROOT)?).to_owned(),
+                devices: flags
+                    .take::<String>(DEVICES)?
+                    .split(',')
+                    .filter(|device| !device.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                program: mem::take(&mut flags.program),
+            },
+            TaskKind::Join => Self::Join {
+                owner: flags.owner()?,
+                program: mem::take(&mut flags.program),
+            },
         })
     }
 }
@@ -292,7 +344,12 @@ impl Invocation {
         ];
         for (flag, value) in self.task.flags() {
             args.push(OsString::from(format!("--{flag}")));
-            args.push(OsString::from(value));
+            args.push(value);
+        }
+        let program = self.task.program();
+        if !program.is_empty() {
+            args.push(OsString::from(PROGRAM));
+            args.extend(program.iter().cloned());
         }
         args
     }
@@ -318,6 +375,10 @@ impl Invocation {
         if let Some(flag) = flags.values.into_keys().next() {
             return Err(unexpected(&OsString::from(format!("--{flag}"))));
         }
+
+        if let Some(arg) = flags.program.first() {
+            return Err(unexpected(arg));
+        }
         Ok(Self { state_dir, task })
     }
 }
@@ -335,12 +396,21 @@ fn unexpected(arg: &OsStr) -> Error {
 
 struct Flags {
     values: BTreeMap<String, OsString>,
+
+    program: Vec<OsString>,
 }
 
 impl Flags {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut values = BTreeMap::new();
         while let Some(arg) = args.next() {
+            if arg == PROGRAM {
+                return Ok(Self {
+                    values,
+                    program: args.collect(),
+                });
+            }
+
             let Some(flag) = arg.to_str().and_then(|arg| arg.strip_prefix("--")) else {
                 return Err(unexpected(&arg));
             };
@@ -349,7 +419,10 @@ impl Flags {
                 return Err(unexpected(&arg));
             }
         }
-        Ok(Self { values })
+        Ok(Self {
+            values,
+            program: Vec::new(),
+        })
     }
 
     fn take_raw(&mut self, flag: &'static str) -> Result<OsString> {
@@ -402,7 +475,7 @@ mod tests {
                 instance: InstanceId::new(),
                 attempt,
                 staging: DiskStagingId::new(),
-                owner,
+                owner: owner.clone(),
             },
             Task::PrepareVolume {
                 id: VolumeId::new(),
@@ -421,6 +494,21 @@ mod tests {
             Task::GvisorLaunch { attempt },
             Task::GvisorInit { attempt },
             Task::GvisorSave { attempt },
+            Task::Confine {
+                root: PathBuf::from("/var/lib/capsid/attempts/a/vm"),
+                devices: vec!["kvm".to_owned(), "net/tun".to_owned()],
+                program: vec![
+                    OsString::from("/usr/bin/firecracker"),
+                    OsString::from("--no-api"),
+                ],
+            },
+            Task::Join {
+                owner: owner.clone(),
+                program: vec![
+                    OsString::from("/usr/bin/capsid"),
+                    OsString::from("internal"),
+                ],
+            },
         ] {
             let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
             let args = invocation.args();

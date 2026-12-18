@@ -231,7 +231,7 @@ pub fn resume(
     })?
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 
-    let file = |name: &str| firecracker::guest_path(config.mode, name);
+    let file = |name: &str| firecracker::guest_path(name);
     let socket = file(MEMORY_SOCKET);
     let memory = file(RESTORE_MEMORY);
     let source = if served {

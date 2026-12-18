@@ -13,7 +13,7 @@ use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_disk::{Disk, DiskLease};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{Entries, StateRoot, systemd};
+use capsid_host::{Entries, StateRoot};
 use capsid_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
     RuntimeMode, Validate,
@@ -498,7 +498,7 @@ impl Controller {
 
         let id = job.config.attempt;
         let ended = old_boot || self.runtime_ended(job, snapshot)?;
-        if !ended || !service_stopped(job.config.mode, id)? {
+        if !ended || !self.service_stopped(id)? {
             return Ok(());
         }
 
@@ -512,6 +512,13 @@ impl Controller {
 
         job.phase = Phase::Terminated;
         Ok(())
+    }
+
+    fn service_stopped(&self, attempt: AttemptId) -> Result<bool> {
+        match &self.drivers.systemd {
+            Some(manager) => Ok(manager.is_stopped(attempt)?),
+            None => Ok(true),
+        }
     }
 
     fn runtime_ended(&self, job: &Job, snapshot: &Snapshot) -> Result<bool> {
@@ -611,14 +618,6 @@ impl Controller {
         capsid_host::sync_directory(self.root.management_garbage())?;
         Ok(true)
     }
-}
-
-fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
-    if mode == RuntimeMode::DiagnosticUnjailed {
-        return Ok(true);
-    }
-
-    Ok(systemd::is_stopped(attempt)?)
 }
 
 pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<AttemptId>> {

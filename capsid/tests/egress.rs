@@ -59,7 +59,6 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Resu
             .arg(&socket)
             .args(["daemon", "--state-dir"])
             .arg(&state)
-            .arg("--diagnostic-unjailed")
             .arg("--guest-assets")
             .arg(&assets)
             .env("PATH", &binaries)

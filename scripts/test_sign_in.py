@@ -120,7 +120,7 @@ def ssh(person, gateway, login, command, config):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args, "capsid-sign-in-") as report:
         if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
@@ -148,7 +148,6 @@ def main():
             args.capsid.resolve(),
             state,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=(
                 *("--seal-file", seal, "--api-listen", api),
@@ -332,7 +331,7 @@ def main():
 
         session.command(*shop, "stop", "box", timeout=120)
         session.command(*shop, "rm", "box", timeout=120)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from pathlib import Path
 from acceptance_arguments import suite_parser
 from acceptance_suite import Blocked, suite
 from cli_session import CliSession
-from host_prerequisites import runsc
+from host_prerequisites import jailed, runsc
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -65,13 +65,13 @@ def main():
     gvisor = args.runtime == "gvisor"
     version = driver()
 
-    def missing(unjailed):
+    def missing():
         if version is None:
             return "this host has no NVIDIA GPU"
-        return runsc(unjailed) if gvisor else None
+        return runsc() if gvisor else None
 
     with suite(
-        args, "capsid-gpu-", requires=missing, runtime=args.runtime, jailed=False
+        args, "capsid-gpu-", requires=missing, runtime=args.runtime, jailed=jailed()
     ) as report:
         root = report.root / "state"
         root.mkdir(mode=0o700)
@@ -79,7 +79,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            diagnostic_unjailed=True,
             guest_assets=args.assets,
             daemon_args=[
                 *([] if gvisor else ["--docker-socket", args.docker_socket]),

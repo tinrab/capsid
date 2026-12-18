@@ -93,7 +93,6 @@ def main():
             args.capsid,
             state,
             output,
-            True,
             args.assets.resolve(),
             daemon_args=(
                 "--api-listen",

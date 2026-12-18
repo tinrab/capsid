@@ -12,7 +12,7 @@ use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
 use capsid_error::{self as error, Error};
-use capsid_host::{StateRoot, find_executable};
+use capsid_host::{StateRoot, find_executable, systemd::Manager};
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     RuntimeMode,
@@ -221,9 +221,10 @@ fn native_drivers(assets: &Path) -> Result<Drivers> {
     Ok(Drivers {
         executable: fs::canonicalize(capsid)?,
         guest_assets: None,
+        systemd: Some(Manager::find(RuntimeMode::Confined)?),
         firecracker: Some(Firecracker {
             firecracker: find("firecracker")?,
-            jailer: find("jailer")?,
+            jailer: None,
             guest: Guest {
                 kernel: digest("vmlinux")?,
                 runtime: digest("runtime.ext4")?,
@@ -238,7 +239,7 @@ fn native_drivers(assets: &Path) -> Result<Drivers> {
 fn start_runtime(worker_root: &StateRoot, drivers: &Drivers) -> error::Result<Enrolled> {
     Enrolled::start(Worker::open(WorkerConfig::new(Host::new(
         worker_root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         drivers.clone(),
     )))?)
 }
@@ -321,7 +322,7 @@ fn download(
 }
 
 #[test]
-#[ignore = "requires KVM, CAPSID_NATIVE_CAPSID, CAPSID_NATIVE_ASSETS, and Firecracker on PATH"]
+#[ignore = "requires KVM, a user systemd manager, CAPSID_NATIVE_CAPSID, CAPSID_NATIVE_ASSETS, and Firecracker on PATH"]
 fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Result {
     let root = tempfile::Builder::new()
         .prefix("capsid-management-native-")
@@ -341,7 +342,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let drivers = native_drivers(&assets)?;
     drop(Worker::open(WorkerConfig::new(Host::new(
         worker_root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         drivers.clone(),
     )))?);
     let original = PreparedImage::load(

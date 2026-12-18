@@ -6,7 +6,7 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, NodeId, RequestId, Runtime,
+    AgentId, AgentTag, NodeId, RequestId, Runtime, RuntimeMode,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
@@ -106,7 +106,7 @@ impl Fixture {
                 operating_system: "linux".into(),
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 guest_assets: None,
-                diagnostic_unjailed: true,
+                mode: RuntimeMode::Confined,
                 settled_at: Default::default(),
                 capacity: node::Capacity {
                     logical_cpus: 2,

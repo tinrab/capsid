@@ -226,7 +226,6 @@ impl Daemon {
             .arg("daemon")
             .arg("--state-dir")
             .arg(state)
-            .arg("--diagnostic-unjailed")
             .arg("--allow-host-runtime")
             .arg("--guest-assets")
             .arg(assets)

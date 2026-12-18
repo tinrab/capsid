@@ -28,7 +28,7 @@ CHANGES = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args, "capsid-c-") as report:
         base = report.root
@@ -40,7 +40,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=["--registry-http-loopback", registry.authority],
         )
@@ -151,7 +150,7 @@ def main():
 
         for name in sandboxes:
             remove(name)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

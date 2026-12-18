@@ -1,17 +1,24 @@
 use std::{
     env,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::{self, Command},
 };
 
-use capsid_model::{AttemptId, WorkloadId};
+use capsid_model::{AttemptId, RuntimeMode, WorkloadId};
 
 use crate::error::{Error, Result};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 
-const SLICE: &str = "system.slice";
+const SYSTEM_SLICE: &str = "system.slice";
+
+// Where a user manager starts transient units, under its own control group.
+const USER_SLICE: &str = "app.slice";
+
+// The controllers behind a unit's memory, CPU, and task limits.
+const LIMIT_CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveState {
@@ -80,28 +87,6 @@ impl Unit {
     }
 }
 
-// The arguments that put a transient unit in this process's network
-// namespace and pass on the environment helpers need.
-pub fn unit_environment() -> Vec<OsString> {
-    let mut arguments = vec![OsString::from(format!(
-        "--property=NetworkNamespacePath=/proc/{}/ns/net",
-        process::id()
-    ))];
-    for (name, value) in env::vars_os() {
-        let forwarded = name.to_str().is_some_and(|name| {
-            matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR") || name.starts_with("CAPSID_")
-        });
-        if forwarded {
-            let mut argument = OsString::from("--setenv=");
-            argument.push(&name);
-            argument.push("=");
-            argument.push(&value);
-            arguments.push(argument);
-        }
-    }
-    arguments
-}
-
 const CPU_WEIGHT_PER_VCPU: u64 = 100;
 
 // How much of its memory a unit only gets slowly.
@@ -126,116 +111,218 @@ pub struct UnitLimits {
     pub tasks: u64,
 }
 
-// Runs `executable` as the attempt's transient service, bounded by what the
-// attempt reserved; the caller appends the program's arguments.
-pub fn run_command(attempt: AttemptId, limits: UnitLimits, executable: &Path) -> Command {
-    let UnitLimits {
-        memory_mib,
-        vcpus,
-        tasks,
-    } = limits;
-    let mut command = Command::new("systemd-run");
-    command
-        .args([
-            "--quiet",
-            "--collect",
-            "--service-type=exec",
-            "--property=Restart=no",
-            "--property=KillMode=control-group",
-        ])
-        .arg(format!("--property=TasksMax={tasks}"))
-        .arg(format!("--unit={}", unit_name(attempt)))
-        .arg(format!("--property=MemoryMax={memory_mib}M"))
-        // File data waiting for a slow disk counts too, and can't be dropped.
-        // Close to the limit the unit slows down, rather than being killed.
-        .arg(format!(
-            "--property=MemoryHigh={}M",
-            memory_mib - (memory_mib / SLOWED_PART).min(MAX_SLOWED_MIB)
-        ))
-        .arg(format!(
-            "--property=CPUQuota={}%",
-            vcpus.saturating_mul(100)
-        ))
-        // On a busy host, attempts share its CPUs in proportion to their vCPUs.
-        .arg(format!(
-            "--property=CPUWeight={}",
-            vcpus
-                .saturating_mul(CPU_WEIGHT_PER_VCPU)
-                .clamp(1, MAX_CPU_WEIGHT)
-        ))
-        .args(unit_environment())
-        .arg(executable);
-    command
+// The systemd manager that runs attempts as transient units: the system's on
+// a jailed host, and on a confined one the user's, which starts them under its
+// own control group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Manager {
+    System,
+
+    User { control_group: String },
 }
 
-// Runs `executable` as the publisher of a workload, which keeps its ports open
-// while the daemon restarts.
-pub fn run_publisher(workload: WorkloadId, executable: &Path) -> Command {
-    let mut command = Command::new("systemd-run");
-    command
-        .args([
-            "--quiet",
-            "--collect",
-            "--service-type=exec",
-            "--property=Restart=no",
-            "--property=TasksMax=64",
-        ])
-        .arg(format!("--unit=capsid-publisher-{workload}.service"))
-        .args(unit_environment())
-        .arg(executable);
-    command
-}
-
-pub fn slice_cgroup(attempt: AttemptId) -> String {
-    format!("{SLICE}/{}", unit_name(attempt))
-}
-
-pub fn control_group(attempt: AttemptId) -> String {
-    format!("/{}", slice_cgroup(attempt))
-}
-
-pub fn cgroup_directory(attempt: AttemptId) -> PathBuf {
-    Path::new(CGROUP_ROOT).join(slice_cgroup(attempt))
-}
-
-pub fn show(attempt: AttemptId) -> Result<Option<Unit>> {
-    let output = Command::new("systemctl")
-        .args([
-            "show",
-            "--property=MainPID",
-            "--property=ControlGroup",
-            "--property=ActiveState",
-        ])
-        .arg(unit_name(attempt))
-        .output()?;
-    Ok(output
-        .status
-        .success()
-        .then(|| Unit::parse(&String::from_utf8_lossy(&output.stdout))))
-}
-
-pub fn is_inactive(attempt: AttemptId) -> Result<bool> {
-    Ok(show(attempt)?.is_some_and(|unit| unit.is_inactive()))
-}
-
-pub fn is_stopped(attempt: AttemptId) -> Result<bool> {
-    Ok(is_inactive(attempt)? && !cgroup_directory(attempt).try_exists()?)
-}
-
-pub fn stop(attempt: AttemptId) -> Result<()> {
-    // A transient unit whose main process died is already gone, and stopping
-    // it fails with "not loaded"; that is the state a stop asks for.
-    if Command::new("systemctl")
-        .arg("stop")
-        .arg(unit_name(attempt))
-        .status()?
-        .success()
-        || is_stopped(attempt)?
-    {
-        Ok(())
-    } else {
-        Err(Error::internal("systemd could not stop the VM unit"))
+impl Manager {
+    pub fn find(mode: RuntimeMode) -> Result<Self> {
+        match mode {
+            RuntimeMode::Jailed => Ok(Self::System),
+            RuntimeMode::Confined => Self::user(),
+        }
     }
+
+    fn user() -> Result<Self> {
+        let output = Command::new("systemctl")
+            .args(["--user", "show", "--property=ControlGroup"])
+            .output()?;
+        let control_group = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .strip_prefix("ControlGroup=")
+            .filter(|group| output.status.success() && !group.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                Error::unsupported(
+                    "confined VMs run as units of the user's systemd manager, which did not answer",
+                )
+            })?;
+        let delegated =
+            fs::read_to_string(cgroup_path(&control_group).join("cgroup.subtree_control"))?;
+        if let Some(missing) = LIMIT_CONTROLLERS.iter().find(|controller| {
+            !delegated
+                .split_whitespace()
+                .any(|name| name == **controller)
+        }) {
+            return Err(Error::unsupported(format!(
+                "the user's systemd manager does not delegate the {missing} controller that a confined VM's limits need"
+            )));
+        }
+        Ok(Self::User { control_group })
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        if let Self::User { .. } = self {
+            command.arg("--user");
+        }
+        command
+    }
+
+    // Runs `executable` as the attempt's transient service, bounded by what
+    // the attempt reserved; the caller appends the program's arguments.
+    pub fn run_command(
+        &self,
+        attempt: AttemptId,
+        limits: UnitLimits,
+        executable: &Path,
+    ) -> Command {
+        let UnitLimits {
+            memory_mib,
+            vcpus,
+            tasks,
+        } = limits;
+        let mut command = self.command("systemd-run");
+        command
+            .args([
+                "--quiet",
+                "--collect",
+                "--service-type=exec",
+                "--property=Restart=no",
+                "--property=KillMode=control-group",
+            ])
+            .arg(format!("--property=TasksMax={tasks}"))
+            .arg(format!("--unit={}", unit_name(attempt)))
+            .arg(format!("--property=MemoryMax={memory_mib}M"))
+            // File data waiting for a slow disk counts too, and can't be
+            // dropped. Close to the limit the unit slows down, rather than
+            // being killed.
+            .arg(format!(
+                "--property=MemoryHigh={}M",
+                memory_mib - (memory_mib / SLOWED_PART).min(MAX_SLOWED_MIB)
+            ))
+            .arg(format!(
+                "--property=CPUQuota={}%",
+                vcpus.saturating_mul(100)
+            ))
+            // On a busy host, attempts share its CPUs in proportion to their
+            // vCPUs.
+            .arg(format!(
+                "--property=CPUWeight={}",
+                vcpus
+                    .saturating_mul(CPU_WEIGHT_PER_VCPU)
+                    .clamp(1, MAX_CPU_WEIGHT)
+            ))
+            .args(self.unit_environment())
+            .arg(executable);
+        command
+    }
+
+    // Runs `executable` as the publisher of a workload, which keeps its ports
+    // open while the daemon restarts.
+    pub fn run_publisher(&self, workload: WorkloadId, executable: &Path) -> Command {
+        let mut command = self.command("systemd-run");
+        command
+            .args([
+                "--quiet",
+                "--collect",
+                "--service-type=exec",
+                "--property=Restart=no",
+                "--property=TasksMax=64",
+            ])
+            .arg(format!("--unit=capsid-publisher-{workload}.service"))
+            .args(self.unit_environment())
+            .arg(executable);
+        command
+    }
+
+    // The environment helpers need. The system manager also puts a unit in
+    // this process's network namespace; a user unit joins this process's
+    // namespaces itself, since its manager may not.
+    fn unit_environment(&self) -> Vec<OsString> {
+        let mut arguments = Vec::new();
+        if *self == Self::System {
+            arguments.push(OsString::from(format!(
+                "--property=NetworkNamespacePath=/proc/{}/ns/net",
+                process::id()
+            )));
+        }
+        for (name, value) in env::vars_os() {
+            let forwarded = name.to_str().is_some_and(|name| {
+                matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR")
+                    || name.starts_with("CAPSID_")
+            });
+            if forwarded {
+                let mut argument = OsString::from("--setenv=");
+                argument.push(&name);
+                argument.push("=");
+                argument.push(&value);
+                arguments.push(argument);
+            }
+        }
+        arguments
+    }
+
+    pub fn slice_cgroup(&self, attempt: AttemptId) -> String {
+        let slice = match self {
+            Self::System => SYSTEM_SLICE.to_owned(),
+            Self::User { control_group } => {
+                format!("{}/{USER_SLICE}", control_group.trim_start_matches('/'))
+            }
+        };
+        format!("{slice}/{}", unit_name(attempt))
+    }
+
+    pub fn control_group(&self, attempt: AttemptId) -> String {
+        format!("/{}", self.slice_cgroup(attempt))
+    }
+
+    pub fn cgroup_directory(&self, attempt: AttemptId) -> PathBuf {
+        cgroup_path(&self.slice_cgroup(attempt))
+    }
+
+    pub fn show(&self, attempt: AttemptId) -> Result<Option<Unit>> {
+        let output = self
+            .command("systemctl")
+            .args([
+                "show",
+                "--property=MainPID",
+                "--property=ControlGroup",
+                "--property=ActiveState",
+            ])
+            .arg(unit_name(attempt))
+            .output()?;
+        Ok(output
+            .status
+            .success()
+            .then(|| Unit::parse(&String::from_utf8_lossy(&output.stdout))))
+    }
+
+    pub fn is_inactive(&self, attempt: AttemptId) -> Result<bool> {
+        Ok(self.show(attempt)?.is_some_and(|unit| unit.is_inactive()))
+    }
+
+    pub fn is_stopped(&self, attempt: AttemptId) -> Result<bool> {
+        Ok(self.is_inactive(attempt)? && !self.cgroup_directory(attempt).try_exists()?)
+    }
+
+    pub fn stop(&self, attempt: AttemptId) -> Result<()> {
+        // A transient unit whose main process died is already gone, and
+        // stopping it fails with "not loaded"; that is the state a stop asks
+        // for.
+        if self
+            .command("systemctl")
+            .arg("stop")
+            .arg(unit_name(attempt))
+            .status()?
+            .success()
+            || self.is_stopped(attempt)?
+        {
+            Ok(())
+        } else {
+            Err(Error::internal("systemd could not stop the VM unit"))
+        }
+    }
+}
+
+fn cgroup_path(group: &str) -> PathBuf {
+    Path::new(CGROUP_ROOT).join(group.trim_start_matches('/'))
 }
 
 #[cfg(test)]
@@ -253,5 +340,41 @@ mod tests {
         );
         assert!(unit.is_running());
         assert!(!unit.is_inactive());
+    }
+
+    #[test]
+    fn test_a_user_manager_runs_units_in_its_app_slice_and_namespaces_unset() {
+        let attempt = AttemptId::new();
+        let manager = Manager::User {
+            control_group: "/user.slice/user-1000.slice/user.service".to_owned(),
+        };
+        assert_eq!(
+            manager.control_group(attempt),
+            format!(
+                "/user.slice/user-1000.slice/user.service/app.slice/{}",
+                unit_name(attempt)
+            )
+        );
+        assert_eq!(
+            Manager::System.control_group(attempt),
+            format!("/system.slice/{}", unit_name(attempt))
+        );
+        let limits = UnitLimits {
+            memory_mib: 512,
+            vcpus: 2,
+            tasks: 64,
+        };
+        let command = manager.run_command(attempt, limits, Path::new("/usr/bin/capsid"));
+        let arguments: Vec<_> = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy())
+            .collect();
+        assert_eq!(arguments[0], "--user");
+        assert!(arguments.contains(&"--property=CPUQuota=200%".into()));
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| argument.starts_with("--property=NetworkNamespacePath"))
+        );
     }
 }

@@ -89,7 +89,7 @@ class Mcp:
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args, "capsid-ac-") as report:
         root = report.root
@@ -99,7 +99,6 @@ def main():
             args.capsid.resolve(),
             state,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)

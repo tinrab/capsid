@@ -22,6 +22,7 @@ capsid-host.workspace = true
 capsid-image.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
+capsid-task.workspace = true
 futures-util.workspace = true
 hyper.workspace = true
 nix = { workspace = true, features = [
@@ -33,7 +34,7 @@ nix = { workspace = true, features = [
     "signal",
     "user",
 ] }
-rustix = { workspace = true, features = ["event", "fs"] }
+rustix = { workspace = true, features = ["event", "fs", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
 socket2 = { workspace = true, features = ["all"] }

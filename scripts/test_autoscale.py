@@ -14,13 +14,14 @@ from acceptance_process import kill, process, terminal, terminate_owned
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
+from host_prerequisites import jailed
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument(
         "--faults",
         action="store_true",
@@ -31,7 +32,7 @@ def main():
         args,
         "as",
         faults=args.faults,
-        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        native_mode="jailed" if jailed() else "confined",
     ) as report:
         root, output = report.root, report.directory
         report.update(
@@ -43,7 +44,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -470,7 +470,7 @@ def main():
             close(item)
         session.command("workload", "rm", "wide")
         session.wait(lambda: terminal(root), timeout=90)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

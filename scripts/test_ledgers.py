@@ -98,7 +98,6 @@ def single(args):
             args.capsid.resolve(),
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)
@@ -390,7 +389,7 @@ def single(args):
                 for entry in listed
             ),
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 def cluster_suite(args):
@@ -402,7 +401,6 @@ def cluster_suite(args):
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         cluster = Cluster(report, session, 3, cpus=None)
@@ -578,11 +576,11 @@ def cluster_suite(args):
             all(indexes[data] == told for data, told, _ in writer.acknowledged),
         )
         ledger("rm", "events")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument(
         "--cluster",
         action="store_true",

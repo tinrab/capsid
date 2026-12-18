@@ -168,7 +168,7 @@ pub(crate) fn freeze(
             machine_bytes: 0,
             disk_bytes: match config.mode {
                 RuntimeMode::Jailed => fs::metadata(staging.join(PRIVATE_DISK))?.len(),
-                RuntimeMode::DiagnosticUnjailed => 0,
+                RuntimeMode::Confined => 0,
             },
         })
     })();

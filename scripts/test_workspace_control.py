@@ -18,7 +18,6 @@ def main():
         __doc__,
         "capsid",
         "assets",
-        "diagnostic-unjailed",
         workspace_image=WORKSPACE_IMAGE,
     )
     args = parser.parse_args()
@@ -30,9 +29,7 @@ def main():
         workspace_image_sha256=digest(args.workspace_image),
     ) as report:
         root = report.root
-        session = CliSession(
-            args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
-        )
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         observer = NodeObserver(session)
 
         @report.defer

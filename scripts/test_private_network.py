@@ -24,6 +24,7 @@ from acceptance_process import kill, process
 from acceptance_suite import REPO, suite
 from cli_session import FAILURE, CliSession
 from guest_images import digest
+from host_prerequisites import jailed
 
 
 def lab(args):
@@ -33,18 +34,15 @@ def lab(args):
     with suite(
         args,
         "capsid-pn-",
-        unjailed=not args.jailed,
         postgres_manifest=POSTGRES,
-        jailed=args.jailed,
+        jailed=jailed(),
     ) as report:
         root = report.root
         report.update(
             probe_sha256=digest(REPO / "guest/private-network.rs"),
             guest_assets=json.loads(args.assets.read_bytes()),
         )
-        session = CliSession(
-            args.capsid, root, report.directory, not args.jailed, args.assets
-        )
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
 
         @report.defer
@@ -274,7 +272,7 @@ def lab(args):
         config = json.loads(
             (
                 root / "jails/firecracker" / isolated["attempt"] / "root"
-                if args.jailed
+                if jailed()
                 else root / "attempts" / isolated["attempt"] / "vm"
             )
             .joinpath("config.json")
@@ -912,7 +910,7 @@ def lab(args):
         report.check(
             "stop_and_remove_reap_processes_and_release_network_resources_without_address_reuse"
         )
-        report.succeed(diagnostic=not args.jailed)
+        report.succeed()
         print(f"PASS: {len(report['checks'])} private-network checks", flush=True)
 
 
@@ -929,16 +927,9 @@ def main():
         action="store_true",
         help="require a fault-injection binary and exercise setup crashes",
     )
-    parser.add_argument(
-        "--jailed",
-        action="store_true",
-        help="run as real root with the jailer; only the network is private",
-    )
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
-    if args.jailed and os.geteuid() != 0:
-        parser.error("--jailed needs real root, as in the test VM")
     if not args.inside:
         argv, env = namespaced(
             __file__,
@@ -955,9 +946,9 @@ def main():
                 "--report-dir",
                 args.report_dir,
                 *(["--fault-injection"] if args.fault_injection else []),
-                *(["--jailed"] if args.jailed else []),
             ],
-            map_root=not args.jailed,
+            # Real root keeps its user namespace, so only the network is private.
+            map_root=not jailed(),
         )
         return subprocess.run(argv, env=env).returncode
     return lab(args)

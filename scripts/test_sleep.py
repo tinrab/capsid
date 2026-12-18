@@ -86,7 +86,7 @@ def free_port():
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=IMAGE)
     args = parser.parse_args()
     with suite(args, "csl", image=args.image) as report:
@@ -95,7 +95,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)

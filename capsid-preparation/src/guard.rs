@@ -11,9 +11,7 @@ use capsid_attempt::ProcessState;
 use capsid_core::{IgnoreNotFound, millis};
 use capsid_error::{Error, Result};
 use capsid_host::{BootTime, Entries, PreparationDir, StateRoot};
-use capsid_model::{
-    AttemptId, PreparationId, ProcessIdentity, RuntimeMode, time::BootId, versions,
-};
+use capsid_model::{AttemptId, PreparationId, ProcessIdentity, time::BootId, versions};
 use capsid_protocol::image::{FailureCategory, ImageFailure};
 use capsid_task::{Invocation, Task};
 use rustix::{
@@ -170,9 +168,7 @@ pub fn run_guard(root: &StateRoot, id: PreparationId) -> Result<()> {
         ));
     }
 
-    if config.mode == RuntimeMode::DiagnosticUnjailed {
-        capsid_host::detach_supervisor_session()?;
-    }
+    capsid_host::detach_supervisor_session()?;
 
     // A missing archive gets the shortest deadline; the worker reports it.
     let archive_bytes =

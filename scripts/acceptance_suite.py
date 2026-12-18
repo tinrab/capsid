@@ -26,17 +26,14 @@ def suite(
     args,
     prefix="capsid-",
     *,
-    unjailed=None,
     requires=prerequisites,
     scratch_dir="/var/tmp",
     **fields,
 ):
     """Run one suite and end the process with its exit code.
 
-    `requires(unjailed)` names what the host is missing, or returns None; the
-    suite then exits 77 before it creates anything. `requires=None` skips the
-    check, and `unjailed` defaults to `args.diagnostic_unjailed`, or True for a
-    suite without that option.
+    `requires()` names what the host is missing, or returns None; the suite
+    then exits 77 before it creates anything. `requires=None` skips the check.
 
     Yields the `Report`, with the new report directory as `report.directory` and
     a private scratch directory under `scratch_dir` as `report.root`. An exception in the body fails
@@ -45,9 +42,7 @@ def suite(
     the rest still run. The scratch directory is removed only after a pass, and
     the saved report decides the exit code.
     """
-    if unjailed is None:
-        unjailed = getattr(args, "diagnostic_unjailed", True)
-    if requires is not None and (reason := requires(unjailed)):
+    if requires is not None and (reason := requires()):
         print(f"BLOCKED: {reason}", file=sys.stderr)
         raise SystemExit(BLOCKED)
     directory = args.report_dir.resolve()

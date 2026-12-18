@@ -279,7 +279,7 @@ fn mount_devices(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn bind(source: &Path, target: &Path, recursive: bool) -> Result<()> {
+pub(crate) fn bind(source: &Path, target: &Path, recursive: bool) -> Result<()> {
     let mut flags = MsFlags::MS_BIND;
     if recursive {
         flags |= MsFlags::MS_REC;
@@ -292,7 +292,7 @@ fn bind(source: &Path, target: &Path, recursive: bool) -> Result<()> {
 // A directory at `relative` under `root` to mount on. The root belongs to the
 // instance, which may have put a link where a mount point goes; a link is
 // replaced, so a mount never lands outside the root.
-fn directory_in(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn directory_in(root: &Path, relative: &str) -> Result<PathBuf> {
     let mut path = root.to_owned();
     for component in Path::new(relative).components() {
         let Component::Normal(part) = component else {
@@ -312,7 +312,7 @@ fn directory_in(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 // An empty file at `relative` under `root` to bind a file onto.
-fn file_in(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn file_in(root: &Path, relative: &str) -> Result<PathBuf> {
     let path = Path::new(relative);
     let parent = path
         .parent()

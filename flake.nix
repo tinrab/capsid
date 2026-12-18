@@ -236,7 +236,7 @@
             nftables
             conntrack-tools
             dnsmasq
-            slirp4netns # Internet uplink for disposable rootless acceptance nodes.
+            passt # pasta: the uplink of a confined sandbox.
 
             # A test ACME CA and its mock DNS, for the edge's certificates.
             pebble

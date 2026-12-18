@@ -26,6 +26,7 @@ from acceptance_process import terminal, wait_until
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
+from host_prerequisites import jailed
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
@@ -59,10 +60,10 @@ def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
     return (vm_directory(root, sandbox) / "restore-memory").stat().st_ino
 
 
-def userfaultfd(jailed: bool) -> bool:
+def userfaultfd() -> bool:
     """Whether the host's VMMs can create a userfaultfd, as `capsid doctor` checks."""
     device = Path("/dev/userfaultfd")
-    if jailed:
+    if jailed():
         return device.is_char_device()
     sysctl = Path("/proc/sys/vm/unprivileged_userfaultfd")
     return (
@@ -178,9 +179,9 @@ def cluster(
         and ticking(away)
         and away.fs.read("before.txt") == b"written before the fork\n",
     )
-    # The cluster's workers run without the jailer; where they can make a
-    # userfaultfd, the fork starts on a page server while its copy arrives.
-    if userfaultfd(jailed=False):
+    # Where the workers can make a userfaultfd, the fork starts on a page
+    # server while its copy arrives.
+    if userfaultfd():
         report.check(
             "a fork on the other worker starts on a page server, with no plain memory file",
             not (vm_directory(root / "worker1", away) / "restore-memory").exists(),
@@ -329,7 +330,7 @@ def cluster(
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=capsid.options.DEFAULT_IMAGE)
     parser.add_argument(
         "--cluster",
@@ -343,7 +344,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)
@@ -555,7 +555,7 @@ def main():
         saved.restore()
         memory = vm_directory(root, box) / "restore-memory"
         restored = box.fs.read("/root/marker").decode() == marker and ticking(box)
-        if userfaultfd(not args.diagnostic_unjailed):
+        if userfaultfd():
             report.check(
                 "a restore with no opened copy serves its memory from the sealed file",
                 restored and not memory.exists() and not copy.exists(),

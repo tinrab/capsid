@@ -269,7 +269,6 @@ def storage_guest(work, prepared, disk, guests):
     storage = Guest(
         work,
         prepared,
-        True,
         guests,
         memory_mib=512,
         attempt_id=identity(),

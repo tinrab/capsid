@@ -26,7 +26,7 @@ from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster, free_endpoint
 from guest_images import digest
-from host_prerequisites import block, prerequisites
+from host_prerequisites import block, jailed, prerequisites
 from local_internet import DNS, PAGES, LocalInternet, site, title
 
 EXAMPLE = REPO / "examples/crawler/crawler.py"
@@ -43,18 +43,11 @@ def main():
     parser.add_argument(
         "--image", type=Path, default=REPO / "fixtures/oci/crawler.oci.tar"
     )
-    parser.add_argument(
-        "--jailed",
-        action="store_true",
-        help="run as real root with the jailer; only the network is private",
-    )
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
         return swarm(args)
-    if args.jailed and os.geteuid() != 0:
-        parser.error("--jailed needs real root, as in the test VM")
-    if reason := prerequisites(not args.jailed):
+    if reason := prerequisites():
         return block(reason)
     argv, env = namespaced(
         __file__,
@@ -66,17 +59,17 @@ def main():
             str(args.assets.resolve()),
             "--image",
             str(args.image.resolve()),
-            *(["--jailed"] if args.jailed else []),
             "--report-dir",
             str(args.report_dir.resolve()),
         ],
-        map_root=not args.jailed,
+        # Real root keeps its user namespace, so only the network is private.
+        map_root=not jailed(),
     )
     return subprocess.run(argv, env=env, check=False).returncode
 
 
 def swarm(args):
-    with suite(args, "cswarm", unjailed=not args.jailed, requires=None) as report:
+    with suite(args, "cswarm", requires=None) as report:
         report["image_sha256"] = digest(args.image)
         internet = LocalInternet(report.directory / "internet.log")
         report.defer(internet.close)
@@ -84,7 +77,6 @@ def swarm(args):
             args.capsid,
             report.root,
             report.directory,
-            not args.jailed,
             args.assets,
             default_egress=None,
             worker=False,
@@ -93,7 +85,6 @@ def swarm(args):
         session.start()
         session.initialize_cluster(free_endpoint())
         options = {
-            "unjailed": not args.jailed,
             "arguments": ["--dns-upstream", DNS, "--guest-assets", args.assets],
         }
         for index in range(2):
@@ -101,7 +92,7 @@ def swarm(args):
             cluster.start(index, **options)
         session.command("image", "import", "--name", "crawler", args.image, timeout=900)
         crawl(report, session, cluster, options)
-        report.succeed(diagnostic=not args.jailed)
+        report.succeed()
 
 
 def crawl(report, session, cluster, options):

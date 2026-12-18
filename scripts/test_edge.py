@@ -48,7 +48,7 @@ def certificate(directory, name):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-eg-") as report:
         root, output = report.root, report.directory
@@ -63,7 +63,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=["--edge", f"127.0.0.1:{plain}"],
         )
@@ -218,7 +217,6 @@ port = 8080
         cluster.start(
             0,
             labels=["place=far"],
-            unjailed=args.diagnostic_unjailed,
             arguments=["--edge", f"127.0.0.1:{secure}"]
             + ["--edge-certificates", certificates],
         )

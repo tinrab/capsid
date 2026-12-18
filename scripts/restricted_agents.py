@@ -17,6 +17,7 @@ from acceptance_process import process as process_alive
 from acceptance_suite import REPO
 from cli_session import CliSession
 from cluster_fixture import enroll
+from host_prerequisites import jailed
 
 QUESTIONS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
 ANSWERERS = 3
@@ -56,7 +57,6 @@ def run(root, report, image, assets, enrolled):
         REPO / "target/debug/capsid",
         state,
         report,
-        True,
         assets,
         daemon_args=[
             "--dns-upstream",
@@ -224,7 +224,7 @@ def run(root, report, image, assets, enrolled):
         )
         first_tokens = [item["first_token"] for item in answers]
         return {
-            "scope": "diagnostic_firecracker_brokered_agent_tree",
+            "scope": f"{'jailed' if jailed() else 'confined'}_firecracker_brokered_agent_tree",
             "execution": "enrolled" if enrolled else "local",
             "checks": [
                 "planner_and_answerers_call_the_model_through_their_own_brokered_grants",

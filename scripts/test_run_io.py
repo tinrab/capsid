@@ -21,7 +21,7 @@ POST = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args, "cbu") as report:
         root = report.root
@@ -31,7 +31,6 @@ def main():
             args.capsid.resolve(),
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=["--registry-http-loopback", registry.authority],
         )

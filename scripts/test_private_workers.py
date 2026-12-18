@@ -71,7 +71,7 @@ def lab(args):
     with suite(
         args,
         "capsid-pw-",
-        scope="two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; diagnostic unjailed",
+        scope="two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; confined",
     ) as report:
         root = report.root
         shutil.copyfile(__file__, args.report_dir / "driver.py")
@@ -86,7 +86,7 @@ def lab(args):
         state = root / "c"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid, state, args.report_dir, True, args.assets, worker=False
+            args.capsid, state, args.report_dir, args.assets, worker=False
         )
         holders, namespaces, ids, contexts = [], [], [], []
         control_port, ingress_port = unused_port(), unused_port()
@@ -810,7 +810,7 @@ scale_down_window_ms = 3000
         report.check(
             "worker_shutdown_reclaims_private_listeners_and_all_guest_attachments"
         )
-        report.succeed(diagnostic=True)
+        report.succeed()
         print(f"PASS: {len(report['checks'])} private worker checks", flush=True)
 
 

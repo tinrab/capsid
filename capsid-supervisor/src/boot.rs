@@ -313,9 +313,7 @@ impl Attempt<'_> {
             return self.status.stopped();
         }
 
-        if self.config.mode == RuntimeMode::DiagnosticUnjailed {
-            capsid_host::detach_supervisor_session()?;
-        }
+        capsid_host::detach_supervisor_session()?;
 
         let environment = launch_environment(self.config)?;
         let mut disk = match self.claim_resources() {
@@ -609,10 +607,11 @@ impl Attempt<'_> {
                 let files = VmmFiles {
                     api_socket: true,
                     config_file: launch.disk != DiskSource::Checkpoint && self.clone.is_none(),
+                    tap: network.is_some(),
                 };
                 let child = disk.spawn(
                     settings
-                        .command(self.state, launch.mode, launch.attempt, root, files)
+                        .command(self.state, launch.mode, launch.attempt, root, files)?
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped()),

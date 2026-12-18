@@ -28,7 +28,7 @@ fn catalog_root(temporary: &TempDir) -> Result<(StateRoot, PathBuf)> {
 fn open(root: &StateRoot, assets: &Path) -> Result<Controller> {
     Ok(Controller::open(
         root,
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         testing::drivers(),
         Some(assets),
         BuilderConcurrency::default(),

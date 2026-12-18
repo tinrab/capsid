@@ -130,7 +130,6 @@ def check(args, report):
         args.capsid.resolve(),
         root,
         report.directory,
-        args.diagnostic_unjailed,
         args.assets.resolve(),
     )
     report.defer(lambda: stop_attempts(root))
@@ -206,7 +205,7 @@ def check(args, report):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
     with suite(args, "cde", image=args.image) as report:

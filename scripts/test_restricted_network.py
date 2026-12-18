@@ -26,6 +26,7 @@ from acceptance_process import process as process_alive
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import STATE_RECORD_VERSION, digest
+from host_prerequisites import jailed
 from registry_fixture import RegistryFixture
 from restricted_peer_path import PeerPath
 
@@ -34,10 +35,10 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 
-def save(report, summary, options):
+def save(report, summary):
     """Record a completed run's summary in the suite report and print it."""
     report.update(summary)
-    report.succeed(diagnostic=not options.jailed)
+    report.succeed()
     emit(report)
 
 
@@ -209,7 +210,7 @@ def native_guest(root, report, options):
     brokered = options.brokered
     docker = options.runtime == "docker"
     container = options.runtime != "firecracker"
-    mode = "jailed" if options.jailed else "diagnostic"
+    mode = "jailed" if jailed() else "confined"
     proxy = "172.30.0.1:3128"
     state = root / "s"
     state.mkdir(mode=0o700)
@@ -223,7 +224,6 @@ def native_guest(root, report, options):
         REPO / "target/debug/capsid",
         state,
         report,
-        not options.jailed,
         daemon_args=daemon_args,
         default_egress=None,
         environment={"SSL_CERT_FILE": str(root / "ca.pem")} if broker else None,
@@ -332,7 +332,6 @@ def native_guest(root, report, options):
                         "worker",
                         "--state-dir",
                         execution_state,
-                        *([] if options.jailed else ["--diagnostic-unjailed"]),
                         *(
                             ["--libp2p-ingress"]
                             if libp2p
@@ -531,7 +530,7 @@ def native_guest(root, report, options):
                 "owner_failure": owner_failure,
                 "cleanup_outage": cleanup_outage,
                 "management_pressure": pressure,
-                "jailed_qualified": options.jailed,
+                "jailed_qualified": jailed(),
                 "execution": "enrolled_libp2p"
                 if libp2p
                 else "enrolled_tcp"
@@ -1078,7 +1077,7 @@ def native_guest(root, report, options):
             else f"{mode}_{options.runtime}_restricted_http",
             "runtime": options.runtime,
             "vms_started": 1,
-            "jailed_qualified": options.jailed,
+            "jailed_qualified": jailed(),
             "execution": "enrolled_libp2p"
             if libp2p
             else "enrolled_tcp"
@@ -1300,13 +1299,13 @@ def inside(report, options):
                 )
                 fixture.end(upstream)
                 assert upstream.returncode == 0
-                save(report, summary, options)
+                save(report, summary)
                 return
             if vm:
                 summary = native_guest(root, directory, options)
                 fixture.end(upstream)
                 assert upstream.returncode == 0
-                save(report, summary, options)
+                save(report, summary)
                 return
             api_socket = root / "authority.sock"
             authority_config = root / "authority.json"
@@ -1464,7 +1463,7 @@ def inside(report, options):
                 ),
                 "binary_sha256": digest(binary),
             }
-            save(report, summary, options)
+            save(report, summary)
         finally:
             diagnostics = {}
             for label, process in [("owner", owner), ("guest", client)]:
@@ -1505,11 +1504,6 @@ def main():
     parser.add_argument("--broker", action="store_true")
     parser.add_argument(
         "--runtime", choices=["firecracker", "gvisor", "docker"], default="firecracker"
-    )
-    parser.add_argument(
-        "--jailed",
-        action="store_true",
-        help="run as real root with the jailer; only the network is private",
     )
     parser.add_argument(
         "--agents",
@@ -1672,27 +1666,22 @@ def main():
         with suite(
             args,
             "capsid-rn-",
-            unjailed=not args.jailed,
             requires=None,
-            scratch_dir="/var/tmp"
-            if args.runtime == "docker" or args.jailed
-            else "/tmp",
+            scratch_dir="/var/tmp" if args.runtime == "docker" or jailed() else "/tmp",
         ) as report:
             inside(report, args)
     else:
         if args.report_dir is None:
             parser.error("--report-dir is required")
-        if (args.jailed or args.runtime == "docker") and os.geteuid() != 0:
-            parser.error(
-                "--jailed and --runtime docker need real root, as in the test VM"
-            )
+        if args.runtime == "docker" and os.geteuid() != 0:
+            parser.error("--runtime docker needs real root, as in the test VM")
         # Jailed supervisors are systemd units: they share the host's PID and
         # mount namespaces, so a jailed run keeps only the network private. A
         # container's namespace belongs to the host's user namespace, which must
         # own the interface the supervisor moves into it.
-        host_user = args.jailed or args.runtime == "docker"
+        host_user = jailed() or args.runtime == "docker"
         private = [] if host_user else ["--user", "--map-root-user", "--mount"]
-        separate_pids = not args.jailed and args.runtime != "docker"
+        separate_pids = not jailed() and args.runtime != "docker"
         return subprocess.run(
             [
                 "unshare",
@@ -1713,7 +1702,6 @@ def main():
                 *(["--broker"] if args.broker else []),
                 "--runtime",
                 args.runtime,
-                *(["--jailed"] if args.jailed else []),
                 *(["--brokered"] if args.brokered else []),
                 *(["--agents", str(args.agents)] if args.agents else []),
                 *(["--enrolled"] if args.enrolled else []),

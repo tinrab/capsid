@@ -120,7 +120,6 @@ def lab(args):
             args.capsid,
             root,
             report.directory,
-            True,
             args.assets,
             daemon_args=(
                 "--dns-upstream",
@@ -555,7 +554,7 @@ def lab(args):
                 "stop_and_removal_release_owned_interfaces_tables_resolvers_and_listener"
             )
             print(f"PASS: {len(report.checks)} CLI egress and recovery checks")
-            report.succeed(diagnostic=True)
+            report.succeed()
 
 
 def private_service(session, runtime, report):

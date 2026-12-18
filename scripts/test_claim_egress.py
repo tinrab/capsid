@@ -35,7 +35,7 @@ def main():
     args = parser.parse_args()
     if args.inside:
         return claims(args)
-    if reason := prerequisites(True):
+    if reason := prerequisites():
         return block(reason)
     argv, env = namespaced(
         __file__,
@@ -58,7 +58,6 @@ def claims(args):
             args.capsid,
             report.root,
             report.directory,
-            True,
             args.assets,
             default_egress=None,
             daemon_args=("--dns-upstream", DNS),
@@ -136,7 +135,7 @@ def claims(args):
         assert after[0] > before[0], report["pages"]
         report.check("the program that was already running loses it too")
 
-        report.succeed(diagnostic=True)
+        report.succeed()
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ from service_programs import SERVER
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument(
         "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
     )
@@ -39,7 +39,6 @@ def main():
         "capsid-ri-",
         actual_separate_machine=False,
         scope="one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker",
-        diagnostic_unjailed=args.diagnostic_unjailed,
         worker_ingress_endpoints=endpoints,
         proxy_endpoint=f"{proxy_address}:{proxy_port}",
     ) as report:
@@ -54,7 +53,6 @@ def main():
             args.capsid.resolve(),
             state,
             report_dir,
-            args.diagnostic_unjailed,
             guest_assets,
             worker=False,
         )
@@ -87,7 +85,6 @@ def main():
                 index,
                 ["pool=compute"],
                 ingress=endpoints[index] if ingress else False,
-                unjailed=args.diagnostic_unjailed,
             )
 
         def inspect(name="web"):

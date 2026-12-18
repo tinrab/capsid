@@ -19,7 +19,7 @@ TOO_LARGE_MIB = 32768
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
     with suite(args, "capsid-p-") as report:
@@ -30,7 +30,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)

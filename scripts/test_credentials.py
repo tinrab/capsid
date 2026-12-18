@@ -37,7 +37,6 @@ def main():
         __doc__,
         "capsid",
         "assets",
-        "diagnostic-unjailed",
         postgres_layout=POSTGRES_LAYOUT,
     )
     args = parser.parse_args()
@@ -50,7 +49,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=["--seal-file", key],
         )
@@ -219,7 +217,7 @@ def main():
         report.check("removing_the_sandbox_drops_its_user_and_frees_the_issuer")
 
         remove("db")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

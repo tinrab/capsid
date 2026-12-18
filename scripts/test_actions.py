@@ -44,7 +44,7 @@ def listening(endpoint):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-act-") as report:
         root = report.root
@@ -64,7 +64,6 @@ def main():
             args.capsid,
             root / "s",
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=(
                 "--registry-http-loopback",
@@ -145,7 +144,7 @@ def main():
         report.check("workload_act_runs_actions_without_exec")
 
         session.command("workload", "rm", "web", timeout=300)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

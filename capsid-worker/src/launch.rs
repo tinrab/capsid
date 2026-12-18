@@ -82,10 +82,10 @@ impl Worker {
         self.drivers.runtime(spec.runtime)?;
         if spec.runtime == Runtime::Gvisor
             && !spec.mounts.is_empty()
-            && self.mode == RuntimeMode::DiagnosticUnjailed
+            && self.mode == RuntimeMode::Confined
         {
             return Err(Error::unsupported(
-                "an unjailed worker cannot mount volumes for gvisor instances, which takes root",
+                "a confined worker cannot mount volumes for gvisor instances, which takes root",
             ));
         }
 
@@ -233,8 +233,9 @@ impl Worker {
         attempt: AttemptId,
         spec: &InstanceSpec,
     ) -> Result<()> {
-        let placement = if self.mode == RuntimeMode::Jailed {
+        let placement = if let Some(manager) = &self.drivers.systemd {
             Placement::Unit {
+                manager,
                 attempt,
                 limits: UnitLimits {
                     memory_mib: reserved_memory_mib(spec)?,

@@ -25,6 +25,7 @@ from committed_image import (
     write_definition,
 )
 from guest_images import digest
+from host_prerequisites import jailed
 from node_observer import NodeObserver
 from prepared_queue import SERVER, TASK, Coordinator, PreparedQueue, definition
 from registry_fixture import RegistryFixture
@@ -60,7 +61,6 @@ def main():
         "capsid",
         "assets",
         "wheel",
-        "diagnostic-unjailed",
         python_layout=PYTHON_LAYOUT,
     )
     parser.add_argument("--faults", action="store_true")
@@ -69,7 +69,7 @@ def main():
         args,
         "qz",
         faults=args.faults,
-        native_mode="diagnostic-unjailed" if args.diagnostic_unjailed else "jailed",
+        native_mode="jailed" if jailed() else "confined",
         assets_sha256=digest(args.assets),
         dependency_sha256=digest(args.wheel),
     ) as report:
@@ -93,7 +93,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=("--registry-http-loopback", registry.authority),
         )

@@ -65,7 +65,7 @@ fn launch<'a>(
     LaunchSpec {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        mode: RuntimeMode::DiagnosticUnjailed,
+        mode: RuntimeMode::Confined,
         spec,
         runtime,
         purpose,

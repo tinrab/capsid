@@ -62,7 +62,7 @@ impl PageServer {
     pub fn start(pieces: Pieces, vm: &Path, mode: RuntimeMode) -> Result<Self> {
         let vmm = match mode {
             RuntimeMode::Jailed => NOBODY,
-            RuntimeMode::DiagnosticUnjailed => process::geteuid().as_raw(),
+            RuntimeMode::Confined => process::geteuid().as_raw(),
         };
         let listener = net::bind_std_socket_for(&vm.join(MEMORY_SOCKET), vmm)?;
         let thread = thread::Builder::new()

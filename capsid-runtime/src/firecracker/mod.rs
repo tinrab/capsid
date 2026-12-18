@@ -1,5 +1,6 @@
 mod api;
 mod config;
+mod confine;
 
 use std::{
     fs::{self, File},
@@ -9,13 +10,15 @@ use std::{
 
 pub use api::{MemorySource, VmState, create_snapshot, listens, load_snapshot, set_state, state};
 use capsid_core::files;
-use capsid_host::{StateRoot, systemd};
+use capsid_host::{StateRoot, systemd::Manager, userfault};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::{
     ContentDigest,
     boot::{Network, Platform},
 };
+use capsid_task::{Invocation, Task};
 pub use config::{Drive, VmConfig};
+pub use confine::{DEVICES, TUN, USERFAULTFD, confine};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 
@@ -65,17 +68,22 @@ pub const JAIL_ROOT: &str = "root";
 pub struct Firecracker {
     pub firecracker: PathBuf,
 
-    pub jailer: PathBuf,
+    // A confined host needs no jailer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jailer: Option<PathBuf>,
 
     pub guest: Guest,
 }
 
 impl Firecracker {
     // Tools bundled with an installed release win over those on PATH.
-    pub(crate) fn locate(guest: Guest) -> Result<Self> {
+    pub(crate) fn locate(guest: Guest, mode: RuntimeMode) -> Result<Self> {
         Ok(Self {
             firecracker: executable("firecracker")?,
-            jailer: executable("jailer")?,
+            jailer: match mode {
+                RuntimeMode::Jailed => Some(executable("jailer")?),
+                RuntimeMode::Confined => None,
+            },
             guest,
         })
     }
@@ -104,14 +112,11 @@ impl Guest {
     }
 }
 
-// A file of the VM root as the VMM opens it: from the root of its jail, or
-// relative to the VM root that an unjailed VMM runs in, so that a snapshot
-// opens the files of the attempt that restores it.
-pub fn guest_path(mode: RuntimeMode, name: &str) -> String {
-    match mode {
-        RuntimeMode::Jailed => format!("/{name}"),
-        RuntimeMode::DiagnosticUnjailed => name.to_owned(),
-    }
+// A file of the VM root as the VMM opens it, from the root it is shut in, so
+// that a snapshot opens the files of the attempt that restores it, jailed or
+// confined.
+pub fn guest_path(name: &str) -> String {
+    format!("/{name}")
 }
 
 fn executable(name: &str) -> Result<PathBuf> {
@@ -123,7 +128,7 @@ fn executable(name: &str) -> Result<PathBuf> {
 pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.mode {
         RuntimeMode::Jailed => state.jail(launch.attempt).join(JAIL_ROOT),
-        RuntimeMode::DiagnosticUnjailed => state.attempt(launch.attempt).vm(),
+        RuntimeMode::Confined => state.attempt(launch.attempt).vm(),
     }
 }
 
@@ -159,7 +164,7 @@ pub fn configure(
 }
 
 fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<VmConfig> {
-    let path = |name: &str| guest_path(launch.mode, name);
+    let path = |name: &str| guest_path(name);
     let boot = boot_config(launch, Platform::Vm)?.kernel_argument()?;
     let resources = &launch.spec.resources;
     let mut vm = VmConfig::new(
@@ -195,12 +200,15 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
     Ok(vm)
 }
 
-// The VMM files a command names: jailed VMMs see them at the chroot root.
+// The VMM files a command names, which it sees at the root it is shut in, and
+// whether it opens a tap.
 #[derive(Debug, Clone, Copy)]
 pub struct VmmFiles {
     pub api_socket: bool,
 
     pub config_file: bool,
+
+    pub tap: bool,
 }
 
 impl Firecracker {
@@ -211,15 +219,31 @@ impl Firecracker {
         attempt: AttemptId,
         root: &Path,
         files: VmmFiles,
-    ) -> Command {
-        let file = |name: &str| match mode {
-            RuntimeMode::Jailed => PathBuf::from("/").join(name),
-            RuntimeMode::DiagnosticUnjailed => root.join(name),
-        };
+    ) -> Result<Command> {
         let mut command = match mode {
-            RuntimeMode::DiagnosticUnjailed => Command::new(&self.firecracker),
+            RuntimeMode::Confined => {
+                let mut devices: Vec<String> = DEVICES.map(str::to_owned).into();
+                if files.tap {
+                    devices.push(TUN.to_owned());
+                }
+
+                if userfault::available(false) {
+                    devices.push(USERFAULTFD.to_owned());
+                }
+
+                let task = Task::Confine {
+                    root: root.to_owned(),
+                    devices,
+                    program: vec![self.firecracker.clone().into()],
+                };
+                Invocation::new(state, task).reexec()
+            }
             RuntimeMode::Jailed => {
-                let mut command = Command::new(&self.jailer);
+                let jailer = self
+                    .jailer
+                    .as_ref()
+                    .ok_or_else(|| Error::unsupported("this host has no jailer"))?;
+                let mut command = Command::new(jailer);
                 command
                     .arg("--id")
                     .arg(attempt.to_string())
@@ -230,7 +254,7 @@ impl Firecracker {
                     .arg("--gid")
                     .arg(capsid_host::NOBODY.to_string())
                     .args(["--cgroup-version", "2", "--parent-cgroup"])
-                    .arg(systemd::slice_cgroup(attempt))
+                    .arg(Manager::System.slice_cgroup(attempt))
                     .arg("--chroot-base-dir")
                     .arg(state.jails())
                     .arg("--");
@@ -238,19 +262,15 @@ impl Firecracker {
             }
         };
         if files.api_socket {
-            command.arg("--api-sock").arg(file(API_SOCKET));
+            command.arg("--api-sock").arg(guest_path(API_SOCKET));
         } else {
             command.arg("--no-api");
         }
 
         if files.config_file {
-            command.arg("--config-file").arg(file(CONFIG));
+            command.arg("--config-file").arg(guest_path(CONFIG));
         }
-
-        if mode == RuntimeMode::DiagnosticUnjailed {
-            command.current_dir(root);
-        }
-        command
+        Ok(command)
     }
 }
 
@@ -283,3 +303,6 @@ fn sync_backing(path: &Path, not_regular: &'static str) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, InstanceSpec, ObservedState, RequestId, Runtime,
+    Instance, InstanceSpec, ObservedState, RequestId, Runtime, RuntimeMode,
     restart::{Policy, delay_ms},
 };
 
@@ -163,7 +163,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             guest_assets: None,
-            diagnostic_unjailed: true,
+            mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),

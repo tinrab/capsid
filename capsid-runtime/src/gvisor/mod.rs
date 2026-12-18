@@ -48,7 +48,7 @@ impl Gvisor {
 
     // Whether this host can start sandboxes, and the version it would use.
     pub fn probe(runsc: &Path, mode: RuntimeMode) -> Result<String> {
-        if mode == RuntimeMode::DiagnosticUnjailed {
+        if mode == RuntimeMode::Confined {
             Host::probe()?;
         }
 
@@ -85,7 +85,7 @@ impl Writable {
         let directory = state.instance(instance);
         match mode {
             RuntimeMode::Jailed => Self::Disk(directory.private_disk()),
-            RuntimeMode::DiagnosticUnjailed => Self::Directory(directory.writable()),
+            RuntimeMode::Confined => Self::Directory(directory.writable()),
         }
     }
 }

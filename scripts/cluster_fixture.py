@@ -77,7 +77,6 @@ def start_worker(
     ingress=True,
     cpus=None,
     namespace=None,
-    unjailed=True,
     arguments=(),
     expect_online=True,
     timeout=90,
@@ -93,8 +92,6 @@ def start_worker(
     if cpus:
         argv += ["taskset", "-c", ",".join(map(str, cpus))]
     argv += [str(session.capsid), "worker", "--state-dir", str(root)]
-    if unjailed:
-        argv.append("--diagnostic-unjailed")
     if cpus:
         argv += ["--cpu-overcommit", "1"]
     for label in labels:
@@ -123,7 +120,6 @@ def enroll(
     dns_upstream=None,
     capability=None,
     worker_args=(),
-    diagnostic_unjailed=True,
     initialize=True,
 ):
     """Run one enrolled worker beside the controller and return it with its node ID.
@@ -146,7 +142,6 @@ def enroll(
         execution,
         report_dir / "worker.log",
         node=node,
-        unjailed=diagnostic_unjailed,
         arguments=arguments,
         expect_online=False,
     )

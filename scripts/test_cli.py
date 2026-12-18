@@ -16,11 +16,12 @@ from acceptance_process import process, terminate_owned
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from guest_images import digest
+from host_prerequisites import jailed
 from node_observer import NodeObserver
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets")
     parser.add_argument("--readiness-file")
     args = parser.parse_args()
     with suite(
@@ -35,7 +36,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             guest_assets=args.assets,
         )
         socket_path = session.socket_path
@@ -296,10 +296,10 @@ def main():
         report.check("foreground_application_exit_code")
         print(
             "PASS "
-            + ("DIAGNOSTIC ONLY (unjailed)" if args.diagnostic_unjailed else "JAILED")
+            + ("JAILED" if jailed() else "CONFINED")
             + ": full CLI workflow and worker recovery"
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

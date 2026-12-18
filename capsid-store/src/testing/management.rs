@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, ObservedState, OperationKind, RequestId, Runtime,
+    InstanceSpec, ObservedState, OperationKind, RequestId, Runtime, RuntimeMode,
     execution::{Command, Delivery},
     management as protocol,
     time::UnixMillis,
@@ -85,7 +85,7 @@ impl Fixture {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             guest_assets: None,
-            diagnostic_unjailed: true,
+            mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Default::default(),

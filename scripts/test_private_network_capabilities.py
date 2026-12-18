@@ -9,7 +9,7 @@ from acceptance_suite import suite
 from cli_session import CliSession
 
 
-def network_privileges(unjailed):
+def network_privileges():
     caps = next(
         line.split()[1]
         for line in Path("/proc/self/status").read_text().splitlines()
@@ -26,7 +26,7 @@ def main():
     with suite(args, "capsid-pnc-", requires=network_privileges) as report:
         root = report.root
         session = CliSession(
-            args.capsid.resolve(), root, report.directory, True, args.assets.resolve()
+            args.capsid.resolve(), root, report.directory, args.assets.resolve()
         )
         report.defer(session.stop_daemon)
         session.start()

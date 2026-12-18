@@ -1,6 +1,8 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
-use capsid_model::Runtime;
+use capsid_core::{ErrorReport, diagnostic};
+use capsid_host::systemd::Manager;
+use capsid_model::{Runtime, RuntimeMode};
 
 use crate::{
     Error, Firecracker, Gvisor, Host, Result, RuntimeConfig,
@@ -28,6 +30,10 @@ pub struct Drivers {
     // The fingerprint of the guest asset bundle, when the host has one.
     pub guest_assets: Option<String>,
 
+    // The systemd manager that runs attempts as units with their limits;
+    // Firecracker needs one.
+    pub systemd: Option<Manager>,
+
     pub firecracker: Option<Firecracker>,
 
     pub gvisor: Option<Gvisor>,
@@ -50,6 +56,7 @@ impl Drivers {
     // it.
     pub fn discover(
         executable: PathBuf,
+        mode: RuntimeMode,
         assets: Option<&GuestAssets>,
         gvisor: Option<Gvisor>,
         docker: Option<Docker>,
@@ -59,24 +66,37 @@ impl Drivers {
             Host::probe()?;
         }
 
-        let located = assets
-            .ok_or_else(|| {
-                Error::invalid(
-                    "the firecracker runtime needs a guest asset bundle; start the daemon with --guest-assets",
-                )
-            })
-            .and_then(|assets| Firecracker::locate(assets.guest.clone()));
+        let (systemd, located) = match Manager::find(mode) {
+            Ok(manager) => (
+                Some(manager),
+                assets
+                    .ok_or_else(|| {
+                        Error::invalid(
+                            "the firecracker runtime needs a guest asset bundle; start the daemon with --guest-assets",
+                        )
+                    })
+                    .and_then(|assets| Firecracker::locate(assets.guest.clone(), mode)),
+            ),
+            Err(error) => (None, Err(error.into())),
+        };
         let firecracker = match located {
             Ok(tools) => Some(tools),
             Err(error) if gvisor.is_none() && docker.is_none() && host.is_none() => {
                 return Err(error);
             }
-            Err(_) => None,
+            Err(error) => {
+                diagnostic::warning!(
+                    "this host offers no firecracker runtime: {}",
+                    error.report()
+                );
+                None
+            }
         };
         let docker = docker.map(DockerDriver::connect).transpose()?;
         Ok(Self {
             executable,
             guest_assets: assets.map(|assets| assets.fingerprint.clone()),
+            systemd,
             firecracker,
             gvisor,
             docker,

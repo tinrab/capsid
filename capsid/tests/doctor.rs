@@ -52,7 +52,7 @@ fn test_missing_binaries_have_independent_actionable_failures() -> Result {
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["schema_version"], 1);
-    for name in ["firecracker", "jailer", "mkfs.ext4"] {
+    for name in ["firecracker", "pasta", "mkfs.ext4"] {
         let check = report["checks"]
             .as_array()
             .ok_or("checks missing")?

@@ -1960,6 +1960,7 @@ dependencies = [
  "capsid-image",
  "capsid-model",
  "capsid-protocol",
+ "capsid-task",
  "futures-util",
  "hyper",
  "nix 0.31.3",

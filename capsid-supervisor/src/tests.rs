@@ -69,10 +69,10 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             preemptible: false,
         },
         lifetime_ends: None,
-        mode: RuntimeMode::DiagnosticUnjailed,
+        mode: RuntimeMode::Confined,
         runtime: RuntimeConfig::Firecracker(Firecracker {
             firecracker: "/does/not/exist/firecracker".into(),
-            jailer: "/does/not/exist/jailer".into(),
+            jailer: None,
             guest: Guest {
                 kernel: ContentDigest::of(b"kernel"),
                 runtime: ContentDigest::of(b"runtime"),

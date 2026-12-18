@@ -109,7 +109,7 @@ pub fn capture(
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
     quiesce(config, vm, intent.id)?;
-    pause_and_snapshot(config, vm, CHECKPOINT_STAGE)?;
+    pause_and_snapshot(vm, CHECKPOINT_STAGE)?;
     // The paused guest's memory expects the volumes as they are now; they
     // must reach the disk with it.
     for index in 0..config.spec.mounts.len() {
@@ -233,8 +233,8 @@ pub fn confirm_quiesced(
 
 // Pauses the VM and writes its memory and machine state into the directory
 // `stage` of the VM root.
-pub fn pause_and_snapshot(config: &SupervisorConfig, vm: &Path, stage: &str) -> Result<()> {
-    let path = |name| firecracker::guest_path(config.mode, &format!("{stage}/{name}"));
+pub fn pause_and_snapshot(vm: &Path, stage: &str) -> Result<()> {
+    let path = |name| firecracker::guest_path(&format!("{stage}/{name}"));
     let api = vm.join(API_SOCKET);
     firecracker::set_state(&api, VmState::Paused)?;
     firecracker::create_snapshot(&api, &path(SNAPSHOT_MACHINE), &path(SNAPSHOT_MEMORY))?;

@@ -1,0 +1,43 @@
+use std::fs;
+
+use capsid_model::RuntimeMode;
+use rustix::process;
+
+use crate::error::Result;
+
+const UID_MAP: &str = "/proc/self/uid_map";
+
+// The whole ID range mapped to itself: the host's own user namespace.
+const INITIAL_MAP: [&str; 3] = ["0", "0", "4294967295"];
+
+// The jailer needs root in the host's own user namespace; a daemon that is
+// root only in a namespace of its own, or isn't root, confines its VMs.
+pub fn runtime_mode() -> Result<RuntimeMode> {
+    Ok(mode(
+        process::geteuid().is_root(),
+        &fs::read_to_string(UID_MAP)?,
+    ))
+}
+
+fn mode(root: bool, uid_map: &str) -> RuntimeMode {
+    let initial = uid_map.split_whitespace().eq(INITIAL_MAP);
+    if root && initial {
+        RuntimeMode::Jailed
+    } else {
+        RuntimeMode::Confined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_only_root_in_the_hosts_own_user_namespace_is_jailed() {
+        let initial = "         0          0 4294967295\n";
+        assert_eq!(mode(true, initial), RuntimeMode::Jailed);
+        assert_eq!(mode(false, initial), RuntimeMode::Confined);
+        let mapped_root = "         0       1000          1\n";
+        assert_eq!(mode(true, mapped_root), RuntimeMode::Confined);
+    }
+}

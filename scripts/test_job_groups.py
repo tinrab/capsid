@@ -80,7 +80,7 @@ class Lab:
         state = self.root / "c"
         state.mkdir(mode=0o700)
         self.session = CliSession(
-            args.capsid, state, self.output, True, args.assets, worker=False
+            args.capsid, state, self.output, args.assets, worker=False
         )
         self.workers = [
             SimpleNamespace(root=self.root / f"w{i}", daemon=None) for i in range(2)
@@ -95,7 +95,7 @@ class Lab:
         self.closed = False
         report.defer(self.cleanup)
         report.update(
-            scope="two outbound-only worker namespaces on one Linux kernel; real KVM; diagnostic unjailed",
+            scope="two outbound-only worker namespaces on one Linux kernel; real KVM; confined",
             source_sha256=source_identity(),
             observer_sha256=digest(REPO / "scripts/job_group_observer.py"),
             topology_sha256=digest(REPO / "scripts/outbound_network.py"),
@@ -138,7 +138,6 @@ class Lab:
                 "worker",
                 "--state-dir",
                 owner.root,
-                "--diagnostic-unjailed",
                 "--label",
                 "pool=jobs",
                 "--control-only",

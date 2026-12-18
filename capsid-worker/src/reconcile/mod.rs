@@ -19,10 +19,9 @@ use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{AttemptDir, systemd};
+use capsid_host::AttemptDir;
 use capsid_model::{
-    DesiredState, Instance, ObservedState, PendingReason, Runtime, RuntimeMode, StartupStage,
-    Validate,
+    DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage, Validate,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
@@ -643,16 +642,17 @@ impl Worker {
     }
 
     pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
-        if self.mode != RuntimeMode::Jailed
-            || matches!(snapshot.runtime, ProcessState::Exited { .. })
-        {
+        let Some(manager) = &self.drivers.systemd else {
+            return Ok(true);
+        };
+        if matches!(snapshot.runtime, ProcessState::Exited { .. }) {
             return Ok(true);
         }
 
-        let Some(unit) = systemd::show(instance.attempt)? else {
+        let Some(unit) = manager.show(instance.attempt)? else {
             return Ok(false);
         };
-        let cgroup = systemd::control_group(instance.attempt);
+        let cgroup = manager.control_group(instance.attempt);
         if unit.main_pid != Some(snapshot.supervisor.pid)
             || unit.control_group.as_ref() != Some(&cgroup)
             || !unit.is_running()

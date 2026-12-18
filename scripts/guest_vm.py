@@ -18,7 +18,7 @@ from guest_images import (
     digest,
     make_disk,
 )
-from host_prerequisites import UnconfirmedTermination, stop_unit
+from host_prerequisites import UnconfirmedTermination, jailed, stop_unit
 
 
 class Guest:
@@ -26,7 +26,6 @@ class Guest:
         self,
         work,
         manifest_path,
-        unjailed,
         registry,
         *,
         extra_drives=(),
@@ -35,16 +34,16 @@ class Guest:
     ):
         self.id = attempt_id or str(uuid.uuid4())
         self.unit = "capsid-guest-test-" + self.id + ".service"
-        self.unjailed = unjailed
+        self.jailed = jailed()
         self.confirmed_stopped = False
         self.process = None
         self.identity = None
         self.work = work
         firecracker = Path(shutil.which("firecracker")).resolve()
         self.root = (
-            work / self.id
-            if unjailed
-            else work / "jails" / firecracker.name / self.id / "root"
+            work / "jails" / firecracker.name / self.id / "root"
+            if self.jailed
+            else work / self.id
         )
         self.root.mkdir(parents=True)
         manifest = json.loads(manifest_path.read_text())
@@ -60,12 +59,12 @@ class Guest:
             shutil.copyfile(source, self.root / name)
             (self.root / name).chmod(0o444)
         make_disk(self.root / "private.ext4", size_mib=64)
-        if not unjailed:
+        if self.jailed:
             os.chown(self.root / "private.ext4", 65534, 65534)
         path = (
-            (lambda name: str(self.root / name))
-            if unjailed
-            else (lambda name: "/" + name)
+            (lambda name: "/" + name)
+            if self.jailed
+            else (lambda name: str(self.root / name))
         )
         config = {
             "boot-source": {
@@ -103,15 +102,7 @@ class Guest:
             name: digest(self.root / name)
             for name in ("runtime.ext4", "application.ext4")
         }
-        if unjailed:
-            command = [
-                str(firecracker),
-                "--api-sock",
-                str(self.root / "api.sock"),
-                "--config-file",
-                str(self.root / "config.json"),
-            ]
-        else:
+        if self.jailed:
             command = [
                 "systemd-run",
                 "--quiet",
@@ -144,6 +135,14 @@ class Guest:
                 "/api.sock",
                 "--config-file",
                 "/config.json",
+            ]
+        else:
+            command = [
+                str(firecracker),
+                "--api-sock",
+                str(self.root / "api.sock"),
+                "--config-file",
+                str(self.root / "config.json"),
             ]
         self.log_path = work / f"{self.id}.log"
         registry.append(self)
@@ -215,7 +214,7 @@ class Guest:
 
     def close(self):
         try:
-            if not self.unjailed:
+            if self.jailed:
                 try:
                     stop_unit(self.unit)
                 except Exception as error:

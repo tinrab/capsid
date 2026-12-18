@@ -16,7 +16,7 @@ LOOP = "while :; do sleep 1; done"
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument(
         "--faults",
         action="store_true",
@@ -63,7 +63,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -191,7 +190,7 @@ def main():
             session.wait(
                 lambda: all(not process(record) for record in identities.values())
             )
-            report.succeed(diagnostic=args.diagnostic_unjailed)
+            report.succeed()
             return
         path = definition("once", COUNTER + "sleep 1; exit 0")
         original_path = root / "original-once.toml"
@@ -493,7 +492,7 @@ def main():
         assert session.json("ps") == []
         session.wait(lambda: all(not process(record) for record in identities.values()))
         report.check("all_owned_instances_and_observed_processes_are_removed")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

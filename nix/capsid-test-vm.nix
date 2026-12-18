@@ -72,7 +72,7 @@
     nftables
     conntrack-tools
     dnsmasq
-    slirp4netns
+    passt
     e2fsprogs
     util-linux
     curl

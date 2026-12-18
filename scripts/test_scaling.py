@@ -29,7 +29,7 @@ PROGRAM = PROGRAM.replace(
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-scaling-") as report:
         root = report.root
@@ -42,7 +42,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -376,7 +375,7 @@ def main():
         report.check(
             "removal_terminates_every_observed_publisher_builder_and_application_process"
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
         print(f"PASS: {len(report.checks)} scaling checks through real CLI and KVM")
 
 

@@ -8,7 +8,7 @@ use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
-    Runtime, Valid, VolumeId,
+    Runtime, RuntimeMode, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
     gpu,
@@ -569,7 +569,7 @@ fn candidate(cpu: usize) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             guest_assets: None,
-            diagnostic_unjailed: true,
+            mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))

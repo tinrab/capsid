@@ -254,7 +254,7 @@ impl Worker {
             operating_system: OS.to_owned(),
             runtimes: self.drivers.runtimes(),
             guest_assets: self.drivers.guest_assets.clone(),
-            diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
+            mode: self.mode,
             capacity: self.capacity()?,
             settled_at: self.journal.settled_at()?,
         })

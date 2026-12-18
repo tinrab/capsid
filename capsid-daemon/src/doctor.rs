@@ -12,6 +12,7 @@ use capsid_core::{ErrorReport, poll_until};
 use capsid_host::{
     effective_capabilities, find_executable,
     secret::{KeyDirectory, MEMORY},
+    systemd::Manager,
     userfault,
 };
 use capsid_model::{RuntimeMode, versions};
@@ -54,6 +55,8 @@ const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
 
 const MAX_MAP_COUNT: &str = "/proc/sys/vm/max_map_count";
+
+const MAX_USER_NAMESPACES: &str = "/proc/sys/user/max_user_namespaces";
 
 // The kernel's old default, 65530, is too low for sandboxes with large models.
 const MINIMUM_MAP_COUNT: u64 = 262_144;
@@ -173,7 +176,17 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         inspect_docker(socket, report);
     }
 
-    inspect_gvisor(options, report);
+    let mode = capsid_host::runtime_mode().unwrap_or(RuntimeMode::Confined);
+    report.checks.push(Check {
+        name: "runtime_mode",
+        status: CheckStatus::Passed,
+        detail: match mode {
+            RuntimeMode::Jailed => "jailed: Firecracker's jailer contains each VM".to_owned(),
+            RuntimeMode::Confined => "confined: the daemon isn't root, so each VM runs in user namespaces and a unit of the user's systemd manager; run the daemon as root to jail them".to_owned(),
+        },
+        remedy: None,
+    });
+    inspect_gvisor(options, mode, report);
 
     if options.host_runtime {
         report.checks.push(Check::from_result(
@@ -192,27 +205,9 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         probe_kvm(),
         "Expose usable /dev/kvm and grant the worker access; a VPS may require nested virtualization.",
     ));
-    report.checks.push(Check::from_result(
-        "systemd",
-        systemd(),
-        "Run on a host booted with systemd and an accessible system manager.",
-    ));
-    report.checks.push(Check::from_result(
-        "cgroup_v2",
-        cgroups(),
-        "Enable a writable cgroup v2 hierarchy with cpu, memory, and pids controllers for the worker.",
-    ));
-    report.checks.push(Check::from_result(
-        "jailer_permissions",
-        privileges(),
-        "Run qualification under the intended privileged service identity on the host. NoNewPrivs prevents sudo escalation from this session.",
-    ));
-    for binary in ["firecracker", "jailer"] {
-        report.checks.push(Check::from_result(
-            binary,
-            runtime_binary(binary),
-            "Put the Firecracker and jailer from the Nix development shell on PATH (nix develop).",
-        ));
+    match mode {
+        RuntimeMode::Jailed => inspect_jailed(report),
+        RuntimeMode::Confined => inspect_confined(report),
     }
 
     for binary in ["systemd-run", "mkfs.ext4"] {
@@ -235,25 +230,85 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     ));
     report.checks.push(Check::from_result(
         "userfaultfd",
-        userfaultfd(),
+        userfaultfd(mode),
         "Run a kernel with /dev/userfaultfd (Linux 6.1 or later); without it, restores open a plain copy of a checkpoint's memory on disk instead of serving it from the sealed file.",
     ));
 }
 
+fn inspect_jailed(report: &mut DoctorReport) {
+    report.checks.push(Check::from_result(
+        "systemd",
+        systemd(),
+        "Run on a host booted with systemd and an accessible system manager.",
+    ));
+    report.checks.push(Check::from_result(
+        "cgroup_v2",
+        cgroups(),
+        "Enable a writable cgroup v2 hierarchy with cpu, memory, and pids controllers for the worker.",
+    ));
+    report.checks.push(Check::from_result(
+        "jailer_permissions",
+        privileges(),
+        "Run qualification under the intended privileged service identity on the host. NoNewPrivs prevents sudo escalation from this session.",
+    ));
+    for binary in ["firecracker", "jailer"] {
+        report.checks.push(Check::from_result(
+            binary,
+            runtime_binary(binary),
+            "Put the Firecracker and jailer from the Nix development shell on PATH (nix develop).",
+        ));
+    }
+}
+
+fn inspect_confined(report: &mut DoctorReport) {
+    report.checks.push(Check::from_result(
+        "user_namespaces",
+        user_namespaces(),
+        "Allow unprivileged user namespaces: set kernel.unprivileged_userns_clone=1 where it exists, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0 or give capsid an AppArmor profile with the userns permission.",
+    ));
+    report.checks.push(Check::from_result(
+        "user_systemd",
+        Manager::find(RuntimeMode::Confined)
+            .map(|_| "the user's systemd manager answers and delegates cpu, memory, and pids".to_owned())
+            .map_err(failed("user systemd manager")),
+        "Log in through a session that starts the user's systemd manager, or enable lingering with loginctl enable-linger, and delegate the cpu controller with a user@.service drop-in setting Delegate=cpu cpuset io memory pids.",
+    ));
+    report.checks.push(Check::from_result(
+        "firecracker",
+        runtime_binary("firecracker"),
+        "Put the Firecracker from the Nix development shell on PATH (nix develop).",
+    ));
+    report.checks.push(Check::from_result(
+        "pasta",
+        executable("pasta").map(|path| path.display().to_string()),
+        "Install passt, which provides pasta, the network uplink of a confined sandbox.",
+    ));
+}
+
+// A confined VMM runs in a user namespace of its own, and so does a sandbox's
+// network.
+fn user_namespaces() -> Result<String, ProbeError> {
+    Host::probe().map_err(failed("user namespace"))?;
+    let limit = fs::read_to_string(MAX_USER_NAMESPACES)
+        .map_err(failed(format!("read {MAX_USER_NAMESPACES}")))?;
+    Ok(format!(
+        "unprivileged user namespaces are on; user.max_user_namespaces is {}",
+        limit.trim()
+    ))
+}
+
 // A restore that finds no opened copy serves its memory from a page server,
 // which needs a userfaultfd that the VMM creates.
-fn userfaultfd() -> Result<String, ProbeError> {
+fn userfaultfd(mode: RuntimeMode) -> Result<String, ProbeError> {
+    let jailed = mode == RuntimeMode::Jailed;
     if !userfault::available(true) {
         return Err(ProbeError::Unmet("/dev/userfaultfd is missing".into()));
     }
 
-    if userfault::available(false) {
-        Ok("/dev/userfaultfd is present, and VMMs without the jailer may use it too".into())
+    if jailed || userfault::available(false) {
+        Ok("/dev/userfaultfd is present, and this host's VMMs may use it".into())
     } else {
-        Ok(
-            "/dev/userfaultfd is present for jailed VMMs; VMMs without the jailer can't use it"
-                .into(),
-        )
+        Ok("/dev/userfaultfd is present, but a confined VMM can't open it, so restores open a plain copy; give the user access to /dev/userfaultfd or set vm.unprivileged_userfaultfd=1 to serve them from the sealed file".into())
     }
 }
 
@@ -286,11 +341,10 @@ fn inspect_docker(socket: &Path, report: &mut DoctorReport) {
 }
 
 // gVisor is optional, so a host without `runsc` passes.
-fn inspect_gvisor(options: &DoctorOptions, report: &mut DoctorReport) {
+fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut DoctorReport) {
     let Some(runsc) = options.runsc.clone().or_else(Gvisor::locate) else {
         return;
     };
-    let mode = RuntimeMode::selected(!process::geteuid().is_root());
     report.checks.push(Check::from_result(
         "gvisor",
         Gvisor::probe(&runsc, mode)

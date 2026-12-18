@@ -37,7 +37,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            True,
             args.assets.resolve(),
             worker=False,
             daemon_args=("--seal-file", seal),
@@ -309,7 +308,7 @@ def main():
         session.command("pool", "rm", "warm")
         session.wait(lambda: session.json("pool", "ls") == [], 120)
         session.wait(lambda: all(terminal(entry.root) for entry in cluster.workers), 60)
-        report.succeed(diagnostic=True)
+        report.succeed()
 
 
 if __name__ == "__main__":

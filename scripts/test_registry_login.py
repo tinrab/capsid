@@ -31,7 +31,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            diagnostic_unjailed=True,
             guest_assets=args.assets,
             daemon_args=[
                 "--registry-http-loopback",

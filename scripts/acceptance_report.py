@@ -13,8 +13,8 @@ SCHEMA_VERSION = 1
 class Report(dict):
     """One suite run's report: its checks, input digests, and result.
 
-    `result` starts as "failed" and becomes "pass", or "diagnostic_pass" for an
-    unjailed run, only when the suite says so. Extra fields are plain dict items.
+    `result` starts as "failed" and becomes "pass" only when the suite says so.
+    Extra fields are plain dict items.
     """
 
     def __init__(self, directory, *, capsid=None, **fields):
@@ -38,7 +38,7 @@ class Report(dict):
 
     @property
     def passed(self):
-        return self["result"].endswith("pass")
+        return self["result"] == "pass"
 
     def check(self, name, condition=True, *, save=False):
         """Record the check `name`, which fails the suite unless `condition` holds."""
@@ -49,8 +49,8 @@ class Report(dict):
             self.save()
         print(f"PASS: {name}", flush=True)
 
-    def succeed(self, diagnostic=False):
-        self["result"] = "diagnostic_pass" if diagnostic else "pass"
+    def succeed(self):
+        self["result"] = "pass"
 
     def fail(self):
         self["result"] = "failed"

@@ -182,11 +182,9 @@ def checks(storage, parent, child, routes, report):
 
 
 def main():
-    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=SSHFS)
+    parser = suite_parser(__doc__, prepared=SSHFS)
     parser.add_argument("--size-mib", type=int, choices=(128, 1024), default=1024)
     args = parser.parse_args()
-    if not args.diagnostic_unjailed:
-        parser.error("requires explicit --diagnostic-unjailed")
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     sources = [
         Path("Cargo.lock"),
@@ -202,7 +200,7 @@ def main():
     with suite(
         args,
         "capsid-ws-service-",
-        scope="guest storage service; three local diagnostic VMs; fixture routes, no worker integration",
+        scope="guest storage service; three local VMs; fixture routes, no worker integration",
         prepared_sha256=digest(args.prepared),
         inputs=json.loads((args.prepared.parent / "inputs.json").read_text()),
         source_sha256={str(path): digest(path) for path in sorted(sources)},
@@ -294,9 +292,9 @@ def main():
         )
         storage = storage_guest(work, args.prepared, disk, guests)
         parent = Guest(
-            work, args.prepared, True, guests, memory_mib=512, attempt_id=identity()
+            work, args.prepared, guests, memory_mib=512, attempt_id=identity()
         )
-        child = Guest(work, args.prepared, True, guests, attempt_id=identity())
+        child = Guest(work, args.prepared, guests, attempt_id=identity())
         launch(parent, "parent")
         launch(child, "child")
         workspace, create = checks(storage, parent, child, routes, report)

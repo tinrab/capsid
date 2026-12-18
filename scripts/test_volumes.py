@@ -12,14 +12,12 @@ from cli_session import FAILURE, CliSession
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
     with suite(args, "capsid-vol-", host_kernel=os.uname().release) as report:
         root = report.root
         report["guest_assets"] = json.loads(args.assets.read_bytes())
-        session = CliSession(
-            args.capsid, root, report.directory, args.diagnostic_unjailed, args.assets
-        )
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
 
         @report.defer
@@ -439,7 +437,7 @@ def main():
         assert not list((root / "attempts").iterdir())
         assert not list((root / "volumes").iterdir())
         assert not any(process(identity) for identity in identities)
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
         print(f"PASS: {len(report.checks)} named-volume checks through real KVM")
 
 

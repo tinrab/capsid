@@ -27,7 +27,6 @@ def main():
             args.capsid.resolve(),
             state,
             output,
-            True,
             args.assets.resolve(),
             daemon_args=("--seal-file", seal),
             worker=False,
@@ -179,9 +178,7 @@ def main():
 
         # The restored controller grows back into a group with the usual join.
         (root / "c2").mkdir(mode=0o700)
-        second = CliSession(
-            capsid, root / "c2", output / "c2", True, args.assets.resolve()
-        )
+        second = CliSession(capsid, root / "c2", output / "c2", args.assets.resolve())
         (output / "c2").mkdir(exist_ok=True)
         enrollment = root / "c2.json"
         session.command(

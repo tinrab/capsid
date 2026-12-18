@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 
 use capsid_core::len_u64;
 use capsid_model::{
-    ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime,
+    ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime, RuntimeMode,
     certificate::{EdgeTls, MAX_COVERED_NAMES},
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
@@ -91,7 +91,7 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_assets: Option<String>,
 
-    pub diagnostic_unjailed: bool,
+    pub mode: RuntimeMode,
 
     pub capacity: Capacity,
 

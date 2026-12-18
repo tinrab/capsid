@@ -118,7 +118,6 @@ def main():
         __doc__,
         "capsid",
         "assets",
-        "diagnostic-unjailed",
         workspace_image=WORKSPACE_IMAGE,
     )
     parser.add_argument(
@@ -127,8 +126,6 @@ def main():
         help="require a fault-injection executable and exercise lost replies and recovery",
     )
     args = parser.parse_args()
-    if not args.diagnostic_unjailed:
-        parser.error("requires explicit --diagnostic-unjailed")
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     with suite(
         args,
@@ -145,7 +142,7 @@ def main():
         root = report.root
         report.defer(lambda: print(json.dumps(report, indent=2)))
         session = CliSession(
-            args.capsid, root, report.directory, True, guest_assets=args.assets
+            args.capsid, root, report.directory, guest_assets=args.assets
         )
         observer = NodeObserver(session)
         budget = Budget([observer], root, report.directory)

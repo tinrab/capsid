@@ -14,7 +14,8 @@ That's most of the work here.
 
 - x86-64 Linux with KVM (`/dev/kvm`), systemd, and cgroup v2.
   With `/dev/userfaultfd`, from Linux 6.1, a restore reads a checkpoint's memory from its encrypted file as the guest needs it; without it, the restore decrypts the memory to disk first.
-- Root. Firecracker's jailer, which locks each VM in, needs it.
+- Root, on a server. The daemon then starts each VM through Firecracker's jailer.
+  Without root, the daemon confines each VM itself; [Run without root](#run-without-root) lists what that needs.
 - At least 3 GiB of free disk space in `/var/lib/capsid`. To use checkpoints, you need more than 20 GiB.
 - [Nix](https://nixos.org/download/) with flakes enabled. The build gets the kernel for the VMs and other tools from it.
 - Rust, from [rustup](https://rustup.rs/).
@@ -52,7 +53,7 @@ Install it with `cargo install capsid --version 0.1.0-alpha.3 --locked`.
 
 ## Install Firecracker
 
-You need version 1.17.0 of `firecracker` and `jailer`:
+You need version 1.17.0 of `firecracker`, and of `jailer` for a daemon that runs as root:
 
 ```sh
 version=v1.17.0
@@ -68,6 +69,7 @@ sudo capsid doctor --storage-path /var/lib --guest-assets /opt/capsid/guest/buil
 ```
 
 This checks that the host has everything, such as KVM and the right versions.
+Run it as the user the daemon runs as: as root it checks the jailer, and as anyone else what a confined daemon needs.
 It also verifies the guest assets and prints their fingerprint, which should be the same on every host.
 If something is missing, it tells you how to fix it.
 
@@ -115,6 +117,54 @@ Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
 
 Only root can use the daemon, so run `capsid` with `sudo`, or in a root shell.
 The other pages leave out the `sudo`.
+
+### Run without root
+
+A daemon that isn't root runs each Firecracker VM **confined**.
+The VM's Firecracker process runs in user and mount namespaces that show it only that VM's files and `/dev/kvm`, with no capabilities.
+It runs as a unit of your user's systemd manager, with the same memory, CPU, and task limits a jailed VM gets.
+The jailer is the better choice for a server: Firecracker maintains it, and it has been reviewed far more.
+
+A confined daemon needs:
+
+- Unprivileged user namespaces.
+  Ubuntu 24.04 allows them only to programs with an AppArmor profile that grants them; `capsid doctor` reports when they're blocked, and the profile below lets `capsid` make them.
+- Read and write access to `/dev/kvm`, usually by being in the `kvm` group.
+- Your user's systemd manager, which runs while you're logged in, or always after `loginctl enable-linger`.
+  It has to delegate the `cpu`, `memory`, and `pids` controllers; some distributions leave out `cpu`, and a drop-in for `user@.service` with `Delegate=cpu memory pids` adds it.
+- For restores that read memory as the guest needs it, access to `/dev/userfaultfd` or `vm.unprivileged_userfaultfd=1`.
+
+On Ubuntu 24.04, give `capsid` this profile, then load it with `sudo apparmor_parser -r /etc/apparmor.d/capsid`:
+
+```txt title="/etc/apparmor.d/capsid"
+abi <abi/4.0>,
+include <tunables/global>
+
+profile capsid /usr/local/bin/capsid flags=(unconfined) {
+  userns,
+}
+```
+
+Run the daemon as a user service, with its state, seal file, and socket in your own directories.
+Make the seal file with `capsid keyring keygen --output ~/.config/capsid/seal.key`.
+
+```ini title="~/.config/systemd/user/capsid.service"
+[Service]
+ExecStart=/usr/local/bin/capsid daemon --state-dir %h/.local/share/capsid --socket %t/capsid/api.sock --guest-assets /opt/capsid/guest/builder.json --seal-file %h/.config/capsid/seal.key
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+capsid up --user --socket "$XDG_RUNTIME_DIR/capsid/api.sock"
+capsid context add local --endpoint "unix://$XDG_RUNTIME_DIR/capsid/api.sock"
+capsid context use local
+```
+
+`capsid doctor` says which mode a host gets, and what a confined one lacks.
 
 ### gVisor
 

@@ -13,10 +13,11 @@ from acceptance_arguments import HELLO, suite_parser
 from acceptance_suite import suite
 from guest_images import FIXTURE_PROCESS, digest
 from guest_vm import Guest, exact, finish, launch
+from host_prerequisites import jailed
 
 
 def main():
-    parser = suite_parser(__doc__, "diagnostic-unjailed", prepared=HELLO)
+    parser = suite_parser(__doc__, prepared=HELLO)
     args = parser.parse_args()
     with suite(
         args,
@@ -64,7 +65,7 @@ def main():
                 )
 
         for marker in ("first", "second"):
-            guest = Guest(work, args.prepared, args.diagnostic_unjailed, guests)
+            guest = Guest(work, args.prepared, guests)
             launch(guest, marker)
             guest.wait(
                 {"kind": "status"},
@@ -133,7 +134,7 @@ def main():
             (["/app/hello", "exit", "42"], {"kind": "code", "value": 42}),
             (["/app/hello", "ignore-term"], {"kind": "signal", "value": 9}),
         ]:
-            guest = Guest(work, args.prepared, args.diagnostic_unjailed, guests)
+            guest = Guest(work, args.prepared, guests)
             launch(guest, "mode-test", argv)
             if argv[1] == "ignore-term":
                 guest.wait(
@@ -142,7 +143,7 @@ def main():
                 )
                 guest.request({"kind": "stop", "grace_ms": 50})
             finish(guest, expected)
-        missing = Guest(work, args.prepared, args.diagnostic_unjailed, guests)
+        missing = Guest(work, args.prepared, guests)
         missing.wait(
             {"kind": "hello"}, lambda r: r.get("state", {}).get("kind") == "ready"
         )
@@ -158,10 +159,10 @@ def main():
         assert failure["state"]["kind"] == "launch_failed", failure
         assert missing.request({"kind": "ack_exit"})["kind"] == "accepted"
         assert missing.process.wait(timeout=10) == 0
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
         print(
             "PASS "
-            + ("DIAGNOSTIC ONLY (unjailed)" if args.diagnostic_unjailed else "JAILED")
+            + ("JAILED" if jailed() else "CONFINED")
             + ": application and guest-protocol checks"
         )
 

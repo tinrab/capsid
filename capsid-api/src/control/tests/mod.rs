@@ -329,7 +329,7 @@ impl World {
         let assets = guest_assets(&temporary.path().join("assets"))?;
         core.images = preparation::Controller::open(
             &state_root,
-            RuntimeMode::DiagnosticUnjailed,
+            RuntimeMode::Confined,
             drivers(),
             Some(&assets),
             BuilderConcurrency::default(),

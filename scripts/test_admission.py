@@ -61,7 +61,7 @@ export default {{
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
     with suite(args, "cad", image=args.image) as report:
@@ -73,7 +73,6 @@ def main():
             args.capsid.resolve(),
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=["--seal-file", key],
         )
@@ -263,7 +262,7 @@ def main():
             event["name"] == "late" and event["state"] == "admitted" for event in events
         ), events
         report.check("an_unanswered_hook_refuses_with_deny_and_admits_with_allow")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

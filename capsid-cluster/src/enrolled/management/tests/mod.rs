@@ -26,7 +26,7 @@ fn drivers() -> Drivers {
 fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
     let worker = Worker::open(WorkerConfig::new(Host::new(
         root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
+        RuntimeMode::Confined,
         drivers,
     )))?;
     let (mut journal, session) = enrolled_journal(&root.worker_db())?;

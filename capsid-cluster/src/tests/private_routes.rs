@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_core::testing::Result;
 use capsid_model::{
-    InstanceSpec, NodeId, ObservedState, RequestId, Valid,
+    InstanceSpec, NodeId, ObservedState, RequestId, RuntimeMode, Valid,
     cluster::Role,
     private_network::{self, NetworkSpec},
     versions,
@@ -44,7 +44,7 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             operating_system: "linux".into(),
             runtimes: Default::default(),
             guest_assets: None,
-            diagnostic_unjailed: true,
+            mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             capacity: Capacity {
                 logical_cpus: 2,

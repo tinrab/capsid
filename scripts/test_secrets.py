@@ -32,9 +32,7 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(
-        __doc__, "capsid", "assets", "layout", "app", "diagnostic-unjailed"
-    )
+    parser = suite_parser(__doc__, "capsid", "assets", "layout", "app")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
     with suite(args, "capsid-s-") as report:
@@ -46,7 +44,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=["--seal-file", key],
         )

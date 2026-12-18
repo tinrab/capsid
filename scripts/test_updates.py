@@ -19,7 +19,7 @@ from service_programs import SERVER
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
     with suite(args, "capsid-updates-", faults_injected=args.faults) as report:
@@ -33,7 +33,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
@@ -677,7 +676,7 @@ def main():
         report.check(
             "all_workload_instances_publishers_and_observed_processes_are_removed"
         )
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
         print(f"PASS: {len(report.checks)} update checks through real CLI and KVM")
 
 

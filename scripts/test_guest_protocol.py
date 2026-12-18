@@ -22,7 +22,7 @@ ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument(
         "--image", type=Path, default=REPO / "fixtures/oci/ledger.oci.tar"
     )
@@ -50,7 +50,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             args.assets,
             daemon_args=docker_args,
             worker=not args.enrolled,
@@ -116,7 +115,6 @@ def main():
                     if args.runtime != "firecracker"
                     else []
                 ),
-                diagnostic_unjailed=args.diagnostic_unjailed,
             )
         session.command(
             "image",
@@ -268,7 +266,7 @@ def main():
             lambda: all(not process(record) for record in identities.values()), 30
         )
         report.check("all_owned_instances_and_observed_processes_are_removed")
-        report.succeed(diagnostic=args.diagnostic_unjailed)
+        report.succeed()
 
 
 if __name__ == "__main__":

@@ -194,7 +194,6 @@ def cluster_suite(args):
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             worker=False,
         )
@@ -377,7 +376,7 @@ def cluster_suite(args):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument(
         "--cluster",
         action="store_true",
@@ -396,7 +395,6 @@ def main():
             args.capsid.resolve(),
             root,
             output,
-            args.diagnostic_unjailed,
             args.assets.resolve(),
             daemon_args=["--edge", f"127.0.0.1:{edge}"],
         )

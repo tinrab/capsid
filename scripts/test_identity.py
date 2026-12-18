@@ -31,7 +31,7 @@ def kid(token):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets", "diagnostic-unjailed")
+    parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
     with suite(args, "capsid-i-") as report:
@@ -43,7 +43,6 @@ def main():
             args.capsid,
             root,
             report.directory,
-            args.diagnostic_unjailed,
             guest_assets=args.assets,
             daemon_args=["--seal-file", key],
         )

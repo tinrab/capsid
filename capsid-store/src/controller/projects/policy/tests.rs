@@ -7,7 +7,7 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime,
+    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode,
     cluster::Labels,
     gpu::Kind,
     placement::Tolerations,
@@ -97,7 +97,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             guest_assets: None,
-            diagnostic_unjailed: true,
+            mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
                 labels: Labels::try_from(labels)?,

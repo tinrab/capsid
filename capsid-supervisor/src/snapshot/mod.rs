@@ -676,7 +676,7 @@ fn freeze(
         let status = checkpoint::prepare(config, vm, checkpoint)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
-        checkpoint::pause_and_snapshot(config, vm, STAGE)?;
+        checkpoint::pause_and_snapshot(vm, STAGE)?;
         // The disk must be copied while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
         let target = staging.join(PRIVATE_DISK);

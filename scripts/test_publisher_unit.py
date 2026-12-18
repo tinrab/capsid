@@ -48,14 +48,13 @@ def publishers():
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "cpub", unjailed=False) as report:
+    with suite(args, "cpub") as report:
         report["uid"] = os.geteuid()
         known = set(publishers())
         session = CliSession(
             args.capsid.resolve(),
             report.root,
             report.directory,
-            False,
             args.assets.resolve(),
         )
         report.defer(session.stop_daemon)
