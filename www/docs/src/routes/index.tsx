@@ -3,6 +3,7 @@ import { DynamicCodeBlock } from 'fumadocs-ui/components/dynamic-codeblock';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { type KeyboardEvent, useRef, useState } from 'react';
 
+import { Logo } from '@/components/logo';
 import { cn } from '@/lib/cn';
 import { baseOptions } from '@/lib/layout.shared';
 
@@ -218,8 +219,8 @@ function Home() {
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-20 px-5 pt-16 pb-24 md:px-8 md:pt-24">
         <section className="flex flex-col gap-6">
           <hgroup className="flex flex-col gap-3">
-            <h1 className="text-5xl leading-none font-semibold tracking-tight md:text-7xl">
-              Capsid
+            <h1>
+              <Logo className="h-14 md:h-20" />
             </h1>
             <p className="text-2xl font-medium tracking-tight text-balance md:text-3xl">
               Universal workload orchestrator

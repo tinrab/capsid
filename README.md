@@ -1,4 +1,9 @@
-# Capsid
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-text-light.svg">
+    <img height="200" src="./assets/logo-text-dark.svg" alt="Capsid">
+  </picture>
+</p>
 
 <p align="center">
     Universal workload orchestrator.

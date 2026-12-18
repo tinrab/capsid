@@ -32,6 +32,11 @@ The site has four tabs, each a folder in `content/docs` with `"root": true` in i
 
 `python3 scripts/check_docs.py`, from the repository's root, checks the links between pages, and `just lint` runs it.
 
+## Logos and favicons
+
+The logos come from the repository's `assets`, which pages import as `@assets/...`.
+`pnpm favicons` writes `favicon.svg`, `favicon.ico`, and `apple-touch-icon.png` into `public` from `assets/logo-dark.svg`; run it after the logo changes and commit the result.
+
 ## Checking and formatting
 
 `pnpm lint` runs Oxlint and `pnpm format` runs Oxfmt, configured in `.oxlintrc.json` and `.oxfmtrc.json`.

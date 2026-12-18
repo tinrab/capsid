@@ -11,7 +11,8 @@
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "format": "oxfmt",
-    "format:check": "oxfmt --check"
+    "format:check": "oxfmt --check",
+    "favicons": "node scripts/favicons.ts"
   },
   "dependencies": {
     "@tanstack/react-router": "1.170.46",
@@ -38,6 +39,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "alchemy": "2.0.0-beta.85",
     "effect": "4.2.1",
+    "favicons": "^7.3.1",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "tailwindcss": "^4.3.5",
