@@ -24,7 +24,7 @@ use tokio::{
 use crate::{
     body::{self, Body},
     executor::Breach,
-    invocation::Answer,
+    invocation::{Answer, Event, HttpRequest},
     server,
     tests::{
         ANSWER_TIMEOUT, Unexpected,
@@ -541,9 +541,9 @@ async fn test_a_script_that_keeps_its_pieces_breaks_its_memory_limit() -> Result
                     const { pathname } = new URL(request.url);
                     const kept = [];
                     let bytes = 0;
-                    for await (const piece of pieces(400)) {
+                    for await (const piece of request.body ?? pieces(400)) {
                         bytes += piece.length;
-                        if (pathname === "/keep") kept.push(piece);
+                        if (pathname !== "/") kept.push(piece);
                     }
                     return new Response(`${bytes >> 20}`);
                 },
@@ -557,5 +557,17 @@ async fn test_a_script_that_keeps_its_pieces_breaks_its_memory_limit() -> Result
         invoke(&pool, &version, get("/keep")).await?,
         Answer::Exceeded(Breach::Memory)
     ));
+
+    // The pieces that the host hands over count too.
+    let (writer, reader) = body::channel();
+    tokio::spawn(async move { while writer.write(Bytes::from(vec![1; 1 << 20])).await.is_ok() {} });
+    let sent = Event::Fetch(HttpRequest {
+        method: "POST".to_owned(),
+        url: "http://scripts.example/keep".to_owned(),
+        headers: Vec::new(),
+        body: Body::stream(reader),
+    });
+    let answer = time::timeout(ANSWER_TIMEOUT, invoke(&pool, &version, sent)).await??;
+    assert!(matches!(answer, Answer::Exceeded(Breach::Memory)));
     Ok(())
 }
