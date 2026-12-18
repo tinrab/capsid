@@ -91,16 +91,23 @@ pub struct Control {
     pub phase: Phase,
 }
 
+impl Phase {
+    // Where the restarts of a new execution begin.
+    pub fn initial(policy: Policy) -> Self {
+        if policy.is_never() {
+            Self::Disabled
+        } else {
+            Self::Watching {
+                running_since: None,
+            }
+        }
+    }
+}
+
 impl Control {
     pub fn new(policy: Policy) -> Self {
         Self {
-            phase: if policy.is_never() {
-                Phase::Disabled
-            } else {
-                Phase::Watching {
-                    running_since: None,
-                }
-            },
+            phase: Phase::initial(policy),
             ..Self::default()
         }
     }

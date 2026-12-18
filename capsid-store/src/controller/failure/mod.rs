@@ -177,13 +177,18 @@ impl ControllerStore {
     }
 
     // Records what a lost worker can no longer report: its executions
-    // failed, its removals finished, and its volumes' deletions done.
+    // failed, the sandboxes that slept there too, its removals finished, and
+    // its volumes' deletions done.
     pub fn settle_lost_workers(&mut self) -> Result<()> {
         let lost = self.list_lost_workers()?;
         for worker in lost {
             let instances: Vec<Instance> =
                 records::list(&self.connection, ON_WORKER, [worker.node])?;
-            for instance in instances {
+            for mut instance in instances {
+                if instance.sleep.is_some() && instance.desired != DesiredState::Absent {
+                    instance = self.lose_sleep(instance.id)?;
+                }
+
                 let observed = if instance.desired == DesiredState::Absent {
                     ObservedState::Removed
                 } else if matches!(

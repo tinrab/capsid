@@ -68,16 +68,20 @@ impl ApiState {
     pub(crate) async fn awake(&self, target: &str) -> Result<Instance> {
         let deadline = time::Instant::now() + WAKE_TIMEOUT;
         let mut target = target.to_owned();
+        let mut slept = false;
         loop {
             let instance = self
                 .call_worker(|| Wake {
                     target: target.clone(),
                 })
                 .await?;
-            if instance.awake() {
+            // One whose checkpoint can't bring it back no longer sleeps, but
+            // still has to boot.
+            if instance.serves_traffic() || !slept && instance.awake() {
                 return Ok(instance);
             }
 
+            slept = true;
             if time::Instant::now() >= deadline {
                 return Err(not_awake(&instance));
             }

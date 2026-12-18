@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_authority::Changed;
+use capsid_authority::{Changed, Commits, Order};
 use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic};
@@ -13,7 +13,9 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceId, RuntimeMode, WorkloadId,
+    load::{Load, Reporter},
     publication::{Publication, PublicationTarget},
+    time::UnixMillis,
     workload::{Lifecycle, Replica, Revision, State, UpdateStatus, Workload},
 };
 use capsid_proxy::{ingress, routes};
@@ -91,8 +93,6 @@ impl Publishers {
 
         state.clear_stop()?;
         state.configure(&revision.spec.launch.published_ports, &revision.spec.tcp)?;
-        state.admit(&store.admission(workload)?)?;
-
         let ready = self.ready_targets(store, workload)?;
         self.ensure_publisher(workload.id)?;
         let split = workload
@@ -100,7 +100,11 @@ impl Publishers {
             .as_ref()
             .and_then(UpdateStatus::split);
         let route = store.publish_route(workload.id, ready.clone(), split)?;
-        PublisherState::new(&self.root, workload.id).mirror(&route)?;
+        let state = PublisherState::new(&self.root, workload.id);
+        state.mirror(&route)?;
+        // After the route, so a held connection finds a replica that just woke
+        // before the publisher stops holding.
+        state.admit(&store.admission(workload)?)?;
         ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
@@ -249,6 +253,39 @@ pub fn withdrawn(
             .then_some(publication));
     }
     Ok(stopped(root, store, id)?.then_some(publication))
+}
+
+// Takes in what the publisher on this host counted, and returns the generation
+// of the policy it follows; None if it has not counted lately.
+pub(crate) fn read_load(
+    root: &StateRoot,
+    commits: &Commits,
+    id: WorkloadId,
+    wall: UnixMillis,
+    now: Instant,
+) -> Result<Option<u64>> {
+    let Some(sample) = publication::connection_sample(root, id, wall)? else {
+        return Ok(None);
+    };
+    let age = Duration::from_millis(wall.as_ms() - sample.collected_at.as_ms());
+    let order = Order {
+        run: sample.process.start_ticks,
+        sequence: sample.collected_at.as_ms(),
+    };
+    let load = Load {
+        route: sample.route_generation,
+        admission: sample.admission,
+        waiting: sample.waiting,
+        active: sample.connections,
+    };
+    commits.loads().record(
+        id,
+        Reporter::Publisher,
+        order,
+        load,
+        now.checked_sub(age).unwrap_or(now),
+    );
+    Ok(Some(sample.admission))
 }
 
 #[cfg(test)]

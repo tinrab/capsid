@@ -245,11 +245,23 @@ fn refusal(
 // replica to ask who may call it, so its template answers.
 struct Wakeable {
     workload: WorkloadId,
+
+    // The ordinals that a call wakes by name: one that sleeps comes back, and a
+    // service scaled to zero has none to name.
+    sleeping: Vec<u16>,
+
     egress: EgressPolicy,
     attachment: Attachment,
 }
 
 impl Wakeable {
+    fn addressed(&self, addressed: Addressed) -> bool {
+        match addressed {
+            Addressed::Service => true,
+            Addressed::Ordinal(ordinal) => self.sleeping.contains(&ordinal),
+        }
+    }
+
     fn admits(&self, caller: &Party, serving: Serving, binding: &ServicePort) -> bool {
         self.attachment.network == serving.network
             && self.attachment.provide.contains(binding)
@@ -542,6 +554,13 @@ impl ControllerStore {
                 Addressed::Service => None,
             })
             .collect();
+        let wakes = ready.is_empty()
+            && self.wakeable()?.iter().any(|service| {
+                bindings.iter().any(|binding| {
+                    Serving::of(&networks, &network, binding)
+                        .is_some_and(|serving| service.admits(&caller, serving, binding))
+                })
+            });
         let mut instances: Vec<String> = ready
             .iter()
             .map(|backend| backend.instance.id.to_string())
@@ -553,6 +572,7 @@ impl ControllerStore {
             address: service.address,
             ports: bindings.iter().map(|binding| binding.port).collect(),
             ready: to_u16(ready.len(), "ready service instances")?,
+            wakes,
             ordinals,
             version,
         })
@@ -578,6 +598,7 @@ impl ControllerStore {
             {
                 wakeable.push(Wakeable {
                     workload: workload.id,
+                    sleeping: self.sleeping_ordinals(&workload)?,
                     egress: launch.egress,
                     attachment,
                 });
@@ -630,13 +651,12 @@ impl ControllerStore {
                         service: serving.map_or(service.id, |serving| serving.service),
                         backends: backends.iter().map(|backend| backend.endpoint()).collect(),
                         canary: canary(&backends),
-                        // An ordinal name is for a replica that is always there.
                         wakes: serving
-                            .filter(|_| addressed == Addressed::Service)
                             .and_then(|serving| {
-                                wakeable
-                                    .iter()
-                                    .find(|service| service.admits(caller, serving, binding))
+                                wakeable.iter().find(|service| {
+                                    service.addressed(addressed)
+                                        && service.admits(caller, serving, binding)
+                                })
                             })
                             .map(|service| service.workload),
                     });

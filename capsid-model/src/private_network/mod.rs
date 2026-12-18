@@ -528,6 +528,10 @@ pub struct ServiceView {
 
     pub ready: u16,
 
+    // None is ready, and a call waits until one is.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub wakes: bool,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordinals: Vec<OrdinalView>,
 

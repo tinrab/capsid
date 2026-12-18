@@ -3,6 +3,7 @@ pub mod egress;
 pub mod management;
 pub mod oidc;
 pub mod scripts;
+pub mod sleepers;
 pub mod workspace;
 
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};

@@ -7,7 +7,7 @@ use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
-    guest::{DURABLE_KEY_VARIABLE, LOOPBACK},
+    guest::DURABLE_KEY_VARIABLE,
     identity::Delivery,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     path, reason, secrets,
@@ -25,7 +25,6 @@ use crate::{
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
     identity::{self, Identity},
-    inbound,
     lifecycle::Init,
     process::{LaunchContext, Sink, spawn, validate_command},
     sessions, volumes,
@@ -590,12 +589,12 @@ impl Agent {
         false
     }
 
-    pub(crate) fn activity(&self) -> Result<GuestResult> {
+    pub(crate) fn activity(&self) -> GuestResult {
         let busy = self.execs.values().any(|exec| exec.process.is_running())
             || self.sessions.values().any(|exec| exec.session.active())
             || self.wakefulness.held(Instant::now())
-            || inbound::connected(LOOPBACK.port())?;
-        Ok(GuestResult::Activity { busy })
+            || self.carried.any();
+        GuestResult::Activity { busy }
     }
 
     pub(crate) fn exec_status(&self, exec_id: &str) -> GuestResult {

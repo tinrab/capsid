@@ -87,6 +87,7 @@ curl -s 'http://127.0.0.1:7377/v1/self/events?after=0&wait_ms=30000'
 ## Private services
 
 `GET /v1/services/NAME` returns the address of a service that the sandbox may call, the ports, and how many backends are ready.
+`wakes` is true when none is ready but a call would wait for one to wake or start.
 To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
 
 ## Ledgers

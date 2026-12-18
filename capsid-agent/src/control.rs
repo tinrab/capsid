@@ -23,7 +23,12 @@ struct Attachments {
 impl Attachments {
     fn start(boot: &BootConfig, transport: &Transport, agent: &Agent) -> Result<Self> {
         Ok(Self {
-            forwarding: Forwarding::start(transport, &boot.tcp_ports, agent.attempt())?,
+            forwarding: Forwarding::start(
+                transport,
+                &boot.tcp_ports,
+                agent.attempt(),
+                agent.carried().clone(),
+            )?,
             sessions: sessions::Service::start(
                 transport,
                 agent.session_registry().clone(),

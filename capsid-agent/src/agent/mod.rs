@@ -36,6 +36,7 @@ use crate::{
     barrier::Barrier,
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
+    forwarding::Carried,
     identity::ApplicationRoot,
     lifecycle::{Init, Progress, Restart, Sidecars},
     process::{
@@ -190,6 +191,7 @@ pub(crate) struct Agent {
     execs: BTreeMap<String, RetainedExec>,
     sessions: BTreeMap<String, RetainedSession>,
     session_registry: sessions::Registry,
+    carried: Carried,
     logs: Arc<Mutex<LogBuffer>>,
     stop_deadline: Option<Instant>,
     exit: Exit,
@@ -237,6 +239,7 @@ impl Agent {
             execs: BTreeMap::new(),
             sessions: BTreeMap::new(),
             session_registry: sessions::Registry::default(),
+            carried: Carried::default(),
             logs: Arc::new(Mutex::new(LogBuffer::default())),
             stop_deadline: None,
             exit: Exit::Pending,
@@ -249,6 +252,10 @@ impl Agent {
 
     pub(crate) fn session_registry(&self) -> &sessions::Registry {
         &self.session_registry
+    }
+
+    pub(crate) fn carried(&self) -> &Carried {
+        &self.carried
     }
 
     // Whether the application stopped itself, as one does that can be saved after
@@ -521,7 +528,7 @@ impl Agent {
             GuestAction::Arm { settings } => self.arm(id, *settings),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
             GuestAction::ExecStatus { exec_id } => Ok(self.exec_status(&exec_id)),
-            GuestAction::Activity => self.activity(),
+            GuestAction::Activity => Ok(self.activity()),
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),

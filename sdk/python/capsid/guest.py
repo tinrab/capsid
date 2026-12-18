@@ -268,6 +268,7 @@ def hold(seconds: float, client: Client | None = None) -> None:
 class Service:
     """A private service this sandbox may call, and how many backends are ready.
 
+    `wakes` is true when none is ready but a call waits for one to wake.
     `ordinals` lists each ordinal name's `address` and whether its replica is
     `ready`. No backend is named.
     """
@@ -277,6 +278,7 @@ class Service:
         self.address: str = view["address"]
         self.ports: list[int] = list(view["ports"])
         self.ready: int = view["ready"]
+        self.wakes: bool = view.get("wakes", False)
         self.ordinals: list[dict[str, Any]] = list(view.get("ordinals", []))
         self.version: str = view["version"]
         self._client = client

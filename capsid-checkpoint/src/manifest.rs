@@ -1,4 +1,4 @@
-use std::{env::consts::ARCH, fs, path::Path};
+use std::{env::consts::ARCH, fs, os::unix::fs::MetadataExt as _, path::Path};
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
@@ -6,7 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, outer_uid};
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
-    checkpoint::{Artifact, Compatibility, Manifest},
+    checkpoint::{Artifact, Compatibility, Manifest, Modified},
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -38,6 +38,9 @@ pub struct CaptureFailure {
     pub checkpoint: CheckpointId,
     pub source_resumed: bool,
     pub error: String,
+
+    // The guest was busy again, so an idle capture didn't start.
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +54,9 @@ pub struct CaptureIntent {
     pub in_place: bool,
 
     pub keep_running: bool,
+
+    // Only if the guest is still idle.
+    pub idle: bool,
 }
 
 // A capture that left its sandbox running, which the worker can't tell from
@@ -102,6 +108,14 @@ pub fn verify_manifest(
         }
     }
     Ok(())
+}
+
+pub(crate) fn modified(disk: &Path) -> Result<Modified> {
+    let metadata = fs::metadata(disk)?;
+    Ok(Modified {
+        seconds: metadata.mtime(),
+        nanoseconds: metadata.mtime_nsec(),
+    })
 }
 
 // The files of a checkpoint with what its manifest records of each: the

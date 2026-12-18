@@ -64,6 +64,20 @@ pub struct Manifest {
     // idle checkpoint leaves its volumes where they are and has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<Artifact>,
+
+    // When each volume that an idle checkpoint leaves was last written, in the
+    // order of the mounts. The guest's memory expects them unchanged, and
+    // another sandbox may mount them meanwhile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_volumes: Vec<Modified>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Modified {
+    pub seconds: i64,
+
+    pub nanoseconds: i64,
 }
 
 impl Manifest {
@@ -95,6 +109,10 @@ pub enum State {
         error: String,
 
         source_running: bool,
+
+        // An idle capture found the sandbox in use and left it alone.
+        #[serde(default, skip_serializing_if = "is_default")]
+        busy: bool,
     },
 
     Deleting,
@@ -177,6 +195,11 @@ pub struct Checkpoint {
     // and is never forked, exported, or moved.
     #[serde(default, skip_serializing_if = "is_default")]
     pub in_place: bool,
+
+    // The capture is for idleness alone, so a guest that is busy again by then
+    // refuses it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub idle: bool,
 
     // The capture paused the sandbox and let it go on, so it never stopped.
     #[serde(default, skip_serializing_if = "is_default")]

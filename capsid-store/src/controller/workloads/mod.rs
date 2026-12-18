@@ -287,6 +287,36 @@ pub(crate) fn update_workload(
     events::record(connection, before.as_ref(), workload, wall)
 }
 
+// Whether the replica `instance` may sleep: it is the one its service wants,
+// on the current template, with nothing under way that replaces it.
+pub(crate) fn check_settled(workload: &Workload, instance: &Instance) -> Result<()> {
+    if workload.job.is_some() || workload.system || workload.desired_replicas > 1 {
+        return Err(StoreError::conflict(
+            "only the replica of a service with one replica can sleep",
+        ));
+    }
+
+    let settled = workload.state == Lifecycle::Active
+        && workload.replicas.iter().any(|replica| {
+            replica.state
+                == State::Bound {
+                    instance: instance.id,
+                }
+                && replica.generation == workload.template_generation
+                && replica
+                    .rollout
+                    .as_ref()
+                    .is_none_or(|rollout| rollout.phase.terminal())
+        });
+    if !settled {
+        return Err(StoreError::busy(format!(
+            "service {} is replacing this replica; it can sleep once that is done",
+            workload.name
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {
     records::get(connection, OWNER, [instance])
 }
@@ -366,6 +396,11 @@ impl ControllerStore {
         let operation = cleanup_request(&tx, instance, request, action)?;
         tx.commit()?;
         Ok(operation)
+    }
+
+    // The workload that `instance` is a replica of.
+    pub fn replica_workload(&self, instance: InstanceId) -> Result<Option<Workload>> {
+        owner(&self.connection, instance)
     }
 
     pub fn publication_memory_mib(&self) -> Result<u64> {

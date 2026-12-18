@@ -42,16 +42,22 @@ pub(crate) fn increment(value: u64) -> Result<u64> {
         .ok_or_else(|| StoreError::conflict("workload generation exhausted"))
 }
 
-pub(crate) fn validate_count(count: u16, exclusive: bool) -> Result<()> {
+pub(crate) fn validate_count(count: u16, template: &Template) -> Result<()> {
     if count > MAX_REPLICAS {
         return Err(StoreError::invalid(format!(
             "service replicas must be 0..{MAX_REPLICAS}"
         )));
     }
 
-    if count > 1 && exclusive {
+    if count > 1 && template.launch.has_exclusive_storage() {
         return Err(StoreError::conflict(
             "exclusive volumes and workspace writers permit at most one replica",
+        ));
+    }
+
+    if count > 1 && template.sleep_after_ms.is_some() {
+        return Err(StoreError::conflict(
+            "a service with sleep_after_ms has at most one replica",
         ));
     }
     Ok(())
@@ -235,7 +241,9 @@ pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u
                 instance.restart.phase = Phase::Suspended;
                 update_instance(tx, &instance)?;
             }
+            // A sleeping one gives up its checkpoint first (`remove_launch`).
             if instance.desired != DesiredState::Absent
+                && instance.sleep.is_none()
                 && !matches!(instance.observed, ObservedState::Running { .. })
             {
                 cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;

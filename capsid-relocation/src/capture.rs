@@ -130,6 +130,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         record.state = State::Failed {
             error: failure.error,
             source_running: failure.source_resumed,
+            busy: failure.busy,
         };
         return Ok(());
     }
@@ -156,6 +157,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
                 record.state = State::Failed {
                     error,
                     source_running: true,
+                    busy: false,
                 };
             }
         }
@@ -192,6 +194,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
                 record.state = State::Failed {
                     error,
                     source_running: false,
+                    busy: false,
                 };
             }
         }
@@ -234,6 +237,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
                 source_attempt: record.source_attempt,
                 in_place: record.in_place,
                 keep_running: record.keep_running,
+                idle: record.idle,
             },
         )?;
     }

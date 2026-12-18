@@ -303,6 +303,7 @@ pub(crate) fn workload_spec(
             actions: BTreeMap::new(),
             launch,
             seed: None,
+            sleep_after_ms: None,
         },
     }
 }

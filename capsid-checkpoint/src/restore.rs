@@ -33,7 +33,7 @@ use crate::{
     capture,
     conversion::to_u64,
     keys,
-    manifest::{validate, verify_manifest},
+    manifest::{modified, validate, verify_manifest},
     opened,
     pages::{PageServer, Pieces},
     transfer::{self, lazy},
@@ -111,7 +111,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         || manifest.source_attempt != restore.source_attempt
         || manifest.source_attempt == config.attempt
         || manifest.mode != config.mode
-        || manifest.volumes.len() != manifest.spec.mounts.len()
+        || manifest.volumes.len() + manifest.left_volumes.len() != manifest.spec.mounts.len()
         || (restore.fork && restore.fills.len() != manifest.volumes.len())
     {
         return Err(Error::invalid(
@@ -127,6 +127,15 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         return Err(Error::invalid(
             "checkpoint was captured with another configuration of its instance",
         ));
+    }
+
+    for (mount, left) in config.spec.mounts.iter().zip(&manifest.left_volumes) {
+        if modified(&root.volume(mount.volume).data())? != *left {
+            return Err(Error::conflict(format!(
+                "volume {} was written to since the checkpoint",
+                mount.volume
+            )));
+        }
     }
 
     verify_manifest(
@@ -151,7 +160,9 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     {
         let copy = opened::ensure(root, &manifest, &key, &lock)?;
         opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
-        restore_volumes(root, config, |index| Ok(copy.join(volume_disk(index))))?;
+        restore_volumes(root, config, &manifest, |index| {
+            Ok(copy.join(volume_disk(index)))
+        })?;
         Memory::Linked
     } else {
         served(&directory, &manifest, &key, vm, config.mode, None)?
@@ -160,7 +171,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     // which a copy that is still arriving already holds whole.
     if let Memory::Served(_) = &memory {
         let opened = vm.join(RESTORE_VOLUME);
-        restore_volumes(root, config, |index| {
+        restore_volumes(root, config, &manifest, |index| {
             let name = volume_disk(index);
             fs::remove_file(&opened).ignore_not_found()?;
             keys::open(
@@ -185,16 +196,19 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
 
 // Puts each volume back as the checkpoint holds it, from the file `source`
 // gives for its mount: a fork fills its new volumes, and a restore rolls its
-// instance's volumes back, since the guest's memory expects those bytes.
+// instance's volumes back, since the guest's memory expects those bytes. An
+// idle checkpoint holds none.
 fn restore_volumes(
     root: &StateRoot,
     config: &SupervisorConfig,
+    manifest: &Manifest,
     mut source: impl FnMut(usize) -> Result<PathBuf>,
 ) -> Result<()> {
     let Some(restore) = &config.restore else {
         return Ok(());
     };
-    for (index, mount) in config.spec.mounts.iter().enumerate() {
+    let mounts = config.spec.mounts.iter().enumerate();
+    for (index, mount) in mounts.take(manifest.volumes.len()) {
         let source = source(index)?;
         match restore.fills.get(index) {
             Some(fill) if restore.fork => {

@@ -25,7 +25,8 @@ pub struct ActionRun {
 
 impl ControllerStore {
     // Picks the replica of `target` that runs `action`: the one with
-    // `ordinal`, or the lowest ready one, and records the run as an event.
+    // `ordinal`, or the lowest ready one, and records the run as an event. A
+    // sleeping one counts, since the command wakes it.
     pub fn start_action(
         &mut self,
         target: impl Into<Target<WorkloadId>>,
@@ -46,7 +47,7 @@ impl ControllerStore {
                 && ordinal.is_none_or(|ordinal| ordinal == replica.ordinal)
             {
                 let instance = instances::find(&tx, instance)?;
-                if instance.serves_traffic() {
+                if instance.serves_traffic() || instance.sleep.is_some() {
                     ready.push((replica.ordinal, instance));
                 }
             }

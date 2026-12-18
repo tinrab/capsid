@@ -145,6 +145,10 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<String>,
 
+    // How long the one replica of a service stays idle before it sleeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_after_ms: Option<u64>,
+
     #[serde(flatten)]
     pub launch: Launch,
 }
@@ -208,6 +212,12 @@ impl Validate for Spec {
                 "exclusive volumes and workspace writers permit at most one replica",
             ));
         }
+
+        if self.replicas > 1 && self.template.sleep_after_ms.is_some() {
+            return Err(Error::invalid(
+                "sleep_after_ms requires a service with one replica",
+            ));
+        }
         self.template.validate()
     }
 }
@@ -215,6 +225,12 @@ impl Validate for Spec {
 impl Template {
     pub fn validate_autoscale(&self, policy: &autoscale::Policy) -> Result<()> {
         policy.validate()?;
+        if self.sleep_after_ms.is_some() {
+            return Err(Error::invalid(
+                "sleep_after_ms and autoscaling don't go together; min_replicas = 0 stops an idle service",
+            ));
+        }
+
         if policy.max_replicas > MAX_REPLICAS {
             return Err(autoscale::replica_bounds());
         }
@@ -376,7 +392,7 @@ impl Template {
         RunSpec {
             name,
             auto_remove: false,
-            sleep_after_ms: None,
+            sleep_after_ms: self.sleep_after_ms,
             launch: self.launch.clone(),
         }
     }
@@ -433,6 +449,10 @@ impl Validate for Template {
                     "a seeded workload's volumes come from its claims",
                 ));
             }
+        }
+
+        if self.sleep_after_ms.is_some() && self.kind != Kind::Service {
+            return Err(Error::invalid("only a service takes sleep_after_ms"));
         }
 
         if launch
@@ -751,6 +771,48 @@ mod tests {
         ] {
             assert_eq!(
                 system(refused.clone())?
+                    .validate()
+                    .map_err(|error| error.category()),
+                Err(Category::InvalidInput),
+                "{refused}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_only_a_service_with_one_replica_sleeps() -> Result {
+        let with = |extra: serde_json::Value| -> Result<Spec> {
+            let mut value = serde_json::json!({
+                "name": "db", "kind": "service", "image": "postgres", "egress": "none",
+                "published_ports": ["5432:5432"],
+                "sleep_after_ms": 600_000,
+            });
+            if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+                value.extend(extra.clone());
+            }
+            Ok(serde_json::from_value(value)?)
+        };
+        let spec = with(serde_json::json!({}))?;
+        spec.validate()?;
+        with(serde_json::json!({"replicas": 0}))?.validate()?;
+        assert_eq!(
+            spec.template.run(RevisionId::new()).sleep_after_ms,
+            Some(600_000)
+        );
+
+        for refused in [
+            serde_json::json!({"replicas": 2}),
+            serde_json::json!({"kind": "job", "published_ports": []}),
+            serde_json::json!({"kind": "system", "published_ports": []}),
+            serde_json::json!({"runtime": "gvisor"}),
+            serde_json::json!({"sleep_after_ms": 1_000}),
+            serde_json::json!({"autoscale": {
+                "min_replicas": 0, "max_replicas": 1, "source": {"kind": "connections", "connections_per_replica": 10},
+            }}),
+        ] {
+            assert_eq!(
+                with(refused.clone())?
                     .validate()
                     .map_err(|error| error.category()),
                 Err(Category::InvalidInput),

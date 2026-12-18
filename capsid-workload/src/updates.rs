@@ -22,6 +22,10 @@ pub fn remove_launch(
 ) -> Result<bool> {
     if let Some(creation) = context.store.get_creation(request)? {
         let instance = creation.instance;
+        if !forget_sleep(context, &instance)? {
+            return Ok(false);
+        }
+
         match instance.observed {
             ObservedState::Removed => return Ok(true),
             _ if instance.desired == DesiredState::Absent => {}
@@ -43,6 +47,20 @@ pub fn remove_launch(
         context.store.cancel_run(request)?;
     }
     Ok(true)
+}
+
+// Discards the checkpoint that an instance about to go sleeps in; false while
+// the instance is still falling asleep or waking.
+fn forget_sleep(context: &mut Context<'_>, instance: &Instance) -> Result<bool> {
+    if instance.sleep.is_none() {
+        return Ok(true);
+    }
+
+    match context.store.discard_sleep(instance.id) {
+        Ok(()) => Ok(true),
+        Err(error) if error.category() == Category::Busy => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: RequestId) -> Result<()> {
@@ -252,6 +270,10 @@ fn prepare(
     }
 
     if rollout.settings.strategy == UpdateStrategy::StopBeforeStart {
+        if !forget_sleep(context, old)? {
+            return Ok(());
+        }
+
         context
             .store
             .service_request(old.id, rollout.stop, OperationKind::Stop)?;

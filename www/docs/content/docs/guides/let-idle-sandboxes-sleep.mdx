@@ -7,7 +7,7 @@ A sandbox that waits between an agent's tool calls holds its whole memory on a w
 With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it, with its memory and programs, and stops its VM.
 The next command against it wakes it from where it was, so the caller sees a slower first call and nothing else.
 
-Sleeping works for standalone Firecracker sandboxes.
+Sleeping works for standalone Firecracker sandboxes, and for [services with one replica](#services).
 
 ## Start a sandbox that sleeps
 
@@ -29,13 +29,13 @@ capsid exec box -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/
 A sandbox is busy while any of these is true:
 
 - a command runs in it, including one started with `capsid exec -d` and an SSH shell;
-- a TCP connection into one of its listening ports is open, such as one from `capsid forward`, SSH port forwarding, or a published port;
+- a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, SSH port forwarding, a published port, or a [private service](/docs/guides/connect-services);
 - a program in it holds it awake.
 
 Ten minutes after the last of these ends, the sandbox sleeps.
 Its worker checks every 2 seconds, and a sandbox that just started or woke counts as idle from then.
 
-Programs that use the CPU on their own don't count.
+Programs that use the CPU on their own don't count, nor do health checks and connections between the sandbox's own programs, such as a web server's to a Redis beside it.
 To keep a background job awake, run it with `capsid exec -d`, or let it hold the sandbox awake itself:
 
 ```python
@@ -81,9 +81,13 @@ still running
 `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH and SFTP through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), and `capsid start` all wake a sleeping sandbox and wait for it.
 `capsid logs` and `capsid inspect` don't.
 
+A wake counts against the project's [quota](/docs/reference/profiles) as a start does.
+If the project has no room left for the sandbox, the call fails with `quota_exceeded`, and the sandbox stays asleep with its memory saved.
+
 The wake waits up to 2 minutes.
 If its worker has no memory free for it by then, the call fails with the reason, and the sandbox keeps waiting until there is room.
 A sleeping sandbox stays on the worker it slept on.
+When that worker is [drained](/docs/guides/drain-or-replace-a-host), the sandbox wakes and then moves.
 
 A wake starts a new attempt of the same instance, with the same name, files, and memory.
 Its clock is set again, and its kernel gets fresh random bytes.
@@ -101,6 +105,28 @@ for event in capsid.lifecycle():
 ```
 
 The [guest API](/docs/reference/guest-api#sleep-and-wake) has the events.
+
+## Services
+
+A service with one replica sleeps too, with `sleep_after_ms` in its [manifest](/docs/reference/manifest):
+
+```toml
+name = "db"
+kind = "service"
+image = "docker.io/library/postgres:17"
+sleep_after_ms = 600000 # ten minutes
+```
+
+The replica keeps its place in the service while it sleeps, with its volumes and its instance ID, and nothing starts another one for it.
+`capsid ps` shows it as `sleeping`, under the name `wl-` and an ID.
+
+Anyone who uses the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call from a [private network](/docs/guides/connect-services), by the service's name or the replica's numbered name.
+The caller's connection waits until the replica runs, for up to `--wait-timeout` on a route and a minute elsewhere, so a client with a short timeout of its own may have to try again.
+`capsid exec` with the instance ID wakes it as well.
+
+Deploying a new revision while the replica sleeps starts a new one, awake, and throws the saved memory away.
+A service can't take `sleep_after_ms` together with `autoscale` or more than one replica.
+To stop a stateless service that nobody calls, scale it to zero with `min_replicas = 0` instead, as [Deploy a web service](/docs/guides/deploy-a-web-service#stop-it-when-nobody-uses-it) shows.
 
 ## Lifetimes
 
@@ -128,7 +154,7 @@ The files stay, and the next `capsid start` boots it afresh.
 A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-and-fork) in place:
 
 - it runs in Firecracker;
-- no workload, pool, or job owns it;
+- no pool or job owns it, and a service that owns it has one replica;
 - it wasn't started with `--rm`;
 - it has no shared workspace or issued database users.
 

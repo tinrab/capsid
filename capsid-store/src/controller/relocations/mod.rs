@@ -13,7 +13,9 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints, durables, failure, functions,
+        ControllerStore,
+        checkpoints::{self, Use},
+        durables, failure, functions,
         instances::{self, update_instance},
         pools,
         workloads::{self, budget, moves},
@@ -134,7 +136,7 @@ fn first_step(
             },
             instance,
             None,
-            false,
+            Use::Kept,
         )?;
         return Ok((Some(checkpoint.id), Vec::new(), State::Checkpointing));
     }

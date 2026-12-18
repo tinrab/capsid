@@ -533,9 +533,8 @@ fn replica_of(
     workload: &Workload,
     instance: &Instance,
     request: &CreateRequest,
-    in_place: bool,
 ) -> Result<ReplicaOf> {
-    if !request.keep_running || in_place {
+    if !request.keep_running {
         return Err(StoreError::conflict(
             "a workload's replica can only be checkpointed with keep_running",
         ));
@@ -548,23 +547,41 @@ fn replica_of(
             "checkpoints take a replica that serves its workload",
         ));
     };
-    check_firecracker(instance)?;
-    check_capturable(connection, instance)?;
-    check_running(instance)?;
+    check_replica(connection, instance)?;
     Ok(ReplicaOf {
         workload: workload.id,
         ordinal: replica.ordinal,
     })
 }
 
+fn check_replica(connection: &Connection, instance: &Instance) -> Result<()> {
+    check_firecracker(instance)?;
+    check_capturable(connection, instance)?;
+    check_running(instance)
+}
+
 // Records a checkpoint of a running instance and the stop that captures it.
+// What a capture is for, which decides what its checkpoint may become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Use {
+    // An operator's or a move's.
+    Kept,
+
+    // Its sandbox comes back from it, whoever uses the sandbox now.
+    InPlace,
+
+    // The same, unless the sandbox is in use again by then.
+    Idle,
+}
+
 pub(crate) fn insert(
     tx: &Connection,
     request: &CreateRequest,
     instance: &Instance,
     created_by: Option<Principal>,
-    in_place: bool,
+    purpose: Use,
 ) -> Result<Checkpoint> {
+    let in_place = purpose != Use::Kept;
     // A restored guest would hold the password of a user the attempt's end
     // dropped.
     if !instance.spec.secrets.credentials.is_empty() {
@@ -580,11 +597,19 @@ pub(crate) fn insert(
     }
 
     validate_name(request.name.as_deref())?;
-    let replica = if let Some(workload) = workloads::owner(tx, instance.id)? {
-        Some(replica_of(tx, &workload, instance, request, in_place)?)
-    } else {
-        check_standalone(tx, instance)?;
-        None
+    // A replica sleeps in a checkpoint like any sandbox's: `replica` marks one
+    // that only forks, which this one never does.
+    let replica = match workloads::owner(tx, instance.id)? {
+        Some(workload) if in_place => {
+            workloads::check_settled(&workload, instance)?;
+            check_replica(tx, instance)?;
+            None
+        }
+        Some(workload) => Some(replica_of(tx, &workload, instance, request)?),
+        None => {
+            check_standalone(tx, instance)?;
+            None
+        }
     };
     if operation_busy(tx, instance.id)? {
         return Err(StoreError::busy(
@@ -625,6 +650,7 @@ pub(crate) fn insert(
         restores: Vec::new(),
         export: None,
         in_place,
+        idle: purpose == Use::Idle,
         keep_running: request.keep_running,
         // An idle checkpoint leaves its volumes where they are.
         volumes: if in_place {
@@ -853,7 +879,7 @@ impl ControllerStore {
             instance.project,
             &quota::capture_estimate(&instance.spec, &mounted_volumes(&tx, &instance)?),
         )?;
-        let record = insert(&tx, request, &instance, self.actor.clone(), false)?;
+        let record = insert(&tx, request, &instance, self.actor.clone(), Use::Kept)?;
         tx.commit()?;
         Ok(record)
     }
@@ -890,7 +916,7 @@ impl ControllerStore {
             },
             instance,
             None,
-            true,
+            Use::InPlace,
         )?;
         tx.commit()?;
         Ok(record)
@@ -1098,13 +1124,7 @@ fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {
         let mut instance = instances::find(tx, record.instance)?;
         if instance.attempt == record.source_attempt && instance.desired == DesiredState::Stopped {
             instance.desired = DesiredState::Running;
-            instance.restart.phase = if instance.spec.restart.is_never() {
-                Phase::Disabled
-            } else {
-                Phase::Watching {
-                    running_since: None,
-                }
-            };
+            instance.restart.phase = Phase::initial(instance.spec.restart);
             update_instance(tx, &instance)?;
         }
     }

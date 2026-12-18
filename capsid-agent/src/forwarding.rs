@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -15,6 +15,32 @@ use capsid_protocol::{
     ports, read_frame, write_frame,
 };
 
+// The connections from outside the guest that are open now: through a
+// published port, a private service, an edge, a port forward, or an SSH
+// tunnel. Those between the guest's own programs, its health checks
+// included, never pass here.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Carried(Arc<AtomicUsize>);
+
+impl Carried {
+    pub(crate) fn any(&self) -> bool {
+        self.0.load(Ordering::Acquire) > 0
+    }
+
+    fn enter(&self) -> Entered {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Entered(self.clone())
+    }
+}
+
+struct Entered(Carried);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub(crate) struct Forwarding {
     enabled: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
@@ -22,7 +48,12 @@ pub(crate) struct Forwarding {
 }
 
 impl Forwarding {
-    pub(crate) fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
+    pub(crate) fn start(
+        transport: &Transport,
+        ports: &[u16],
+        attempt: AttemptId,
+        carried: Carried,
+    ) -> Result<Self> {
         let ports: BTreeSet<NonZeroU16> = ports
             .iter()
             .map(|&port| NonZeroU16::new(port).ok_or_else(|| Error::invalid("invalid TCP port")))
@@ -53,6 +84,7 @@ impl Forwarding {
                         && !stop.is_stopped()
                 };
                 let request: Request = read_frame(&mut stream)?;
+                let _entered = carried.enter();
                 let target = if request.is_for(attempt) && ports.contains(&request.port) && open() {
                     TcpStream::connect_timeout(
                         &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
@@ -94,5 +126,22 @@ impl Forwarding {
             Some(server) => server.check(),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_only_open_connections_count() {
+        let carried = Carried::default();
+        assert!(!carried.any());
+        let first = carried.enter();
+        let second = carried.clone().enter();
+        drop(first);
+        assert!(carried.any());
+        drop(second);
+        assert!(!carried.any());
     }
 }

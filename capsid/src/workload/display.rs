@@ -6,7 +6,7 @@ use std::{
 
 use capsid_error::Result;
 use capsid_model::{
-    Name, RevisionId,
+    Instance, Name, RevisionId,
     autoscale::Status,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
@@ -308,11 +308,16 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
     }
 
     for entry in &inspection.replicas {
+        let asleep = entry.instance.as_ref().is_some_and(Instance::asleep);
         write!(
             out,
             "replica\t{}\t{}",
             entry.replica.id,
-            entry.replica.state.kind()
+            if asleep {
+                "sleeping"
+            } else {
+                entry.replica.state.kind().as_str()
+            }
         )?;
         match entry.replica.node {
             Some(node) => writeln!(out, "\tworker={node}")?,

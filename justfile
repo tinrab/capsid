@@ -149,6 +149,11 @@ test-durables *args:
 test-sleep *args:
     {{ python }} scripts/test_sleep.py "$@"
 
+# Wake a sleeping service with requests at the edge, on a published port, and in a private network.
+[positional-arguments]
+test-wake *args:
+    {{ python }} scripts/test_wake.py "$@"
+
 # Run Python function calls whose steps, sleeps, and messages survive a daemon restart.
 [positional-arguments]
 test-durable-execution *args:

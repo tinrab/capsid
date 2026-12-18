@@ -31,7 +31,7 @@ use capsid_transfer::{MANIFEST, inspect_artifact, open_file};
 use crate::{
     keys,
     ledger::{self, Reservation},
-    manifest::{CaptureIntent, compatibility, validate},
+    manifest::{CaptureIntent, compatibility, modified, validate},
     opened,
 };
 
@@ -162,13 +162,17 @@ pub fn capture(
         )?;
     }
 
-    let volumes = if intent.in_place {
-        Vec::new()
+    let mounted = (0..config.spec.mounts.len()).map(firecracker::volume_disk);
+    let (mut volumes, mut left_volumes) = (Vec::new(), Vec::new());
+    if intent.in_place {
+        left_volumes = mounted
+            .map(|name| modified(&vm.join(name)))
+            .collect::<Result<_>>()?;
     } else {
-        (0..config.spec.mounts.len())
-            .map(|index| inspect_artifact(&destination.join(firecracker::volume_disk(index))))
-            .collect::<Result<_, _>>()?
-    };
+        volumes = mounted
+            .map(|name| inspect_artifact(&destination.join(name)))
+            .collect::<Result<_, _>>()?;
+    }
 
     let manifest = Manifest {
         mode: config.mode,
@@ -186,6 +190,7 @@ pub fn capture(
         runtime: sources.runtime,
         application: sources.application,
         volumes,
+        left_volumes,
     };
     capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
     capsid_host::sync_directory(&destination)?;

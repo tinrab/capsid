@@ -327,7 +327,7 @@ pub(crate) fn scale_in_transaction(
     }
 
     let template = revision(tx, workload.revision)?;
-    validate_count(replicas, template.spec.launch.has_exclusive_storage())?;
+    validate_count(replicas, &template.spec)?;
     if workload.desired_replicas != replicas {
         workload.generation = increment(workload.generation)?;
     }

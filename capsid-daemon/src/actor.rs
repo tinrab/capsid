@@ -21,7 +21,7 @@ use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::{Requester, Scope};
 use capsid_supervisor::snapshot;
 use capsid_workload::{
-    self as workload, autoscale, functions, pool, publishers::Publishers, sources,
+    self as workload, autoscale, functions, pool, publishers::Publishers, sources, wake,
 };
 use capsid_workspace_host as workspace;
 
@@ -290,6 +290,7 @@ impl Actor {
                 "sleeping sandboxes",
                 context.store.advance_sleep(context.wall, context.now),
             );
+            report("waking services", wake::poll(&mut context));
         }
 
         if purged.due() {

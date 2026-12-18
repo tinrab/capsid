@@ -23,6 +23,7 @@ fn record(state: State, export: Option<Export>) -> Checkpoint {
         restores: Vec::new(),
         export,
         in_place: false,
+        idle: false,
         keep_running: false,
         volumes: Vec::new(),
         replica: None,
@@ -35,6 +36,7 @@ fn test_a_failed_capture_holds_its_running_source_until_the_next_command() {
     let failed = |source_running| State::Failed {
         error: "no room".into(),
         source_running,
+        busy: false,
     };
     assert!(holds_source(&record(State::Creating, None)));
     assert!(holds_source(&record(failed(true), None)));

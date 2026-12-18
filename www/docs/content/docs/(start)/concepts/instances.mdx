@@ -62,6 +62,7 @@ It's the same whether you stop the instance, an update replaces it, or it moves 
 
 A Firecracker sandbox started with `--sleep-after 10m` **sleeps** after ten minutes with no command running and no connection open: Capsid saves its memory and programs in a checkpoint and stops its VM, so the worker gets the memory back.
 `capsid sleep NAME` does the same at once.
+A service with one replica does it with `sleep_after_ms` in its manifest.
 
 The next `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH session, or `capsid start` wakes it where it left off, as a new attempt.
 `capsid stop` throws the saved memory away instead, and the next start boots it afresh.

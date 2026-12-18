@@ -118,6 +118,7 @@ fn view(name: &DnsLabel, version: &str) -> GuestReply {
         address: Ipv4Addr::new(198, 19, 0, 1),
         ports: Vec::new(),
         ready: 1,
+        wakes: false,
         ordinals: Vec::new(),
         version: version.into(),
     })

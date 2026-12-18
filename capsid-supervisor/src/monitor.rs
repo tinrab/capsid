@@ -309,11 +309,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.activity_checked = Instant::now();
-        let reply = self.request(limit, label::ACTIVITY, GuestAction::Activity);
-        if matches!(reply, Ok(GuestResult::Activity { busy: true })) {
+        if self.guest_busy(limit) {
             capsid_host::atomic_json(&self.attempt.directory.busy(), &UnixMillis::now())?;
         }
         Ok(())
+    }
+
+    fn guest_busy(&self, limit: Option<Instant>) -> bool {
+        let reply = self.request(limit, label::ACTIVITY, GuestAction::Activity);
+        matches!(reply, Ok(GuestResult::Activity { busy: true }))
     }
 
     fn request(
@@ -356,11 +360,21 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let intent: CaptureIntent =
             capsid_host::read_json(&self.attempt.directory.checkpoint_intent())?;
         let state = self.attempt.state;
+        // Asked before the published ports close, since a refusal must not cost
+        // the connection that caused it.
+        if intent.idle && self.guest_busy(None) {
+            self.record_failure(CaptureFailure {
+                busy: true,
+                ..failure(&intent, &Error::busy("the sandbox is in use again"), true)
+            })?;
+            return Ok(ControlFlow::Continue(()));
+        }
+
         // A checkpoint that does not fit leaves the sandbox as it is.
         let reserved = match checkpoint::reserve(state, self.attempt.config, self.root, &intent) {
             Ok(reserved) => reserved,
             Err(error) => {
-                self.record_failure(&intent, &error, true)?;
+                self.record_failure(failure(&intent, &error, true))?;
                 return Ok(ControlFlow::Continue(()));
             }
         };
@@ -426,7 +440,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             fs::remove_dir_all(state.checkpoint(intent.id)).ignore_not_found()?;
         }
 
-        self.record_failure(intent, &error, resumed)?;
+        self.record_failure(failure(intent, &error, resumed))?;
         if !resumed {
             return Err(error);
         }
@@ -439,17 +453,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(())
     }
 
-    fn record_failure(&self, intent: &CaptureIntent, error: &Error, resumed: bool) -> Result<()> {
+    fn record_failure(&self, failure: CaptureFailure) -> Result<()> {
         let directory = self.attempt.directory;
-        capsid_host::atomic_json(
-            &directory.checkpoint_failure(),
-            &CaptureFailure {
-                schema_version: versions::STATE_RECORD,
-                checkpoint: intent.id,
-                source_resumed: resumed,
-                error: reason::of(error),
-            },
-        )?;
+        capsid_host::atomic_json(&directory.checkpoint_failure(), &failure)?;
         capsid_host::rename_durable(
             &directory.checkpoint_intent(),
             &directory.checkpoint_handled(),
@@ -863,5 +869,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         };
         self.kill(observed)
+    }
+}
+
+fn failure(intent: &CaptureIntent, error: &Error, resumed: bool) -> CaptureFailure {
+    CaptureFailure {
+        schema_version: versions::STATE_RECORD,
+        checkpoint: intent.id,
+        source_resumed: resumed,
+        error: reason::of(error),
+        busy: false,
     }
 }

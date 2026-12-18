@@ -33,6 +33,7 @@ The replica's worker sees those of all edges, so it has the last word on `--conc
 
 A request that finds every replica full waits at the edge.
 The edge tries again when one of its own requests ends, when the routes change, and every 100 milliseconds for slots that other edges have freed.
+A request for a service whose replica [sleeps](/docs/architecture/elasticity#a-replica-that-sleeps) waits the same way, and the edge's report that it waits is what wakes the replica.
 
 ## The table
 

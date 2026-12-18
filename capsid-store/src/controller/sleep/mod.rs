@@ -4,16 +4,22 @@ use capsid_core::{Category, millis};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind, RequestId, Sleep,
-    SleepReason,
+    SleepReason, StartupStage,
     checkpoint::{Checkpoint, CreateRequest, State},
+    failure::WORKER_LOST,
+    restart::Phase,
     time::UnixMillis,
 };
+use rusqlite::Connection;
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints,
+        ControllerStore,
+        checkpoints::{self, Use},
+        drain,
         instances::{self, find_operation_for_request, get_operation_for_request, update_instance},
         projects::quota,
+        relocations,
     },
     scope::Scope,
 };
@@ -52,6 +58,14 @@ fn lifetime_ended(instance: &Instance, now: UnixMillis) -> bool {
         .is_some_and(|ends| ends.reached_by(now))
 }
 
+// A sandbox on its way off its worker stays awake, since only a running one
+// moves with its memory.
+fn leaving(connection: &Connection, instance: &Instance) -> Result<bool> {
+    Ok(instance.spec.placement.node.is_none()
+        && drain::draining(connection, instance.worker)?.is_some()
+        || relocations::moving(connection, instance)?.is_some())
+}
+
 impl ControllerStore {
     // Captures a running sandbox in an in-place checkpoint, which stops it.
     // One falling asleep or asleep stays as it is; one that woke ends that
@@ -81,6 +95,13 @@ impl ControllerStore {
             )));
         }
 
+        if leaving(&tx, &instance)? {
+            return Err(StoreError::busy(format!(
+                "sandbox {} is about to move to another worker",
+                instance.spec.name
+            )));
+        }
+
         quota::admit(
             &tx,
             self.home,
@@ -97,7 +118,10 @@ impl ControllerStore {
             },
             &instance,
             None,
-            true,
+            match reason {
+                SleepReason::Idle => Use::Idle,
+                SleepReason::Requested => Use::InPlace,
+            },
         )?;
         let mut instance = instances::find(&tx, id)?;
         instance.sleep = Some(Sleep {
@@ -113,7 +137,8 @@ impl ControllerStore {
 
     // Restores a sleeping sandbox once its checkpoint is ready; a restore
     // that can't start discards the checkpoint and boots the sandbox afresh.
-    // One whose lifetime ended stays stopped, without its checkpoint.
+    // One whose lifetime ended stays stopped, without its checkpoint, and one
+    // that its project has no quota for stays asleep.
     pub fn wake_instance(&mut self, id: InstanceId, now: UnixMillis) -> Result<Wake> {
         let instance = instances::find(&self.connection, id)?;
         let Some(sleep) = &instance.sleep else {
@@ -136,6 +161,15 @@ impl ControllerStore {
             return Ok(Wake::Awake);
         }
 
+        if !quota::is_child_instance(&self.connection, id)? {
+            quota::admit(
+                &self.connection,
+                self.home,
+                instance.project,
+                &quota::started(&instance.spec),
+            )?;
+        }
+
         if let Err(error) = self.restore_idle_checkpoint(record.id, request) {
             // Another operation of the sandbox ends first; the next call
             // tries again.
@@ -143,14 +177,55 @@ impl ControllerStore {
                 return Ok(Wake::Waking(None));
             }
 
-            self.forget_sleep(&instance, &record, Some(error.to_string()))?;
-            let boot = RequestId::derived(request, "boot");
-            let operation = self.request_operation(id, boot, OperationKind::Start)?;
+            let operation = self.boot_instead(&instance, &record, error.to_string())?;
             return Ok(Wake::Waking(Some(operation)));
         }
 
+        self.explain(id, None)?;
         let operation = get_operation_for_request(&self.connection, request)?;
         Ok(Wake::Waking(operation))
+    }
+
+    // Boots a sandbox whose checkpoint can't bring it back.
+    fn boot_instead(
+        &mut self,
+        instance: &Instance,
+        record: &Checkpoint,
+        error: String,
+    ) -> Result<Operation> {
+        self.forget_sleep(instance, record, Some(error))?;
+        let boot = RequestId::derived(wake_request(record), "boot");
+        self.service_request(instance.id, boot, OperationKind::Start)
+    }
+
+    pub fn list_asleep(&self) -> Result<Vec<Instance>> {
+        let mut sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;
+        sleepers.retain(Instance::asleep);
+        Ok(sleepers)
+    }
+
+    // Wakes a sandbox that no caller of its own waits for, and keeps why it
+    // can't wake where `inspect` shows it.
+    pub fn wake_or_explain(&mut self, instance: &Instance, now: UnixMillis) -> Result<()> {
+        let scope = self.scope;
+        self.set_scope(Scope::Project(instance.project));
+        let woken = self.wake_instance(instance.id, now);
+        self.set_scope(scope);
+        match woken {
+            Ok(_) => Ok(()),
+            Err(error) => self.explain(instance.id, Some(error.to_string())),
+        }
+    }
+
+    fn explain(&mut self, id: InstanceId, error: Option<String>) -> Result<()> {
+        let tx = self.connection.write()?;
+        let mut instance = instances::find(&tx, id)?;
+        if instance.sleep_error != error {
+            instance.sleep_error = error;
+            update_instance(&tx, &instance)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     // The stop that captures the sandbox into the checkpoint it sleeps in.
@@ -176,6 +251,25 @@ impl ControllerStore {
         self.forget_sleep(&instance, &record, None)
     }
 
+    // A lost worker took the checkpoint with it, so its sandbox failed there as
+    // a running one did.
+    pub(crate) fn lose_sleep(&mut self, id: InstanceId) -> Result<Instance> {
+        let tx = self.connection.write()?;
+        checkpoints::discard_in_place(&tx, id, true)?;
+        let mut instance = instances::find(&tx, id)?;
+        instance.sleep = None;
+        instance.desired = DesiredState::Stopped;
+        instance.restart.phase = Phase::initial(instance.spec.restart);
+        instance.observed = ObservedState::Failed {
+            stage: StartupStage::Application,
+            category: None,
+            reason: WORKER_LOST.into(),
+        };
+        update_instance(&tx, &instance)?;
+        tx.commit()?;
+        Ok(instance)
+    }
+
     fn forget_sleep(
         &mut self,
         instance: &Instance,
@@ -188,9 +282,10 @@ impl ControllerStore {
         self.end_sleep(instance.id, error)
     }
 
-    // Follows each sleep to its end, and puts to sleep the sandboxes idle
-    // for their `sleep_after`, by the busy times their workers reported. A
-    // sandbox that fails to sleep keeps the reason and is idle afresh.
+    // Follows each sleep to its end, wakes the sleepers that have to leave
+    // their worker, and puts to sleep the sandboxes idle for their
+    // `sleep_after`, by the busy times their workers reported. A sandbox that
+    // fails to sleep keeps the reason and is idle afresh.
     pub fn advance_sleep(&mut self, wall: UnixMillis, now: Instant) -> Result<()> {
         let scope = self.scope;
         let sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;
@@ -210,7 +305,11 @@ impl ControllerStore {
         now: Instant,
     ) -> Result<()> {
         if let Some(sleep) = &instance.sleep {
-            return self.settle_sleep(instance, sleep, wall);
+            self.settle_sleep(instance, sleep, wall)?;
+            if instance.asleep() && leaving(&self.connection, instance)? {
+                self.wake_or_explain(instance, wall)?;
+            }
+            return Ok(());
         }
 
         let Some(after) = instance.spec.sleep_after_ms else {
@@ -230,11 +329,10 @@ impl ControllerStore {
         let request = RequestId::internal();
         if let Err(error) = self.sleep_instance(instance.id, request, SleepReason::Idle, wall) {
             loads.touch(instance.attempt, wall);
-            let tx = self.connection.write()?;
-            let mut current = instances::find(&tx, instance.id)?;
-            current.sleep_error = Some(error.to_string());
-            update_instance(&tx, &current)?;
-            tx.commit()?;
+            // One that only has to wait for something else isn't failing.
+            if error.category() != Category::Busy {
+                self.explain(instance.id, Some(error.to_string()))?;
+            }
         }
         Ok(())
     }
@@ -252,10 +350,19 @@ impl ControllerStore {
         };
         match &record.state {
             State::Deleted => self.end_sleep(instance.id, None),
-            State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone())),
-            State::Ready if instance.attempt != record.source_attempt => {
-                self.forget_sleep(instance, &record, record.last_error.clone())
+            State::Failed { busy: true, .. } => {
+                let commits = self.commits();
+                commits.loads().touch(instance.attempt, now);
+                self.end_sleep(instance.id, None)
             }
+            State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone())),
+            State::Ready if instance.attempt != record.source_attempt => match &record.last_error {
+                Some(error) if instance.desired == DesiredState::Stopped => {
+                    self.boot_instead(instance, &record, error.clone())?;
+                    Ok(())
+                }
+                error => self.forget_sleep(instance, &record, error.clone()),
+            },
             State::Ready if instance.asleep() && lifetime_ended(instance, now) => {
                 self.forget_sleep(instance, &record, None)
             }
@@ -276,3 +383,6 @@ impl ControllerStore {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod replica_tests;

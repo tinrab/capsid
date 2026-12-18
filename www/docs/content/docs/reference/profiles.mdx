@@ -64,6 +64,9 @@ Past it, appends and claims answer 507 while reads, snapshots, trims, and releas
 `--logs` doesn't refuse anything.
 When it's used up, the project's oldest logs go.
 
+A sleeping sandbox doesn't count toward `--vcpus` and `--memory`, and its checkpoint counts toward `--snapshots`.
+Waking it counts as a start, so it stays asleep while the project has no room for it.
+
 `--unset NAME` clears a limit.
 
 `--gpus 8` limits GPUs of all kinds together, and `--gpus h100-80gb=4` those of one kind.

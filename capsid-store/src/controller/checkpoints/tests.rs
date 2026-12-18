@@ -424,6 +424,7 @@ fn test_a_capture_that_keeps_running_stops_nothing_and_forks_once_ready() -> Res
     failure.state = State::Failed {
         error: "the guest refused the barrier".into(),
         source_running: true,
+        busy: false,
     };
     store.observe_checkpoint(&failure)?;
     assert_eq!(
@@ -682,6 +683,7 @@ fn manifest(record: &Checkpoint, spec: &InstanceSpec) -> Manifest {
         runtime: artifact(),
         application: artifact(),
         volumes: spec.mounts.iter().map(|_| artifact()).collect(),
+        left_volumes: Vec::new(),
     }
 }
 

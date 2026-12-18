@@ -107,6 +107,12 @@ If the client leaves while it waits, the call is cancelled.
 If the function raises an exception, the client gets a 500 without the details.
 You find them with `capsid function inspect`.
 
+## Services that sleep
+
+A request for a service whose replica [sleeps](/docs/guides/let-idle-sandboxes-sleep#services) wakes it and waits for it, for at most `--wait-timeout`.
+An open request or WebSocket keeps the replica awake.
+If it can't wake in that time, such as when the project's quota is used up, the client gets a 504, and `capsid inspect` on the replica shows the reason in `sleep_error`.
+
 ## Scripts
 
 ```sh

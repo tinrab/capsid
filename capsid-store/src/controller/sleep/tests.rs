@@ -1,19 +1,19 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use capsid_core::{testing::Result, units::MINUTE_MS};
-use capsid_model::{
-    CheckpointId, InstanceSpec, ObservedState, OperationKind, checkpoint::Checkpoint,
-};
+use capsid_model::InstanceSpec;
 
 use super::*;
 use crate::{
     ControllerStore,
-    testing::{self, new_instance, spec},
+    testing::{
+        self, new_instance,
+        sleepers::{NOW, captured, checkpoint_of, observe_running},
+        spec,
+    },
 };
 
-const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
-
-fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
+pub(crate) fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
     let spec = InstanceSpec {
         sleep_after_ms: Some(10 * MINUTE_MS),
         ..spec(name)
@@ -22,43 +22,6 @@ fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
         .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
     observe_running(store, &instance)
-}
-
-fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Result<Instance> {
-    store.observe_instance(
-        instance.id,
-        instance.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-    )?;
-    Ok(store.find_instance(instance.id)?)
-}
-
-// What the source worker and the checkpoint poll report once the capture is
-// written and the sandbox stopped.
-fn captured(store: &mut ControllerStore, id: CheckpointId) -> Result<Checkpoint> {
-    let mut record = store.find_checkpoint(id)?;
-    record.state = State::Captured;
-    store.observe_checkpoint(&record)?;
-    store.observe_instance(
-        record.instance,
-        record.source_attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    record.state = State::Ready;
-    store.observe_checkpoint(&record)?;
-    Ok(record)
-}
-
-fn checkpoint_of(instance: &Instance) -> Result<CheckpointId> {
-    Ok(instance
-        .sleep
-        .as_ref()
-        .ok_or("the sandbox is awake")?
-        .checkpoint)
 }
 
 #[test]
@@ -132,6 +95,7 @@ fn test_a_failed_capture_ends_the_sleep_with_its_reason() -> Result {
     record.state = State::Failed {
         error: "the disk is full".to_owned(),
         source_running: true,
+        busy: false,
     };
     store.observe_checkpoint(&record)?;
     store.advance_sleep(NOW, Instant::now())?;
