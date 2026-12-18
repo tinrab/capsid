@@ -325,7 +325,7 @@ impl ControllerStore {
 // fork's worker and named after the fork and the volume, or for a seeded
 // replica, after the claim each mount is for; the fork's restore fills them. A
 // name in use refuses the fork.
-#[expect(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one fork input each")]
 pub(crate) fn create_fork_volumes(
     tx: &Connection,
     home: Option<ProjectId>,

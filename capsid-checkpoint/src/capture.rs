@@ -162,10 +162,13 @@ pub fn capture(
         )?;
     }
 
-    let volumes = (0..config.spec.mounts.len())
-        .filter(|_| !intent.in_place)
-        .map(|index| inspect_artifact(&destination.join(firecracker::volume_disk(index))))
-        .collect::<Result<_, _>>()?;
+    let volumes = if intent.in_place {
+        Vec::new()
+    } else {
+        (0..config.spec.mounts.len())
+            .map(|index| inspect_artifact(&destination.join(firecracker::volume_disk(index))))
+            .collect::<Result<_, _>>()?
+    };
 
     let manifest = Manifest {
         mode: config.mode,

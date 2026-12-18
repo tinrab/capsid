@@ -4,7 +4,7 @@ use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    CheckpointId, InstanceSpec, Name, NamedCreation, RequestId, Valid, VolumeMountRequest,
+    InstanceSpec, Name, NamedCreation, RequestId, Valid, VolumeMountRequest,
     api::Creation,
     checkpoint::{Checkpoint, State},
     image::PreparedRecord,
@@ -51,9 +51,9 @@ fn pin(
         let manifest = record
             .manifest
             .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
-        let mut seeded = resolved.clone();
-        seeded.mounts.clone_from(&manifest.spec.mounts);
-        seeded.check_restorable_as(&manifest.spec)?;
+        let mut restored = resolved.clone();
+        restored.mounts.clone_from(&manifest.spec.mounts);
+        restored.check_restorable_as(&manifest.spec)?;
     }
 
     store.observe_revision_source(
@@ -167,7 +167,7 @@ pub fn launch(
     run.launch.environment.extend(identity.clone());
     let mut mounts = revision.mounts.clone();
     // A seeded replica's volumes appear only with the instance that fills them.
-    let mut seed = seed(context.store, revision)?.map(|record| record.id);
+    let mut seed = seed(context.store, revision)?;
     if seed.is_some()
         && let Some(creation) = context.store.get_creation(request)?
     {
@@ -248,9 +248,8 @@ fn seeded(
     revision: &Revision,
     replica: &Replica,
     instance: NewInstance<'_>,
-    seed: CheckpointId,
+    record: Checkpoint,
 ) -> Result<Launched> {
-    let record = context.store.find_checkpoint(seed)?;
     let manifest = record
         .manifest
         .as_ref()
@@ -266,7 +265,7 @@ fn seeded(
         owners.push((owner.clone(), backups.map(Valid::into_inner)));
     }
 
-    let mut instance = instance.fork(seed).claimed(owners);
+    let mut instance = instance.fork(record.id).claimed(owners);
     instance.spec.mounts.clone_from(&manifest.spec.mounts);
     let candidates = restore_candidates(context.root, context.store, manifest, record.holder)?;
     if candidates.is_empty() {

@@ -174,8 +174,6 @@ fn validate_name(name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-// A running standalone sandbox without shared state other than volumes and
-// the datasets it reads.
 // The checkpoint a template's seed names, which its new replicas fork: a ready
 // one that is not idle, with a volume at the path and of the size of each of
 // the template's claims, and no other.
@@ -193,7 +191,9 @@ pub(crate) fn seed(
         .as_ref()
         .filter(|_| matches!(record.state, State::Ready) && !record.in_place)
     else {
-        return Err(StoreError::conflict("a seed is a ready checkpoint's"));
+        return Err(StoreError::conflict(
+            "a seed must be a ready checkpoint that is not idle",
+        ));
     };
     let claimed = manifest.spec.mounts.len() == template.volumes.len()
         && manifest
@@ -215,6 +215,8 @@ pub(crate) fn seed(
     Ok(Some(record.id))
 }
 
+// A running standalone sandbox without shared state other than volumes and
+// the datasets it reads.
 pub(crate) fn check_standalone(connection: &Connection, instance: &Instance) -> Result<()> {
     check_standalone_shape(connection, instance)?;
     check_running(instance)
@@ -524,7 +526,6 @@ pub(crate) fn observe_worker(
     Ok(())
 }
 
-// Records a checkpoint of a running instance and the stop that captures it.
 // A serving replica of a workload, captured without stopping, so the workload
 // never sees it go.
 fn replica_of(
@@ -556,6 +557,7 @@ fn replica_of(
     })
 }
 
+// Records a checkpoint of a running instance and the stop that captures it.
 pub(crate) fn insert(
     tx: &Connection,
     request: &CreateRequest,

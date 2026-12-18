@@ -512,7 +512,6 @@ impl Tools {
             keep_running: input.keep_running.unwrap_or(true),
         };
         let record = checkpoint::capture(&self.client, &request).await?;
-
         let mut summary = summary(&record);
         summary["request_id"] = json!(request_id);
         Ok(summary)

@@ -76,10 +76,8 @@ pub(crate) fn replicas(launch: &Launch, count: u16) -> Usage {
     total
 }
 
-// A checkpoint before its capture finishes: at most the guest's memory and its
-// writable disk.
-// What a capture of `spec` stores: its memory, its private disk, and copies of
-// `volumes`.
+// A checkpoint before its capture finishes: at most the guest's memory, its
+// writable disk, and copies of `volumes`.
 pub(crate) fn capture_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
     Usage {
         snapshot_mib: volumes.iter().fold(

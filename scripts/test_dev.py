@@ -46,7 +46,6 @@ volumes = { data = { size_mib = 32, path = "/data" } }
 prebuild = ["echo $CAPSID_WORKLOAD > /work/prebuilt.txt"]
 """
 
-
 FILES = 20
 
 

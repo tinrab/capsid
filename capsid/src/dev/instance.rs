@@ -434,9 +434,8 @@ pub(crate) async fn prebuild(
             checkpoint::discard(client, record.id, RequestId::new()).await?;
         }
 
-        output.show(&key, |out| {
-            writeln!(out, "{} prebuilds removed", older.len())
-        })?;
+        let removed = older.len();
+        output.show(&removed, |out| writeln!(out, "{removed} prebuilds removed"))?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -473,19 +472,7 @@ pub(crate) async fn prebuild(
         .find_map(|replica| replica.instance.as_ref())
         .ok_or_else(|| Error::internal("the prebuild box is not running"))?;
     output.progress(format_args!("prebuild: checkpointing the box"));
-    let request = CheckpointRequest {
-        request_id: RequestId::new(),
-        instance: instance.id.to_string(),
-        name: Some(name.clone()),
-        keep_running: true,
-    };
-    let record = checkpoint::capture(client, &request).await?;
-    let _: Checkpoint = client
-        .post(
-            &route::checkpoint_share(record.id),
-            &CheckpointShare { shared: true },
-        )
-        .await?;
+    capture_shared(client, instance, Some(name.clone())).await?;
 
     let removal = RemoveRequest {
         request_id: RequestId::new(),
@@ -586,7 +573,7 @@ async fn ensure_network(client: &Client, provided: &[ServicePort]) -> Result<Sel
         name: NETWORK.parse()?,
         services: provided.to_vec(),
         ordinals: BTreeMap::new(),
-        addresses: Default::default(),
+        addresses: BTreeMap::new(),
     };
     match client.get::<Network>(&route::network(&selector)).await {
         Ok(network) if same_services(&network, provided) => return Ok(selector),
@@ -726,33 +713,11 @@ pub(crate) async fn fork(
                 ))
             })?;
         output.progress(format_args!("fork: checkpointing {name}"));
-        let request = CheckpointRequest {
-            request_id: RequestId::new(),
-            instance: instance.id.to_string(),
-            name: None,
-            keep_running: true,
-        };
-        let record = checkpoint::capture(&source.client, &request).await?;
-        let _: Checkpoint = source
-            .client
-            .post(
-                &route::checkpoint_share(record.id),
-                &CheckpointShare { shared: true },
-            )
-            .await?;
+        let record = capture_shared(&source.client, instance, None).await?;
         seeds.push((inspection, record));
     }
 
-    let selector: Selector = NETWORK.parse()?;
-    let network = match source
-        .client
-        .get::<Network>(&route::network(&selector))
-        .await
-    {
-        Ok(network) => Some(network),
-        Err(error) if error.is_not_found() => None,
-        Err(error) => return Err(error.into()),
-    };
+    let network = find_network(&source.client).await?;
     let mut copies = Vec::new();
     for name in names {
         let path = format!("{}/{name}", source.path);
@@ -812,13 +777,42 @@ pub(crate) async fn fork(
     Ok(ExitCode::SUCCESS)
 }
 
+// Checkpoints `instance` without stopping it, and shares the checkpoint with
+// the projects below.
+async fn capture_shared(
+    client: &Client,
+    instance: &Instance,
+    name: Option<String>,
+) -> Result<Checkpoint> {
+    let request = CheckpointRequest {
+        request_id: RequestId::new(),
+        instance: instance.id.to_string(),
+        name,
+        keep_running: true,
+    };
+    let record = checkpoint::capture(client, &request).await?;
+    Ok(client
+        .post(
+            &route::checkpoint_share(record.id),
+            &CheckpointShare { shared: true },
+        )
+        .await?)
+}
+
+// The instance's network, if it has one.
+async fn find_network(client: &Client) -> Result<Option<Network>> {
+    let selector: Selector = NETWORK.parse()?;
+    match client.get(&route::network(&selector)).await {
+        Ok(network) => Ok(Some(network)),
+        Err(error) if error.is_not_found() => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 // The copy's network, with the services of `source` at the same addresses.
 async fn like_network(client: &Client, source: &Network) -> Result<Network> {
-    let selector: Selector = NETWORK.parse()?;
-    match client.get::<Network>(&route::network(&selector)).await {
-        Ok(network) => return Ok(network),
-        Err(error) if error.is_not_found() => {}
-        Err(error) => return Err(error.into()),
+    if let Some(network) = find_network(client).await? {
+        return Ok(network);
     }
 
     let request = NetworkRequest {
@@ -833,23 +827,20 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     let parent = whoami.project.ok_or_else(no_project)?;
     let projects: Vec<Project> = client.get(route::PROJECTS).await?;
+    // Forks are listed by their path below the current project, under their
+    // instance.
+    let above = format!("{parent}/");
     let instances: Vec<&Project> = projects
         .iter()
         .filter(|project| {
-            project.labels.get(TAG_PERSON).is_some()
-                && project.path.strip_prefix(&format!("{parent}/")).is_some()
+            project.labels.get(TAG_PERSON).is_some() && project.path.starts_with(&above)
         })
         .collect();
-    // Forks are listed by their path below the current project, under their
-    // instance.
     let mut table = Table::new("NAME\tENVIRONMENT\tPERSON\tCREATED");
     for project in &instances {
         table.row(format_args!(
             "{}\t{}\t{}\t{}",
-            project
-                .path
-                .strip_prefix(&format!("{parent}/"))
-                .unwrap_or(&project.path),
+            project.path.strip_prefix(&above).unwrap_or(&project.path),
             project.labels.get(TAG_ENVIRONMENT).unwrap_or("-"),
             project.labels.get(TAG_PERSON).unwrap_or("-"),
             project.created_at

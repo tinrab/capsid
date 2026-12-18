@@ -1,4 +1,4 @@
-use std::process::ExitCode;
+use std::{collections::BTreeMap, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::Result;
@@ -75,7 +75,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         .into_iter()
                         .map(|names| (names.service, names.count))
                         .collect(),
-                    addresses: Default::default(),
+                    addresses: BTreeMap::new(),
                 },
             };
             let request = CreateRequest {
