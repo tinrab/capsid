@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-text-light.svg">
-    <img height="200" src="./assets/logo-text-dark.svg" alt="Capsid">
-  </picture>
+  <img height="200" src="./assets/logo-text.svg" alt="Capsid">
 </p>
 
 <p align="center">
