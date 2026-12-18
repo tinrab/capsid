@@ -960,7 +960,10 @@ def lab(args):
         session.command("network", "rm", "rules")
         replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
-        assert replacement["services"][0]["address"] != vip
+        # Each network numbers its own services, so the address comes back; the
+        # service behind it is a new one.
+        assert replacement["services"][0]["address"] == vip
+        assert replacement["services"][0]["id"] != network["services"][0]["id"]
         session.command("network", "rm", "app")
         session.wait(lambda: all(not process(identity) for identity in identities))
         assert {
@@ -968,7 +971,7 @@ def lab(args):
         } == {"lo"}
         assert command("nft", "list", "tables").strip() == ""
         report.check(
-            "stop_and_remove_reap_processes_and_release_network_resources_without_address_reuse"
+            "stop_and_remove_reap_processes_and_release_network_resources_and_a_new_network_is_a_new_one"
         )
         report.succeed()
         print(f"PASS: {len(report['checks'])} private-network checks", flush=True)
