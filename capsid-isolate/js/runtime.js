@@ -1195,9 +1195,9 @@
   };
 
   // Writes what `reader` gives into an outlet, each piece once the one before
-  // it was taken, and returns whether it was read to its end: nobody may read
-  // the body any more. Throws what the stream fails with, after breaking the
-  // outlet's body off.
+  // it was taken. Returns true at the end, or false when whoever read the body
+  // left before it. When the stream fails, breaks the outlet's body off and
+  // throws the stream's error.
   const pour = async (reader, number) => {
     try {
       for (;;) {
@@ -1868,7 +1868,10 @@
         aborter.abort();
         if (submitted === undefined || ended) return;
         ended = true;
-        const [fn, call] = parse(await submitted);
+        // Nothing runs when the call wasn't taken; the stream has the error.
+        const handle = await submitted.catch(ignored);
+        if (handle === undefined) return;
+        const [fn, call] = parse(handle);
         await guestJson("POST", path(fn, "cancel"), { calls: [call] }, what);
       };
       return new ReadableStream(

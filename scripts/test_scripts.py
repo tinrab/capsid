@@ -971,14 +971,19 @@ def streams(report, session, script, deploy, known, edge, api_key):
             response.close()
             client.close()
 
-    def answers(route, path="/"):
-        with ask(route, "GET", path) as response:
+    # An edge that doesn't know the route yet answers 404 or 503 itself.
+    def routed(route):
+        with ask(route, "GET") as response:
             return response.status not in (404, 503)
+
+    def missing(route):
+        with ask(route, "GET", "/none") as response:
+            return response.read() == b"no such answer\n"
 
     deploy(script("keeper", KEEPER, settings='[buckets]\nFILES = "assets"\n'))
     known("keeper")
     keeper = session.json("route", "put", "keeper", "--script", "keeper", "--body", 64)
-    session.wait(lambda: answers(keeper), timeout=60)
+    session.wait(lambda: routed(keeper), timeout=60)
     large = os.urandom(1 << 20) * (LARGE_BYTES >> 20)
     digest = hashlib.sha256(large).hexdigest()
     with ask(keeper, "PUT", body=large) as response:
@@ -1017,16 +1022,7 @@ def streams(report, session, script, deploy, known, edge, api_key):
     deploy(ASSISTANT)
     known("assistant")
     assistant = session.json("route", "put", "assistant", "--script", "assistant")
-    session.wait(
-        lambda: (
-            session.execute(
-                "script", "fetch", "assistant", "/none", expected=None
-            ).stdout
-            == "no such answer\n"
-        ),
-        timeout=60,
-    )
-    session.wait(lambda: answers(assistant, "/none") is False, timeout=60)
+    session.wait(lambda: missing(assistant), timeout=60)
 
     def event(response):
         """The name and value of the next event, or None after the last."""

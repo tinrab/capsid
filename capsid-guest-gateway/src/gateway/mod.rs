@@ -175,8 +175,9 @@ impl AttemptGateway for Gateway {
             script: OnceLock::new(),
         });
         // One request per connection. A guest's close of only its own side
-        // does not reach this one through the VMM's vsock, so a kept-alive connection would never
-        // end and would hold its guest and host connection slots forever.
+        // does not reach this one through the VMM's vsock, so a kept-alive
+        // connection would never end and would hold its guest and host
+        // connection slots forever.
         http1::Builder::new()
             .keep_alive(false)
             .timer(TokioTimer::new())

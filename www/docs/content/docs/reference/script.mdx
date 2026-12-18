@@ -175,7 +175,7 @@ When the client leaves:
 
 - `request.signal` aborts, and the stream that the script was sending is cancelled, with everything that it's piped from.
 - The handler isn't stopped, and neither is work in `waitUntil`.
-- The log line of the request has the outcome `cancelled`, unless the handler threw.
+- The log line of the request has the outcome `cancelled`, and the exception if the handler then threw one.
 
 The status is sent before the body, so a stream that throws, or runs longer than `stream_ms`, ends with a broken connection.
 A client can tell this from a complete answer.
@@ -240,7 +240,15 @@ Secrets, durable classes, and buckets the spec names must exist in the project t
 Each request writes one line of JSON to its host's output.
 `capsid script logs NAME` collects them from all of the host's replicas.
 A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
-The outcome is `ok`, `exception`, `timeout`, `cancelled` when the client left, or the limit that the request went over, such as `exceeded_cpu`.
+The outcome is one of:
+
+- `ok`, `exception`, or `timeout`
+- `cancelled`, when the client left before it had the whole answer
+- `exceeded_cpu` or `exceeded_memory`
+- `load_failed`, when the version didn't load
+- `reset`, when the durable object it ran on reset
+- `budget`, when a budget of the project was used up
+
 A request, alarm, or WebSocket event of a [durable object](#durable-objects) also has `durable`, its class and key as `CLASS/KEY`.
 `capsid script logs NAME --durable CLASS/KEY` prints only that object's lines.
 

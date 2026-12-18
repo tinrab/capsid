@@ -55,13 +55,18 @@
     return slots;
   };
 
+  const methodOf = (object, name) => {
+    const method = object[name];
+    if (method !== undefined && typeof method !== "function")
+      throw new TypeError(`${name} is not a function`);
+    return method;
+  };
+
   // The algorithms of sources, sinks, and transformers: the method if there is
   // one, called on its object, with what it throws as a rejection.
   const algorithm = (object, name, fallback = async () => undefined) => {
-    const method = object[name];
-    if (method === undefined) return fallback;
-    if (typeof method !== "function") throw new TypeError(`${name} is not a function`);
-    return async (...args) => Reflect.apply(method, object, args);
+    const method = methodOf(object, name);
+    return method === undefined ? fallback : async (...args) => Reflect.apply(method, object, args);
   };
 
   const dictionary = (value, what) => {
@@ -69,6 +74,12 @@
     if (typeof value !== "object" && typeof value !== "function")
       throw new TypeError(`${what} is an object`);
     return value;
+  };
+
+  // A source, a sink, or a transformer, which unlike options can't be null.
+  const underlyingOf = (value, what) => {
+    if (value === null) throw new TypeError(`${what} is an object`);
+    return dictionary(value, what);
   };
 
   // Queuing strategies
@@ -439,7 +450,8 @@
     }
   }
 
-  const ITERATOR = Object.create(Object.getPrototypeOf(async function* () {}.prototype).__proto__);
+  const ASYNC_GENERATOR = Object.getPrototypeOf(async function* () {}.prototype);
+  const ITERATOR = Object.create(Object.getPrototypeOf(ASYNC_GENERATOR));
   Object.assign(ITERATOR, {
     next() {
       return this[SLOTS] ? this[SLOTS].next() : Promise.reject(new TypeError("not an iterator"));
@@ -694,8 +706,7 @@
   class ReadableStream {
     constructor(source, strategy) {
       if (source === ILLEGAL) return;
-      if (source === null) throw new TypeError("a source is an object");
-      const underlying = dictionary(source, "a source");
+      const underlying = underlyingOf(source, "a source");
       const { highWaterMark, size } = strategyOf(strategy, "a strategy");
       const type = underlying.type === undefined ? undefined : String(underlying.type);
       if (type !== undefined && type !== "bytes")
@@ -705,9 +716,7 @@
         throw new RangeError("the strategy of a byte stream has no size");
       const slots = readableStream();
       this[SLOTS] = slots;
-      const start = underlying.start;
-      if (start !== undefined && typeof start !== "function")
-        throw new TypeError("start is not a function");
+      const start = methodOf(underlying, "start");
       const facade = new (bytes ? ReadableByteStreamController : ReadableStreamDefaultController)(
         ILLEGAL,
       );
@@ -1185,15 +1194,12 @@
   class WritableStream {
     constructor(sink, strategy) {
       if (sink === ILLEGAL) return;
-      if (sink === null) throw new TypeError("a sink is an object");
-      const underlying = dictionary(sink, "a sink");
+      const underlying = underlyingOf(sink, "a sink");
       const { highWaterMark, size } = strategyOf(strategy, "a strategy");
       if (underlying.type !== undefined) throw new RangeError("a sink has no type");
       const slots = writableStream();
       this[SLOTS] = slots;
-      const start = underlying.start;
-      if (start !== undefined && typeof start !== "function")
-        throw new TypeError("start is not a function");
+      const start = methodOf(underlying, "start");
       const facade = new WritableStreamDefaultController(ILLEGAL);
       const write = algorithm(underlying, "write");
       setUpWritable(slots, {
@@ -1387,18 +1393,14 @@
 
   class TransformStream {
     constructor(transformer, writableStrategy, readableStrategy) {
-      if (transformer === null) throw new TypeError("a transformer is an object");
-      const underlying = dictionary(transformer, "a transformer");
+      const underlying = underlyingOf(transformer, "a transformer");
       const writing = strategyOf(writableStrategy, "a strategy");
       const reading = strategyOf(readableStrategy, "a strategy");
       if (underlying.readableType !== undefined || underlying.writableType !== undefined)
         throw new RangeError("a transformer has no readableType or writableType");
       const readingMark = waterMark(reading.highWaterMark, 0);
       const writingMark = waterMark(writing.highWaterMark, 1);
-      const start = underlying.start;
-      if (start !== undefined && typeof start !== "function")
-        throw new TypeError("start is not a function");
-
+      const start = methodOf(underlying, "start");
       const facade = new TransformStreamDefaultController(ILLEGAL);
       const controller = { stream: undefined, finished: undefined };
       const transform = algorithm(underlying, "transform", async (chunk) =>

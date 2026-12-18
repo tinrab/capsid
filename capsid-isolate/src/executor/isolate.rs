@@ -84,7 +84,8 @@ enum Value {
 }
 
 impl State {
-    // Takes in what finished, which `Value` is then left of for the script.
+    // Updates the timers and bodies for what finished, and returns what the
+    // script gets of it.
     fn settled(&mut self, settled: Settled) -> Result<Value, FetchError> {
         Ok(match settled {
             Settled::Slept => {

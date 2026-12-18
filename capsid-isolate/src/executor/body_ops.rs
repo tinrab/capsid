@@ -159,7 +159,7 @@ impl Argument {
     pub(crate) fn body(self, headers: &[(String, String)]) -> Body {
         match self {
             Self::Bytes(bytes) => Body::Whole(bytes),
-            Self::Outlet { reader, .. } => Body::Stream(Box::pin(reader.with_length(headers))),
+            Self::Outlet { reader, .. } => Body::stream(reader.with_length(headers)),
         }
     }
 }

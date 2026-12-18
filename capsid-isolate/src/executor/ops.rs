@@ -209,12 +209,11 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
         return throw(scope, "invalid response headers");
     };
     let (body, outlet) = if args.get(3).is_false() {
-        (Body::Stream(Box::pin(Reader::ended())), None)
+        (Body::stream(Reader::ended()), None)
     } else {
         match body_ops::body_argument(scope, args.get(3)) {
             Ok(Some(Argument::Outlet { number, reader })) => {
-                let reader = reader.with_length(&headers);
-                (Body::Stream(Box::pin(reader)), Some(number))
+                (Body::stream(reader.with_length(&headers)), Some(number))
             }
             Ok(Some(Argument::Bytes(bytes))) => (Body::Whole(bytes), None),
             Ok(None) => (Body::default(), None),
