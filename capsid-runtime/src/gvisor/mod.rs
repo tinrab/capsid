@@ -9,7 +9,7 @@ use std::{
 
 use capsid_core::files;
 use capsid_host::StateRoot;
-use capsid_model::{InstanceId, RuntimeMode};
+use capsid_model::{InstanceId, RuntimeMode, dataset};
 use capsid_protocol::{
     ContentDigest,
     boot::{BOOT_FILE, Network, Platform},
@@ -138,6 +138,17 @@ pub struct Dataset {
     pub source: Option<PathBuf>,
 
     pub target: String,
+
+    pub placement: Placement,
+}
+
+// Where `runsc` binds a dataset: at its target, or out of view for the agent
+// to assemble, as for a writable version and a new one written inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    Target,
+
+    Hidden,
 }
 
 // What one attempt's sandbox is made of. The paths below `directory` belong to
@@ -197,6 +208,14 @@ impl Sandbox {
                         .content()
                         .map(|(project, content)| state.dataset_tree(project, &content.manifest)),
                     target: mount.target.clone(),
+                    placement: if mount.writable
+                        || mount.writes()
+                            && dataset::Mount::inside_writable(&launch.spec.datasets, &mount.target)
+                    {
+                        Placement::Hidden
+                    } else {
+                        Placement::Target
+                    },
                 })
                 .collect(),
             channel: state.instance(launch.instance).channel(),

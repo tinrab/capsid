@@ -36,6 +36,7 @@ capsid-host.workspace = true
 capsid-identity.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
+capsid-nix.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
@@ -45,6 +46,7 @@ capsid-task.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 globset.workspace = true
+ignore.workspace = true
 rmcp.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 schemars.workspace = true
@@ -67,6 +69,7 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 percent-encoding.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
 capsid-preparation = { workspace = true, features = ["testing"] }

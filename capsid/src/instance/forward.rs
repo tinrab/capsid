@@ -29,8 +29,8 @@ pub(crate) struct ForwardArgs {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Ports {
-    local: u16,
-    guest: NonZeroU16,
+    pub(crate) local: u16,
+    pub(crate) guest: NonZeroU16,
 }
 
 impl FromStr for Ports {
@@ -51,6 +51,12 @@ pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<ExitCode> 
     let instance = resolve(client, &args.target, args.ports.guest).await?;
     listen(client, instance, args.ports).await?;
     Ok(ExitCode::SUCCESS)
+}
+
+// Forwards one port of a running instance until Ctrl-C.
+pub(crate) async fn forward(client: &Client, target: &Selector, ports: Ports) -> Result<()> {
+    let instance = resolve(client, target, ports.guest).await?;
+    listen(client, instance, ports).await
 }
 
 async fn resolve(client: &Client, target: &Selector, guest: NonZeroU16) -> Result<Instance> {

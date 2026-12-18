@@ -2,9 +2,9 @@ mod copy;
 pub(crate) mod create;
 pub(crate) mod exec;
 pub(crate) mod files;
-mod forward;
+pub(crate) mod forward;
 mod group_logs;
-mod local;
+pub(crate) mod local;
 mod logs;
 mod terminal;
 

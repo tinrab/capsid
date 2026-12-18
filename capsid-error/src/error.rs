@@ -93,6 +93,18 @@ pub enum Error {
 
     #[error(transparent)]
     Oidc(#[from] capsid_oidc::Error),
+
+    #[error(transparent)]
+    Nix(capsid_nix::Error),
+}
+
+impl From<capsid_nix::Error> for Error {
+    fn from(error: capsid_nix::Error) -> Self {
+        match error {
+            capsid_nix::Error::Io(error) => Self::Io(error),
+            error => Self::Nix(error),
+        }
+    }
 }
 
 impl From<capsid_identity::Error> for Error {
@@ -255,7 +267,7 @@ impl Error {
             Self::Model(error) => error.category(),
             Self::Io(error) => io_category(error),
             Self::Json(error) if error.is_io() => Category::Internal,
-            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
+            Self::Json(_) | Self::Digest(_) | Self::Nix(_) => Category::InvalidInput,
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
             Self::Registry(error) => error.category(),

@@ -11,7 +11,7 @@ use capsid_core::{IgnoreNotFound, Scratch, len_u64};
 use capsid_dataset::scan;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name, Selector, Validate as _,
+    Name, RequestId, Selector, Validate as _,
     api::route,
     dataset::{
         CHUNK_BYTES, CreateRequest, Dataset, Entry, Inspection, Manifest, Missing, PublishRequest,
@@ -181,53 +181,86 @@ async fn put(
     output: Output,
 ) -> Result<()> {
     let scanned = task::spawn_blocking(move || scan(&directory, u64::MAX)).await??;
-    let missing: Vec<Missing> = client
-        .post(&route::dataset_missing(dataset), &scanned.manifest)
-        .await?;
-    for mut file in missing {
-        let path = scanned
-            .sources
-            .get(&file.digest)
-            .ok_or_else(|| Error::internal("the controller asks for an unknown file"))?;
-        let mut source = File::open(path)?;
-        // An empty file still needs its one piece.
-        loop {
-            source.seek(SeekFrom::Start(file.offset))?;
-            let mut piece = Vec::new();
-            Read::by_ref(&mut source)
-                .take(CHUNK_BYTES)
-                .read_to_end(&mut piece)?;
-            if piece.is_empty() && file.offset < file.bytes {
-                return Err(Error::conflict(format!(
-                    "{} changed while it was sent",
-                    path.display()
-                )));
-            }
-
-            let target = format!(
-                "{}?digest={}&bytes={}&offset={}",
-                route::dataset_files(dataset),
-                file.digest,
-                file.bytes,
-                file.offset
-            );
-            file.offset = client.put_bytes(&target, piece).await?;
-            if file.offset >= file.bytes {
-                break;
-            }
-        }
-    }
-
-    let request = PublishRequest {
-        request_id: request.announce("dataset version", output),
-        manifest: scanned.manifest,
-    };
-    let version: Version = client
-        .post(&route::dataset_versions(dataset), &request)
-        .await?;
+    let request_id = request.announce("dataset version", output);
+    let version = publish(
+        client,
+        dataset,
+        scanned.manifest,
+        request_id,
+        async |missing| {
+            let path = scanned
+                .sources
+                .get(&missing.digest)
+                .ok_or_else(|| Error::internal("the controller asks for an unknown file"))?;
+            send_file(client, dataset, path, missing).await
+        },
+    )
+    .await?;
     output.show(&version, |out| {
         writeln!(out, "{dataset}:{}", version.number)
     })?;
+    Ok(())
+}
+
+// Publishes `manifest` as a new version once `send` sent each file the
+// controller lacks.
+pub(crate) async fn publish(
+    client: &Client,
+    dataset: &Selector,
+    manifest: Manifest,
+    request_id: RequestId,
+    mut send: impl AsyncFnMut(Missing) -> Result<()>,
+) -> Result<Version> {
+    let missing: Vec<Missing> = client
+        .post(&route::dataset_missing(dataset), &manifest)
+        .await?;
+    for file in missing {
+        send(file).await?;
+    }
+
+    let request = PublishRequest {
+        request_id,
+        manifest,
+    };
+    Ok(client
+        .post(&route::dataset_versions(dataset), &request)
+        .await?)
+}
+
+// Sends a file the controller lacks, from where an earlier upload stopped.
+pub(crate) async fn send_file(
+    client: &Client,
+    dataset: &Selector,
+    path: &Path,
+    mut file: Missing,
+) -> Result<()> {
+    let mut source = File::open(path)?;
+    // An empty file still needs its one piece.
+    loop {
+        source.seek(SeekFrom::Start(file.offset))?;
+        let mut piece = Vec::new();
+        Read::by_ref(&mut source)
+            .take(CHUNK_BYTES)
+            .read_to_end(&mut piece)?;
+        if piece.is_empty() && file.offset < file.bytes {
+            return Err(Error::conflict(format!(
+                "{} changed while it was sent",
+                path.display()
+            )));
+        }
+
+        let target = format!(
+            "{}?digest={}&bytes={}&offset={}",
+            route::dataset_files(dataset),
+            file.digest,
+            file.bytes,
+            file.offset
+        );
+        file.offset = client.put_bytes(&target, piece).await?;
+        if file.offset >= file.bytes {
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -304,6 +337,19 @@ pub(crate) async fn get(
         got.removed = remove_unlisted(directory, "", &manifest)?;
     }
     Ok(got)
+}
+
+// The files of version `number`.
+pub(crate) async fn manifest(client: &Client, dataset: &Selector, number: u32) -> Result<Manifest> {
+    let found: Inspection = client.get(&route::dataset(dataset)).await?;
+    let version = found
+        .versions
+        .iter()
+        .find(|version| version.number == number)
+        .ok_or_else(|| Error::not_found(format!("{dataset} has no version {number}")))?;
+    Ok(Manifest::decode(
+        &read_manifest(client, dataset, &version.manifest).await?,
+    )?)
 }
 
 fn piece_path(

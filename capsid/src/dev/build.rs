@@ -1,0 +1,95 @@
+use capsid_client::Client;
+use capsid_error::{Error, Result};
+use capsid_model::{
+    RegistryReference, Runtime,
+    api::{ShareRequest, route},
+    dev::{LOCK, Lock},
+    image::{CatalogEntry, ImageInspection, steps::step_image},
+    project::Share,
+};
+use capsid_protocol::ContentDigest;
+
+use crate::{
+    dev::{Found, nix},
+    image::steps::{self, Chain, base_manifest, ready},
+    output::Output,
+};
+
+// Builds the environment's image for `runtime` unless the project or one
+// above it has it, and returns its name. Each image it commits is shared with
+// the projects below, so the team's other instances reuse it.
+pub(crate) async fn build(
+    client: &Client,
+    found: &Found,
+    lock: &Lock,
+    runtime: Runtime,
+    output: Output,
+) -> Result<String> {
+    let base = pinned(&lock.image.reference, &lock.image.manifest);
+    let manifest = base_manifest(client, &base, runtime, output).await?;
+    if manifest != lock.image.manifest {
+        return Err(Error::precondition_failed(format!(
+            "{} is now {manifest}, not the {} that {LOCK} pins; run `capsid dev lock`",
+            lock.image.reference, lock.image.manifest
+        )));
+    }
+
+    let mut committed = Vec::new();
+    let (source, previous) = match (&lock.nix, lock.closure()) {
+        (Some(locked), Some(closure)) => {
+            let key = ContentDigest::of(
+                serde_json::json!([manifest.hex(), closure.hex()])
+                    .to_string()
+                    .as_bytes(),
+            );
+            let image = step_image(&key);
+            let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+            if ready(&catalog, &image, runtime).is_none() {
+                output.progress(format_args!(
+                    "build: {} store paths into one layer",
+                    locked.paths.len()
+                ));
+                let stored = nix::store(client, locked, output).await?;
+                let request = nix::LayerRequest {
+                    base: &base,
+                    image: &image,
+                    runtime,
+                    nix: locked,
+                    manifest: stored,
+                };
+                nix::layer(client, request, output).await?;
+                committed.push(image.clone());
+            }
+            (image, key.hex().to_owned())
+        }
+        _ => (base, manifest.hex().to_owned()),
+    };
+
+    let chain = Chain {
+        source,
+        previous,
+        steps: &found.file.environment.steps,
+        directory: &found.root,
+        file: &found.path,
+        runtime,
+    };
+    let built = steps::build(client, chain, output).await?;
+    committed.extend(built.committed);
+    for image in committed {
+        let request = ShareRequest {
+            name: Some(image),
+            share: Share::Subtree,
+        };
+        let _: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
+    }
+    Ok(built.image)
+}
+
+// The base by its manifest, so a tag that moved since the lock pulls nothing
+// new; a name the project gave the image stays a name.
+fn pinned(reference: &str, manifest: &ContentDigest) -> String {
+    match reference.parse::<RegistryReference>() {
+        Ok(parsed) => format!("{}/{}@{manifest}", parsed.registry(), parsed.repository()),
+        Err(_) => reference.to_owned(),
+    }
+}

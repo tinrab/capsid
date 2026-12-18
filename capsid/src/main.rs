@@ -15,6 +15,7 @@ mod conversion;
 mod daemon;
 mod dataset;
 mod definition;
+mod dev;
 mod doctor;
 mod durable;
 mod egress;

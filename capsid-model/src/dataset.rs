@@ -360,7 +360,8 @@ pub struct Content {
     pub mib: u64,
 }
 
-// Written `NAME=/target`, `NAME:VERSION=/target`, or `NAME:new=/target`.
+// Written `NAME=/target`, `NAME:VERSION=/target`, or `NAME:new=/target`;
+// `:rw` after the target makes a version writable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
@@ -371,6 +372,11 @@ pub struct Mount {
 
     pub target: String,
 
+    // The version at the target takes writes, which stay with the instance
+    // and change no version.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub writable: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Pinned>,
 }
@@ -378,6 +384,17 @@ pub struct Mount {
 impl Mount {
     pub fn writes(&self) -> bool {
         self.version == Selected::New
+    }
+
+    // Whether `target` lies inside a writable version of `mounts`, where a new
+    // version may be written.
+    pub fn inside_writable(mounts: &[Self], target: &str) -> bool {
+        mounts.iter().any(|mount| {
+            mount.writable
+                && target
+                    .strip_prefix(mount.target.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
     }
 
     pub fn content(&self) -> Option<(ProjectId, &Content)> {
@@ -402,9 +419,17 @@ impl Mount {
                 return Err(Error::invalid("invalid or reserved dataset target"));
             }
 
-            if targets
-                .iter()
-                .any(|other| path::overlap(other, &mount.target))
+            if mount.writable && mount.writes() {
+                return Err(Error::invalid(
+                    "a new version is writable already; `:rw` takes an existing one",
+                ));
+            }
+
+            let nested = mount.writes() && Self::inside_writable(mounts, &mount.target);
+            if !nested
+                && targets
+                    .iter()
+                    .any(|other| path::overlap(other, &mount.target))
             {
                 return Err(Error::invalid(format!(
                     "dataset target {} overlaps another mount",
@@ -418,7 +443,9 @@ impl Mount {
                 ));
             }
 
-            targets.push(&mount.target);
+            if !nested {
+                targets.push(&mount.target);
+            }
         }
         Ok(())
     }
@@ -430,7 +457,11 @@ impl FromStr for Mount {
     fn from_str(value: &str) -> Result<Self> {
         let (source, target) = value
             .split_once('=')
-            .ok_or_else(|| Error::invalid("use --dataset NAME[:VERSION|:new]=/target"))?;
+            .ok_or_else(|| Error::invalid("use --dataset NAME[:VERSION|:new]=/target[:rw]"))?;
+        let (target, writable) = match target.strip_suffix(":rw") {
+            Some(target) => (target, true),
+            None => (target, false),
+        };
         let (name, version) = match source.split_once(':') {
             None => (source, Selected::Newest),
             Some((name, NEW)) => (name, Selected::New),
@@ -446,6 +477,7 @@ impl FromStr for Mount {
             dataset: name.parse()?,
             version,
             target: target.to_owned(),
+            writable,
             pinned: None,
         })
     }

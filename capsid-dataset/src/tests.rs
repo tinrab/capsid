@@ -315,7 +315,9 @@ fn archive(entries: &[(&str, EntryType, &str)]) -> Result<Vec<u8>> {
     for (name, kind, content) in entries {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(*kind);
-        let script = Path::new(name).extension().is_some_and(|extension| extension == "sh");
+        let script = Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == "sh");
         header.set_mode(if script { 0o755 } else { 0o644 });
         match kind {
             EntryType::Symlink | EntryType::Link => {

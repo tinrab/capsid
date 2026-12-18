@@ -60,12 +60,33 @@ pub(crate) struct BuildStepsArgs {
 }
 
 #[derive(Serialize)]
-struct Built {
-    image: String,
+pub(crate) struct Built {
+    pub(crate) image: String,
 
-    built: usize,
+    pub(crate) built: usize,
 
-    kept: usize,
+    pub(crate) kept: usize,
+
+    // The images this build committed, in order.
+    #[serde(skip)]
+    pub(crate) committed: Vec<String>,
+}
+
+// A chain of steps over an image: `source` is the image the first step runs
+// in, and `previous` the key the first step's key follows.
+pub(crate) struct Chain<'a> {
+    pub(crate) source: String,
+
+    pub(crate) previous: String,
+
+    pub(crate) steps: &'a [Step],
+
+    // Where the steps' inputs are relative to, and what errors name.
+    pub(crate) directory: &'a Path,
+
+    pub(crate) file: &'a Path,
+
+    pub(crate) runtime: Runtime,
 }
 
 struct Planned<'a> {
@@ -84,8 +105,6 @@ struct Input {
     digest: ContentDigest,
 }
 
-// Builds what no image holds yet, from the last step that has one, and prints
-// the name of the image of the last step.
 pub(crate) async fn build_steps(
     client: &Client,
     args: BuildStepsArgs,
@@ -98,11 +117,26 @@ pub(crate) async fn build_steps(
         .ok_or_else(|| Error::invalid("the steps' file has no directory"))?
         .to_owned();
     let base = base_manifest(client, &args.base, args.runtime, output).await?;
+    let chain = Chain {
+        source: args.base,
+        previous: base.hex().to_owned(),
+        steps: &steps.steps,
+        directory: &directory,
+        file: &args.steps,
+        runtime: args.runtime,
+    };
+    let built = build(client, chain, output).await?;
+    output.show(&built, |out| writeln!(out, "{}", built.image))?;
+    Ok(ExitCode::SUCCESS)
+}
 
-    let mut planned = Vec::with_capacity(steps.steps.len());
-    let mut previous = base.hex().to_owned();
-    for step in &steps.steps {
-        let inputs = inputs(&directory, &step.inputs)?;
+// Builds what no image holds yet, from the last step that has one, and
+// returns the name of the image of the last step.
+pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> Result<Built> {
+    let mut planned = Vec::with_capacity(chain.steps.len());
+    let mut previous = chain.previous;
+    for step in chain.steps {
+        let inputs = inputs(chain.directory, &step.inputs)?;
         let pairs: Vec<(String, ContentDigest)> = inputs
             .iter()
             .map(|input| (input.relative.clone(), input.digest.clone()))
@@ -119,41 +153,42 @@ pub(crate) async fn build_steps(
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
     let kept = planned
         .iter()
-        .rposition(|planned| ready(&catalog, &planned.image, args.runtime).is_some())
+        .rposition(|planned| ready(&catalog, &planned.image, chain.runtime).is_some())
         .map_or(0, |index| index + 1);
     let mut source = match kept {
-        0 => args.base,
+        0 => chain.source,
         _ => planned[kept - 1].image.clone(),
     };
     let total = planned.len();
+    let mut committed = Vec::new();
     for (index, planned) in planned.iter().enumerate().skip(kept) {
         output.progress(format_args!(
             "step {}/{total}: {}",
             index + 1,
             planned.step.run.lines().next().unwrap_or_default()
         ));
-        run_step(client, &source, planned, args.runtime, output)
+        run_step(client, &source, planned, chain.runtime, output)
             .await
             .map_err(|error| {
                 Error::failure(
                     error.category(),
-                    format!("step {} of {}: {error}", index + 1, args.steps.display()),
+                    format!("step {} of {}: {error}", index + 1, chain.file.display()),
                 )
             })?;
         source.clone_from(&planned.image);
+        committed.push(planned.image.clone());
     }
 
-    let built = Built {
+    Ok(Built {
         image: source,
         built: total - kept,
         kept,
-    };
-    output.show(&built, |out| writeln!(out, "{}", built.image))?;
-    Ok(ExitCode::SUCCESS)
+        committed,
+    })
 }
 
 // The base's manifest, pulled first when the project sees no such name.
-async fn base_manifest(
+pub(crate) async fn base_manifest(
     client: &Client,
     base: &str,
     runtime: Runtime,
@@ -170,14 +205,20 @@ async fn base_manifest(
         ))
         .with_source(error)
     })?;
+    let normalized = reference.to_string();
     fetch(client, reference, runtime, RequestId::new(), output).await?;
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
     ready(&catalog, base, runtime)
+        .or_else(|| ready(&catalog, &normalized, runtime))
         .ok_or_else(|| Error::internal(format!("{base} was pulled but is not in the catalog")))
 }
 
 // The manifest of an image the project sees under `name`, ready for `runtime`.
-fn ready(catalog: &[CatalogEntry], name: &str, runtime: Runtime) -> Option<ContentDigest> {
+pub(crate) fn ready(
+    catalog: &[CatalogEntry],
+    name: &str,
+    runtime: Runtime,
+) -> Option<ContentDigest> {
     catalog
         .iter()
         .find_map(|entry| match &entry.preparation.state {

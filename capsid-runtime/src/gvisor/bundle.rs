@@ -1,10 +1,17 @@
 use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
 
-use capsid_protocol::boot::{CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Network};
+use capsid_protocol::{
+    boot::{CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Network},
+    volume::{hidden_lower, hidden_output},
+};
 use rustix::fs::{major, minor};
 use serde_json::{Value, json};
 
-use crate::{Result, gpu::GUEST_LIBRARIES, gvisor::Sandbox};
+use crate::{
+    Result,
+    gpu::GUEST_LIBRARIES,
+    gvisor::{Placement, Sandbox},
+};
 
 pub(crate) const CONFIG_FILE: &str = "config.json";
 
@@ -126,12 +133,22 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
             .enumerate()
             .map(|(index, volume)| bind(&sandbox.volume(index), &volume.target, volume.read_only)),
     );
-    mounts.extend(sandbox.datasets.iter().enumerate().map(
-        |(index, dataset)| match &dataset.source {
-            Some(source) => bind(source, &dataset.target, true),
-            None => bind(&sandbox.written_dataset(index), &dataset.target, false),
-        },
-    ));
+    // The agent lays a writable version's overlay, and binds a new version
+    // inside it, from where these are bound out of view.
+    mounts.extend(sandbox.datasets.iter().enumerate().map(|(index, dataset)| {
+        match (&dataset.source, dataset.placement) {
+            (Some(source), Placement::Hidden) => bind(source, &hidden_lower(index), true),
+            (Some(source), Placement::Target) => bind(source, &dataset.target, true),
+            (None, Placement::Hidden) => bind(
+                &sandbox.written_dataset(index),
+                &hidden_output(index),
+                false,
+            ),
+            (None, Placement::Target) => {
+                bind(&sandbox.written_dataset(index), &dataset.target, false)
+            }
+        }
+    }));
     mounts
 }
 

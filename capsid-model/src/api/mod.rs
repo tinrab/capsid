@@ -3,13 +3,13 @@ pub mod route;
 use std::borrow::Cow;
 
 use capsid_core::{Category, encoding, is_default, len_u64};
-use capsid_protocol::{ExecOverrides, copy, forwarding, fs, session};
+use capsid_protocol::{ContentDigest, ExecOverrides, copy, forwarding, fs, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, Runtime, RuntimeMode, SecretReference, bundle, execution, function, job::group, pool,
-    project::Share, workload,
+    RunSpec, Runtime, RuntimeMode, SecretReference, Selector, bundle, execution, function,
+    job::group, pool, project::Share, workload,
 };
 
 pub const VERSION: u32 = 1;
@@ -373,6 +373,43 @@ pub struct CommitRequest {
     // working directory, and user.
     #[serde(default, skip_serializing_if = "is_default")]
     pub base_process: bool,
+}
+
+// Adds one layer to an image the project sees, with store paths unpacked
+// under /nix/store from the compressed NARs of a dataset's version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NixLayerRequest {
+    pub request_id: RequestId,
+
+    pub base: String,
+
+    pub name: String,
+
+    pub runtime: Runtime,
+
+    pub dataset: Selector,
+
+    // The version that holds every path's archive.
+    pub manifest: ContentDigest,
+
+    pub paths: Vec<NixPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NixPath {
+    // A full store path, such as /nix/store/HASH-NAME.
+    pub path: String,
+
+    // The compressed archive's file in the version.
+    pub file: ContentDigest,
+
+    pub compression: String,
+
+    pub nar_hash: ContentDigest,
+
+    pub nar_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

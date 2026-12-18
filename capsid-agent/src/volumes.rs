@@ -1,9 +1,26 @@
-use std::{collections::BTreeMap, ffi::c_int, fs, os::{fd::OwnedFd, unix::fs::FileTypeExt}, path::{Path, PathBuf}, sync::{Arc, Mutex}, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ffi::{CString, c_int},
+    fs,
+    os::{fd::OwnedFd, unix::fs::FileTypeExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 use capsid_core::{files, poll_until, sync::lock};
 use capsid_guest::{Error, Result, files::fd_path};
-use capsid_protocol::volume::{Mount, validate_mounts};
-use rustix::{fs::{Mode, OFlags, fchmod, open, syncfs}, io::{self, Errno}, ioctl::{Opcode, Updater, ioctl, opcode}, mount::{MountFlags, UnmountFlags, mount, unmount}};
+use capsid_protocol::{
+    boot::Platform,
+    volume::{Layout, Lower},
+};
+use rustix::{
+    fs::{Mode, OFlags, fchmod, open, syncfs},
+    io::{self, Errno},
+    ioctl::{Opcode, Updater, ioctl, opcode},
+    mount::{MountFlags, UnmountFlags, mount, mount_bind, unmount},
+};
 
 use crate::platform;
 
@@ -13,13 +30,19 @@ const UNMOUNT_RETRY: Duration = Duration::from_millis(20);
 
 const OUTPUT_MODE: u32 = 0o777;
 
+// Where a VM's writable datasets have their version mounted, out of the
+// application's view.
+const LOWER_ROOT: &str = "/run/datasets";
+
+// Below the agent's data root: each overlay's upper and work directories.
+const OVERLAYS: &str = "overlays";
+
 const FIFREEZE: Opcode = opcode::read_write::<c_int>(b'X', 119);
 
 const FITHAW: Opcode = opcode::read_write::<c_int>(b'X', 120);
 
 pub(crate) struct Mounted {
-    pub bindings: Vec<Mount>,
-    pub outputs: Vec<String>,
+    pub layout: Layout,
     roots: Vec<fs::File>,
     // Frozen devices and the freeze each belongs to, so a deadline thaws
     // only the freeze that set it.
@@ -27,41 +50,34 @@ pub(crate) struct Mounted {
     freezes: u64,
 }
 
-pub(crate) fn configure(bindings: Vec<Mount>, outputs: Vec<String>) -> Result<Mounted> {
-    validate_mounts(&bindings, &outputs)?;
+// Mounts the volumes and read datasets, then the overlays of writable
+// datasets, then the binds into them, then makes the outputs; a failure
+// unmounts what it mounted.
+pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
+    layout.validate()?;
     let root = open(
         platform::application_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;
-    let mut targets = Vec::new();
-    for binding in &bindings {
-        let mut directory = root.try_clone()?;
-        for component in binding.target.trim_start_matches('/').split('/') {
-            files::ensure_directory_at(&directory, component, 0o755)?;
-            directory = files::directory_at(&directory, component)?;
-        }
-
-        targets.push(directory);
-    }
-
     let mut mounted = Vec::<PathBuf>::new();
     let mut roots = Vec::new();
     let result = (|| {
-        for (binding, target) in bindings.iter().zip(&targets) {
-            let device = format!("/dev/vd{}", char::from(b'd' + binding.device));
-            if !fs::symlink_metadata(&device)?.file_type().is_block_device() {
-                return Err(Error::invalid("attached volume is not a block device"));
-            }
-
+        for binding in &layout.mounts {
+            let target = directory(&root, &binding.target)?;
             let mut flags = MountFlags::NODEV | MountFlags::NOSUID;
             if binding.read_only {
                 flags |= MountFlags::RDONLY;
             }
 
-            let pinned = fd_path(target);
-            mount(device.as_str(), &pinned, "ext4", flags, None)?;
-            let visible = platform::application_root().join(binding.target.trim_start_matches('/'));
+            mount(
+                drive(binding.device)?.as_str(),
+                fd_path(&target),
+                "ext4",
+                flags,
+                None,
+            )?;
+            let visible = visible(&binding.target);
             mounted.push(visible.clone());
             roots.push(fs::File::from(open(
                 &visible,
@@ -70,7 +86,55 @@ pub(crate) fn configure(bindings: Vec<Mount>, outputs: Vec<String>) -> Result<Mo
             )?));
         }
 
-        for output in &outputs {
+        for (index, overlay) in layout.overlays.iter().enumerate() {
+            let lower = match &overlay.lower {
+                Lower::Drive(device) => {
+                    let lower = Path::new(LOWER_ROOT).join(device.to_string());
+                    fs::create_dir_all(&lower)?;
+                    let flags = MountFlags::NODEV | MountFlags::NOSUID | MountFlags::RDONLY;
+                    mount(drive(*device)?.as_str(), &lower, "ext4", flags, None)?;
+                    mounted.push(lower.clone());
+                    lower
+                }
+                Lower::Bound(path) => PathBuf::from(path),
+            };
+            let layers = platform::data_root().join(OVERLAYS).join(index.to_string());
+            let (upper, work) = (layers.join("upper"), layers.join("work"));
+            fs::create_dir_all(&upper)?;
+            fs::create_dir_all(&work)?;
+            let mut options = format!(
+                "lowerdir={},upperdir={},workdir={}",
+                lower.display(),
+                upper.display(),
+                work.display()
+            );
+            // gVisor keeps an overlay's own attributes on a gofer upper layer
+            // only in user extended attributes.
+            if platform::current() == Platform::Gvisor {
+                options.push_str(",userxattr");
+            }
+
+            let options = CString::new(options)
+                .map_err(|_| Error::invalid("an overlay's directories hold a NUL byte"))?;
+            let target = directory(&root, &overlay.target)?;
+            let flags = MountFlags::NODEV | MountFlags::NOSUID;
+            mount(
+                "overlay",
+                fd_path(&target),
+                "overlay",
+                flags,
+                options.as_c_str(),
+            )?;
+            mounted.push(visible(&overlay.target));
+        }
+
+        for bind in &layout.binds {
+            let target = directory(&root, &bind.target)?;
+            mount_bind(bind.source.as_str(), fd_path(&target))?;
+            mounted.push(visible(&bind.target));
+        }
+
+        for output in &layout.outputs {
             make_output(&root, output)?;
         }
         Ok(())
@@ -83,24 +147,40 @@ pub(crate) fn configure(bindings: Vec<Mount>, outputs: Vec<String>) -> Result<Mo
         return Err(error);
     }
     Ok(Mounted {
-        bindings,
-        outputs,
+        layout,
         roots,
         frozen: Arc::default(),
         freezes: 0,
     })
 }
 
-// An empty directory that any user of the application may write into, whose
-// files become a new version of a dataset when the application succeeds.
-fn make_output(root: &OwnedFd, target: &str) -> Result<()> {
+fn drive(device: u8) -> Result<String> {
+    let path = format!("/dev/vd{}", char::from(b'd' + device));
+    if !fs::symlink_metadata(&path)?.file_type().is_block_device() {
+        return Err(Error::invalid("attached volume is not a block device"));
+    }
+    Ok(path)
+}
+
+fn visible(target: &str) -> PathBuf {
+    platform::application_root().join(target.trim_start_matches('/'))
+}
+
+// The directory at `target` below the application root, made if missing, with
+// no link followed on the way.
+fn directory(root: &OwnedFd, target: &str) -> Result<OwnedFd> {
     let mut directory = root.try_clone()?;
     for component in target.trim_start_matches('/').split('/') {
         files::ensure_directory_at(&directory, component, 0o755)?;
         directory = files::directory_at(&directory, component)?;
     }
+    Ok(directory)
+}
 
-    fchmod(&directory, Mode::from_raw_mode(OUTPUT_MODE))?;
+// An empty directory that any user of the application may write into, whose
+// files become a new version of a dataset when the application succeeds.
+fn make_output(root: &OwnedFd, target: &str) -> Result<()> {
+    fchmod(directory(root, target)?, Mode::from_raw_mode(OUTPUT_MODE))?;
     Ok(())
 }
 
@@ -124,11 +204,12 @@ fn set_frozen(root: &fs::File, frozen: bool) -> io::Result<()> {
 impl Mounted {
     fn writable_root(&self, device: u8) -> Result<&fs::File> {
         let index = self
-            .bindings
+            .layout
+            .mounts
             .iter()
             .position(|binding| binding.device == device)
             .ok_or_else(|| Error::not_found("no volume is mounted from that device"))?;
-        if self.bindings[index].read_only {
+        if self.layout.mounts[index].read_only {
             return Err(Error::invalid("a read-only volume cannot be frozen"));
         }
         self.roots

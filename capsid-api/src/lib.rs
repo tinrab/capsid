@@ -32,6 +32,7 @@ mod ledgers;
 mod log_sinks;
 mod metrics;
 mod networks;
+mod nix_layers;
 mod oidc;
 mod pages;
 mod peer;

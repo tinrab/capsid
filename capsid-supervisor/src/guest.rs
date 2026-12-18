@@ -2,7 +2,11 @@ use capsid_attempt::SupervisorConfig;
 use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_protocol::{GuestAction, GuestResult, GuestState, volume::Mount};
+use capsid_model::dataset;
+use capsid_protocol::{
+    GuestAction, GuestResult, GuestState,
+    volume::{Bind, Layout, Lower, Mount, Overlay, hidden_lower, hidden_output},
+};
 use capsid_runtime::{Channel, RuntimeConfig, label};
 
 use crate::conversion::to_u8;
@@ -42,50 +46,21 @@ pub(crate) fn stage_bundles(
 }
 
 pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {
-    // Docker and the gVisor launcher mount volumes and datasets themselves,
-    // and the host runtime has none.
-    if matches!(
-        config.runtime,
-        RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_)
-    ) || config.spec.mounts.is_empty() && config.spec.datasets.is_empty()
-    {
+    let layout = match &config.runtime {
+        RuntimeConfig::Firecracker(_) => vm_layout(config)?,
+        RuntimeConfig::Gvisor(_) => container_layout(&config.spec.datasets),
+        // Docker mounts volumes and datasets itself, and the host runtime has
+        // none.
+        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => return Ok(()),
+    };
+    if layout.is_empty() {
         return Ok(());
     }
 
-    // The drives follow the boot order: volumes, then the versions it reads.
-    let volumes = config
-        .spec
-        .mounts
-        .iter()
-        .map(|mount| (mount.target.clone(), mount.read_only));
-    let read = config
-        .spec
-        .datasets
-        .iter()
-        .filter(|mount| !mount.writes())
-        .map(|mount| (mount.target.clone(), true));
-    let mounts = volumes
-        .chain(read)
-        .enumerate()
-        .map(|(index, (target, read_only))| {
-            Ok(Mount {
-                device: to_u8(index, "guest drive index")?,
-                target,
-                read_only,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let outputs = config
-        .spec
-        .datasets
-        .iter()
-        .filter(|mount| mount.writes())
-        .map(|mount| mount.target.clone())
-        .collect();
     match channel.request(
         config.attempt,
         label::VOLUME_MOUNTS,
-        GuestAction::MountVolumes { mounts, outputs },
+        GuestAction::MountVolumes { layout },
     )? {
         GuestResult::State {
             state: GuestState::Ready,
@@ -95,4 +70,63 @@ pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) ->
             "unexpected guest volume mount acknowledgement",
         )),
     }
+}
+
+// The drives follow the boot order: volumes, then the versions it reads. A
+// writable version is an overlay on its drive; a new version is a directory.
+fn vm_layout(config: &SupervisorConfig) -> Result<Layout> {
+    let mut layout = Layout::default();
+    let mut device = 0;
+    for mount in &config.spec.mounts {
+        layout.mounts.push(Mount {
+            device: to_u8(device, "guest drive index")?,
+            target: mount.target.clone(),
+            read_only: mount.read_only,
+        });
+        device += 1;
+    }
+
+    for mount in &config.spec.datasets {
+        if mount.writes() {
+            layout.outputs.push(mount.target.clone());
+            continue;
+        }
+
+        let drive = to_u8(device, "guest drive index")?;
+        device += 1;
+        if mount.writable {
+            layout.overlays.push(Overlay {
+                lower: Lower::Drive(drive),
+                target: mount.target.clone(),
+            });
+        } else {
+            layout.mounts.push(Mount {
+                device: drive,
+                target: mount.target.clone(),
+                read_only: true,
+            });
+        }
+    }
+    Ok(layout)
+}
+
+// gVisor binds volumes and datasets itself. A writable version and a new one
+// inside it are bound out of view, for the agent to lay the overlay and bind
+// the new version into it.
+fn container_layout(datasets: &[dataset::Mount]) -> Layout {
+    let mut layout = Layout::default();
+    for (index, mount) in datasets.iter().enumerate() {
+        if mount.writable {
+            layout.overlays.push(Overlay {
+                lower: Lower::Bound(hidden_lower(index)),
+                target: mount.target.clone(),
+            });
+        } else if mount.writes() && dataset::Mount::inside_writable(datasets, &mount.target) {
+            layout.binds.push(Bind {
+                source: hidden_output(index),
+                target: mount.target.clone(),
+            });
+        }
+    }
+    layout
 }

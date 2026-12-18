@@ -10,11 +10,11 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
-    daemon, dataset, doctor, durable, egress, events, function, hook, identity, image, instance,
-    issuer, job_group, keyring, kms, ledger, limits, log_sink, mcp, node, oidc, output::Output,
-    peer, pending, pool, price, private_network, profile, project, proxy, recovery, registry,
-    route, script, secret, service, session, sign_in, ssh, token, top, usage, volume, workload,
-    workspace,
+    daemon, dataset, dev, doctor, durable, egress, events, function, hook, identity, image,
+    instance, issuer, job_group, keyring, kms, ledger, limits, log_sink, mcp, node, oidc,
+    output::Output, peer, pending, pool, price, private_network, profile, project, proxy, recovery,
+    registry, route, script, secret, service, session, sign_in, ssh, token, top, usage, volume,
+    workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -23,6 +23,7 @@ Commands are listed by concept:
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group events
   Images               image pull commit build pool bundle
+  Repositories         dev
   Resources            volume dataset bucket network route key certificate secret kms ca issuer
                        keyring identity egress workspace ledger hook log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
@@ -169,6 +170,12 @@ pub(crate) enum DaemonCommands {
         about = "Versioned files, such as model weights, that many sandboxes read"
     )]
     Dataset(dataset::Command),
+
+    #[command(
+        subcommand,
+        about = "Run a repository's code from its capsid.toml: environments, snapshots, runs, and instances"
+    )]
+    Dev(dev::Command),
 
     #[command(
         subcommand,
@@ -332,6 +339,7 @@ impl DaemonCommands {
             Self::Build(args) => build::run(args, client, output).await,
             Self::Network(command) => private_network::run(command, client, output).await,
             Self::Dataset(command) => dataset::run(command, client, output).await,
+            Self::Dev(command) => dev::run(command, client, output).await,
             Self::Bucket(command) => bucket::run(command, client, output).await,
             Self::Ledger(command) => ledger::run(command, client, output).await,
             Self::Secret(command) => secret::run(command, client, output).await,

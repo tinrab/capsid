@@ -93,6 +93,27 @@ pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
     Ok(code)
 }
 
+// Starts the local daemon, does `work` with a client of its project, and
+// stops the daemon, for commands other than `run` that work locally.
+pub(crate) async fn with_daemon<T>(
+    assets: &Path,
+    work: impl AsyncFnOnce(&Client) -> Result<T>,
+) -> Result<T> {
+    let state = state_directory()?;
+    files::private_directory(&state)?;
+    let daemon = Daemon::start(&state, assets).await?;
+    let result = async {
+        let admin = daemon.client();
+        prepare_project(&admin).await?;
+        work(&admin.in_project(Some(PROJECT.to_owned()))).await
+    }
+    .await;
+    let stopped = daemon.stop().await;
+    let value = result?;
+    stopped?;
+    Ok(value)
+}
+
 async fn serve(
     daemon: &Daemon,
     mut args: RunArgs,

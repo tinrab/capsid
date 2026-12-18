@@ -42,7 +42,6 @@ fn test_a_file_parses_with_its_defaults_and_services_become_manifests() -> Resul
         DEFAULT_WORKING_DIRECTORY
     );
     assert_eq!(file.environment.steps[0].inputs.len(), 2);
-    assert_eq!(file.dev.idle_stop_ms, DEFAULT_IDLE_STOP_MS);
     let db = file.service(&"db".parse()?)?;
     assert_eq!(db.template.name, "db");
     assert_eq!(db.template.launch.exposed_ports[0].get(), 5432);
@@ -72,7 +71,7 @@ fn test_a_wrong_file_names_itself_and_what_is_wrong() -> Result {
             "\n[services.db]\nimage = \"x\"\nreplicas = \"two\"\n",
             "services.db",
         ),
-        ("\n[dev]\nidle_stop_ms = 10\n", "idle_stop_ms"),
+        ("\n[dev]\nforward = [0]\n", "dev.forward"),
         (
             "\n[environment.nix]\ncaches = [{ url = \"ftp://x\", key = \"a:b\" }]\n",
             "HTTP",

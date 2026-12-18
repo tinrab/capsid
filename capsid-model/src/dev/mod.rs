@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
-use capsid_core::units::{HOUR_MS, KIB, MINUTE_MS};
+use capsid_core::units::KIB;
 use capsid_protocol::{ContentDigest, MAX_ENVIRONMENT};
 use serde::{Deserialize, Serialize};
 
@@ -32,8 +32,6 @@ pub const MAX_EXCLUDES: usize = 256;
 pub const DEFAULT_NIXPKGS: &str = "nixos-25.11";
 
 pub const DEFAULT_WORKING_DIRECTORY: &str = "/work";
-
-pub const DEFAULT_IDLE_STOP_MS: u64 = 2 * HOUR_MS;
 
 // The service of an instance that runs the environment, with `/work`.
 pub const BOX: &str = "box";
@@ -131,21 +129,12 @@ pub struct Sync {
     pub exclude: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dev {
-    // The project that builds and shares the environment; the current one
-    // when not set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-
     // Ports of the box that `capsid dev forward` forwards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forward: Vec<u16>,
-
-    // A box with no exec, shell, or SSH session this long stops.
-    #[serde(default = "default_idle_stop_ms")]
-    pub idle_stop_ms: u64,
 }
 
 impl Default for Nix {
@@ -154,16 +143,6 @@ impl Default for Nix {
             nixpkgs: default_nixpkgs(),
             allow_unfree: false,
             caches: Vec::new(),
-        }
-    }
-}
-
-impl Default for Dev {
-    fn default() -> Self {
-        Self {
-            project: None,
-            forward: Vec::new(),
-            idle_stop_ms: DEFAULT_IDLE_STOP_MS,
         }
     }
 }
@@ -368,9 +347,6 @@ impl Validate for File {
             )));
         }
 
-        if self.dev.idle_stop_ms < MINUTE_MS {
-            return Err(Error::invalid("dev.idle_stop_ms is at least a minute"));
-        }
         Ok(())
     }
 }
@@ -513,10 +489,6 @@ fn default_memory_mib() -> u32 {
 
 fn default_writable_mib() -> u32 {
     DEFAULT_WRITABLE_MIB
-}
-
-fn default_idle_stop_ms() -> u64 {
-    DEFAULT_IDLE_STOP_MS
 }
 
 #[cfg(test)]

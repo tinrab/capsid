@@ -318,7 +318,7 @@ impl Agent {
     pub(crate) fn finished_outputs(&self) -> Vec<String> {
         match (self.state(), &self.volumes) {
             (GuestState::Exited { outcome }, Some(volumes)) if outcome.succeeded() => {
-                volumes.outputs.clone()
+                volumes.layout.outputs.clone()
             }
             _ => Vec::new(),
         }
@@ -488,7 +488,7 @@ impl Agent {
             }),
             GuestAction::ManageFiles { user } => self.manage_files(user),
             GuestAction::StageFiles { user } => self.stage_files(user),
-            GuestAction::MountVolumes { mounts, outputs } => self.mount_volumes(mounts, outputs),
+            GuestAction::MountVolumes { layout } => self.mount_volumes(layout),
             GuestAction::FreezeVolume {
                 device,
                 thaw_after_ms,

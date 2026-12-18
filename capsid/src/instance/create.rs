@@ -636,6 +636,42 @@ pub(crate) async fn start(client: &Client, run: RunSpec, output: Output) -> Resu
     Ok(creation.instance)
 }
 
+// Runs `run` in the foreground: its output streams until it ends, an
+// interrupt stops it, and its exit status is the command's. Returns the
+// instance with the status.
+pub(crate) async fn foreground(
+    client: &Client,
+    run: RunSpec,
+    output: Output,
+) -> Result<(Instance, ExitCode)> {
+    let auto_remove = run.auto_remove;
+    let request_id = RequestId::new();
+    let request = RunRequest { request_id, run };
+    let response: RunResponse = client.post(route::RUNS, &request).await?;
+    let creation = wait_run(client, request_id, response).await?;
+    let attempt = creation
+        .operation
+        .attempt
+        .or(Some(creation.instance.attempt));
+    wait_operation(client, creation.operation, output).await?;
+    let outcome = logs::follow(
+        client,
+        creation.instance.id,
+        Follow {
+            offset: 0,
+            serial: false,
+            stop_on_interrupt: true,
+            attempt,
+            output,
+        },
+    )
+    .await?;
+    if auto_remove {
+        wait_removed(client, creation.instance.id).await?;
+    }
+    Ok((creation.instance, outcome))
+}
+
 async fn wait_run(client: &Client, request: RequestId, response: RunResponse) -> Result<Creation> {
     let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);

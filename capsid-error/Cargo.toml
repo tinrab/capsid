@@ -25,6 +25,7 @@ capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }
 capsid-image.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
+capsid-nix.workspace = true
 capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 capsid-raft.workspace = true

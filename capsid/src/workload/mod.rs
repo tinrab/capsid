@@ -1,6 +1,6 @@
 mod autoscale;
 mod display;
-mod follow;
+pub(crate) mod follow;
 
 use std::{path::PathBuf, process::ExitCode};
 

@@ -1,4 +1,4 @@
-mod steps;
+pub(crate) mod steps;
 
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 

@@ -152,15 +152,16 @@ impl Agent {
         Ok(self.state_result())
     }
 
-    pub(crate) fn mount_volumes(
-        &mut self,
-        mounts: Vec<volume::Mount>,
-        outputs: Vec<String>,
-    ) -> Result<GuestResult> {
+    pub(crate) fn mount_volumes(&mut self, layout: volume::Layout) -> Result<GuestResult> {
+        let targets = layout
+            .mounts
+            .iter()
+            .map(|mount| &mount.target)
+            .chain(layout.overlays.iter().map(|overlay| &overlay.target));
         if self.workspaces.is_some()
-            && mounts
-                .iter()
-                .any(|mount| path::overlap(&mount.target, workspace::GUEST_ROOT))
+            && targets
+                .into_iter()
+                .any(|target| path::overlap(target, workspace::GUEST_ROOT))
         {
             return Err(Error::invalid(
                 "block volume target overlaps the reserved workspace tree",
@@ -168,7 +169,7 @@ impl Agent {
         }
 
         if let Some(old) = &self.volumes {
-            return if old.bindings == mounts && old.outputs == outputs {
+            return if old.layout == layout {
                 Ok(self.state_result())
             } else {
                 Err(Error::conflict(
@@ -187,7 +188,7 @@ impl Agent {
             ));
         }
 
-        match volumes::configure(mounts, outputs) {
+        match volumes::configure(layout) {
             Ok(mounted) => {
                 self.volumes = Some(mounted);
                 Ok(GuestResult::State {
