@@ -1,13 +1,20 @@
 use std::{
+    future, io,
     net::{SocketAddrV4, TcpListener},
+    sync::mpsc,
     thread::{self, JoinHandle},
 };
 
 use capsid_core::thread::JoinExt as _;
 use capsid_error::{Error, Result};
+use capsid_host::net::Accept;
 use capsid_model::PublishedPort;
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::{net::TcpListener as TokioListener, runtime::Builder, task::JoinSet};
+use tokio::{
+    net::{TcpListener as TokioListener, TcpStream},
+    runtime::Builder,
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
 const BACKLOG: i32 = 128;
@@ -33,19 +40,82 @@ pub(crate) fn bind_all(ports: &[PublishedPort]) -> Result<Vec<(TcpListener, Publ
         .collect()
 }
 
+// What a server's listeners share with whoever closes them. Each holds a copy,
+// and drops it once its socket is closed.
+#[derive(Clone)]
+pub(crate) struct Listening {
+    stop: CancellationToken,
+    _open: mpsc::Sender<()>,
+}
+
+// Closes listeners without ending the connections they accepted.
+pub(crate) struct Closing {
+    stop: CancellationToken,
+    closed: mpsc::Receiver<()>,
+}
+
+impl Listening {
+    pub(crate) fn pair() -> (Self, Closing) {
+        let stop = CancellationToken::new();
+        let (open, closed) = mpsc::channel();
+        let closing = Closing {
+            stop: stop.clone(),
+            closed,
+        };
+        (Self { stop, _open: open }, closing)
+    }
+}
+
+impl Closing {
+    // Returns once every port can be bound again.
+    pub(crate) fn close(self) {
+        self.stop.cancel();
+        // Nothing is ever sent: this ends when the last copy is dropped.
+        let _ = self.closed.recv();
+    }
+}
+
+pub(crate) struct PortListener {
+    // With its share of what the server's listeners hold, until it is closed.
+    open: Option<(TokioListener, Listening)>,
+}
+
+impl Accept for PortListener {
+    type Stream = TcpStream;
+
+    async fn accept(&mut self) -> io::Result<TcpStream> {
+        if let Some((listener, listening)) = &mut self.open {
+            let stop = listening.stop.clone();
+            tokio::select! {
+                accepted = Accept::accept(listener) => return accepted,
+                () = stop.cancelled() => self.open = None,
+            }
+        }
+
+        // The server goes on for the connections it has.
+        future::pending().await
+    }
+}
+
 // Serves every bound port on its own task until one fails or all end.
 pub(crate) async fn serve_ports<F, S>(
     listeners: Vec<(TcpListener, PublishedPort)>,
+    listening: Listening,
     mut serve: F,
 ) -> Result<()>
 where
-    F: FnMut(TokioListener, PublishedPort) -> S,
+    F: FnMut(PortListener, PublishedPort) -> S,
     S: Future<Output = Result<()>> + Send + 'static,
 {
     let mut ports = JoinSet::new();
     for (listener, binding) in listeners {
-        ports.spawn(serve(TokioListener::from_std(listener)?, binding));
+        let listener = PortListener {
+            open: Some((TokioListener::from_std(listener)?, listening.clone())),
+        };
+        ports.spawn(serve(listener, binding));
     }
+
+    drop(listening);
 
     while let Some(joined) = ports.join_next().await {
         joined??;

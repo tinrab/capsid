@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, DesiredState, DurableClassId, Instance, InstanceId, LedgerId, Name, NetworkId,
     NodeId, ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
-    WorkloadId, durable,
+    durable,
     error::{Error, Result},
     ledger,
+    load::Wakes,
     name::NameRule,
 };
 
@@ -780,8 +781,8 @@ pub struct CallRoute {
 
     pub canary: Option<Canary>,
 
-    // The workload that gets a replica for a call that finds no backend.
-    pub wakes: Option<WorkloadId>,
+    // What a call that finds no backend waits for.
+    pub wakes: Option<Wakes>,
 }
 
 // The backends on an update's new revision, and the share of connections
@@ -1022,6 +1023,10 @@ pub struct Routes {
     // as after their sequencer's worker was forgotten. They have no route,
     // and the worker keeps their entries until they get one.
     pub held_ledgers: Vec<LedgerId>,
+
+    // The sandboxes on the worker that sleep, whose published ports it holds
+    // until they wake.
+    pub sleepers: Vec<InstanceId>,
 }
 
 impl Routes {

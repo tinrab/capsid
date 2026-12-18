@@ -8,7 +8,8 @@ use std::{
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
-    RequestId, RevisionId, ServiceId, Valid, WorkloadId,
+    RequestId, RevisionId, ServiceId, Valid,
+    load::Wakes,
     private_network::{
         self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, DnsLabel,
         Endpoint, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView, Routes,
@@ -198,6 +199,22 @@ impl Party {
         self.instance.serves_traffic() && self.role.may_serve
     }
 
+    // A sandbox that is no replica and wakes for a call. A replica wakes by its
+    // workload.
+    fn wakeable(&self) -> Option<Wakeable> {
+        let attachment = self.attachment()?;
+        let wakes = self.role.workload.is_none()
+            && self.role.may_serve
+            && !attachment.provide.is_empty()
+            && self.instance.holds_calls();
+        wakes.then(|| Wakeable {
+            wakes: Wakes::Instance(self.instance.id),
+            sleeping: Vec::new(),
+            egress: self.instance.spec.egress,
+            attachment: attachment.clone(),
+        })
+    }
+
     // Whether a connection to `addressed` may reach this backend.
     fn addressed(&self, addressed: Addressed) -> bool {
         match addressed {
@@ -241,10 +258,11 @@ fn refusal(
     (!admits).then_some(Refusal::NotACaller)
 }
 
-// A workload that gets a replica when a call finds none. There may be no
-// replica to ask who may call it, so its template answers.
+// A workload that gets a replica when a call finds none, or a sandbox that
+// wakes. A workload may have no replica to ask who may call it, so its template
+// answers.
 struct Wakeable {
-    workload: WorkloadId,
+    wakes: Wakes,
 
     // The ordinals that a call wakes by name: one that sleeps comes back, and a
     // service scaled to zero has none to name.
@@ -555,7 +573,7 @@ impl ControllerStore {
             })
             .collect();
         let wakes = ready.is_empty()
-            && self.wakeable()?.iter().any(|service| {
+            && self.wakeable(&parties)?.iter().any(|service| {
                 bindings.iter().any(|binding| {
                     Serving::of(&networks, &network, binding)
                         .is_some_and(|serving| service.admits(&caller, serving, binding))
@@ -578,8 +596,8 @@ impl ControllerStore {
         })
     }
 
-    fn wakeable(&self) -> Result<Vec<Wakeable>> {
-        let mut wakeable = Vec::new();
+    fn wakeable(&self, parties: &[Party]) -> Result<Vec<Wakeable>> {
+        let mut wakeable: Vec<Wakeable> = parties.iter().filter_map(Party::wakeable).collect();
         for workload in self.list_workloads()? {
             if workload.state != Lifecycle::Active {
                 continue;
@@ -597,7 +615,7 @@ impl ControllerStore {
                 && !admission.full
             {
                 wakeable.push(Wakeable {
-                    workload: workload.id,
+                    wakes: Wakes::Workload(workload.id),
                     sleeping: self.sleeping_ordinals(&workload)?,
                     egress: launch.egress,
                     attachment,
@@ -615,7 +633,7 @@ impl ControllerStore {
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
         let parties = self.parties()?;
         let networks = self.networks()?;
-        let wakeable = self.wakeable()?;
+        let wakeable = self.wakeable(&parties)?;
         let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
         for caller in parties.iter().filter(local).filter(|p| p.calling()) {
@@ -658,7 +676,7 @@ impl ControllerStore {
                                         && service.admits(caller, serving, binding)
                                 })
                             })
-                            .map(|service| service.workload),
+                            .map(|service| service.wakes),
                     });
                 }
             }
@@ -717,6 +735,7 @@ impl ControllerStore {
 
         (routes.durables, routes.removed_durables, routes.seats) =
             durables::durable_routes(&self.connection, node)?;
+        routes.sleepers = self.sleeping_publishers(node)?;
         (routes.ledgers, routes.held_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
         Ok(routes)
     }

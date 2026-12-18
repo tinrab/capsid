@@ -35,6 +35,7 @@ capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
+capsid-publication.workspace = true
 capsid-runtime.workspace = true
 capsid-task.workspace = true
 capsid-volume.workspace = true

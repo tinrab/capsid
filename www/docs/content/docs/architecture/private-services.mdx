@@ -47,8 +47,10 @@ A service can have no replicas because nobody has used it, or a replica that [sl
 For such a service, the table says that a call can wake it.
 The numbered name of a replica that sleeps wakes it too; a service at zero has no replica that such a name could mean.
 
+A standalone sandbox that sleeps, or may sleep, wakes the same way for the services it provides.
+
 The caller's worker then keeps the connection and tells the leader that a call is waiting.
-The leader starts or wakes a replica, sends out the new table, and the worker connects.
+The leader starts or wakes one, sends out the new table, and the worker connects.
 The caller notices only that its first answer takes longer, for up to a minute.
 
 Whether this caller may call the service is usually the service's own rule, and there's no replica to ask.

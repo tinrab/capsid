@@ -45,7 +45,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     attachments::worker::{Attachments, Handles},
     checkpoint_keys::LeaderKeys,
-    delivery::{Delivery, Replicated, TransferOptions},
+    delivery::{Delivery, Routed, TransferOptions},
     durables::ShardOwners,
     edge::{Replicas, Shares},
     enrolled::Enrolled,
@@ -614,14 +614,17 @@ impl Services {
         let ledgers = Ledgers::new(root.clone(), Arc::new(SegmentPeers::new(root.clone())));
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
-        if let Some(table) = private_services::RouteTable::load(&root)? {
+        let asleep = if let Some(table) = private_services::RouteTable::load(&root)? {
             let node = load_membership(&root, Role::Worker)?
                 .certificate
                 .member
                 .node;
             shards.route(node, &table.routes)?;
             ledgers.route(node, &table.routes)?;
-        }
+            table.routes.sleepers
+        } else {
+            Vec::new()
+        };
 
         let calls = CallCounter::default();
         let guest_gateway = guest::Service::start(
@@ -652,6 +655,8 @@ impl Services {
         // A restore may start before its checkpoint has arrived only where a
         // page server can serve the memory as it arrives.
         let restores_lazily = userfault::available(worker.mode == RuntimeMode::Jailed);
+        let sleepers = worker.sleepers().clone();
+        sleepers.replace(asleep.into_iter().collect());
         let worker = Enrolled::start(worker)?;
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
@@ -660,9 +665,10 @@ impl Services {
             worker.signals(),
             &calls,
             &shares,
-            &Replicated {
+            &Routed {
                 shards: shards.clone(),
                 ledgers: ledgers.clone(),
+                sleepers,
             },
             TransferOptions {
                 beside_controller: matches!(reach, Reach::Controller),

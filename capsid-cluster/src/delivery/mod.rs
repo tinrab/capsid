@@ -17,6 +17,7 @@ use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
 use capsid_model::cluster::WorkerSession;
 use capsid_protocol::reason;
+use capsid_worker::Sleepers;
 
 use crate::{
     delivery::{commands::Commands, reports::Reports, transfers::Transfers},
@@ -73,12 +74,14 @@ impl Status {
     }
 }
 
-// The stores this worker keeps replicas of, which commands and reports reach.
+// What this worker's routes lead to and its reports tell of.
 #[derive(Clone)]
-pub(crate) struct Replicated {
+pub(crate) struct Routed {
     pub(crate) shards: Shards,
 
     pub(crate) ledgers: Ledgers,
+
+    pub(crate) sleepers: Sleepers,
 }
 
 // What passes between the leader and the worker's journal. Commands, reports,
@@ -97,7 +100,7 @@ impl Delivery {
         signals: &Signals,
         calls: &CallCounter,
         shares: &Shares,
-        replicated: &Replicated,
+        routed: &Routed,
         options: TransferOptions,
     ) -> Result<Self> {
         ArtifactCache::create(root, None)?;
@@ -111,7 +114,7 @@ impl Delivery {
                     signals.clone(),
                     calls.clone(),
                     shares.clone(),
-                    replicated.clone(),
+                    routed.clone(),
                     status.clone(),
                 ),
             ),
@@ -123,7 +126,7 @@ impl Delivery {
                     signals.clone(),
                     calls.clone(),
                     shares.clone(),
-                    replicated.clone(),
+                    routed.clone(),
                     status.clone(),
                 ),
             ),

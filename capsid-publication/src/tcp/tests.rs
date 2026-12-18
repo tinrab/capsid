@@ -448,6 +448,32 @@ fn test_a_held_connection_reaches_the_first_replica_with_all_it_sent() -> Result
 }
 
 #[test]
+fn test_a_held_connection_outlives_its_listener() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut publication = publications()?;
+    let binding = publication.bindings[0].clone();
+    let guest = Guest::create(root.path(), b"woken:", binding.clone(), false)?;
+    let routing = Routing::default();
+    publication.start_routed(routing.clone())?;
+    publication.admit(&HOLD);
+    let mut held = connect(&publication)?;
+    held.write_all(b"early")?;
+    waiting(&publication, 1)?;
+    assert!(publication.listening());
+    publication.stop_listening();
+    assert!(!publication.listening() && !publication.idle());
+
+    let _supervisor = TcpPorts::bind(&[binding])?;
+    routing.replace(Backends::create(vec![guest.endpoint.clone()], None)?);
+    held.shutdown(Shutdown::Write)?;
+    let mut returned = Vec::new();
+    held.read_to_end(&mut returned)?;
+    assert_eq!(returned, b"woken:early");
+    publication.check()?;
+    Ok(())
+}
+
+#[test]
 fn test_holding_ends_with_the_client_the_limit_or_the_hope_for_a_replica() -> Result {
     let mut publication = publications()?.limited(&Tcp {
         max_waiting: 1,

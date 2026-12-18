@@ -2148,6 +2148,7 @@ dependencies = [
  "capsid-p2p",
  "capsid-placement",
  "capsid-protocol",
+ "capsid-publication",
  "capsid-recovery",
  "capsid-runtime",
  "capsid-store",

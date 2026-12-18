@@ -3,8 +3,9 @@ use std::{collections::BTreeMap, net::Ipv4Addr, num::NonZeroU16};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DurableClassId, InstanceId, LedgerId, ServiceId, WorkloadId,
+    DurableClassId, InstanceId, LedgerId, ServiceId,
     error::{Error, Result},
+    load::Wakes,
     private_network::{
         CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute, Routes, Seat,
         ServeRoute,
@@ -42,6 +43,9 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held_ledgers: Vec<LedgerId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sleepers: Vec<InstanceId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +57,7 @@ struct Backends {
     canary: Option<Canary>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    wakes: Option<WorkloadId>,
+    wakes: Option<Wakes>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +164,7 @@ impl From<Routes> for Packed {
             seats: routes.seats,
             ledgers: routes.ledgers,
             held_ledgers: routes.held_ledgers,
+            sleepers: routes.sleepers,
         }
     }
 }
@@ -215,6 +220,7 @@ impl TryFrom<Packed> for Routes {
             seats: packed.seats,
             ledgers: packed.ledgers,
             held_ledgers: packed.held_ledgers,
+            sleepers: packed.sleepers,
         })
     }
 }
@@ -315,6 +321,7 @@ mod tests {
                 call_only: false,
             }],
             held_ledgers: vec![LedgerId::new()],
+            sleepers: vec![InstanceId::new()],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);
@@ -345,6 +352,7 @@ mod tests {
             seats: Vec::new(),
             ledgers: Vec::new(),
             held_ledgers: Vec::new(),
+            sleepers: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

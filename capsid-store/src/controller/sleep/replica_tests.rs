@@ -2,9 +2,10 @@ use std::{collections::BTreeMap, time::Instant};
 
 use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
-    InstanceSpec, ProjectId, Valid, WorkloadId,
+    InstanceSpec, ProjectId, Valid,
     drain::DrainRequest,
-    private_network::NetworkSpec,
+    load::Wakes,
+    private_network::{Endpoint, NetworkSpec},
     project::Limit,
     workload::{Spec, Workload},
 };
@@ -255,11 +256,11 @@ fn test_callers_of_a_sleeping_service_are_held_by_name_and_by_ordinal() -> Resul
         .create_instance(new_instance(RequestId::new(), caller))?
         .instance;
     let caller = observe_running(&mut store, &caller)?;
-    let wakes = |store: &ControllerStore| -> Result<Vec<Option<WorkloadId>>> {
+    let wakes = |store: &ControllerStore| -> Result<Vec<Option<Wakes>>> {
         let routes = store.private_routes(node())?;
         Ok(routes.calls.iter().map(|call| call.wakes).collect())
     };
-    let held = Some(workload.id);
+    let held = Some(Wakes::Workload(workload.id));
 
     // The service's own name may wait whenever the service can sleep.
     assert!(store.admission(&workload)?.hold);
@@ -271,6 +272,46 @@ fn test_callers_of_a_sleeping_service_are_held_by_name_and_by_ordinal() -> Resul
     assert_eq!(wakes(&store)?, [held, held, None]);
     let view = store.private_service_view(caller.id, "db")?;
     assert_eq!((view.ready, view.wakes), (0, true));
+    Ok(())
+}
+
+#[test]
+fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
+    let mut store = testing::store()?;
+    let network: NetworkSpec =
+        serde_json::from_value(serde_json::json!({"name": "backend", "services": ["db:5432"]}))?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(network)?)?;
+    let attached = |role: &str| serde_json::json!({"network": network.id, role: ["db:5432"]});
+    let mut create = |name: &str, sleep_after_ms, role: &str| -> Result<Instance> {
+        let spec = InstanceSpec {
+            sleep_after_ms,
+            private_network: Some(serde_json::from_value(attached(role))?),
+            published_ports: vec!["127.0.0.1:18432:5432".parse()?],
+            ..testing::small_spec(name)
+        };
+        let created = store.create_instance(new_instance(RequestId::new(), spec))?;
+        observe_running(&mut store, &created.instance)
+    };
+    let caller = create("caller", None, "allow")?;
+    let database = create("database", Some(10 * MINUTE_MS), "provide")?;
+    let routes = store.private_routes(node())?;
+    let held = Some(Wakes::Instance(database.id));
+    assert_eq!(routes.calls[0].wakes, held);
+    assert_eq!(routes.sleepers, [] as [InstanceId; 0]);
+
+    fall_asleep(&mut store, &database)?;
+    let routes = store.private_routes(node())?;
+    assert_eq!(routes.calls[0].backends, [] as [Endpoint; 0]);
+    assert_eq!(routes.calls[0].wakes, held);
+    assert_eq!(routes.sleepers, [database.id]);
+    let view = store.private_service_view(caller.id, "db")?;
+    assert_eq!((view.ready, view.wakes), (0, true));
+
+    // While it wakes, its callers and its ports still wait for it.
+    store.wake_instance(database.id, NOW)?;
+    let routes = store.private_routes(node())?;
+    assert_eq!(routes.calls[0].wakes, held);
+    assert_eq!(routes.sleepers, [database.id]);
     Ok(())
 }
 

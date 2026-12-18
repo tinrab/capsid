@@ -773,7 +773,7 @@ fn test_only_a_caller_that_the_template_admits_can_wake_a_service() -> Result {
                 .instance,
         );
     }
-    let wakes = |store: &ControllerStore, caller: &Instance| -> Result<Option<WorkloadId>> {
+    let wakes = |store: &ControllerStore, caller: &Instance| -> Result<Option<Wakes>> {
         Ok(store
             .private_routes(caller.worker)?
             .calls
@@ -789,7 +789,8 @@ fn test_only_a_caller_that_the_template_admits_can_wake_a_service() -> Result {
         Valid::create(definition.clone())?,
         UnixMillis::now(),
     )?;
-    assert_eq!(wakes(&store, &callers[0])?, Some(workload.id));
+    let held = Some(Wakes::Workload(workload.id));
+    assert_eq!(wakes(&store, &callers[0])?, held);
     assert_eq!(wakes(&store, &callers[1])?, None);
 
     definition
@@ -805,7 +806,7 @@ fn test_only_a_caller_that_the_template_admits_can_wake_a_service() -> Result {
         Valid::create(definition)?,
         UnixMillis::now(),
     )?;
-    assert_eq!(wakes(&store, &callers[1])?, Some(workload.id));
+    assert_eq!(wakes(&store, &callers[1])?, held);
     store.remove_workload("database", RequestId::new(), false, UnixMillis::now())?;
     assert_eq!(wakes(&store, &callers[1])?, None);
     Ok(())

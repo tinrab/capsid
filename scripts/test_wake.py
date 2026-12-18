@@ -12,6 +12,9 @@ A second service, with a volume, has a TCP probe and a connection of its own,
 and sleeps all the same. `exec` wakes it with its volume and its processes; a
 wake over its project's quota is refused and keeps its memory; and a new
 revision and a removal each take it while it sleeps.
+
+A plain sandbox with a published port, which also provides a private service,
+wakes for five connections to the port at once, and for a private call.
 """
 
 import concurrent.futures
@@ -20,6 +23,7 @@ import json
 import shlex
 import socket
 import time
+from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
@@ -115,7 +119,7 @@ def main():
     args = parser.parse_args()
     with suite(args, "cwk") as report:
         root, output = report.root, report.directory
-        edge, published = unused_port(), unused_port()
+        edge, published, box_port = unused_port(), unused_port(), unused_port()
         session = CliSession(
             args.capsid.resolve(),
             root,
@@ -134,6 +138,8 @@ def main():
             "backend",
             "--service",
             "web:8080",
+            "--service",
+            "box:8080",
             "--ordinals",
             "web=1",
         )
@@ -264,6 +270,8 @@ def main():
             "backend",
             "--allow-service",
             "web:8080",
+            "--allow-service",
+            "box:8080",
             "--entrypoint",
             "/bin/sh",
             "base",
@@ -461,6 +469,101 @@ def main():
             description="the sleeping service's removal",
         )
         report.check("a service can be removed while its replica sleeps")
+
+        session.command(
+            "run",
+            "-d",
+            "--name",
+            "box",
+            "--sleep-after",
+            "10m",
+            "-p",
+            f"127.0.0.1:{box_port}:8080",
+            "--network",
+            "backend",
+            "--private-service",
+            "box:8080",
+            "--env",
+            "VALUE=box",
+            "--entrypoint",
+            "/bin/sh",
+            "base",
+            "--",
+            "-c",
+            SERVER,
+            timeout=WAKE_WAIT,
+        )
+        session.wait(
+            lambda: (
+                get(box_port, "127.0.0.1", timeout=10) == (200, "box\n")
+                and call("box") == "box\n"
+            ),
+            60,
+            1,
+            ignored=(OSError,),
+            description="the sandbox's ports",
+        )
+
+        def put_box_to_sleep():
+            session.command("sleep", "box", timeout=WAKE_WAIT)
+
+            def asleep():
+                sandbox = session.json("inspect", "box")
+                return (
+                    sandbox["observed"]["kind"] == "stopped"
+                    and accepts(box_port)
+                    and sandbox["attempt"]
+                )
+
+            return session.wait(
+                asleep, SLEEP_WAIT, 0.5, description="the sandbox's sleep"
+            )
+
+        def accepts(port):
+            listeners = Path("/proc/net/tcp").read_text().splitlines()[1:]
+            return any(
+                line.split()[1].endswith(f":{port:04X}") and line.split()[3] == "0A"
+                for line in listeners
+            )
+
+        def box_woke_once(slept):
+            sandbox = session.json("inspect", "box")
+            starts = session.command(
+                "exec", "box", "--", "/bin/busybox", "cat", "/tmp/starts"
+            )
+            return sandbox["previous_attempt"] == slept and starts == "once\n"
+
+        slept = put_box_to_sleep()
+        started = time.monotonic()
+        requests = [pool.submit(get, box_port, "127.0.0.1") for _ in range(5)]
+        answers = [request.result(timeout=WAKE_WAIT) for request in requests]
+        report["box_wake_seconds"] = round(time.monotonic() - started, 3)
+        report["box_answers"] = answers
+        report.check(
+            "five connections to a sleeping sandbox's published port wake it once, and each is answered",
+            answers == [(200, "box\n")] * 5 and box_woke_once(slept),
+        )
+        report.check(
+            "the sandbox takes its published port back",
+            session.wait(
+                lambda: get(box_port, "127.0.0.1", timeout=10) == (200, "box\n"),
+                30,
+                0.5,
+                ignored=(OSError,),
+            ),
+        )
+
+        slept = put_box_to_sleep()
+        report.check(
+            "a private call wakes the sandbox that provides the service",
+            call("box") == "box\n" and box_woke_once(slept),
+        )
+        put_box_to_sleep()
+        session.command("rm", "box", timeout=WAKE_WAIT)
+        report.check(
+            "a sandbox removed in its sleep gives its port up",
+            session.wait(lambda: not accepts(box_port), 30, 0.5) is True,
+        )
 
         session.command("workload", "rm", "web", timeout=WAKE_WAIT)
         session.command("stop", "caller", timeout=WAKE_WAIT)

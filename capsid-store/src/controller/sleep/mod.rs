@@ -3,8 +3,8 @@ use std::time::Instant;
 use capsid_core::{Category, millis};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind, RequestId, Sleep,
-    SleepReason, StartupStage,
+    DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation, OperationKind, RequestId,
+    Sleep, SleepReason, StartupStage,
     checkpoint::{Checkpoint, CreateRequest, State},
     failure::WORKER_LOST,
     restart::Phase,
@@ -196,6 +196,21 @@ impl ControllerStore {
         self.forget_sleep(instance, record, Some(error))?;
         let boot = RequestId::derived(wake_request(record), "boot");
         self.service_request(instance.id, boot, OperationKind::Start)
+    }
+
+    // The sandboxes on `node` whose published ports it holds while they sleep.
+    // One that wakes is among them until its restore settles.
+    pub(crate) fn sleeping_publishers(&self, node: NodeId) -> Result<Vec<InstanceId>> {
+        Ok(records::list::<Instance>(&self.connection, SLEEPERS, [])?
+            .into_iter()
+            .filter(|instance| {
+                instance.worker == node
+                    && instance.sleep.is_some()
+                    && instance.publisher.is_none()
+                    && !instance.spec.published_ports.is_empty()
+            })
+            .map(|instance| instance.id)
+            .collect())
     }
 
     pub fn list_asleep(&self) -> Result<Vec<Instance>> {

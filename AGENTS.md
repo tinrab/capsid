@@ -181,7 +181,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### The worker
 
-- `capsid-worker`: admission against the host's capacity, launch through VM supervisors, reconciliation, the instance feed, and file management.
+- `capsid-worker`: admission against the host's capacity, launch through VM supervisors, reconciliation, the instance feed, file management, and in `sleeping_ports` the published ports of sandboxes that sleep, whose connections it holds until they wake.
 
 ### Controllers
 

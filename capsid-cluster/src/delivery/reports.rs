@@ -12,15 +12,19 @@ use capsid_host::StateRoot;
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
 use capsid_model::{
-    AttemptId, Instance, ObservedState, cluster::WorkerSession, execution::Observation,
-    load::Calls, time::UnixMillis,
+    AttemptId, Instance, ObservedState,
+    cluster::WorkerSession,
+    execution::Observation,
+    load::{Calls, Wakes},
+    time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, reason};
+use capsid_worker::Sleepers;
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 
 use crate::{
-    delivery::{Loop, RETRY_INTERVAL, Replicated, Status, usage::UsageSampler},
+    delivery::{Loop, RETRY_INTERVAL, Routed, Status, usage::UsageSampler},
     dispatch::{Reported, WorkerReport},
     edge::Shares,
     enrolled::Signals,
@@ -71,6 +75,7 @@ pub(crate) struct Reports {
     shares: Shares,
     shards: Shards,
     ledgers: Ledgers,
+    sleepers: Sleepers,
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
     usage: UsageSampler,
@@ -92,7 +97,11 @@ impl Reports {
         signals: Signals,
         calls: CallCounter,
         shares: Shares,
-        Replicated { shards, ledgers }: Replicated,
+        Routed {
+            shards,
+            ledgers,
+            sleepers,
+        }: Routed,
         status: Status,
     ) -> Self {
         Self {
@@ -104,6 +113,7 @@ impl Reports {
             shares,
             shards,
             ledgers,
+            sleepers,
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
@@ -117,7 +127,11 @@ impl Reports {
     // The private calls, if the leader should hear of them now.
     fn calls(&self) -> Result<Option<Calls>> {
         let table = RouteTable::load(&self.root)?;
-        let calls = self.calls.report(table.as_ref(), &self.shares.current());
+        let mut calls = self.calls.report(table.as_ref(), &self.shares.current());
+        for (instance, waiting) in self.sleepers.waiting() {
+            *calls.waiting.entry(Wakes::Instance(instance)).or_default() += waiting;
+        }
+
         let due = self.sent.as_ref().is_none_or(|(sent, at)| {
             let age = at.elapsed();
             calls.waiting != sent.waiting
@@ -307,6 +321,7 @@ impl SessionWork<WorkerSession> for Reports {
     async fn poll(&mut self, session: WorkerSession) {
         let changed = self.signals.watch_changes();
         let mut calls = self.calls.watch();
+        let mut held = self.sleepers.watch();
         let sent = self.send(session).await;
         self.status.update(Loop::Reports, sent.as_ref().err());
         match sent {
@@ -316,6 +331,7 @@ impl SessionWork<WorkerSession> for Reports {
                     () = time::sleep(CHECK_INTERVAL) => {}
                     () = changed.wait() => {}
                     _ = calls.changed() => time::sleep(SETTLE_INTERVAL).await,
+                    _ = held.changed() => {}
                 }
             }
             Err(_) => time::sleep(RETRY_INTERVAL).await,

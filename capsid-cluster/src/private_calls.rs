@@ -5,12 +5,15 @@ use std::{
 
 use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_model::{AttemptId, WorkloadId, load::Calls};
+use capsid_model::{
+    AttemptId, WorkloadId,
+    load::{Calls, Wakes},
+};
 use tokio::sync::watch;
 
 use crate::{edge::Share, private_services::RouteTable};
 
-// For one service, and for all of them.
+// For one service or sandbox, and for all of them.
 const MAX_WAITING: u32 = 32;
 const MAX_WAITING_TOTAL: u32 = 256;
 
@@ -29,10 +32,10 @@ struct Shared {
 }
 
 impl CallCounter {
-    pub(crate) fn wait(&self, workload: WorkloadId) -> Result<WaitingCall> {
+    pub(crate) fn wait(&self, wakes: Wakes) -> Result<WaitingCall> {
         let mut calls = lock(&self.0.calls);
         let total: u32 = calls.waiting.values().sum();
-        let waiting = calls.waiting.entry(workload).or_default();
+        let waiting = calls.waiting.entry(wakes).or_default();
         if *waiting >= MAX_WAITING || total >= MAX_WAITING_TOTAL {
             return Err(Error::busy(
                 "too many calls from this worker wait for a replica",
@@ -43,17 +46,18 @@ impl CallCounter {
         self.0.changed.send_replace(());
         Ok(WaitingCall {
             counter: self.clone(),
-            workload,
+            wakes,
         })
     }
 
     // The route has its own limit on how many may wait.
     pub(crate) fn wait_at_edge(&self, workload: WorkloadId) -> WaitingCall {
-        *lock(&self.0.calls).waiting.entry(workload).or_default() += 1;
+        let wakes = Wakes::Workload(workload);
+        *lock(&self.0.calls).waiting.entry(wakes).or_default() += 1;
         self.0.changed.send_replace(());
         WaitingCall {
             counter: self.clone(),
-            workload,
+            wakes,
         }
     }
 
@@ -107,12 +111,12 @@ impl CallCounter {
 
 pub(crate) struct WaitingCall {
     counter: CallCounter,
-    workload: WorkloadId,
+    wakes: Wakes,
 }
 
 impl Drop for WaitingCall {
     fn drop(&mut self) {
-        release(&mut lock(&self.counter.0.calls).waiting, &self.workload);
+        release(&mut lock(&self.counter.0.calls).waiting, &self.wakes);
         self.counter.0.changed.send_replace(());
     }
 }
@@ -177,12 +181,12 @@ mod tests {
 
     #[test]
     fn test_waiting_calls_are_limited_for_each_service_and_released() -> Result {
-        let (counter, service) = (CallCounter::default(), WorkloadId::new());
+        let (counter, service) = (CallCounter::default(), Wakes::Workload(WorkloadId::new()));
         let held = (0..MAX_WAITING)
             .map(|_| counter.wait(service))
             .collect::<Result<Vec<_>, _>>()?;
         assert!(counter.wait(service).is_err());
-        let _other = counter.wait(WorkloadId::new())?;
+        let _other = counter.wait(Wakes::Instance(InstanceId::new()))?;
         drop(held);
         let _again = counter.wait(service)?;
         Ok(())

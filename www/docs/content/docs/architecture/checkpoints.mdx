@@ -116,9 +116,14 @@ It stays bound to its place in the workload, and a rollout, a scale-in, or a rem
 
 A wake is a restore of that checkpoint into the same instance, whose request ID comes from the checkpoint, so calls that wake it at once share one restore.
 The API asks for the wake before it picks the attempt an exec, file operation, or forward goes to, then waits up to 2 minutes for the sandbox to run.
+A wake also comes from traffic: a worker or an edge that holds a connection for something that sleeps reports that it waits, and the leader wakes it.
 When the restore has started the new attempt, the leader removes the checkpoint.
 A restore that fails throws the checkpoint away and boots the sandbox instead, keeping the reason in `sleep_error`.
 A project with no quota left for the sandbox keeps the checkpoint, and the caller gets the refusal.
+
+The published ports of a standalone sandbox belong to its supervisor, which is gone while it sleeps.
+With the private routes, the leader tells each worker which of its sandboxes sleep, and the worker listens on their ports in `capsid-worker`'s `sleeping_ports`, once the supervisor has ended.
+It closes its listeners before it starts the new supervisor, which binds the same ports, and sends the connections it holds to the guest when that is ready.
 
 A drain wakes the sleepers on its worker, since only a running sandbox moves with its memory.
 A worker that is declared lost took the checkpoints with it, so what slept there counts as failed, like what ran there.

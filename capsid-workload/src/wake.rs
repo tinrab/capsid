@@ -3,13 +3,14 @@ use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
 use capsid_model::{
     Instance,
+    load::Wakes,
     workload::{Lifecycle, Workload},
 };
 
 use crate::publishers::{self, publishes};
 
-// Wakes the sleeping replicas of the services that callers wait for, at the
-// edge, on a published port, or in a private network.
+// Wakes the sandboxes that callers wait for, at the edge, on a published port,
+// or in a private network.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for instance in context.store.list_asleep()? {
         if let Err(error) = wake_for_callers(context, &instance) {
@@ -20,10 +21,14 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 }
 
 fn wake_for_callers(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
-    let Some(workload) = context.store.replica_workload(instance.id)? else {
-        return Ok(());
+    let called = if let Some(workload) = context.store.replica_workload(instance.id)? {
+        workload.state == Lifecycle::Active && waited_for(context, &workload)?
+    } else {
+        let commits = context.store.commits();
+        let wakes = Wakes::Instance(instance.id);
+        commits.loads().calls_waiting(wakes, context.now) > 0
     };
-    if workload.state == Lifecycle::Active && waited_for(context, &workload)? {
+    if called {
         context.store.wake_or_explain(instance, context.wall)?;
     }
     Ok(())
@@ -53,13 +58,13 @@ mod tests {
     use capsid_core::{files, testing::Result, units::MINUTE_MS};
     use capsid_host::StateRoot;
     use capsid_model::{
-        DesiredState, NodeId,
+        DesiredState, NodeId, RequestId,
         load::{Calls, Load, Reporter},
         time::UnixMillis,
         versions,
     };
     use capsid_publication::{ConnectionMetrics, Snapshot};
-    use capsid_store::testing::sleepers;
+    use capsid_store::testing::{new_instance, sleepers, small_spec};
 
     use super::*;
 
@@ -88,7 +93,7 @@ mod tests {
         assert!(!woken(&mut core, &instance)?);
         for _ in 0..2 {
             let calls = Calls {
-                waiting: BTreeMap::from([(workload.id, 500)]),
+                waiting: BTreeMap::from([(Wakes::Workload(workload.id), 500)]),
                 active: BTreeMap::new(),
             };
             let commits = core.store.commits();
@@ -104,6 +109,29 @@ mod tests {
             core.store.find_instance(instance.id)?.attempt,
             waking.attempt
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_connection_held_for_a_plain_sandbox_wakes_it() -> Result {
+        let root = tempfile::tempdir()?;
+        let mut core = testing::core(&StateRoot::new(root.path()))?;
+        let spec = small_spec("box");
+        let created = core
+            .store
+            .create_instance(new_instance(RequestId::new(), spec))?;
+        let instance = sleepers::observe_running(&mut core.store, &created.instance)?;
+        let instance = sleepers::fall_asleep(&mut core.store, &instance)?;
+        assert!(!woken(&mut core, &instance)?);
+        let calls = Calls {
+            waiting: BTreeMap::from([(Wakes::Instance(instance.id), 1)]),
+            active: BTreeMap::new(),
+        };
+        let commits = core.store.commits();
+        commits
+            .loads()
+            .record_calls(NodeId::new(), calls, Instant::now());
+        assert!(woken(&mut core, &instance)?);
         Ok(())
     }
 

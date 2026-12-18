@@ -74,6 +74,8 @@ impl Worker {
             diagnostic::error!("gvisor image collection: {}", error.report());
         }
 
+        self.sleeping_ports
+            .poll(&self.root, &self.journal, &instances);
         for instance in &instances {
             if self.journal.management_busy(instance.id)?
                 || self.journal.checkpoint_capture_pending(instance.id)?

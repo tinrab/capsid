@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
 use capsid_model::{cluster::WorkerSession, execution::Delivery, private_network::Network};
 use capsid_protocol::ContentDigest;
@@ -11,7 +9,7 @@ use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 
 use crate::{
-    delivery::{Loop, RETRY_INTERVAL, Replicated, Status},
+    delivery::{Loop, RETRY_INTERVAL, Routed, Status},
     dispatch::{Polled, WorkerPoll, networks_digest},
     edge::{Share, Shares},
     enrolled::Signals,
@@ -31,8 +29,7 @@ pub(crate) struct Commands {
     signals: Signals,
     calls: CallCounter,
     shares: Shares,
-    shards: Shards,
-    ledgers: Ledgers,
+    routed: Routed,
     status: Status,
 }
 
@@ -43,7 +40,7 @@ impl Commands {
         signals: Signals,
         calls: CallCounter,
         shares: Shares,
-        Replicated { shards, ledgers }: Replicated,
+        routed: Routed,
         status: Status,
     ) -> Self {
         Self {
@@ -52,8 +49,7 @@ impl Commands {
             signals,
             calls,
             shares,
-            shards,
-            ledgers,
+            routed,
             status,
         }
     }
@@ -115,14 +111,29 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(&self.root)?;
             self.calls.routes_changed();
-            self.shards.route(polled.session.node, &routes.routes)?;
-            self.ledgers.route(polled.session.node, &routes.routes)?;
+            let Routed {
+                shards, ledgers, ..
+            } = &self.routed;
+            shards.route(polled.session.node, &routes.routes)?;
+            ledgers.route(polled.session.node, &routes.routes)?;
         }
 
         if let Some(share) = &polled.edge {
             self.shares.replace(share.clone())?;
         }
 
+        let accepted = Self::accept_commands(journal, polled);
+        // After the commands, so that a sandbox that woke is told to start
+        // before it leaves the list, and keeps the connections held for it.
+        if let Some(routes) = &polled.private_routes {
+            self.routed
+                .sleepers
+                .replace(routes.routes.sleepers.iter().copied().collect());
+        }
+        accepted
+    }
+
+    fn accept_commands(journal: &mut WorkerJournal, polled: &Polled) -> Result<()> {
         // An answer that was lost and sent again starts with commands the
         // worker already has.
         let accepted = journal

@@ -6,6 +6,7 @@ mod launch;
 pub mod management;
 mod reconcile;
 mod retention;
+mod sleeping_ports;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -44,13 +45,14 @@ use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
 use rustix::{fs::statvfs, process};
 
-use crate::{admission::Admission, gpu::Monitor};
+use crate::{admission::Admission, gpu::Monitor, sleeping_ports::SleepingPorts};
 pub use crate::{
     admission::reserved_memory_mib,
     budget::{HostBudget, Share, UploadAllocation},
     feed::InstanceFeed,
     launch::validate_image,
     retention::admit_metadata,
+    sleeping_ports::Sleepers,
 };
 
 // Where a node keeps its state and how it runs instances.
@@ -144,6 +146,7 @@ pub struct Worker {
     compatibility: OnceLock<Option<Compatibility>>,
     cpu_overcommit: NonZeroU8,
     gpus: Monitor,
+    sleeping_ports: SleepingPorts,
 }
 
 // What a worker that only pretends to run its sandboxes has room for.
@@ -162,6 +165,10 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
 impl Worker {
     pub fn checkpoint_keys(&self) -> &dyn Keys {
         &*self.checkpoint_keys
+    }
+
+    pub fn sleepers(&self) -> &Sleepers {
+        self.sleeping_ports.sleepers()
     }
 
     fn egress(&self) -> Result<&Source> {
@@ -334,6 +341,7 @@ impl Worker {
             cpu_overcommit,
             compatibility: OnceLock::new(),
             gpus,
+            sleeping_ports: SleepingPorts::default(),
         };
         worker.publish_reservations()?;
         Ok(worker)

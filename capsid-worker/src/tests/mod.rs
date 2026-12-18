@@ -1,6 +1,7 @@
 mod admission;
 mod history;
 mod reconcile;
+mod sleeping_ports;
 
 use std::{
     process::{self, Command},

@@ -369,6 +369,17 @@ impl Instance {
         self.sleep.is_none() || self.serves_traffic()
     }
 
+    // Whether a call that finds it not serving waits for it: it sleeps, wakes,
+    // or starts, and may sleep again before the caller comes back.
+    pub fn holds_calls(&self) -> bool {
+        let starting = self.desired == DesiredState::Running
+            && matches!(
+                self.observed,
+                ObservedState::Pending { .. } | ObservedState::Running { .. }
+            );
+        self.sleep.is_some() || self.spec.sleep_after_ms.is_some() && starting
+    }
+
     pub fn serves_traffic(&self) -> bool {
         self.desired == DesiredState::Running && self.observed_ready()
     }

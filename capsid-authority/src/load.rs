@@ -8,7 +8,7 @@ use capsid_core::sync;
 use capsid_model::{
     AttemptId, NodeId, WorkloadId,
     autoscale::Status,
-    load::{Calls, Load, Reporter, Usage},
+    load::{Calls, Load, Reporter, Usage, Wakes},
     time::UnixMillis,
 };
 
@@ -127,19 +127,23 @@ impl Loads {
     // The callers that wait for a replica of `workload`, whoever holds them:
     // workers and edges, the publisher, and proxies.
     pub fn waiting(&self, workload: WorkloadId, now: Instant) -> u64 {
-        let calls: u64 = sync::lock(&self.calls)
-            .values()
-            .filter(|(_, at)| now.saturating_duration_since(*at) < FRESH)
-            .filter_map(|(calls, _)| calls.waiting.get(&workload))
-            .map(|count| u64::from(*count))
-            .sum();
         let connections: u64 = self
             .of(workload)
             .values()
             .filter(|received| received.fresh(now))
             .map(|received| u64::from(received.load.waiting))
             .sum();
-        calls + connections
+        self.calls_waiting(Wakes::Workload(workload), now) + connections
+    }
+
+    // Those that workers and edges hold.
+    pub fn calls_waiting(&self, wakes: Wakes, now: Instant) -> u64 {
+        sync::lock(&self.calls)
+            .values()
+            .filter(|(_, at)| now.saturating_duration_since(*at) < FRESH)
+            .filter_map(|(calls, _)| calls.waiting.get(&wakes))
+            .map(|count| u64::from(*count))
+            .sum()
     }
 
     pub fn record_usage(&self, node: NodeId, usage: BTreeMap<AttemptId, Usage>, at: Instant) {

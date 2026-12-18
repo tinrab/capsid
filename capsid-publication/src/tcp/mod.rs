@@ -15,15 +15,12 @@ use capsid_model::{
 };
 use capsid_runtime::Channel;
 use socket2::SockRef;
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::Semaphore,
-};
+use tokio::{net::TcpStream, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     conversion::to_usize,
-    listener::{self, ServerThread},
+    listener::{self, Closing, Listening, PortListener, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
 
@@ -36,6 +33,7 @@ pub struct TcpPorts {
     connections: Connections,
     limits: Tcp,
     server: Option<ServerThread>,
+    closing: Option<Closing>,
 }
 
 impl TcpPorts {
@@ -57,6 +55,7 @@ impl TcpPorts {
             connections: Connections::default(),
             limits: Tcp::default(),
             server: None,
+            closing: None,
         }
     }
 
@@ -93,16 +92,34 @@ impl TcpPorts {
             connections: self.connections.clone(),
             limits: self.limits.clone(),
         };
+        let (listening, closing) = Listening::pair();
         self.server = Some(ServerThread::spawn(
             "TCP publication service",
-            move |stop| serve(listeners, service, permits, stop),
+            move |stop| serve(listeners, listening, service, permits, stop),
         )?);
+        self.closing = Some(closing);
         Ok(())
     }
 
     // The connections that wait for an attempt, and the open ones of each.
     pub fn load(&self) -> (u32, BTreeMap<AttemptId, u32>) {
         self.connections.snapshot()
+    }
+
+    pub fn idle(&self) -> bool {
+        let (waiting, active) = self.load();
+        waiting == 0 && active.is_empty()
+    }
+
+    pub fn listening(&self) -> bool {
+        self.closing.is_some()
+    }
+
+    // Frees the ports and keeps the connections, those that wait included.
+    pub fn stop_listening(&mut self) {
+        if let Some(closing) = self.closing.take() {
+            closing.close();
+        }
     }
 
     pub fn disable(&self) {
@@ -113,6 +130,7 @@ impl TcpPorts {
 
     pub fn close(&mut self) {
         self.server = None;
+        self.closing = None;
         self.listeners.clear();
     }
 
@@ -175,12 +193,13 @@ fn closed(stream: &TcpStream) -> bool {
 
 async fn serve(
     listeners: Vec<(StdTcpListener, PublishedPort)>,
+    listening: Listening,
     service: Service,
     permits: usize,
     stop: CancellationToken,
 ) -> Result<()> {
     let permits = Arc::new(Semaphore::new(permits));
-    listener::serve_ports(listeners, |listener, binding| {
+    listener::serve_ports(listeners, listening, |listener, binding| {
         serve_port(
             listener,
             binding,
@@ -193,7 +212,7 @@ async fn serve(
 }
 
 async fn serve_port(
-    listener: TcpListener,
+    listener: PortListener,
     binding: PublishedPort,
     service: Service,
     permits: Arc<Semaphore>,

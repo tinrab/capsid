@@ -1,6 +1,6 @@
 ---
 title: Let idle sandboxes sleep
-description: Make a Capsid sandbox give its memory back after it sits idle, and wake it on the next command, file operation, SSH session, or port forward.
+description: Make a Capsid sandbox give its memory back after it sits idle, and wake it on the next command, file operation, SSH session, or connection to one of its ports.
 ---
 
 A sandbox that waits between an agent's tool calls holds its whole memory on a worker the whole time.
@@ -79,6 +79,7 @@ still running
 ```
 
 `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH and SFTP through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), and `capsid start` all wake a sleeping sandbox and wait for it.
+A connection to a port published with `-p` wakes it too, and so does a call to a [private service](/docs/guides/connect-services) that it provides.
 `capsid logs` and `capsid inspect` don't.
 
 A wake counts against the project's [quota](/docs/reference/profiles) as a start does.
@@ -133,11 +134,15 @@ To stop a stateless service that nobody calls, scale it to zero with `min_replic
 A sandbox started with `--lifetime 2h` stops two hours after it was started, asleep or awake: a wake doesn't start the time again.
 One whose lifetime ends while it sleeps stays stopped, and its saved memory is thrown away.
 
-## Published ports don't wake it
+## Published ports
 
-A connection to a port published with `-p` reaches a host listener that only exists while the sandbox runs.
-So a sandbox that serves a published port stops answering while it sleeps; leave `--sleep-after` off for one.
-`capsid forward` does wake it, because the forward starts by asking for the sandbox.
+While a sandbox sleeps, its worker listens on the ports it published with `-p`.
+It accepts up to 32 connections, wakes the sandbox, and passes them on once the sandbox is ready, with everything they sent in the meantime.
+A connection that has waited for a minute is closed.
+
+Once the wake starts, the worker gives the ports back, and the sandbox takes them when it runs again.
+A connection that comes between the two is refused, so a client should try again.
+A service has no such gap, because its published ports aren't the replica's own; give a program that must never refuse a connection a [service](#services) instead.
 
 ## Stop or remove it
 
@@ -161,4 +166,3 @@ A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-a
 Volumes are fine, since the sandbox wakes where they are.
 If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
 So is a private network: the sandbox wakes into a new attempt with its routes, and connections through the network that were open when it fell asleep end.
-A call to a service it provides doesn't wake it.

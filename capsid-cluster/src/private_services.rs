@@ -327,17 +327,17 @@ async fn reach(
             }
         }
 
-        let workload = route
+        let wakes = route
             .wakes
             .ok_or_else(|| Error::busy("no worker has room for a replica of the service"))?;
         if waiting.is_none() {
-            waiting = Some(calls.wait(workload)?);
+            waiting = Some(calls.wait(wakes)?);
         }
 
         tokio::select! {
             _ = routed.changed() => {}
             () = time::sleep_until(deadline) => {
-                return Err(Error::timed_out("no replica of the private service got ready"));
+                return Err(Error::timed_out("nothing that provides the private service got ready"));
             }
         }
     }
