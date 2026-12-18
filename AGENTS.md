@@ -54,7 +54,7 @@ Run Python through `uv`; the justfile does this for every script.
 The host is split into crates by layer; a crate depends only on crates in its own layer or the layers before it.
 The layers, from the bottom:
 
-1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
+1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-nix`, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
@@ -75,6 +75,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
   Its `fs` module has the operations of `capsid fs` on one file at a time, which travel as a copy action, with their limits and replies.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
+  Its `dev` module has `capsid.toml` and `capsid.lock`, and `image::steps` the steps that `capsid image build-steps` and `capsid dev build` commit as `step-<key>` images.
+- `capsid-nix`: what Capsid reads of Nix without Nix, written from the specifications in Nix's manual: nix32, store paths, signed `.narinfo` files, and a streaming reader of Nix archives that writes tar entries.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`, in `operations` the `capsid fs` operations confined to a sandbox's root, and in `archive` the canonical tar whose digest is a bundle's ID.
@@ -148,7 +150,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it, and in `blob` the blobs of buckets on a controller: pieces under a digest, uploads under an ID, joins of parts, and the sweep.
 - `capsid-bundle`: code bundles, stored as canonical tars and staged into guests before launch.
-- `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, what a worker removes to make room, and the new versions that sandboxes wrote.
+- `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, the read-only ext4 disk of a version that Firecracker attaches, what a worker removes to make room, and the new versions that sandboxes wrote.
+  A Firecracker guest's agent mounts each version's drive, an overlay over it for a writable (`:rw`) mount, and sends a new version's tree back after a clean exit; under gVisor the agent mounts the overlays over versions that runsc binds at hidden paths.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
 - `capsid-durable-storage`: the storage of durables on a worker: the database files of each shard's objects under `durables/<class>/<shard>/`, which it writes without SQLite, the replica protocol with its commit and claim rounds and a deterministic simulation of them, the worker's shard routes and lease, the requests, serial turns, and alarms of its durable sandboxes, and the meters it reports to the leader.
 - `capsid-segment-log`: a log kept on up to three workers: a replica's append-only chunk files and snapshots, the sequencer that numbers entries and acknowledges them at a majority, generations and log generations, the claim round that adopts the log a new sequencer serves, trims, and a simulation with mutations that checks no acknowledged entry is lost.
@@ -202,6 +205,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-daemon`: the host service's wiring: the control actor's periodic work, with the leader's ACME orders in `certificates`, the daemon, the internal task dispatcher, helper processes, and `capsid doctor`.
 - `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
+  `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
   `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
 
 ### Other directories

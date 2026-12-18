@@ -1,0 +1,69 @@
+---
+title: Development environments
+description: How capsid dev runs a repository's code on a cluster from one file, capsid.toml, with packages from nixpkgs, snapshots of the working tree, fanned-out runs, and instances of your own.
+---
+
+A development environment is what a repository's code needs to run, written down in `capsid.toml` at the repository's root: a base image, packages from nixpkgs, build steps, variables, resources, and the services the code talks to.
+`capsid dev` runs the code from that file on the cluster, so a laptop can use workers with more cores, GPUs it lacks, or a database of its own, without an image built by hand.
+
+```toml title="capsid.toml"
+[environment]
+name = "art"
+image = "docker.io/library/debian:13-slim"
+packages = ["blender", "ffmpeg"]
+vcpus = 8
+memory_mib = 16384
+
+[sync]
+exclude = ["renders/"]
+```
+
+```sh
+capsid dev lock
+capsid dev run -- blender --version
+```
+
+## The file and the lock
+
+`capsid dev lock` pins what can move: the base image's manifest, the nixpkgs commit, and every store path the packages need, each with the hash its binary cache signed.
+It writes them to `capsid.lock`, which you commit with the file, so the same lock gives the same environment on any cluster.
+The other `dev` commands refuse a lock that no longer matches the file.
+
+Packages come from nixpkgs without Nix on your machine or the workers.
+Nix runs once, in a sandbox, when you lock, to turn names such as `blender` into store paths.
+After that Capsid fetches the archives from the caches, checks their signatures and hashes, and unpacks them into one layer under `/nix/store`.
+
+## The environment's image
+
+The environment is an ordinary image, built on the cluster in three parts: the base image, one layer with the packages, and each step in `[[environment.steps]]` committed on top.
+Every part is named by the digest of its inputs, so it is built once, by whoever needs it first, and shared with the projects below the one it was built in.
+A team that runs `dev` in its project builds an environment once for all its members.
+
+## Snapshots
+
+Each run sees one snapshot of the working tree: a new version of the dataset `dev-src-NAME`, without `.git` and what `.gitignore` and `[sync] exclude` leave out.
+Only files the project doesn't have yet travel, so 30 GB of scenes upload once and a changed file uploads alone.
+A run mounts the snapshot at `/work` with writes going to an overlay, so a run can write beside its inputs without changing the snapshot.
+
+## Runs
+
+`capsid dev run -- COMMAND` runs a command once and streams its output, and its exit status is the command's.
+`--each GLOB` and `--count N` run it many times as a [job group](/docs/guides/run-a-batch-of-jobs), one job per matching file, across as many workers as the project's quota allows.
+`--out DIR` collects what the runs wrote under `DIR` and downloads it into your tree.
+`--gpu` asks for GPUs, and the run goes to gVisor, since Firecracker takes none.
+
+## Instances
+
+An instance is a project of your own below the current one, `dev-PERSON` by default, with the file's services and a box: a sandbox of the environment with `/work` on a volume.
+`capsid dev exec -- COMMAND` sends what changed in your tree to the box, then runs the command there, so build caches such as `target/` or `node_modules/` stay warm between commands.
+The services and the box share the instance's private network, so the box reaches `db:5432` by name.
+An agent gets an instance of its own the same way, and `capsid dev diff` gives its work back as a patch.
+
+## How a team lays it out
+
+The project tree is the organization: a team's project holds its environments and their caches, and each developer's instances sit below it.
+Limits add up through the tree, so instances share the team's quota, and `capsid usage --by tag` splits the bill by `dev.environment`, `dev.person`, and `dev.instance`.
+An instance's services are its own; infrastructure a whole team shares, such as a staging database, runs as services in the team's project.
+
+The [reference](/docs/reference/dev-file) has every field, option, and limit.
+The guides walk through [rendering many files](/docs/guides/render-many-files-on-a-cluster), [testing on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have), and [developing against your services](/docs/guides/develop-against-your-services).

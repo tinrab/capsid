@@ -24,6 +24,10 @@ A version never changes.
 | `--dataset weights=/m`     | The newest version                            |
 | `--dataset weights:3=/m`   | Version 3                                     |
 | `--dataset weights:new=/m` | An empty directory that becomes a new version |
+| `--dataset src:4=/work:rw` | Version 4, which the sandbox may change       |
+
+With `:rw`, the sandbox's writes go to an overlay on its writable disk and change no version.
+A `:new` target may sit inside an `:rw` one, as `capsid dev run --out` uses it.
 
 A function, pool, service, or job keeps the version that was the newest when you deployed it.
 Deploy it again to get a newer one.

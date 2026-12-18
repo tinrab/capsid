@@ -15,6 +15,7 @@
     "script",
     "route",
     "egress-policy",
+    "dev-file",
     "---Projects---",
     "profiles",
     "roles",

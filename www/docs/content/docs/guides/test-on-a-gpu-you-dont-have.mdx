@@ -1,0 +1,61 @@
+---
+title: Test on a GPU you don't have
+description: Run a repository's CUDA tests on a datacenter GPU of the cluster with capsid dev run --gpu, and keep the build warm in an instance for the edit and test loop.
+---
+
+In this guide, you run a Rust crate's CUDA tests on an H100 of the cluster from a laptop without one, first as a single run, then in an instance that keeps the build between runs.
+
+## Describe the environment
+
+```toml title="capsid.toml"
+[environment]
+name = "kernels"
+image = "docker.io/library/rust:1.92-bookworm"
+packages = ["cudaPackages.cudatoolkit"]
+vcpus = 16
+memory_mib = 65536
+
+[environment.nix]
+allow_unfree = true
+caches = [{ url = "https://cuda.cache.example", key = "cuda.cache.example-1:Bs3B2Hb0dTgUuR9jI7cHjI2n4m2zPpB6hWc0O8U7nVY=" }]
+
+[sync]
+exclude = ["target/"]
+```
+
+The CUDA toolkit is unfree, so `cache.nixos.org` doesn't have it.
+Put the URL of a cache that has it, such as the NixOS community's CUDA cache or your team's own, in `caches`, with the public key its `.narinfo` files are signed by; the values above are placeholders.
+The GPU's driver is the worker's, as for any [GPU sandbox](/docs/guides/use-gpus).
+
+```sh
+capsid dev lock
+```
+
+## Run the tests once
+
+```sh
+capsid dev run --gpu h100-80gb:1 -- cargo test --release -p kernels
+```
+
+The run goes to gVisor, since Firecracker takes no GPU, and waits while no H100 is free; `capsid pending` says for what.
+Its output streams to your terminal, and its exit status is `cargo`'s.
+Each run starts from a clean snapshot, so it builds `target/` from scratch.
+
+## Keep the build warm
+
+For the loop of edit, build, and test, take an instance with the GPU:
+
+```sh
+capsid dev up --gpu h100-80gb:1
+capsid dev exec -- cargo test --release -p kernels
+```
+
+The instance's box keeps `/work` on a volume, so `target/` survives between commands.
+Each `dev exec` first sends the files that changed since the last one, and removes the ones you deleted; `target/` is excluded, so a push never touches it.
+The box holds the GPU until you stop it:
+
+```sh
+capsid dev down
+```
+
+`dev down` keeps the volume, so the next `dev up` finds `target/` where it was.

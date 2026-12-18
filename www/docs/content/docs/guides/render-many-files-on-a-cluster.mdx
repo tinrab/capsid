@@ -1,0 +1,72 @@
+---
+title: Render many files on a cluster
+description: Render every Blender scene of a repository as one job per file across many workers with capsid dev run --each, and download the frames into your tree.
+---
+
+In this guide, you render each `.blend` file of a repository on a different worker, with Blender from nixpkgs, and get the frames back in a local `renders/` directory.
+The same steps work for any program that takes one input file at a time, such as a transcoder or a test shard.
+
+## Describe the environment
+
+Put `capsid.toml` at the repository's root:
+
+```toml title="capsid.toml"
+[environment]
+name = "art"
+image = "docker.io/library/debian:13-slim"
+packages = ["blender"]
+vcpus = 8
+memory_mib = 16384
+
+[sync]
+exclude = ["renders/", "*.blend1"]
+```
+
+`packages` names attributes of nixpkgs; `exclude` keeps old renders and Blender's backups on your machine.
+
+## Lock it
+
+```sh
+capsid dev lock
+```
+
+The command asks Nix, in a sandbox, for Blender's store path at the newest commit of `nixos-25.11`, then walks its closure through the binary cache and writes `capsid.lock`.
+The first lock takes a few minutes, most of it Nix fetching nixpkgs.
+Commit `capsid.toml` and `capsid.lock`.
+
+## Run one job per scene
+
+```sh
+capsid dev run --each 'scenes/*.blend' --gpu any --out renders/ \
+  -- blender -b {} -E CYCLES -o renders/{stem}_#### -a
+```
+
+Before the first run, Capsid builds the environment's image: the Debian image with one layer holding Blender's closure.
+It then uploads the files of your tree that the project doesn't have, as version `N` of the dataset `dev-src-art`, and submits one job per matching file, with `{}` replaced by the file's path and `{stem}` by its name without `.blend`.
+
+While the jobs run, the command prints how many are queued, running, done, and failed:
+
+```text
+dev-art-3f2c9a1e: 380 queued, 20 running, 0 done, 0 failed
+```
+
+As each job ends, what it wrote under `renders/` downloads into your `renders/`.
+A failed job is named with the command that shows its output, such as `capsid logs 01J...`, and the command exits with status 1.
+If two jobs wrote one file with different contents, the command names the file.
+
+## Control the fan-out
+
+- `--concurrency 20` runs at most 20 jobs at once; the project's quota can hold it lower.
+- `--retries 2` runs a failed job up to twice more.
+- Without `--gpu`, the jobs are Firecracker VMs.
+
+The jobs are batch work and may be preempted, so a teammate's interactive run goes first.
+
+## Leave it running
+
+Ctrl-C asks whether to cancel the group.
+Answer no, and the jobs go on; follow them again, and download what they wrote, with:
+
+```sh
+capsid dev run --attach dev-art-3f2c9a1e --out renders/
+```

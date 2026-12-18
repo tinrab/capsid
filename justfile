@@ -340,6 +340,11 @@ test-gpu-cluster *args:
 test-datasets *args:
     {{ python }} scripts/test_datasets.py "$@"
 
+# Lock and build a repository's environment, run on snapshots of its tree once and fanned out, and push to an instance's box; needs KVM.
+[positional-arguments]
+test-dev *args:
+    {{ python }} scripts/test_dev.py "$@"
+
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]
 test-registry-login *args:

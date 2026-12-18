@@ -222,7 +222,7 @@ There can be at most 4.
 
 Each `[[workspaces]]` entry mounts a shared workspace: `workspace`, `target`, which is a path below `/workspaces`, and `access`, which is `read_only` unless you set `read_write`.
 
-Each `[[datasets]]` entry mounts a [dataset](/docs/concepts/datasets): `dataset`, its name, `target`, and `version`, which is a number, `"newest"`, which is the default, or `"new"` to write the next version.
+Each `[[datasets]]` entry mounts a [dataset](/docs/concepts/datasets): `dataset`, its name, `target`, and `version`, which is a number, `"newest"`, which is the default, or `"new"` to write the next version, and `writable`, which lets the sandbox change the files through an overlay without changing the version.
 An instance takes at most 8, and `"new"` needs the `gvisor` runtime and `restart` set to `never`.
 
 Each `[[bundles]]` entry puts a code bundle into the guest: `bundle`, its digest, and `target`.

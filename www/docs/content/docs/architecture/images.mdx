@@ -97,6 +97,13 @@ The daemon adds the layer to the original image's archive and prepares the resul
 That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned.
 The other controllers keep copies of the archives of named images, so commit also works after another controller takes over.
 
+## Packages from nixpkgs
+
+`capsid dev build` adds the store paths of a [development environment](/docs/concepts/development-environments)'s packages to its base image as one layer.
+The CLI fetches each path's compressed archive from the binary cache that signed it, checks its `FileHash`, and stores it as a file of the project's `nix-store` dataset, so a path is fetched once per project and the projects below.
+The controller then reads the archives from that dataset, decompresses them, and writes their entries as a tar layer under `nix/store`, checking each archive's `NarHash` and `NarSize` against the lock; `capsid-nix` reads the Nix archive format from its specification, without Nix.
+Nothing of an archive is written to the host as a tree, and the result is imported like a commit.
+
 ## How build works
 
 `capsid build` runs from the CLI, through the same calls as `run`, `exec`, `cp`, and `image import`.
