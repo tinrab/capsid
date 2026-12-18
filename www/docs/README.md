@@ -37,7 +37,7 @@ The site has four tabs, each a folder in `content/docs` with `"root": true` in i
 The logos come from the repository's `assets`, which pages import as `@assets/...`.
 The site shows `logo-text-dark.svg` or `logo-text-light.svg` by the theme the reader picked, which is the system's until they switch it.
 `pnpm favicons` writes `favicon.svg`, `favicon.ico`, and `apple-touch-icon.png` into `public` from `assets/logo-dark.svg`, and `assets/logo-text.svg`, the repository README's logo, from `assets/logo-text-dark.svg`; run it after the logo changes and commit the result.
-`favicon.svg` and `logo-text.svg` take their color from the viewer's color scheme themselves, so one file serves both.
+The README picks `logo-text-light.svg` or `logo-text-dark.svg` by the system's color scheme, and falls back to `logo-text.svg`, which, like `favicon.svg`, takes its color from the scheme itself.
 
 ## Checking and formatting
 
