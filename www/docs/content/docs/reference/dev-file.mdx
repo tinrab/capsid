@@ -99,6 +99,8 @@ A file has at most 64 steps, and a step reads at most 4,096 files.
 | `exclude` | none    | At most 256 patterns in `.gitignore`'s syntax, of what snapshots leave out |
 
 A snapshot leaves out `.git` and what `.gitignore` and `.git/info/exclude` name, too.
+That includes files that git tracks although `.gitignore` names them.
+To bring such a path into the snapshot, put it in a file named `.ignore` after a `!`, such as `!build/`.
 
 ## `[services.NAME]`
 
@@ -187,4 +189,5 @@ Creating it takes a role that may create projects in the current one, such as [`
 Each of these but `up`, `ls`, `fork`, and `prebuild` takes `--instance NAME`, as do `dev lock`, `dev build`, and `dev run`, where `NAME` may be a path below the current project, such as `dev-ana/fork-2`.
 Those that use the box wake it first if it sleeps.
 A push sends whole files, at most 256 MiB each.
+Pushes from one machine to the same box wait for each other, and the next push repairs what an interrupted one left.
 `dev diff` needs `git` in the image or in `packages`.

@@ -643,13 +643,13 @@ fn first_start(root: &str, project: &str, version: u32, prebuild: &[String]) -> 
     format!(
         "[ -e {version_file} ] && exit 0\n\
          cp -a {snapshot} {tree}/\n\
+         cd {tree}\n\
          if command -v git >/dev/null; then\n\
          {git} init -q\n\
-         printf '/{GIT_DIRECTORY}\\n/{VERSION_FILE}\\n' > {git_directory}/info/exclude\n\
-         {git} add -A\n\
+         printf '/{GIT_DIRECTORY}\\n/{VERSION_FILE}*\\n' > {git_directory}/info/exclude\n\
+         {git} add -A -f -- . ':(exclude){GIT_DIRECTORY}'\n\
          {git} commit -q --allow-empty -m {message}\n\
          fi\n\
-         cd {tree}\n\
          {commands}\n\
          echo {mark} > {version_file}\n"
     )
@@ -1146,14 +1146,16 @@ pub(crate) async fn sync(
     output: Output,
 ) -> Result<ExitCode> {
     let target = target(client, args.selected.instance).await?;
-    push_to_box(&target, found, output).await?;
     if !args.watch {
+        push_to_box(&target, found, output).await?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut shutdown = Shutdown::listen()?;
     let exclude = found.file.sync.exclude.clone();
+    // Before the push, so that an edit made during it is pushed next.
     let mut pushed = snapshot::fingerprint(&found.root, &exclude)?;
+    push_to_box(&target, found, output).await?;
+    let mut shutdown = Shutdown::listen()?;
     eprintln!("watching {}; Ctrl-C stops", found.root.display());
     loop {
         tokio::select! {
@@ -1281,4 +1283,39 @@ pub(crate) async fn open(
     let target = target(client, args.selected.instance).await?;
     let url = preview::url(&target.client, port).await?;
     routes::open_url(url, args.print, client, output).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, process::Command};
+
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_the_first_start_commits_all_of_the_snapshot_and_nothing_else() -> Result {
+        let directory = tempfile::tempdir()?;
+        let (snapshot, tree) = (directory.path().join("s"), directory.path().join("w"));
+        fs::create_dir(&snapshot)?;
+        fs::create_dir(&tree)?;
+        fs::write(snapshot.join(".gitignore"), "*.log\n")?;
+        fs::write(snapshot.join("kept.log"), "kept")?;
+        let root = tree.to_str().ok_or("the path is not UTF-8")?;
+        let prebuild = ["echo built > built.txt".to_owned()];
+        let script = first_start(root, "acme/dev", 3, &prebuild)
+            .replace(SNAPSHOT_TARGET, snapshot.to_str().ok_or("not UTF-8")?);
+        for _ in 0..2 {
+            let output = Command::new("/bin/sh").args(["-ec", &script]).output()?;
+            assert!(output.status.success(), "{output:?}");
+        }
+
+        let output = Command::new("/bin/sh")
+            .args(["-ec", &format!("{} ls-files", git(root))])
+            .output()?;
+        assert_eq!(String::from_utf8(output.stdout)?, ".gitignore\nkept.log\n");
+        assert_eq!(fs::read_to_string(tree.join(VERSION_FILE))?, "acme/dev:3\n");
+        assert!(tree.join("built.txt").is_file());
+        Ok(())
+    }
 }

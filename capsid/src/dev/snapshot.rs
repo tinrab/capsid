@@ -1,19 +1,22 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    env,
     fs::{self, File},
-    io::Write as _,
+    io::{self, Write as _},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
 use capsid_client::Client;
-use capsid_core::{Category, files, units::SECOND_NANOS};
+use capsid_core::{
+    Category, IgnoreNotFound as _, files,
+    units::{SECOND_MS, SECOND_NANOS},
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId, Selector,
     api::route,
     dataset::{CreateRequest, Dataset, Entry, MAX_ENTRIES, Manifest, Version},
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
@@ -22,7 +25,7 @@ use tokio::task;
 
 use crate::{
     dataset::{publish, send_file},
-    dev::Found,
+    dev::{Found, cache_directory},
     output::Output,
 };
 
@@ -32,7 +35,7 @@ const GIT: &str = ".git";
 // How many directories a tree over the limits names.
 const LARGEST: usize = 8;
 
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 
 // The files and directories of a working tree, and where each content is.
 struct Tree {
@@ -41,17 +44,44 @@ struct Tree {
     sources: BTreeMap<ContentDigest, PathBuf>,
 }
 
-// A file as the index last saw it: when its size, time, and inode are the
-// same, its digest is too.
+// A file as the index last saw it: when its stamp is the same, its digest is
+// too.
 #[derive(Serialize, Deserialize)]
 struct Seen {
+    stamp: Stamp,
+
+    digest: ContentDigest,
+}
+
+// What changes with a file's contents, without reading them.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
     bytes: u64,
 
     modified_ns: i128,
 
-    inode: u64,
+    // A tool can put the modification time back, but not this one.
+    changed_ns: i128,
 
-    digest: ContentDigest,
+    inode: u64,
+}
+
+impl Stamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            bytes: metadata.len(),
+            modified_ns: nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
+            changed_ns: nanoseconds(metadata.ctime(), metadata.ctime_nsec()),
+            inode: metadata.ino(),
+        }
+    }
+
+    // Another change in the same tick of the file system's clock would leave
+    // the stamp as it is, so the index keeps no file this recent.
+    fn settled(&self, now: UnixMillis) -> bool {
+        let now = i128::from(now.as_ms()) * i128::from(SECOND_NANOS / SECOND_MS);
+        self.changed_ns + i128::from(SECOND_NANOS) < now
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -133,8 +163,10 @@ pub(crate) async fn ensure_dataset(client: &Client, name: &Selector) -> Result<(
 // The tree below `root`, without `.git`, what the ignore files name, and
 // `exclude`. Symlinks stay links; a link that leads out of the tree, or to
 // something left out, is left out too, with a warning. A file that has not
-// changed since the walk that saved `index_path` keeps the digest it had.
+// changed since the walk that saved `index_path` keeps the digest it had, and
+// one that goes away during the walk is left out.
 fn walk(root: &Path, exclude: &[String], index_path: Option<&Path>) -> Result<Tree> {
+    let started = UnixMillis::now();
     let listed = list(root, exclude)?;
     check_limits(&listed)?;
     let mut index = index_path
@@ -156,16 +188,16 @@ fn walk(root: &Path, exclude: &[String], index_path: Option<&Path>) -> Result<Tr
                 continue;
             }
             Kind::File(metadata) => {
-                let digest = digest(&item.path, &metadata, index.files.remove(&item.relative))?;
-                seen.insert(
-                    item.relative.clone(),
-                    Seen {
-                        bytes: metadata.len(),
-                        modified_ns: modified_ns(&metadata),
-                        inode: metadata.ino(),
-                        digest: digest.clone(),
-                    },
-                );
+                let stamp = Stamp::of(&metadata);
+                let known = index.files.remove(&item.relative);
+                let Some(digest) = digest(&item.path, &stamp, known)? else {
+                    continue;
+                };
+                if stamp.settled(started) {
+                    let digest = digest.clone();
+                    seen.insert(item.relative.clone(), Seen { stamp, digest });
+                }
+
                 tree.sources.entry(digest.clone()).or_insert(item.path);
                 Entry::File {
                     digest,
@@ -219,7 +251,7 @@ fn walk(root: &Path, exclude: &[String], index_path: Option<&Path>) -> Result<Tr
     Ok(tree)
 }
 
-// A digest of every entry's path, size, time, and inode: it changes when the
+// A digest of every entry's path, stamp, and mode: it changes when the
 // tree does, without reading a file.
 pub(crate) fn fingerprint(root: &Path, exclude: &[String]) -> Result<ContentDigest> {
     let mut text = String::new();
@@ -228,11 +260,9 @@ pub(crate) fn fingerprint(root: &Path, exclude: &[String]) -> Result<ContentDige
             Kind::Directory => format!("d {}\n", item.relative),
             Kind::Link(target) => format!("l {} {target}\n", item.relative),
             Kind::File(metadata) => format!(
-                "f {} {} {} {} {:o}\n",
+                "f {} {:?} {:o}\n",
                 item.relative,
-                metadata.len(),
-                modified_ns(metadata),
-                metadata.ino(),
+                Stamp::of(metadata),
                 metadata.permissions().mode()
             ),
         };
@@ -241,6 +271,7 @@ pub(crate) fn fingerprint(root: &Path, exclude: &[String]) -> Result<ContentDige
     Ok(ContentDigest::of(text.as_bytes()))
 }
 
+// The entries below `root`, without those that go away during the walk.
 fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
     let mut overrides = OverrideBuilder::new(root);
     for pattern in exclude {
@@ -264,7 +295,11 @@ fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
         .build();
     let mut listed = Vec::new();
     for entry in walker {
-        let entry = entry.map_err(|error| Error::invalid("walking the tree").with_source(error))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if is_gone(&error) => continue,
+            Err(error) => return Err(Error::invalid("walking the tree").with_source(error)),
+        };
         if entry.depth() == 0 {
             continue;
         }
@@ -280,11 +315,15 @@ fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
                 Error::invalid(format!("the file name {} is not UTF-8", relative.display()))
             })?
             .to_owned();
-        let metadata = fs::symlink_metadata(&path)?;
+        let Some(metadata) = fs::symlink_metadata(&path).ignore_not_found()? else {
+            continue;
+        };
         let kind = if metadata.is_dir() {
             Kind::Directory
         } else if metadata.is_symlink() {
-            let target = fs::read_link(&path)?;
+            let Some(target) = fs::read_link(&path).ignore_not_found()? else {
+                continue;
+            };
             Kind::Link(
                 target
                     .to_str()
@@ -343,31 +382,35 @@ fn check_limits(listed: &[Listed]) -> Result<()> {
     )))
 }
 
-fn digest(path: &Path, metadata: &fs::Metadata, seen: Option<Seen>) -> Result<ContentDigest> {
-    if let Some(seen) = seen
-        && seen.bytes == metadata.len()
-        && seen.modified_ns == modified_ns(metadata)
-        && seen.inode == metadata.ino()
-    {
-        return Ok(seen.digest);
+// None for a file that is gone.
+fn digest(path: &Path, stamp: &Stamp, known: Option<Seen>) -> Result<Option<ContentDigest>> {
+    if let Some(seen) = known.filter(|seen| seen.stamp == *stamp) {
+        return Ok(Some(seen.digest));
     }
-    Ok(ContentDigest::read(File::open(path)?)?)
+
+    let Some(file) = File::open(path).ignore_not_found()? else {
+        return Ok(None);
+    };
+    Ok(Some(ContentDigest::read(file)?))
 }
 
-fn modified_ns(metadata: &fs::Metadata) -> i128 {
-    i128::from(metadata.mtime()) * i128::from(SECOND_NANOS) + i128::from(metadata.mtime_nsec())
+fn is_gone(error: &ignore::Error) -> bool {
+    error
+        .io_error()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn nanoseconds(seconds: i64, rest: i64) -> i128 {
+    i128::from(seconds) * i128::from(SECOND_NANOS) + i128::from(rest)
 }
 
 // `~/.cache/capsid/trees/<digest of the root's path>.json`, or none when the
 // user has no home.
 fn index_path(root: &Path) -> Option<PathBuf> {
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
     let key = ContentDigest::of(root.as_os_str().as_encoded_bytes());
     Some(
-        cache
-            .join("capsid/trees")
+        cache_directory()?
+            .join("trees")
             .join(format!("{}.json", key.hex())),
     )
 }
@@ -408,7 +451,7 @@ fn resolve(link: &str, target: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::{os::unix::fs::symlink, thread, time::Duration};
 
     use capsid_core::testing::Result;
 
@@ -476,6 +519,68 @@ mod tests {
             Entry::Link {
                 target: "bin/run.sh".to_owned()
             }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_the_index_notices_an_edit_behind_an_old_modification_time() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("a");
+        fs::write(&path, "one")?;
+        let before = fs::metadata(&path)?;
+        let stamp = Stamp::of(&before);
+        let known = || Seen {
+            stamp: Stamp::of(&before),
+            digest: ContentDigest::of(b"known"),
+        };
+        assert_eq!(
+            digest(&path, &stamp, Some(known()))?,
+            Some(ContentDigest::of(b"known"))
+        );
+
+        // Past a tick of the file system's clock.
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "two")?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(before.modified()?)?;
+        let stamp = Stamp::of(&fs::metadata(&path)?);
+        assert_eq!(
+            digest(&path, &stamp, Some(known()))?,
+            Some(ContentDigest::of(b"two"))
+        );
+        assert_eq!(digest(&directory.path().join("gone"), &stamp, None)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_the_index_keeps_no_file_that_just_changed() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("a");
+        fs::write(&path, "one")?;
+        let stamp = Stamp::of(&fs::metadata(&path)?);
+        let now = UnixMillis::now();
+        assert!(!stamp.settled(now));
+        assert!(stamp.settled(now + Duration::from_secs(2)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_an_ignore_file_brings_back_what_gitignore_leaves_out() -> Result {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        fs::create_dir_all(root.join("build"))?;
+        fs::write(root.join("build/kept"), "kept")?;
+        fs::write(root.join("a.log"), "log")?;
+        fs::write(root.join("b.log"), "log")?;
+        fs::write(root.join(".gitignore"), "build/\n*.log\n")?;
+        fs::write(root.join(".ignore"), "!build/\n!a.log\n")?;
+        let tree = walk(root, &[], None)?;
+        assert_eq!(
+            names(&tree),
+            [".gitignore", ".ignore", "a.log", "build", "build/kept"]
         );
         Ok(())
     }

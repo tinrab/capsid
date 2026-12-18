@@ -329,6 +329,14 @@ pub(crate) fn tree_path(path: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
+// Where the CLI keeps what it can make again, or none when the user has no home.
+pub(crate) fn cache_directory() -> Option<PathBuf> {
+    let cache = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(cache.join("capsid"))
+}
+
 // `value` in single quotes for the shell.
 pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))

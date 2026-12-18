@@ -6,7 +6,9 @@ it, and builds the environment once. Runs read a snapshot of the tree without
 what `.gitignore` and `[sync] exclude` name, pass their exit status through,
 and write an output that downloads into the tree. Twenty runs fan out four at
 a time and each output comes back. An instance's box takes pushes: a new file
-arrives, a removed one goes, and an excluded directory in the box stays.
+arrives, a removed one goes, and an excluded directory in the box stays. So do
+three hundred files at once, two pushes at once, and what the box keeps in a
+directory that the laptop removed; a push repairs what an interrupted one left.
 A prebuild saves a box after its first start, and a new box starts from it.
 `dev fork --count 2` copies the instance, its service's data and the box's
 files included, into two projects below it.
@@ -24,6 +26,7 @@ Nix packages need the network and are not covered here. Requires KVM.
 
 import http.client
 import os
+import shutil
 import signal
 import subprocess
 
@@ -41,7 +44,7 @@ writable_mib = 256
 secrets = { GREETING = "greeting" }
 
 [[environment.steps]]
-run = "for applet in cp ln; do /bin/busybox ln -sf busybox /bin/$applet; done"
+run = "for applet in cp ln rmdir; do /bin/busybox ln -sf busybox /bin/$applet; done"
 inputs = ["step-input.txt"]
 
 [sync]
@@ -63,6 +66,9 @@ forward = [8000]
 """
 
 FILES = 20
+
+# More than one command in the guest takes as arguments.
+MANY = 300
 
 
 def main():
@@ -240,6 +246,54 @@ def main():
         )  # fmt: skip
         assert gone.stdout == "box\n", gone.stdout
         report.check("a_removed_file_leaves_the_box_and_an_excluded_directory_stays")
+
+        def in_box(script):
+            got = dev("exec", *box, "--", "/bin/sh", "-c", f"cd /work; {script}")
+            return got.stdout
+
+        many = tree / "many"
+        (many / "empty").mkdir(parents=True)
+        for index in range(MANY):
+            (many / f"[{index}].txt").write_text(f"{index}\n")
+        assert in_box("ls many; cat many/*299*").split().count("299") == 1
+        assert len(in_box("ls many").split()) == MANY + 1
+        in_box("mkdir many/node_modules; echo own > many/node_modules/own")
+        shutil.rmtree(many)
+        assert in_box("ls many; cat many/node_modules/own") == "node_modules\nown\n"
+        in_box("rm -r many")
+        report.check("a_push_of_many_files_and_their_removal_keep_the_boxs_own")
+
+        hello = tree / "hello.txt"
+        before = in_box("cat .capsid-version").strip()
+        hello.write_text("half pushed\n")
+        after = in_box("cat .capsid-version").strip()
+        assert before != after, (before, after)
+        # What a push leaves that ends before it is recorded.
+        target = developer.json(*instance, "workload", "inspect", "box")
+        target = target["replicas"][0]["instance"]["id"]
+        developer.command(
+            *instance, "exec", target, "--", "/bin/sh", "-c",
+            f"echo '{before}' > /work/.capsid-version; echo '+{after}' >> /work/.capsid-version",
+        )  # fmt: skip
+        hello.write_text("from the laptop\n")
+        assert in_box("cat hello.txt") == "from the laptop\n"
+        assert "+" not in in_box("cat .capsid-version")
+        report.check("a_push_repairs_what_an_interrupted_one_left")
+
+        (tree / "both.txt").write_text("both\n")
+        pushes = [
+            subprocess.Popen(
+                [developer.capsid, "dev", "sync", *box],
+                env=developer.environment,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            for _ in range(2)
+        ]
+        ended = [(push.communicate(timeout=300)[1], push.returncode) for push in pushes]
+        assert [status for _, status in ended] == [0, 0], ended
+        assert in_box("cat both.txt") == "both\n"
+        report.check("two_pushes_at_once_both_succeed")
 
         def kv(instance):
             return dev(

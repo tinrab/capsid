@@ -95,6 +95,7 @@ With [`developer`](/docs/reference/roles#projects-you-create), you administer th
 
 `dev exec` pushes what changed since the last push, removes what you deleted, then runs the command in the box with a terminal.
 Your laptop's files win, and paths the snapshot leaves out, such as `node_modules/`, belong to the box, so its build caches stay warm.
+They stay there too when you delete the directory around them: after you remove `web/`, the box still has `web/node_modules/`.
 `capsid dev shell` opens a shell there, and `capsid dev sync --watch` pushes every change you save.
 
 ## Leave it
