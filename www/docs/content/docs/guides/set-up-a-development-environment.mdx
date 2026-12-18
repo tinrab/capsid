@@ -141,7 +141,7 @@ import = ["shared/search"]
 
 `secrets` sets variables from secrets in the box and in runs, as `[secrets.environment]` does in a manifest.
 The name resolves to the instance's own secret, or the nearest shared one above it.
-The build steps get no secrets, so the image they make holds none.
+Build steps don't get these variables; a step that needs a secret names it in its own `secrets`, and whatever it writes to disk becomes part of the image that the projects below share.
 
 `import` names services as `NETWORK/SERVICE`.
 The instance's network imports each from the nearest network of that name above that shares it, and the box and the file's services may call it by its name, here `search`.

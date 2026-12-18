@@ -48,7 +48,7 @@ An `[dev] import` resolves to the nearest network of its name above the instance
 | `image`             | required  |                              | A registry reference, or an image name the project sees                                       |
 | `packages`          | none      | at most 256                  | Attribute paths of nixpkgs for `x86_64-linux`, such as `blender` or `python313Packages.numpy` |
 | `variables`         | none      | at most the launch's limit   | Environment variables of every run and of the box                                             |
-| `secrets`           | none      | as a manifest binds them     | Variables from secrets of every run and of the box; steps get none                            |
+| `secrets`           | none      | as a manifest binds them     | Variables from secrets of every run and of the box; a step names its own                      |
 | `working_directory` | `/work`   | an absolute path below `/`   | Where the tree is, and where commands start                                                   |
 | `runtime`           | see below | `firecracker`, `gvisor`, ... | The runtime of every run and of the box                                                       |
 | `vcpus`             | `2`       | 1 or more                    |                                                                                               |

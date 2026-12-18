@@ -89,7 +89,7 @@ pub struct Environment {
     pub variables: BTreeMap<String, String>,
 
     // Variables from secrets of the instance's project or one above that
-    // shares them, for the box and runs; steps take none.
+    // shares them, for the box and runs; a step names its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: SecretBindings,
 
