@@ -9,8 +9,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         entries: BTreeMap::from([("data".to_owned(), Entry::Directory)]),
     };
     cases.empty(&[route::DATASETS], dispatch(datasets::List, core))?;
+    // A Nix layer reads its archives from a dataset it inspects first.
     cases.hidden(
-        &[route::DATASET],
+        &[route::DATASET, route::NIX_LAYERS],
         dispatch(datasets::Inspect { target: target() }, core),
     );
     let share = datasets::Share {
