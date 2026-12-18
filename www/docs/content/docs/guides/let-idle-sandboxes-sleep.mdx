@@ -159,5 +159,6 @@ A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-a
 - it has no shared workspace or issued database users.
 
 Volumes are fine, since the sandbox wakes where they are.
+If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
 So is a private network: the sandbox wakes into a new attempt with its routes, and connections through the network that were open when it fell asleep end.
 A call to a service it provides doesn't wake it.

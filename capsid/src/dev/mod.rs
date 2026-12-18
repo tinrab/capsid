@@ -2,6 +2,7 @@ mod build;
 mod instance;
 mod lock;
 mod nix;
+mod preview;
 mod push;
 mod run;
 mod snapshot;
@@ -89,6 +90,9 @@ pub(crate) enum Command {
 
     #[command(about = "Forward ports of an instance's box to this machine's loopback")]
     Forward(instance::ForwardArgs),
+
+    #[command(about = "Open a port of an instance's box in the browser")]
+    Open(instance::OpenArgs),
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -118,6 +122,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Pull(args) => instance::pull(client, &found, args, output).await,
         Command::Diff(selected) => instance::diff(client, &found, selected).await,
         Command::Forward(args) => instance::forward(client, &found, args).await,
+        Command::Open(args) => instance::open(client, &found, args, output).await,
     }
 }
 

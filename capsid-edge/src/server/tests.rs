@@ -13,17 +13,19 @@ use capsid_host::net::Framed;
 use capsid_identity::{
     acme::{test_chain, test_key_pem},
     certificates,
-    workload::{generate_token_key, jwk, sign_token},
+    workload::{generate_token_key, jwk, sign_pass, sign_token},
 };
 use capsid_model::{
-    ApiKeyId, AttemptId, CallId, DurableClassId, FunctionId, InstanceId, NodeId, ProjectId,
-    RouteId, WorkloadId,
+    ApiKeyId, AttemptId, CallId, DurableClassId, FunctionId, InstanceId, NodeId, OidcId, PassId,
+    ProjectId, RouteId, SessionId, WorkloadId,
+    access::Principal,
     certificate::IssuedCertificate,
     durable::{ObjectCall, shard_of},
     edge::{
         Access, Destination, KEY_PREFIX, KeyGrant, KeySource, Limits, ShardRoute, Table, TableKey,
         TableRoute, Used,
         calls::{Reply, RouteCall, Step},
+        passes::{Entered, PassClaims},
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
     identity::{AttemptClaims, Claims, Jwks},
@@ -50,7 +52,7 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 use super::*;
-use crate::{Calling, Challenging, Connected, Connecting, Managed, Syncing, Waiting};
+use crate::{Calling, Challenging, Connected, Connecting, Entering, Managed, Syncing, Waiting};
 
 const SECRET: &str = "csk_test";
 
@@ -73,6 +75,8 @@ struct Fake {
     moved: Mutex<Vec<u64>>,
     // The leader's challenges, and the ACME certificates the edge holds.
     challenges: Mutex<HashMap<String, Vec<u8>>>,
+    // What tickets are good for, by host and ticket, once.
+    tickets: Mutex<HashMap<(String, String), Entered>>,
     managed: watch::Sender<Arc<Managed>>,
 }
 
@@ -227,6 +231,10 @@ impl Upstream for Fake {
         })
     }
 
+    fn enter(&self, host: String, ticket: String) -> Entering<'_> {
+        Box::pin(async move { Ok(lock(&self.tickets).remove(&(host, ticket))) })
+    }
+
     fn challenge(&self, host: String) -> Challenging<'_> {
         Box::pin(async move { Ok(lock(&self.challenges).get(&host).cloned()) })
     }
@@ -342,6 +350,7 @@ impl World {
             durables: Mutex::default(),
             moved: Mutex::default(),
             challenges: Mutex::default(),
+            tickets: Mutex::default(),
             managed: watch::Sender::new(Arc::default()),
         });
         let listen = Listen {
@@ -499,6 +508,159 @@ async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
     assert!(!answer.contains("admin"), "{answer}");
     assert!(!answer.contains("1.1.1.1"), "{answer}");
     assert!(answer.contains("x-forwarded-for: 127.0.0.1\n"), "{answer}");
+    Ok(())
+}
+
+// The web route for people, with Ana's pass to it and the claims it was made of.
+async fn people() -> Result<(World, PassClaims, String)> {
+    let world = World::create(1, Limits::default()).await?;
+    let signer = generate_token_key()?;
+    let now = UnixMillis::now();
+    let claims = PassClaims {
+        jti: PassId::new(),
+        aud: "web.example".into(),
+        iat: now.as_secs(),
+        exp: now.as_secs() + 60,
+        project: world.project,
+        principal: Principal::Person {
+            provider: OidcId::new(),
+            provider_name: "okta".into(),
+            name: "ana@acme.example".into(),
+            session: SessionId::new(),
+        },
+    };
+    let pass = sign_pass(&signer.private, "k1", &claims)?;
+    let keys = vec![
+        jwk("k1", &signer.public)?,
+        jwk("k2", &generate_token_key()?.public)?,
+    ];
+    world.change(|table| {
+        table.routes[0].access = Access::People;
+        table.routes[2].access = Access::People;
+        table.identity = Jwks { keys };
+    });
+    Ok((world, claims, pass))
+}
+
+#[tokio::test]
+async fn test_a_pass_opens_the_routes_for_people_of_its_host() -> Result {
+    let (world, claims, pass) = people().await?;
+    let cookie = format!("cookie: a=1; capsid={pass}; b=2\r\ncookie: capsidal=3\r\n");
+    let answer = world.get("web.example", "/a", &cookie).await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(
+        answer.contains("capsid-caller: person=ana@acme.example\n"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("cookie: a=1; b=2\ncookie: capsidal=3\n"),
+        "{answer}"
+    );
+    assert!(!answer.contains(&pass), "{answer}");
+    // Keys still work, for programs.
+    let answer = world.get("web.example", "/", &bearer(SECRET)).await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+
+    // A public route on any host never sees the pass either.
+    let answer = world.get("open.example", "/", &cookie).await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(!answer.contains(&pass), "{answer}");
+
+    let forged = format!("cookie: capsid={pass}x\r\n");
+    for (host, headers) in [
+        ("other.example", cookie.as_str()),
+        ("web.example", forged.as_str()),
+        ("web.example", ""),
+    ] {
+        let answer = world.get(host, "/", headers).await?;
+        assert_eq!(status(&answer), "401", "{host} {headers}: {answer}");
+        assert!(answer.contains("application/json"), "{answer}");
+    }
+
+    world.change(|table| {
+        table.withdrawn.insert(claims.jti);
+    });
+    let answer = world.get("web.example", "/", &cookie).await?;
+    assert_eq!(status(&answer), "401", "{answer}");
+    world.change(|table| {
+        table.withdrawn.clear();
+        table.routes[0].access = Access::Key;
+    });
+    let answer = world.get("web.example", "/", &cookie).await?;
+    assert_eq!(status(&answer), "401", "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_page_of_another_host_only_reads_with_a_persons_pass() -> Result {
+    let (world, _, pass) = people().await?;
+    let send = |method: &str, origin: &str, more: &str| {
+        format!(
+            "{method} / HTTP/1.1\r\nhost: web.example:8443\r\nconnection: close{more}\r\ncookie: capsid={pass}\r\norigin: {origin}\r\n\r\n"
+        )
+    };
+    let own = "http://web.example:8443";
+    let upgrade = ", upgrade\r\nupgrade: websocket";
+    for (request, expected) in [
+        (send("POST", own, ""), "200"),
+        (send("GET", own, upgrade), "200"),
+        (send("GET", "http://evil.example", ""), "200"),
+        (send("POST", "http://evil.example", ""), "403"),
+        (send("POST", "http://web.example:9000", ""), "403"),
+        (send("POST", "https://web.example:8443", ""), "403"),
+        (send("POST", "null", ""), "403"),
+        (send("GET", "http://evil.example", upgrade), "403"),
+    ] {
+        let answer = world.send(&request).await?;
+        assert_eq!(status(&answer), expected, "{request}: {answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_ticket_turns_into_a_cookie_once() -> Result {
+    let (world, claims, pass) = people().await?;
+    let entered = Entered {
+        pass: pass.clone(),
+        expires_at: UnixMillis::from_secs(claims.exp),
+        path: "/a?b=c".into(),
+    };
+    lock(&world.fake.tickets).insert(("web.example".into(), "good".into()), entered);
+    let enter = "/.capsid/enter?ticket=good";
+    // The path means nothing on a host without a route for people.
+    let answer = world.get("open.example", enter, "").await?;
+    assert!(
+        answer.contains("GET /.capsid/enter?ticket=good\n"),
+        "{answer}"
+    );
+
+    let answer = world.get("web.example", enter, "").await?;
+    assert_eq!(status(&answer), "303", "{answer}");
+    assert!(answer.contains("location: /a?b=c\r\n"), "{answer}");
+    let cookie = format!("set-cookie: capsid={pass}; Path=/; Max-Age=");
+    assert!(answer.contains(&cookie), "{answer}");
+    assert!(answer.contains("; HttpOnly; SameSite=Lax\r\n"), "{answer}");
+
+    for again in [enter, "/.capsid/enter", "/.capsid/enter?ticket="] {
+        let answer = world.get("web.example", again, "").await?;
+        assert_eq!(status(&answer), "403", "{answer}");
+        assert!(!answer.contains("set-cookie"), "{answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_browser_without_a_pass_learns_how_to_get_one() -> Result {
+    let (world, _, _) = people().await?;
+    let browser = "accept: text/html,*/*;q=0.8\r\n";
+    let answer = world
+        .get("web.example:8443", "/a?b='$(id)'&c=d", browser)
+        .await?;
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert!(
+        answer.contains("capsid open 'http://web.example:8443/a?b=%27$(id)%27&amp;c=d'</pre>"),
+        "{answer}"
+    );
     Ok(())
 }
 

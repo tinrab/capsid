@@ -100,6 +100,7 @@ Instances started with `--rm` can't be either.
 A service replica can, only with `--keep-running`, and its checkpoint forks or [seeds a workload](/docs/guides/checkpoint-and-fork#seed-a-workload) but never restores into the replica; the checkpoint it [sleeps](#sleep) in is the exception.
 
 Durable sandboxes and sleeping sandboxes take their checkpoint **in place**: it leaves the volumes where they are, and is only ever restored in the same place, with the same volumes.
+Its manifest records when each volume was last written, and the restore refuses a volume that was written to since, so the sandbox boots afresh.
 
 ## Sleep
 

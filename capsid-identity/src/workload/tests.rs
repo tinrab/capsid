@@ -2,7 +2,8 @@ use std::{sync::Arc, time::Duration};
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    AttemptId, InstanceId, ProjectId,
+    AttemptId, InstanceId, PassId, ProjectId,
+    access::Principal,
     identity::{AttemptClaims, Claims, Jwks},
     time::UnixMillis,
 };
@@ -90,6 +91,33 @@ fn test_token_fails_with_any_byte_changed() -> Result {
                 "byte {index}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_token_is_no_pass_and_a_pass_no_token() -> Result {
+    let key = generate_token_key()?;
+    let keys = published("k1", &key)?;
+    let claims = PassClaims {
+        jti: PassId::new(),
+        aud: "box.example".to_owned(),
+        iat: NOW.as_secs(),
+        exp: NOW.as_secs() + 60,
+        project: ProjectId::new(),
+        principal: Principal::Root,
+    };
+    let pass = sign_pass(&key.private, "k1", &claims)?;
+    assert_eq!(verify_pass(&pass, &keys, NOW)?, claims);
+    assert!(verify_pass(&pass, &keys, NOW + Duration::from_mins(1)).is_err());
+
+    // Each is refused for its type, before its claims are read.
+    let token = sign_token(&key.private, "k1", &self::claims())?;
+    let as_pass = verify_pass(&token, &keys, NOW).err();
+    let as_token = verify_token(&pass, &keys, &Expected::default(), NOW).err();
+    for refused in [as_pass, as_token] {
+        let refused = refused.ok_or("the other type was accepted")?;
+        assert!(refused.to_string().contains("another type"), "{refused}");
     }
     Ok(())
 }

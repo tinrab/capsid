@@ -22,7 +22,7 @@ capsid route rm chat
 | `--key-header`        | the path             | With `--durable`, takes the object's key from this header, such as `x-room`                 |
 | `--host`              | the project's domain | A full name in lowercase                                                                    |
 | `--path`              | `/`                  | Takes this path and those below it. The longest one that fits wins                          |
-| `--public`            | off                  | Lets anyone call. The [profile](/docs/reference/profiles#policy) must allow it              |
+| `--access`            | `key`                | Who may call: `key`, `people`, or `public`. See [access](#access)                           |
 | `--sticky-header`     | none                 | Requests with the same value of this header go to the same replica while it has room        |
 | `--concurrency`       | 64                   | Requests that one replica gets at once, 1 to 1,024                                          |
 | `--waiting`           | 128                  | Requests that wait at each edge, up to 1,024. For a function, those that have no answer yet |
@@ -31,7 +31,8 @@ capsid route rm chat
 | `--request-timeout`   | none                 | How long the whole request may take, 1 second to a day                                      |
 | `--body`              | 32                   | The largest request body in MiB, up to 1,024                                                |
 
-Without `--host`, the route's name goes in front of the project's domain, or of `localhost` if the project can use any name.
+Without `--host`, the route's name goes in front of the project's domain.
+If the project can use any name, it goes in front of `localhost`, with the names of the projects below the top one between them, such as `web.dev-ana.localhost`.
 
 A host belongs to one project.
 Two routes of that project can share it with different paths.
@@ -40,6 +41,43 @@ The path isn't cut off, so a route for `/v1` sends `/v1/models` to the service.
 If several routes lead to one port, the lowest `--concurrency` counts for all of them.
 
 A sticky header helps with models: a conversation that stays on one replica finds its prompt in the cache.
+
+## Access
+
+| `--access` | Lets in                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `key`      | An [API key](#keys) of the project, or the identity token of a sandbox in it                                              |
+| `people`   | The same, and browsers of those who hold [`route.act`](/docs/reference/roles#actions), who come in with [a link](#people) |
+| `public`   | Anyone. The [profile](/docs/reference/profiles#policy) must allow it                                                      |
+
+## People
+
+```sh
+capsid route put box --service box --port 5173 --access people
+capsid open https://box.acme.example/login
+```
+
+`capsid open` makes a link to the page, prints it, and opens it in your browser.
+With `--print` it only prints it, for a browser on another machine.
+It takes `route.act` in the route's project, which `developer`, `member`, and `admin` hold, and `viewer` doesn't.
+For a page you may not open you get the same answer as for one that doesn't exist.
+The cluster needs an open [keyring](/docs/concepts/secrets-and-identity), which keeps the key that signs passes.
+
+The link works once, and for a minute.
+The edge gives the browser that follows it a cookie, a **pass**, and sends it on to the page.
+
+| A pass                      | Rule                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Opens                       | The project's routes for people on that host                                                                  |
+| Ends                        | After 12 hours, or with the session or token that asked for the link if that ends first                       |
+| Ends early                  | Within a few seconds, when the session or token is revoked, or the person loses `route.act`                   |
+| Reaches your program        | Never. The edge removes the cookie and leaves the others                                                      |
+| From a page of another host | Reads only. Any method but `GET` and `HEAD`, and any WebSocket, gets a 403 unless its `Origin` is the route's |
+
+A browser without a pass gets a page with the `capsid open` command for the URL it asked for, so you can send a teammate the plain URL.
+Other clients get the 401 that a missing key gives.
+
+An edge without TLS sets the cookie without `Secure`, which suits one machine and nothing else.
 
 ## Keys
 
@@ -66,15 +104,15 @@ Keys take the role `admin`.
 
 Requests arrive as HTTP/1.1, whatever the client speaks.
 
-| Header              | Value                                                               |
-| ------------------- | ------------------------------------------------------------------- |
-| `host`              | The route's host                                                    |
-| `x-forwarded-for`   | The client's address                                                |
-| `x-forwarded-host`  | The route's host                                                    |
-| `x-forwarded-proto` | `https` or `http`                                                   |
-| `capsid-caller`     | `key=NAME` or `instance=NAME`. Missing if a public route got no key |
+| Header              | Value                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `host`              | The route's host                                                                                  |
+| `x-forwarded-for`   | The client's address                                                                              |
+| `x-forwarded-host`  | The route's host                                                                                  |
+| `x-forwarded-proto` | `https` or `http`                                                                                 |
+| `capsid-caller`     | `key=NAME`, `instance=NAME`, `person=NAME`, or `token=NAME`. Missing if a public route got no key |
 
-The edge removes everything else that starts with `capsid-` or `x-capsid-`, and the key or token that let the request in.
+The edge removes everything else that starts with `capsid-` or `x-capsid-`, and the key, token, or pass that let the request in.
 On a public route, an `Authorization` header that isn't Capsid's reaches your program.
 
 When a client leaves, the edge closes the connection to the replica, so a model can stop writing.
@@ -166,6 +204,7 @@ When the edge answers itself, the body is `{"error": {"message": "…"}}`.
 | ------ | ------------------------------------------------------------------------------------------------------------------ |
 | 400    | The request is malformed, a function's arguments aren't a JSON object, or a request to a durable has no valid key  |
 | 401    | The key is missing, wrong, or expired, or it's for other routes                                                    |
+| 403    | A page of another host sent the request with a person's pass, or a link was used or is too old                     |
 | 404    | No route has this host and path, or a call or its result is gone                                                   |
 | 410    | The call was cancelled                                                                                             |
 | 413    | The body is larger than the route or the project allows                                                            |

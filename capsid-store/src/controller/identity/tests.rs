@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_host::secret::Keyring;
 use capsid_identity::workload::{Expected, verify_token};
-use capsid_model::{RequestId, workload::WORKLOAD_ENVIRONMENT};
+use capsid_model::{RequestId, identity::MAX_LIFETIME_SECONDS, workload::WORKLOAD_ENVIRONMENT};
 
 use super::*;
 use crate::testing::{self, new_instance, spec};
@@ -193,7 +193,7 @@ fn test_rotation_publishes_before_signing_and_keeps_old_tokens_verifiable() -> R
     verify(&store, &new, activated)?;
     verify(&store, &old, NOW + Duration::from_secs(60))?;
 
-    let dropped = activated + Duration::from_secs(MAX_LIFETIME_SECONDS.into()) + RETIRED_MARGIN;
+    let dropped = activated + PASS_TTL + RETIRED_MARGIN;
     assert!(store.maintain_identity(&root, dropped)?);
     assert_eq!(states(&store, KeyKind::Token)?, [KeyState::Active]);
     assert_eq!(store.identity_jwks()?.keys.len(), 1);

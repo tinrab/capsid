@@ -118,7 +118,8 @@ named_enum! {
         // The commands a workload's manifest declares, calls of a function,
         // claims from a pool, requests to durables, uses of a KMS key,
         // certificates from an authority, and projects created below one,
-        // which their creator administers, and nothing else.
+        // which their creator administers, pages behind a route for people,
+        // and nothing else.
         Act = "act",
     }
 }
@@ -338,7 +339,10 @@ impl Role {
         let developer: Vec<ActionPattern> = viewer
             .iter()
             .copied()
-            .chain([ActionPattern::exact(ObjectKind::Project, Verb::Act)])
+            .chain([
+                ActionPattern::exact(ObjectKind::Project, Verb::Act),
+                ActionPattern::exact(ObjectKind::Route, Verb::Act),
+            ])
             .collect();
         let member: Vec<ActionPattern> = project_reads
             .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))

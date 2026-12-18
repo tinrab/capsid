@@ -1,5 +1,6 @@
 pub(crate) mod calls;
 pub(crate) mod certificates;
+pub(crate) mod passes;
 mod traffic;
 
 use std::{
@@ -14,7 +15,7 @@ use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
 use capsid_core::{IgnoreNotFound as _, diagnostic, len_u64};
 use capsid_durable_storage::Shards;
 use capsid_edge::{
-    Calling, Challenging, Connected, Connecting, Managed, Syncing, Upstream, Waiting,
+    Calling, Challenging, Connected, Connecting, Entering, Managed, Syncing, Upstream, Waiting,
 };
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::Sender;
@@ -41,7 +42,9 @@ use tokio_rustls::server;
 
 use crate::{
     durables,
-    edge::{calls::RouteCallRequest, certificates::Keeper, traffic::Uncounted},
+    edge::{
+        calls::RouteCallRequest, certificates::Keeper, passes::EnterRequest, traffic::Uncounted,
+    },
     private_calls::CallCounter,
 };
 
@@ -412,6 +415,22 @@ impl Upstream for Replicas {
         };
         Box::pin(async move {
             capsid_host::with_deadline(LEADER_TIMEOUT, "call through a route", deciding).await?
+        })
+    }
+
+    fn enter(&self, host: String, ticket: String) -> Entering<'_> {
+        let asking = async move {
+            let session = (*self.session.borrow())
+                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let request = EnterRequest {
+                session,
+                host,
+                ticket,
+            };
+            self.link.call(&request).await
+        };
+        Box::pin(async move {
+            capsid_host::with_deadline(LEADER_TIMEOUT, "a ticket for a route", asking).await?
         })
     }
 

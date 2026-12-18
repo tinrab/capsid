@@ -532,6 +532,13 @@ CREATE TABLE IF NOT EXISTS edge_routes (
     UNIQUE(host, path)
 );
 CREATE TABLE IF NOT EXISTS edge_nodes (node TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS route_passes (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    ticket_sha256 TEXT UNIQUE NOT NULL,
+    expires_at INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS acme_account (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     record TEXT NOT NULL,

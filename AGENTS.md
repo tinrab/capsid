@@ -132,6 +132,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
+  Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles.
@@ -176,7 +177,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct grants with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
-- `capsid-edge`: the HTTP edge: routes by host and path, API keys, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, and requests to the owners of durable shards.
+- `capsid-edge`: the HTTP edge: routes by host and path, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, and requests to the owners of durable shards.
 
 ### The worker
 

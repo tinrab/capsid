@@ -7,6 +7,7 @@ use aws_lc_rs::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use capsid_model::{
+    edge::passes::PassClaims,
     identity::{ALGORITHM, Claims, Jwk, Jwks},
     time::UnixMillis,
 };
@@ -35,6 +36,12 @@ const AUTHORITY_TTL: time::Duration = time::Duration::days(365);
 const TOKEN_LEEWAY_SECONDS: u64 = 60;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
+
+const TOKEN_TYPE: &str = "JWT";
+
+// The same key signs both, and a sandbox picks the audience of its tokens, so
+// only the type keeps a token from passing for a person's pass.
+const PASS_TYPE: &str = "capsid-pass+jwt";
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -102,11 +109,20 @@ fn point(jwk: &Jwk) -> Option<Vec<u8>> {
     Some(point)
 }
 
-// A compact JWS (RFC 7515) over `claims`, signed with ES256.
 pub fn sign_token(private: &[u8], kid: &str, claims: &Claims) -> Result<String> {
+    sign(private, kid, TOKEN_TYPE, claims)
+}
+
+// Lets a browser through the routes for people on one host.
+pub fn sign_pass(private: &[u8], kid: &str, claims: &PassClaims) -> Result<String> {
+    sign(private, kid, PASS_TYPE, claims)
+}
+
+// A compact JWS (RFC 7515) over `claims`, signed with ES256.
+fn sign(private: &[u8], kid: &str, typ: &str, claims: &impl Serialize) -> Result<String> {
     let header = Header {
         alg: ALGORITHM.to_owned(),
-        typ: "JWT".to_owned(),
+        typ: typ.to_owned(),
         kid: kid.to_owned(),
     };
     let mut token = encode_json(&header)?;
@@ -139,15 +155,8 @@ pub struct Expected<'a> {
     pub audience: Option<&'a str>,
 }
 
-// The claims of a token that a key in `keys` signed, that is live at `now`,
-// and that names what `expected` asks for.
-pub fn verify_token(
-    token: &str,
-    keys: &Jwks,
-    expected: &Expected<'_>,
-    now: UnixMillis,
-) -> Result<Claims> {
-    let token = token.trim();
+// The claims of a JWS of type `typ` that a key in `keys` signed.
+fn verify<T: DeserializeOwned>(token: &str, keys: &Jwks, typ: &str) -> Result<T> {
     if token.len() > MAX_TOKEN_BYTES {
         return Err(Error::denied("the token is too long"));
     }
@@ -160,6 +169,10 @@ pub fn verify_token(
     let decoded: Header = decode_json(header)?;
     if decoded.alg != ALGORITHM {
         return Err(Error::denied("the token is not signed with ES256"));
+    }
+
+    if decoded.typ != typ {
+        return Err(Error::denied("the token is of another type"));
     }
 
     let point = keys
@@ -175,7 +188,27 @@ pub fn verify_token(
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
         .verify(signed.as_bytes(), &signature)
         .map_err(|_| Error::denied("the token signature does not verify"))?;
-    let claims: Claims = decode_json(body)?;
+    decode_json(body)
+}
+
+// The claims of a pass that is live at `now`.
+pub fn verify_pass(pass: &str, keys: &Jwks, now: UnixMillis) -> Result<PassClaims> {
+    let claims: PassClaims = verify(pass, keys, PASS_TYPE)?;
+    if claims.exp <= now.as_secs() {
+        return Err(Error::denied("the pass has expired"));
+    }
+    Ok(claims)
+}
+
+// The claims of a token that a key in `keys` signed, that is live at `now`,
+// and that names what `expected` asks for.
+pub fn verify_token(
+    token: &str,
+    keys: &Jwks,
+    expected: &Expected<'_>,
+    now: UnixMillis,
+) -> Result<Claims> {
+    let claims: Claims = verify(token.trim(), keys, TOKEN_TYPE)?;
     let now = now.as_secs();
     if claims.exp + TOKEN_LEEWAY_SECONDS <= now {
         return Err(Error::denied("the token has expired"));

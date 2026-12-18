@@ -1152,7 +1152,7 @@ class Sdk(unittest.TestCase):
         scaled = definition["autoscale"]
         self.assertEqual((scaled["min_replicas"], scaled["max_replicas"]), (0, 3))
         self.assertEqual(scaled["source"]["concurrency_per_replica"], 8)
-        self.assertNotIn("--public", declared._route())
+        self.assertNotIn("--access", declared._route())
         with self.assertRaises(ValueError):
             module.app.endpoint(min=2, max=1)
         self.assertEqual(definition["environment"]["QUOTED"], 'a "b"')

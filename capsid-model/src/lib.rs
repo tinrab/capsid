@@ -81,7 +81,7 @@ pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
     DatasetId, DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId,
     JobRunId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId,
-    PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId,
+    PassId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId,
     RevisionId, RouteId, ScriptId, ServiceId, SessionId, TicketId, TokenId, TransferId, UploadId,
     VolumeId, WorkloadId,
 };

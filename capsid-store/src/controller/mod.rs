@@ -74,6 +74,7 @@ pub use certificates::{AcmePlan, Due, Ordered, Renewal};
 pub use children::{Child, ChildDefinition, Parent};
 pub use dispatch::RecoveryOwnership;
 pub use durables::{ClassSource, WorkerContact};
+pub use edge::{OPEN_ROUTE, Opener};
 pub use events::EventFilter;
 pub use failure::WorkerPresence;
 pub use functions::{Followed, Interruption, Readable};

@@ -47,6 +47,7 @@ use crate::{
     edge::{
         calls::{self, RouteCallRequest},
         certificates,
+        passes::EnterRequest,
     },
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     log_export::LogSinksRequest,
@@ -111,6 +112,10 @@ pub(crate) async fn handle(
         Route::Guest => json_reply(guest(request, peer, connection).await),
         Route::Edge => json_reply(edge_call(request, peer, connection).await),
         Route::EdgeCertificate => json_reply(edge_certificate(request, peer, connection).await),
+        Route::EdgePass => {
+            worker_call::<EnterRequest>(request, route, peer, connection, "invalid ticket request")
+                .await
+        }
         Route::LogSinks => {
             worker_call::<LogSinksRequest>(
                 request,

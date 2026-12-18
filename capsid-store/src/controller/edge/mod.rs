@@ -1,3 +1,5 @@
+mod passes;
+
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use capsid_core::units::MIB;
@@ -36,6 +38,8 @@ use crate::{
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
+
+pub use self::passes::{OPEN_ROUTE, Opener};
 
 const LIST_ROUTES: &str = concat!(
     "
@@ -215,6 +219,16 @@ pub(crate) fn change_domains(
     Ok(())
 }
 
+// The projects below the top one have their names in it, as below a domain, so
+// each can have a route of the same name.
+fn local_host(connection: &Connection, project: ProjectId, name: &Name) -> Result<String> {
+    let mut host = name.to_string();
+    for level in projects::path_to(connection, project)?.iter().skip(1).rev() {
+        host = format!("{host}.{}", level.name);
+    }
+    Ok(format!("{host}.{LOCAL_DOMAIN}"))
+}
+
 fn host(
     connection: &Connection,
     project: ProjectId,
@@ -225,7 +239,7 @@ fn host(
     let host = match (&spec.host, &hosts) {
         (Some(host), _) => host.clone(),
         (None, Hosts::Below(domain)) => format!("{name}.{domain}"),
-        (None, Hosts::Any) => format!("{name}.{LOCAL_DOMAIN}"),
+        (None, Hosts::Any) => local_host(connection, project, name)?,
         (None, Hosts::None) => {
             return Err(StoreError::invalid(
                 "the project has no domain, so the route needs a host, such as chat.acme.example",
@@ -578,10 +592,9 @@ impl ControllerStore {
                 continue;
             }
 
-            let access = if public {
-                route.spec.access
-            } else {
-                Access::Key
+            let access = match route.spec.access {
+                Access::Public if !public => Access::Key,
+                access => access,
             };
             routes.push(TableRoute {
                 to: self.destination(&route)?,
@@ -619,6 +632,7 @@ impl ControllerStore {
             routes,
             keys,
             identity: self.identity_jwks()?,
+            withdrawn: self.withdrawn_passes(now)?,
             certificates: certificates::served(&self.connection, now)?,
         })
     }

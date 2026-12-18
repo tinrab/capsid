@@ -5,9 +5,10 @@ use capsid_host::secret::{Context, SealingKey, Value};
 use capsid_identity::workload::{self, NewKey};
 use capsid_model::{
     Instance,
+    edge::passes::{PASS_TTL, PassClaims},
     identity::{
-        AttemptClaims, Claims, Discovery, Jwks, Key, KeyKind, KeyState, MAX_LIFETIME_SECONDS,
-        RotateRequest, Settings, SettingsUpdate, Status,
+        AttemptClaims, Claims, Discovery, Jwks, Key, KeyKind, KeyState, RotateRequest, Settings,
+        SettingsUpdate, Status,
     },
     time::UnixMillis,
 };
@@ -24,8 +25,8 @@ const PUBLISH_DELAY: Duration = Duration::from_hours(1);
 // The leader rotates a key that has signed for this long.
 const ROTATION_AGE: Duration = Duration::from_hours(720);
 
-// A retired key stays published until what it signed has expired, with room
-// for the verifiers' clock skew.
+// A retired key stays published until what it signed has expired, the passes
+// of people last, with room for the verifiers' clock skew.
 const RETIRED_MARGIN: Duration = Duration::from_mins(10);
 
 const KINDS: [KeyKind; 2] = [KeyKind::Token, KeyKind::Certificate];
@@ -172,7 +173,7 @@ fn insert_key(
 
 // Retires the active key of `kind` and puts `id` in its place.
 fn activate(connection: &Connection, kind: KeyKind, id: Uuid, now: UnixMillis) -> Result<()> {
-    let until = now + Duration::from_secs(MAX_LIFETIME_SECONDS.into()) + RETIRED_MARGIN;
+    let until = now + PASS_TTL + RETIRED_MARGIN;
     records::execute(connection, RETIRE, params![kind, now, until])?;
     records::execute(connection, ACTIVATE, params![id.to_string(), now])?;
     Ok(())
@@ -394,6 +395,16 @@ impl ControllerStore {
             token: workload::sign_token(signer.private.expose(), &signer.id.to_string(), &claims)?,
             expires_at_ms: UnixMillis::from_secs(expires_at).as_ms(),
         })
+    }
+
+    pub(crate) fn sign_pass(&self, root: &SealingKey, claims: &PassClaims) -> Result<String> {
+        let authority = self.authority_epoch()?.uuid();
+        let signer = signer(&self.connection, root, authority, KeyKind::Token)?;
+        Ok(workload::sign_pass(
+            signer.private.expose(),
+            &signer.id.to_string(),
+            claims,
+        )?)
     }
 
     // An X.509 certificate naming the instance's SPIFFE ID, with its key and

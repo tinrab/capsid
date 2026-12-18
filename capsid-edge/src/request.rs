@@ -5,7 +5,7 @@ use capsid_host::net::{self, Framed, hop};
 use capsid_model::{
     RouteId,
     access::Principal,
-    edge::{Destination, Table},
+    edge::{Access, Destination, Table, passes::ENTER_PATH},
     private_network::{CALLER_HEADER, normalize_path},
     script::SCRIPT_HEADER,
     time::UnixMillis,
@@ -32,6 +32,7 @@ use crate::{
     function::{self, Called},
     memory::Memory,
     meter::{Meter, Timed},
+    people::{self, Origin},
     refusal::Refusal,
     upstream::Upstream,
 };
@@ -118,14 +119,39 @@ async fn handle(
         return Err(Refusal::Invalid);
     }
 
-    let host = host(&request)?;
+    let authority = authority(&request)?.to_owned();
+    let host = host(&authority)?;
+    let origin = Origin {
+        secure: client.tls || client.fronted,
+        authority: &authority,
+    };
     let path = normalize_path(request.uri().path()).map_err(|_| Refusal::Invalid)?;
     let table: Arc<Table> = Arc::clone(&context.upstream.table().borrow());
+    let pass = people::take_pass(request.headers_mut(), origin);
+    if path == ENTER_PATH && table.admits_people(&host) {
+        return people::enter(context.upstream.as_ref(), &host, origin, &request).await;
+    }
+
     let route = table.find(&host, &path).ok_or(Refusal::NoRoute)?;
     *found = Some(route.id);
-    let caller = context
+    let now = UnixMillis::now();
+    let admitted = context
         .callers
-        .admit(&table, route, request.headers_mut(), UnixMillis::now())?;
+        .admit(&table, route, request.headers_mut(), now);
+    let caller = match admitted {
+        Err(Refusal::Unauthorized) if route.access == Access::People => {
+            let person = pass.and_then(|pass| people::caller(&table, route, &pass, now));
+            if person.is_some() {
+                people::check_origin(&request, origin)?;
+            } else if people::browses(&request) {
+                return Ok(people::sign_in(&request, origin));
+            } else {
+                return Err(Refusal::Unauthorized);
+            }
+            person
+        }
+        admitted => admitted?,
+    };
 
     if route.spent {
         return Err(Refusal::Spent);
@@ -283,9 +309,9 @@ fn failed(error: &hyper::Error, clock: &Clock) -> Refusal {
     }
 }
 
-// The host a request is for, in lowercase and without a port. A request that
-// names two is refused, since a replica could read the other one.
-fn host(request: &Request<Incoming>) -> Result<String, Refusal> {
+// The host a request is for, as the client wrote it. A request that names two
+// is refused, since a replica could read the other one.
+fn authority(request: &Request<Incoming>) -> Result<&str, Refusal> {
     let mut named = request
         .headers()
         .get_all(header::HOST)
@@ -297,16 +323,20 @@ fn host(request: &Request<Incoming>) -> Result<String, Refusal> {
     }
 
     let authority = request.uri().authority().map(uri::Authority::as_str);
-    let host = match (authority, header) {
+    match (authority, header) {
         (Some(authority), Some(header)) if !authority.eq_ignore_ascii_case(header) => {
-            return Err(Refusal::Invalid);
+            Err(Refusal::Invalid)
         }
-        (Some(host), _) | (None, Some(host)) => host,
-        (None, None) => return Err(Refusal::Invalid),
-    };
-    let name = match host.rsplit_once(':') {
+        (Some(host), _) | (None, Some(host)) => Ok(host),
+        (None, None) => Err(Refusal::Invalid),
+    }
+}
+
+// In lowercase and without the port.
+fn host(authority: &str) -> Result<String, Refusal> {
+    let name = match authority.rsplit_once(':') {
         Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
-        _ => host,
+        _ => authority,
     };
     if name.contains('@') {
         return Err(Refusal::Invalid);

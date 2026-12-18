@@ -124,6 +124,26 @@ fn test_projects_with_one_profile_get_names_of_their_own() -> Result {
 }
 
 #[test]
+fn test_projects_without_a_domain_get_local_names_of_their_own() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "any", true)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let dev = project(&mut store, "acme/dev", None)?;
+    let inner = project(&mut store, "acme/dev/inner", None)?;
+    for (project, expected) in [
+        (acme, "web.localhost"),
+        (dev, "web.dev.localhost"),
+        (inner, "web.inner.dev.localhost"),
+    ] {
+        assert_eq!(
+            put(&mut store, project, "web", spec(None, "/")?)??,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_a_host_belongs_to_one_project() -> Result {
     let mut store = testing::store()?;
     profile(&mut store, "any", true)?;

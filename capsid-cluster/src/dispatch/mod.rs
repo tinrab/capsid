@@ -25,7 +25,7 @@ use capsid_model::{
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
     durable::{Activity, KeyAlarm, Settled, ShardReport},
-    edge::Traffic,
+    edge::{Traffic, passes::Entered},
     execution::{Command, Observation, Receipt},
     ledger::{LedgerReport, LedgerSettled},
     load::{Calls, Usage},
@@ -47,6 +47,7 @@ use crate::{
     edge::{
         Share,
         calls::{self, Decision, RouteCallRequest},
+        passes::EnterRequest,
     },
     egress_authority::{self, EgressCall},
     log_export::{self, LogSinks, LogSinksRequest},
@@ -465,6 +466,27 @@ impl WorkerCall for RouteCallRequest {
         registry.with_execution(peer, self.session, epoch, now, |_| {
             check_edge(&controllers, store, self.session.node)?;
             calls::decide(root, store, &self.call, now.wall)
+        })
+    }
+}
+
+impl WorkerCall for EnterRequest {
+    type Reply = Option<Entered>;
+
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Option<Entered>> {
+        let Worker {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = worker;
+        let controllers = registry.controller_nodes()?;
+        let ticket = ContentDigest::of(self.ticket.as_bytes());
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            check_edge(&controllers, store, self.session.node)?;
+            Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now.wall)?)
         })
     }
 }

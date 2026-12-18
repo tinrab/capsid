@@ -18,6 +18,7 @@ pub(crate) enum Refusal {
     Key,
     NoRoute,
     Unauthorized,
+    Origin,
     Rate,
     Spent,
     TooLarge,
@@ -36,6 +37,7 @@ impl Refusal {
             Self::Invalid | Self::Arguments | Self::Key => StatusCode::BAD_REQUEST,
             Self::NoRoute => StatusCode::NOT_FOUND,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Origin => StatusCode::FORBIDDEN,
             Self::Rate | Self::Spent => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Busy | Self::Unavailable | Self::Moving => StatusCode::SERVICE_UNAVAILABLE,
@@ -56,6 +58,9 @@ impl Refusal {
             Self::Key => r#"{"error":{"message":"the request names no valid durable key"}}"#,
             Self::NoRoute => r#"{"error":{"message":"there is nothing at this address"}}"#,
             Self::Unauthorized => r#"{"error":{"message":"the route needs a valid API key"}}"#,
+            Self::Origin => {
+                r#"{"error":{"message":"the request comes from a page of another host"}}"#
+            }
             Self::Rate => r#"{"error":{"message":"the API key has made too many requests"}}"#,
             Self::Spent => r#"{"error":{"message":"the budget for requests is used up"}}"#,
             Self::TooLarge => r#"{"error":{"message":"the request body is too large"}}"#,

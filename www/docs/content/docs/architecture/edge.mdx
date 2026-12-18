@@ -16,7 +16,7 @@ flowchart LR
   w -->|"vsock"| r["Replica"]
 ```
 
-1. The edge finds the route by host and path, and checks the key or the identity token.
+1. The edge finds the route by host and path, and checks the key, the identity token, or the [pass](#passes).
 2. It picks the ready replica with the fewest of its own requests, and connects to that replica's worker.
 3. The worker checks that the caller is an allowed edge and that a route leads to this port.
    It also checks whether the replica has a free slot.
@@ -52,6 +52,26 @@ A table that is too large would reach no edge, and a removed key would go on wor
 So each top-level project gets a part of the table, and if they don't fit together, the largest is left out and the daemon logs an error.
 
 Each worker gets a second, smaller list: its own ports that routes lead to, and the edges that may connect.
+
+## Passes
+
+A browser can't send an API key, so a [route for people](/docs/reference/route#people) takes a cookie.
+
+1. `capsid open` asks the leader, which checks that the caller holds `route.act` in the route's project, writes down a pass, and returns a link with a random ticket.
+   The store keeps only the ticket's hash.
+2. The browser follows the link to `/.capsid/enter` on the route's own host, and the edge sends the ticket and the host to the leader.
+3. The leader takes a ticket once, checks `route.act` again, and signs the pass with the key of [workload identity](/docs/guides/verify-sandbox-identity).
+4. The edge sets the signed pass as the cookie and redirects to the page.
+   The page comes from the leader's record, not from the link, so a link can't send a browser to another site.
+
+From then on the edge checks the signature, the host, the project, and the time itself, with the public keys it has for identity tokens.
+A pass has a type of its own in its header: a sandbox can ask for an identity token with any audience, and one must never work as a cookie.
+
+A signature can't be taken back, so the table also lists the passes that were withdrawn before their time: their session or token was revoked, or the person lost `route.act`.
+While no leader answers, a pass goes on working like a key does, and nobody gets a new one.
+
+A route's link leads to the port that the cluster's edge reports, never to one that the caller's URL names.
+Otherwise someone who publishes a port on the edge's host could send a teammate a URL there and catch the ticket.
 
 ## Who may be an edge
 
@@ -140,11 +160,11 @@ If an edge crashes, up to 10 seconds of traffic are missing from the bill.
 
 ## Where the code is
 
-| Crate            | What it holds                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `capsid-edge`    | The HTTP server, admission, streaming, calls of functions, and requests to durables in `src/durable.rs`             |
-| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/`; the requests to durables in `src/durables.rs` |
-| `capsid-store`   | Routes, keys, and the table, in `src/controller/edge/`; certificates in `src/controller/certificates/`              |
-| `capsid-acme`    | The ACME client                                                                                                     |
-| `capsid-daemon`  | The leader's orders, in `src/certificates.rs`                                                                       |
-| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`                                                  |
+| Crate            | What it holds                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-edge`    | The HTTP server, admission, streaming, people's passes in `src/people.rs`, calls of functions, and requests to durables in `src/durable.rs` |
+| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/`; the requests to durables in `src/durables.rs`                         |
+| `capsid-store`   | Routes, keys, passes, and the table, in `src/controller/edge/`; certificates in `src/controller/certificates/`                              |
+| `capsid-acme`    | The ACME client                                                                                                                             |
+| `capsid-daemon`  | The leader's orders, in `src/certificates.rs`                                                                                               |
+| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`                                                                          |

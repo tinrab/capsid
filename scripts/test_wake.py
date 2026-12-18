@@ -148,10 +148,26 @@ def main():
         )
         session.command("deploy", manifest, timeout=WAKE_WAIT)
         session.command(
-            "route", "put", "web", "--service", "web", "--port", "8080", "--public"
+            "route",
+            "put",
+            "web",
+            "--service",
+            "web",
+            "--port",
+            "8080",
+            "--access",
+            "public",
         )
         session.command(
-            "route", "put", "echo", "--service", "web", "--port", "8081", "--public"
+            "route",
+            "put",
+            "echo",
+            "--service",
+            "web",
+            "--port",
+            "8081",
+            "--access",
+            "public",
         )
 
         def replica(service="web", *scope):

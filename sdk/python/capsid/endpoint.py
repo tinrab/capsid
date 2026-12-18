@@ -63,7 +63,7 @@ class Endpoint:
         if serving.host is not None:
             arguments += ["--host", serving.host]
         if serving.public:
-            arguments.append("--public")
+            arguments += ["--access", "public"]
         return arguments
 
     def _wait_answering(self):

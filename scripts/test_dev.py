@@ -14,18 +14,21 @@ files included, into two projects below it.
 A token that holds only `developer` on the team's project runs the
 instance's commands, which write in the instance's own project. A box that
 sleeps wakes for `dev exec`, for a push of `dev sync --watch`, and for a fork,
-and the service it calls wakes for the call. The team
+and the service it calls wakes for the call. The box's port has a URL that
+`dev open` lets a person into, and a request there wakes it. The team
 shares a secret and a `db` service, and the box reads the one and calls the
 other.
 
 Nix packages need the network and are not covered here. Requires KVM.
 """
 
+import http.client
 import os
 import signal
 import subprocess
 
 from acceptance_arguments import suite_parser
+from acceptance_http import follow, unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import free_endpoint
@@ -56,6 +59,7 @@ volumes = { data = { size_mib = 32, path = "/data" } }
 [dev]
 prebuild = ["echo $CAPSID_WORKLOAD > /work/prebuilt.txt"]
 import = ["team/db"]
+forward = [8000]
 """
 
 FILES = 20
@@ -69,9 +73,13 @@ def main():
         state = root / "s"
         state.mkdir(mode=0o700)
         key = root / "seal.key"
+        edge = unused_port()
         session = CliSession(
             args.capsid, state, report.directory, args.assets,
-            daemon_args=("--api-listen", free_endpoint(), "--seal-file", key),
+            daemon_args=(
+                "--api-listen", free_endpoint(), "--seal-file", key,
+                "--edge", f"127.0.0.1:{edge}",
+            ),
         )  # fmt: skip
         report.defer(session.stop_daemon)
         subprocess.run(
@@ -198,7 +206,9 @@ def main():
             assert got == f"input {index}\n{FILES}\n", (index, got)
         report.check("twenty_runs_fan_out_and_each_output_comes_back")
 
-        dev("up", "suite-box", timeout=1200)
+        up = dev("up", "suite-box", timeout=1200)
+        preview = f"http://box-8000.suite-box.localhost:{edge}"
+        assert up.stdout.split() == ["default/suite-box", preview], up.stdout
         got = dev("exec", *box, "--", "/bin/cat", "/work/prebuilt.txt")
         assert got.stdout == "prebuild\n", got.stdout
         report.check("a_new_box_starts_from_the_prebuild")
@@ -284,6 +294,31 @@ def main():
         assert all(replica(name)["attempt"] != slept[name] for name in slept), slept
         report.check("exec_wakes_a_sleeping_box_and_its_call_wakes_the_service")
 
+        dev(
+            "exec", *box, "--", "/bin/sh", "-c",
+            "/bin/busybox httpd -p 8000 -h /work",
+        )  # fmt: skip
+        status, location, cookie = follow(dev("open", *box, "--print").stdout.strip())
+        assert (status, location) == (303, "/"), (status, location)
+        put_to_sleep()
+
+        def visit(path, headers):
+            client = http.client.HTTPConnection("127.0.0.1", edge, timeout=150)
+            try:
+                client.request(
+                    "GET", path, headers={"Host": preview.split("/")[2], **headers}
+                )
+                response = client.getresponse()
+                return response.status, response.read().decode()
+            finally:
+                client.close()
+
+        assert visit("/hello.txt", {})[0] == 401
+        assert "sleeping" in dev("ls").stdout
+        seen = visit("/hello.txt", {"Cookie": cookie})
+        assert seen == (200, "from the laptop\n"), seen
+        report.check("a_request_to_the_boxs_url_wakes_it_for_a_person_with_a_pass")
+
         watch = subprocess.Popen(
             [developer.capsid, "dev", "sync", *box, "--watch"],
             env=developer.environment,
@@ -322,6 +357,8 @@ def main():
         dev("fork", "--from", "suite-box", "--count", "2", timeout=1800)
         for copy in ("suite-box/fork-1", "suite-box/fork-2"):
             assert kv(copy) == value, copy
+            routes = developer.json("--project", f"default/{copy}", "route", "ls")
+            assert [route["name"] for route in routes] == ["box-8000"], routes
             got = dev("exec", "--instance", copy, "--", "/bin/cat", "/work/scratch/own")
             assert got.stdout == "box\n", (copy, got.stdout)
         dev(

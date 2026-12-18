@@ -53,6 +53,7 @@ pub enum Route {
     Guest,
     Edge,
     EdgeCertificate,
+    EdgePass,
     LogSinks,
     DirectAttachment,
     Attachments,
@@ -114,7 +115,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 40] = [
+    const ALL: [Self; 41] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -146,6 +147,7 @@ impl Route {
         Self::Guest,
         Self::Edge,
         Self::EdgeCertificate,
+        Self::EdgePass,
         Self::LogSinks,
         Self::DirectAttachment,
         Self::Attachments,
@@ -244,6 +246,7 @@ impl Route {
                 ..post("/worker/v1/edge", Leader, Bulk, UPLOAD_BODY_LIMIT)
             },
             Self::EdgeCertificate => leader("/worker/v1/edge-certificate"),
+            Self::EdgePass => leader("/worker/v1/edge-pass"),
             Self::LogSinks => Attributes {
                 response_limit: EXECUTION_BODY_LIMIT,
                 ..leader("/worker/v1/log-sinks")

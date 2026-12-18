@@ -1,4 +1,5 @@
 pub mod calls;
+pub mod passes;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,8 +16,8 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, DurableClassId, FunctionId, Name, NodeId, ProjectId, ReporterId, RequestId, RouteId,
-    Validate, WorkloadId,
+    ApiKeyId, DurableClassId, FunctionId, Name, NodeId, PassId, ProjectId, ReporterId, RequestId,
+    RouteId, Validate, WorkloadId,
     certificate::CertificateState,
     durable::HEADER_PREFIX as DURABLE_HEADER_PREFIX,
     error::{Error, Result},
@@ -66,6 +67,8 @@ named_enum! {
         // An API key of the project, or the identity token of a sandbox in it.
         #[default]
         Key = "key",
+        // As `key`, or the pass of a person who holds `route.act`.
+        People = "people",
         Public = "public",
     }
 }
@@ -555,8 +558,12 @@ pub struct Table {
     // By the SHA-256 digest of the secret.
     pub keys: BTreeMap<String, TableKey>,
 
-    // What signs the identity tokens of sandboxes.
+    // What signs the identity tokens of sandboxes, and the passes of people.
     pub identity: Jwks,
+
+    // The passes that no longer let anyone in, though their time isn't up.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub withdrawn: BTreeSet<PassId>,
 
     // The SHA-256 digest of the chain of each host's ACME certificate, which
     // edges fetch from the leader.
@@ -572,6 +579,13 @@ impl Table {
             .iter()
             .filter(|route| route.host == host && covers(&route.path, path))
             .max_by_key(|route| route.path.len())
+    }
+
+    // Whether people can enter `host` with a ticket.
+    pub fn admits_people(&self, host: &str) -> bool {
+        self.routes
+            .iter()
+            .any(|route| route.host == host && route.access == Access::People)
     }
 }
 
@@ -717,9 +731,7 @@ mod tests {
                 route("a.example", "/v1")?,
                 route("b.example", "/v1/models")?,
             ],
-            keys: BTreeMap::new(),
-            identity: Jwks::default(),
-            certificates: BTreeMap::new(),
+            ..Table::default()
         };
         let found = |host, path| table.find(host, path).map(|route| route.path.as_str());
         assert_eq!(found("a.example", "/v1/models"), Some("/v1"));

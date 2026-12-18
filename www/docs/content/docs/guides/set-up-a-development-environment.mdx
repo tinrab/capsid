@@ -132,7 +132,9 @@ exposed_ports = [5432]
 Run `capsid dev up` again, and the instance gets its own `db`, which the box reaches as `db:5432` on the instance's private network.
 `dev up` deploys only what changed and leaves `/work` as it is.
 
-To open a server of the box in your browser, list its ports and forward them:
+## Open it in a browser
+
+List the ports of the servers that run in the box, such as Vite's:
 
 ```toml
 [dev]
@@ -141,11 +143,38 @@ forward = [5173]
 
 ```sh
 capsid dev up
+# default/dev-ana
+# https://box-5173.dev-ana.acme.example
+capsid dev open
+```
+
+With an [edge](/docs/reference/route#edges) running, `dev up` gives each port a URL, and `dev open` opens the first one, or the one you name, in your browser.
+The URL needs a [pass](/docs/reference/route#people), which `dev open` gives your browser for 12 hours.
+Paste the plain URL into a chat, and a teammate who opens it is told to run `capsid open` with it.
+Everyone with `developer` on the team's project can open it; a request wakes a box that sleeps.
+
+Dev servers often refuse host names they don't know.
+In Vite, allow the team's domain:
+
+```js
+// vite.config.js
+export default { server: { allowedHosts: ['.acme.example'] } };
+```
+
+On one machine without a domain, `capsid daemon --edge 127.0.0.1:8080` serves the box at `http://box-5173.dev-ana.localhost:8080`.
+
+For a team, give the project [a domain](/docs/concepts/routes#names) and the edge a certificate for it.
+A wildcard covers one level, so `*.acme.example` fits `chat.acme.example` and not `box-5173.dev-ana.acme.example`.
+With [`--edge-acme`](/docs/reference/route#certificates), each port of each instance takes a certificate of its own, and Let's Encrypt issues 50 new ones a week for a registered domain.
+Larger teams put certificates in `--edge-certificates` instead, such as one with a wildcard for each instance.
+
+Without an edge, forward the ports to your machine:
+
+```sh
 capsid dev forward
 ```
 
-The ports in `[dev] forward` reach the box's ports of the same number on `localhost` until you stop `dev forward`.
-The server in the box has to listen on `0.0.0.0`.
+They reach the box's ports of the same number on `localhost` until you stop the command.
 
 ## Use what the team shares
 

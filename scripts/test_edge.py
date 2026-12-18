@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Call services of two projects through two edges: names, API keys, limits that
-hold across edges, waking from zero, TLS, and requests while the leader is down."""
+hold across edges, waking from zero, TLS, requests while the leader is down, and
+routes for people, who come in with a link from `capsid open`."""
 
 import concurrent.futures
 import http.client
@@ -13,7 +14,7 @@ import subprocess
 import time
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
+from acceptance_http import follow, unused_port
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster, free_endpoint
@@ -28,7 +29,15 @@ while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
 printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
 exec /bin/busybox cat
 """
+# Says which cookies a request brought.
+COOKIES = """#!/bin/sh
+echo Content-Type: text/plain
+echo
+echo "$HTTP_COOKIE"
+"""
 PROGRAM = (
+    f"mkdir -p /tmp/www/cgi-bin; printf %s {shlex.quote(COOKIES)} > /tmp/www/cgi-bin/cookies; "
+    "/bin/busybox chmod +x /tmp/www/cgi-bin/cookies; "
     f"printf %s {shlex.quote(UPGRADE)} > /tmp/upgrade; "
     "/bin/busybox chmod +x /tmp/upgrade; "
     "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
@@ -59,18 +68,34 @@ def main():
         certificates.mkdir(mode=0o700)
         certificate(certificates, "acme.apps.example")
         plain, secure = unused_port(), unused_port()
+        seal = root / "seal.key"
+        subprocess.run(
+            [args.capsid, "keyring", "keygen", "--output", seal],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
         session = CliSession(
             args.capsid.resolve(),
             state,
             output,
             args.assets.resolve(),
-            daemon_args=["--edge", f"127.0.0.1:{plain}"],
+            daemon_args=["--edge", f"127.0.0.1:{plain}"]
+            + ["--api-listen", free_endpoint(), "--seal-file", seal],
         )
         cluster = Cluster(report, session, 1, cpus=None)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
         report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
 
-        def call(host, path="/data", key=None, port=plain, headers=None, timeout=90):
+        def call(
+            host,
+            path="/data",
+            key=None,
+            port=plain,
+            headers=None,
+            timeout=90,
+            method="GET",
+        ):
             if port == secure:
                 context = ssl.create_default_context(cafile=certificates / "site.crt")
                 client = http.client.HTTPSConnection(
@@ -84,7 +109,7 @@ def main():
             if key:
                 sent["Authorization"] = f"Bearer {key}"
             try:
-                client.request("GET", path, headers=sent)
+                client.request(method, path, headers=sent)
                 response = client.getresponse()
                 return response.status, response.read().decode()
             finally:
@@ -211,8 +236,85 @@ port = 8080
             early.returncode != 0,
         )
 
-        # A second edge, on a worker that has to be let in.
+        # Tokens reach the network API, which a cluster names.
         session.command("cluster", "init", "--endpoint", free_endpoint())
+
+        def member(name, role):
+            credentials = root / f"{name}.json"
+            session.command(
+                *("--project", "acme", "token", "create", name),
+                *("--role", role, "--credentials", credentials),
+            )
+            return session.with_credentials(credentials)
+
+        developer, viewer = member("ana", "developer"), member("vic", "viewer")
+        page = "page.acme.apps.example"
+        people = ["--service", "web", "--port", "8080", "--access", "people"]
+        route("acme", "page", *people)
+        settled(401, page)
+        refused = call(page), call(page, headers={"Accept": "text/html"})
+        report.check(
+            "a route for people tells a browser the command that opens it",
+            all(status == 401 for status, _ in refused)
+            and "capsid open" not in refused[0][1]
+            and f"capsid open 'http://{page}/data'" in refused[1][1],
+        )
+        link = developer.command(
+            "open", "--print", f"http://{page}/cgi-bin/cookies?a=b"
+        ).strip()
+        entered = follow(link)
+        cookie = entered[2]
+        again = follow(link)
+        seen = call(
+            page, "/cgi-bin/cookies", headers={"Cookie": f"theme=dark; {cookie}"}
+        )
+        report["entered"] = {"first": entered[:2], "again": again, "seen": seen}
+        report.check(
+            "a link lets one browser in, and the service never sees its pass",
+            entered[:2] == (303, "/cgi-bin/cookies?a=b")
+            and again == (403, None, "")
+            and seen == (200, "theme=dark\n"),
+        )
+        posted = [
+            call(
+                page,
+                "/cgi-bin/cookies",
+                headers={"Cookie": cookie, "Origin": origin},
+                method="POST",
+            )[0]
+            for origin in (f"http://{page}", f"http://{acme}")
+        ]
+        report["posted"] = posted
+        report.check(
+            "a page of another host can't post with a pass", posted == [200, 403]
+        )
+
+        session.command("project", "create", "acme/ben")
+        route("acme/ben", "page", *people)
+        theirs_too = "page.ben.acme.apps.example"
+        settled(401, theirs_too)
+        link = developer.command("open", "--print", theirs_too).strip()
+        # Nothing runs behind the route, so a 503 says that the pass got through.
+        passed = call(theirs_too, headers={"Cookie": follow(link)[2]})[0]
+        unseen = [
+            viewer.execute("open", "--print", url, expected=None)
+            for url in (theirs_too, "page.nobody.apps.example")
+        ]
+        report.check(
+            "a developer opens a teammate's page, and a viewer isn't told it exists",
+            passed == 503
+            and call(theirs_too, headers={"Cookie": cookie})[0] == 401
+            and all(answer.returncode != 0 for answer in unseen)
+            and unseen[0].stderr.replace("ben.acme", "nobody") == unseen[1].stderr,
+        )
+        session.command("--project", "acme", "token", "revoke", "ana")
+        seconds = settled(401, page, headers={"Cookie": cookie})
+        report["withdrawn_seconds"] = seconds
+        report.check(
+            "a pass ends with the token that asked for it", seconds < REVOCATION_SECONDS
+        )
+
+        # A second edge, on a worker that has to be let in.
         node = cluster.join(0, timeout=90)
         cluster.start(
             0,

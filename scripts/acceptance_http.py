@@ -2,6 +2,7 @@
 
 import http.client
 import socket
+import urllib.parse
 
 
 def unused_port():
@@ -38,3 +39,18 @@ def fetch_ready(port, path="/data"):
         return None
     finally:
         connection.close()
+
+
+def follow(link):
+    """Follows a `capsid open` link to an edge on this host without its redirect,
+    and returns the status, the location, and the cookie to send back."""
+    url = urllib.parse.urlsplit(link)
+    client = http.client.HTTPConnection("127.0.0.1", url.port, timeout=30)
+    try:
+        client.request("GET", f"{url.path}?{url.query}", headers={"Host": url.netloc})
+        response = client.getresponse()
+        response.read()
+        cookie = response.headers.get("Set-Cookie", "").split(";")[0]
+        return response.status, response.headers.get("Location"), cookie
+    finally:
+        client.close()

@@ -20,7 +20,7 @@ One edge serves the routes of all projects, and you can run several.
 
 ## Who may call
 
-A route needs a key, unless you make it with `--public`.
+A route needs a key, unless you make it with `--access public`.
 
 A key belongs to a project and opens all of its routes, or only those you name.
 Capsid shows the secret once and stores its hash.
@@ -34,6 +34,9 @@ They send an [identity token](/docs/guides/verify-sandbox-identity) made for `ht
 Your program never sees the key or the token.
 It gets the header `capsid-caller` instead, such as `key=phone-app`.
 Clients can't set that header themselves.
+
+A route with `--access people` also lets in browsers of people who may open it, such as teammates looking at what you are building.
+They run `capsid open URL`, which gives their browser [a pass](/docs/reference/route#people) for 12 hours.
 
 ## To a service
 

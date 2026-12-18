@@ -79,6 +79,7 @@ routes! {
         KMS_KEYS = "/v1/kms";
         AUTHORITIES = "/v1/ca";
         ROUTES = "/v1/routes";
+        ROUTE_PASSES = "/v1/route-passes";
         CERTIFICATES = "/v1/certificates";
         ACME_ACCOUNT = "/v1/certificates/acme";
         ACME_ACCOUNT_REMOVE = "/v1/certificates/acme/remove";

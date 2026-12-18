@@ -213,6 +213,9 @@ pub(crate) enum DaemonCommands {
     #[command(subcommand, about = "Routes from host names to services and functions")]
     Route(route::Command),
 
+    #[command(about = "Opens a page behind a route for people in the browser")]
+    Open(route::OpenArgs),
+
     #[command(subcommand, about = "API keys for the callers of a project's routes")]
     Key(route::KeyCommand),
 
@@ -347,6 +350,7 @@ impl DaemonCommands {
             Self::Ca(command) => ca::run(command, client, output).await,
             Self::Issuer(command) => issuer::run(command, client, output).await,
             Self::Route(command) => route::run(command, client, output).await,
+            Self::Open(args) => route::open(args, client, output).await,
             Self::Key(command) => route::run_key(command, client, output).await,
             Self::Certificate(command) => certificate::run(command, client, output).await,
             Self::Hook(command) => hook::run(command, client, output).await,

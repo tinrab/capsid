@@ -6,7 +6,7 @@ use capsid_model::{
 };
 
 use crate::control::{
-    edge::{CreateKey, Get, List, ListKeys, Put, Remove, RemoveKey},
+    edge::{CreateKey, Get, List, ListKeys, Open, Put, Remove, RemoveKey},
     tests::{Coverage, World, dispatch, web_route},
 };
 
@@ -26,6 +26,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             Remove {
                 target: "web".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::ROUTE_PASSES],
+        dispatch(
+            Open {
+                caller: world.caller.clone(),
+                address: "https://web.example/".parse()?,
             },
             &mut world.core,
         ),

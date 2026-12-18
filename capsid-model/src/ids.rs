@@ -47,6 +47,7 @@ capsid_core::uuid_id!(
     AuthorityId,
     OidcId,
     SessionId,
+    PassId,
 );
 
 #[cfg(feature = "sql")]
@@ -94,6 +95,7 @@ capsid_core::sql_text!(
     AuthorityId,
     OidcId,
     SessionId,
+    PassId,
 );
 
 impl ProjectId {

@@ -3,18 +3,21 @@ use axum::{
     extract::Path,
     routing::{get, post},
 };
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     Name,
     access::ObjectKind,
     api::route,
     certificate::{AcmeAccount, AcmeSpec, Certificate},
-    edge::{ApiKey, CreateKey, CreatedKey, Entrance, PutRoute, Route},
+    edge::{
+        ApiKey, CreateKey, CreatedKey, Entrance, PutRoute, Route,
+        passes::{Address, ENTER_PATH, OpenRoute, Opened, TICKET_PARAMETER},
+    },
 };
 
 use crate::{
     ApiState,
-    access::{CLUSTER_WIDE, Routes, collection},
+    access::{Access, CLUSTER_WIDE, Routes, collection},
     control::edge as control,
 };
 
@@ -65,6 +68,23 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Rou
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {
     state.reply(control::Remove { target }).await
+}
+
+// The link leads to the edge that the cluster reports, never to the port that
+// the caller's URL names, which someone else may listen on.
+async fn open(state: ApiState, Json(request): Json<OpenRoute>) -> Result<Json<Opened>> {
+    let address: Address = request.url.parse()?;
+    let entrance = entrance(&state)
+        .await
+        .ok_or_else(|| Error::conflict("no edge runs, so the route has no address yet"))?;
+    let enter = entrance.url(&address.host, ENTER_PATH);
+    let caller = state.caller()?.clone();
+    let control::Ticket { secret, expires_at } =
+        state.call(control::Open { caller, address }).await?;
+    Ok(Json(Opened {
+        url: format!("{enter}?{TICKET_PARAMETER}={secret}"),
+        expires_at,
+    }))
 }
 
 async fn list_keys(state: ApiState) -> Result<Json<Vec<ApiKey>>> {
@@ -120,6 +140,7 @@ pub(crate) fn routes() -> Routes {
             collection(ObjectKind::Route),
             post(remove),
         )
+        .route(route::ROUTE_PASSES, Access::Authenticated, post(open))
         .route(
             route::API_KEYS,
             collection(ObjectKind::ApiKey),

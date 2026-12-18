@@ -126,7 +126,7 @@ def main():
         def split(name, port):
             session.json("deploy", manifest(name, "one", port), timeout=300)
             route = ["--service", name, "--port", "8080", "--host", "127.0.0.1"]
-            session.command("route", "put", name, *route, "--public")
+            session.command("route", "put", name, *route, "--access", "public")
             session.wait(lambda: fetch_ready(edge) == b"one\n", 60)
             session.wait(lambda: fetch_ready(port) == b"one\n", 60)
             before = generation(name)

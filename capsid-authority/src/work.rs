@@ -58,7 +58,7 @@ const OWNED: [(&str, &str); 5] = [
 
 // The tables that routes to services, between private networks, to durable
 // shards, and to ledgers come from.
-const ROUTED: [&str; 13] = [
+const ROUTED: [&str; 17] = [
     "durable_classes",
     "durable_shards",
     "ledgers",
@@ -72,6 +72,11 @@ const ROUTED: [&str; 13] = [
     "workload_revisions",
     "private_networks",
     "autoscale_policies",
+    // What withdraws a person's pass.
+    "route_passes",
+    "sessions",
+    "relationships",
+    "roles",
 ];
 
 // The tables that decide the next step of a workload, with the workloads that

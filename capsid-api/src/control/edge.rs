@@ -5,9 +5,13 @@ use capsid_model::{
     ApiKeyId, Name, RequestId, Valid, Validate as _,
     access::{Action, Object, ObjectKind, Verb},
     certificate::{AcmeAccount, AcmeSpec, Certificate},
-    edge::{self, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec, Target},
+    edge::{
+        self, Access, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec, Target, passes::Address,
+    },
+    private_network::normalize_path,
+    time::UnixMillis,
 };
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, OPEN_ROUTE, Opener};
 
 use crate::tokens::{Caller, new_secret, secret_digest};
 
@@ -96,6 +100,65 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Route> {
         Ok(context.store.remove_route(&self.target)?)
+    }
+}
+
+// Makes a ticket for the route at an address, in whatever project it is.
+pub(crate) struct Open {
+    pub caller: Caller,
+
+    pub address: Address,
+}
+
+pub(crate) struct Ticket {
+    pub secret: String,
+
+    pub expires_at: UnixMillis,
+}
+
+impl Request for Open {
+    type Reply = Ticket;
+
+    // A host without a route and a route of someone else's get one answer, so
+    // that asking tells nothing about other projects.
+    fn run(self, context: Context<'_>) -> Result<Ticket> {
+        let Self { caller, address } = self;
+        let (store, now) = (context.store, context.wall);
+        let path = normalize_path(address.without_query())?;
+        let found = store.route_at(&address.host, &path)?;
+        let route = match found {
+            Some(route) => {
+                let project = Object::project(route.project);
+                let opens = caller.holds(store, OPEN_ROUTE, &project, Some(route.project), now)?;
+                opens.then_some(route)
+            }
+            None => None,
+        }
+        .ok_or_else(|| {
+            Error::not_found(format!(
+                "there is no route that you may open at {}{path}",
+                address.host
+            ))
+        })?;
+        if route.spec.access != Access::People {
+            return Err(Error::conflict(format!(
+                "route {} has {} access; only one for people opens with a link",
+                route.name, route.spec.access
+            )));
+        }
+
+        // The edge's question would fail without the key that signs passes.
+        context.keyring.root()?;
+        let secret = new_secret()?;
+        let opener = Opener {
+            principal: caller.principal,
+            subject: caller.subject,
+            groups: caller.groups,
+            expires_at: caller.expires_at,
+        };
+        let digest = secret_digest(&secret);
+        let expires_at = store.create_pass(route.project, address, opener, &digest, now)?;
+        Ok(Ticket { secret, expires_at })
     }
 }
 

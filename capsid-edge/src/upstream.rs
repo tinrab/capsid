@@ -9,6 +9,7 @@ use capsid_model::{
     edge::{
         Table, Used,
         calls::{Reply, RouteCall},
+        passes::Entered,
     },
     private_network::Endpoint,
 };
@@ -17,6 +18,9 @@ use tokio::sync::watch;
 pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Connected>> + Send + 'a>>;
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
+
+// Nothing for a ticket that isn't good, or no longer.
+pub type Entering<'a> = Pin<Box<dyn Future<Output = Result<Option<Entered>>> + Send + 'a>>;
 
 // The SHA-256 digest of a TLS-ALPN-01 key authorization, if the leader waits
 // on a challenge for the host.
@@ -65,6 +69,9 @@ pub trait Upstream: Send + Sync + 'static {
 
     // Takes a step of a call to a function, which only a leader can.
     fn call(&self, call: RouteCall) -> Calling<'_>;
+
+    // Changes a ticket for a pass to the routes for people on `host`.
+    fn enter(&self, host: String, ticket: String) -> Entering<'_>;
 
     fn challenge(&self, host: String) -> Challenging<'_>;
 

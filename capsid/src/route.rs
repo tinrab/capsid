@@ -1,6 +1,7 @@
 use std::{
+    io::Write as _,
     num::{NonZeroU16, NonZeroU32},
-    process::ExitCode,
+    process::{ExitCode, Stdio},
     time::Duration,
 };
 
@@ -11,11 +12,14 @@ use capsid_model::{
     Name, RequestId, Validate as _,
     api::route,
     edge::{
-        Access, ApiKey, CreateKey, CreatedKey, KeyGrant, Limits, PutRoute, Route, RouteSpec, Target,
+        Access, ApiKey, CreateKey, CreatedKey, KeyGrant, Limits, PutRoute, Route, RouteSpec,
+        Target,
+        passes::{OpenRoute, Opened},
     },
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
+use tokio::process;
 
 use crate::{
     cli::parse,
@@ -92,8 +96,12 @@ pub(crate) struct PutArgs {
     )]
     path: String,
 
-    #[arg(long, help = "Lets anyone call the route, without a key")]
-    public: bool,
+    #[arg(
+        long,
+        default_value_t,
+        help = "`key` for an API key, `people` also for those who open it with `capsid open`, or `public` for anyone"
+    )]
+    access: Access,
 
     #[arg(
         long,
@@ -171,11 +179,7 @@ impl PutArgs {
             host: self.host,
             path: self.path,
             target,
-            access: if self.public {
-                Access::Public
-            } else {
-                Access::Key
-            },
+            access: self.access,
             sticky_header: self.sticky_header,
             limits: Limits {
                 max_concurrency: self.concurrency,
@@ -235,6 +239,50 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Args)]
+pub(crate) struct OpenArgs {
+    #[arg(help = "The URL of a page behind a route for people")]
+    url: String,
+
+    #[arg(long, help = "Only prints the link, for a browser on another machine")]
+    print: bool,
+}
+
+pub(crate) async fn open(args: OpenArgs, client: &Client, output: Output) -> Result<ExitCode> {
+    open_url(args.url, args.print, client, output).await
+}
+
+// Prints a link to `url` that lets its first browser in, and opens it.
+pub(crate) async fn open_url(
+    url: String,
+    print: bool,
+    client: &Client,
+    output: Output,
+) -> Result<ExitCode> {
+    let opened: Opened = client.post(route::ROUTE_PASSES, &OpenRoute { url }).await?;
+    output.show(&opened, |out| writeln!(out, "{}", opened.url))?;
+    if !print && !browse(&opened.url).await {
+        eprintln!("no browser could be opened here; follow the link within a minute");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn browse(url: &str) -> bool {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    process::Command::new(opener)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
 }
 
 #[derive(Subcommand)]

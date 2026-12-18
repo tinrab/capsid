@@ -44,13 +44,13 @@ use tokio::time;
 use crate::{
     checkpoint,
     dev::{
-        Found, TAG_ENVIRONMENT, build, person,
+        Found, TAG_ENVIRONMENT, build, person, preview,
         push::{self, GIT_DIRECTORY, VERSION_FILE, git, version_mark},
         quote, snapshot, tags, tree_path, workload_spec,
     },
     instance::{create::IDLE, exec, forward},
     output::{Output, Table},
-    private_network,
+    private_network, route as routes,
     workload::follow,
 };
 
@@ -162,6 +162,18 @@ pub(crate) struct ForwardArgs {
     ports: Vec<NonZeroU16>,
 }
 
+#[derive(Args)]
+pub(crate) struct OpenArgs {
+    #[command(flatten)]
+    selected: InstanceArgs,
+
+    #[arg(help = "A port in [dev] forward; the first one by default")]
+    port: Option<NonZeroU16>,
+
+    #[arg(long, help = "Only prints the link, for a browser on another machine")]
+    print: bool,
+}
+
 // An instance: a project below the current one, `parent`.
 struct Target {
     name: Name,
@@ -216,6 +228,8 @@ struct Up {
     snapshot: u32,
 
     services: Vec<String>,
+
+    urls: Vec<String>,
 }
 
 // Creates the instance's project if it is missing, then its network, its
@@ -351,13 +365,18 @@ pub(crate) async fn up(
         push_to_box(&target, found, output).await?;
     }
 
+    let urls = preview::put(&target.client, &found.file.dev.forward, output).await?;
     let up = Up {
         instance: target.path,
         image,
         snapshot: version.number,
         services,
+        urls,
     };
-    output.show(&up, |out| writeln!(out, "{}", up.instance))?;
+    output.show(&up, |out| {
+        writeln!(out, "{}", up.instance)?;
+        up.urls.iter().try_for_each(|url| writeln!(out, "{url}"))
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -795,6 +814,7 @@ pub(crate) async fn down(
         return Ok(ExitCode::SUCCESS);
     }
 
+    preview::remove_except(&target.client, &[]).await?;
     let names = found
         .file
         .services
@@ -910,6 +930,7 @@ pub(crate) async fn fork(
             deploy(&copy.client, spec, output).await?;
         }
 
+        preview::put(&copy.client, &found.file.dev.forward, output).await?;
         copies.push(copy.path);
     }
 
@@ -1245,4 +1266,19 @@ pub(crate) async fn forward(client: &Client, found: &Found, args: ForwardArgs) -
     }))
     .await?;
     Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn open(
+    client: &Client,
+    found: &Found,
+    args: OpenArgs,
+    output: Output,
+) -> Result<ExitCode> {
+    let port = args
+        .port
+        .or_else(|| found.file.dev.forward.first().copied())
+        .ok_or_else(|| Error::invalid("list the ports to open in [dev] forward"))?;
+    let target = target(client, args.selected.instance).await?;
+    let url = preview::url(&target.client, port).await?;
+    routes::open_url(url, args.print, client, output).await
 }

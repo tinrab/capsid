@@ -11,10 +11,10 @@ pub use controller::{
     AcmePlan, ActionRun, Child, ChildDefinition, ClaimVolumes, ClassSource, ControllerStore,
     CredentialStep, CredentialWork, Due, DurableMeasures, Enforced, EventFilter, Filter, Followed,
     FunctionMeasures, GatewayKey, GrantReport, Holder, HostChange, Interruption, LedgerMeasures,
-    LogSource, ManagementLease, Measures, Membership, NewInstance, NewSeal, Observation, OpenSink,
-    Ordered, Parent, PathHook, Placement, PoolAccess, ProjectMeasures, Reach, Readable,
-    RecoveryOwnership, Renewal, Resolved, RouteMeasures, Scaled, ShardMeasures, Spent,
-    VolumeReferences, Wake, WorkerContact, WorkerPresence,
+    LogSource, ManagementLease, Measures, Membership, NewInstance, NewSeal, OPEN_ROUTE,
+    Observation, OpenSink, Opener, Ordered, Parent, PathHook, Placement, PoolAccess,
+    ProjectMeasures, Reach, Readable, RecoveryOwnership, Renewal, Resolved, RouteMeasures, Scaled,
+    ShardMeasures, Spent, VolumeReferences, Wake, WorkerContact, WorkerPresence,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};
