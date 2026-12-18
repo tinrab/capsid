@@ -8,7 +8,7 @@ use capsid_model::{
     IdempotentRequest,
     access::ObjectKind,
     api::route,
-    private_network::{CreateRequest, Inspection, Network},
+    private_network::{CreateRequest, Inspection, Network, ShareRequest},
 };
 
 use crate::{
@@ -51,6 +51,14 @@ async fn remove(
         .await
 }
 
+async fn share(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<ShareRequest>,
+) -> Result<Json<Network>> {
+    state.reply(control::Share { target, request }).await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(
@@ -68,5 +76,10 @@ pub(crate) fn routes() -> Routes {
             route::NETWORK_REMOVE,
             record(ObjectKind::Network),
             post(remove),
+        )
+        .route(
+            route::NETWORK_SHARE,
+            record(ObjectKind::Network),
+            post(share),
         )
 }

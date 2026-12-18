@@ -111,6 +111,16 @@ capsid role create log-reader --action instance.read --action instance.output
 capsid --project acme token create acme-support --role log-reader --on instance/web --ttl 7d
 ```
 
+To let someone make projects of their own below `acme`, such as one per developer or per preview, grant `developer`:
+
+```sh
+capsid --project acme token create acme-ci --role developer --ttl 30d --credentials acme-ci.json
+```
+
+With it, they read `acme` and create projects below it, and Capsid makes them `admin` of each project they create.
+Those projects take `acme`'s plan and count against it, and only `acme`'s admins can change their terms.
+The [roles reference](/docs/reference/roles#projects-you-create) has the details.
+
 ## Bill them
 
 Capsid adds up usage in buckets of one hour.

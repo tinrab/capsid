@@ -154,6 +154,38 @@ def main():
         )
         report.check("bindings_name_existing_secrets_and_keep_them_from_removal")
 
+        # A shared secret reaches a sandbox in a project below, and keeps the
+        # team from unsharing it while that sandbox binds it.
+        session.command("project", "create", "default/below")
+        session.command("image", "share", "fixture", "--with", "subtree")
+        session.command("secret", "share", "token", "--with", "subtree")
+        below = ["--project", "default/below"]
+        session.command(
+            *below, "run", "-d", "--name", "heir", "fixture", *APP_READINESS, *sizes,
+            "--secret-env", "TOKEN=token", "--", "/bin/sh", "-c", PROGRAM,
+            timeout=300,
+        )  # fmt: skip
+        session.wait(
+            lambda: (
+                session.json(*below, "inspect", "heir")["observed"]["kind"] == "running"
+            ),
+            120,
+        )
+        heard = session.command(*below, "exec", "heir", "--", "cat", "/tmp/env")
+        assert heard.strip() == "second", heard
+        users = session.json("secret", "inspect", "token")["users"]
+        assert any(
+            name.endswith("below/heir") for entry in users for name in entry["names"]
+        ), users
+        session.refused(
+            "secret", "share", "token", "--with", "none", contains="still used below"
+        )
+        session.command(*below, "stop", "heir", timeout=120)
+        session.command(*below, "rm", "heir")
+        session.command("secret", "share", "token", "--with", "none")
+        session.command("project", "rm", "default/below")
+        report.check("a_shared_secret_reaches_a_sandbox_below_and_stays_while_bound")
+
         session.command("image", "import", args.layout, "--name", "base", timeout=300)
         manifest = base / "web.toml"
         manifest.write_text(

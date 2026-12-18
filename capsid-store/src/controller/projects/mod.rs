@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId, Validate,
+    access::{ADMIN, Object, Principal, Relationship, Subject},
     api::Dependents,
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
@@ -430,6 +431,27 @@ impl ControllerStore {
     // Creates a project at `request.path` from the caller's own project; at
     // the top of the tree only for a caller on the cluster.
     pub fn create_project(&mut self, request: &CreateRequest, now: UnixMillis) -> Result<Project> {
+        self.insert_project(request, now, None)
+    }
+
+    // Creates a project that `owner` administers, as `project.act` does: the
+    // controller writes the grant with the project.
+    pub fn create_owned_project(
+        &mut self,
+        request: &CreateRequest,
+        now: UnixMillis,
+        owner: &Subject,
+        created_by: &Principal,
+    ) -> Result<Project> {
+        self.insert_project(request, now, Some((owner, created_by)))
+    }
+
+    fn insert_project(
+        &mut self,
+        request: &CreateRequest,
+        now: UnixMillis,
+        owner: Option<(&Subject, &Principal)>,
+    ) -> Result<Project> {
         let names = path_names(&request.path)?;
         if let Some(kind) = &request.kind {
             PROJECT_KIND.validate(kind)?;
@@ -523,6 +545,24 @@ impl ControllerStore {
             created_at: now,
         };
         insert(&tx, &project)?;
+        if let Some((subject, created_by)) = owner {
+            access::insert(
+                &tx,
+                &Relationship {
+                    object: Object::project(project.id),
+                    project: Some(project.id),
+                    object_name: Some(project.path.clone()),
+                    role: ADMIN.to_owned(),
+                    subject: subject.clone(),
+                    subject_name: None,
+                    created_at: now,
+                    created_by: created_by.clone(),
+                    expires_at: None,
+                },
+                now,
+            )?;
+        }
+
         receipts::insert(
             &tx,
             self.scope,

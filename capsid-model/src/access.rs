@@ -117,7 +117,8 @@ named_enum! {
         Exec = "exec",
         // The commands a workload's manifest declares, calls of a function,
         // claims from a pool, requests to durables, uses of a KMS key, and
-        // certificates from an authority, and nothing else.
+        // certificates from an authority, and on a project, creating projects
+        // below it that their creator then administers, and nothing else.
         Act = "act",
     }
 }
@@ -284,6 +285,9 @@ pub const CALLER: &str = "caller";
 
 pub const VIEWER: &str = "viewer";
 
+// Reads a project and creates projects below it, which it then administers.
+pub const DEVELOPER: &str = "developer";
+
 pub const MEMBER: &str = "member";
 
 pub const ADMIN: &str = "admin";
@@ -332,6 +336,11 @@ impl Role {
                     .map(|kind| ActionPattern::exact(kind, Verb::Read)),
             )
             .collect();
+        let developer: Vec<ActionPattern> = viewer
+            .iter()
+            .copied()
+            .chain([ActionPattern::exact(ObjectKind::Project, Verb::Act)])
+            .collect();
         let member: Vec<ActionPattern> = project_reads
             .chain(PROJECT_KINDS.into_iter().map(ActionPattern::of))
             .collect();
@@ -375,6 +384,7 @@ impl Role {
         [
             (CALLER, caller),
             (VIEWER, viewer),
+            (DEVELOPER, developer),
             (MEMBER, member),
             (ADMIN, admin),
             (OPERATOR, operator),
@@ -1015,6 +1025,12 @@ mod tests {
         // A member runs a workload's declared actions; a viewer does not.
         let act: Action = "workload.act".parse()?;
         assert!(member.allows(act) && !viewer.allows(act));
+        // A developer reads and creates projects below; it writes nothing.
+        let developer = role(DEVELOPER)?;
+        let create: Action = "project.act".parse()?;
+        assert!(developer.allows(create) && developer.allows(read));
+        assert!(!developer.allows(projects) && !developer.allows("instance.write".parse()?));
+        assert!(admin.allows(create) && operator.allows(create) && !member.allows(create));
         Ok(())
     }
 

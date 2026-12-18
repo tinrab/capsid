@@ -6,14 +6,15 @@ use capsid_model::{
     IdempotentRequest, Selector, Validate,
     api::route,
     private_network::{
-        Attachment, Caller, CreateRequest, DnsLabel, HttpRule, Inspection, Network, NetworkSpec,
-        OrdinalNames, ServicePort,
+        Attachment, Caller, CreateRequest, DnsLabel, HttpRule, Import, Inspection, Network,
+        NetworkSpec, OrdinalNames, ServicePort, ShareRequest,
     },
 };
 use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
+    dataset::Audience,
     output::Output,
 };
 
@@ -22,7 +23,7 @@ pub(crate) enum Command {
     Create {
         name: DnsLabel,
 
-        #[arg(long = "service", required_unless_present = "like")]
+        #[arg(long = "service", required_unless_present_any = ["like", "imports"])]
         services: Vec<ServicePort>,
 
         #[arg(
@@ -38,6 +39,13 @@ pub(crate) enum Command {
         )]
         like: Option<Selector>,
 
+        #[arg(
+            long = "import",
+            conflicts_with = "like",
+            help = "A service that a network in a project above shares, as NETWORK/SERVICE; members call it here under its name"
+        )]
+        imports: Vec<Import>,
+
         #[command(flatten)]
         request: RequestArgs,
     },
@@ -52,6 +60,19 @@ pub(crate) enum Command {
         #[command(flatten)]
         request: RequestArgs,
     },
+
+    #[command(
+        about = "Let networks in the projects below import a service of a network, or no longer"
+    )]
+    Share {
+        target: Selector,
+
+        #[arg(long)]
+        service: DnsLabel,
+
+        #[arg(long, value_enum)]
+        with: Audience,
+    },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -61,6 +82,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             services,
             ordinals,
             like,
+            imports,
             request,
         } => {
             let spec = match like {
@@ -76,6 +98,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         .map(|names| (names.service, names.count))
                         .collect(),
                     addresses: BTreeMap::new(),
+                    imports,
                 },
             };
             let request = CreateRequest {
@@ -95,6 +118,19 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let network: Inspection = client.get(&path).await?;
             output.describe(&network)?;
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::Share {
+            target,
+            service,
+            with,
+        } => {
+            let request = ShareRequest {
+                service,
+                shared: with == Audience::Subtree,
+            };
+            client
+                .post(&route::network_share(&target), &request)
+                .await?
         }
         Command::Rm { target, request } => {
             let path = route::network_remove(&target);

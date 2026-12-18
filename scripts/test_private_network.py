@@ -892,6 +892,66 @@ def lab(args):
         session.command("stop", "public-private")
         session.command("rm", "public-private")
         command("ip", "link", "del", "wan0")
+
+        # A network in a project below imports the shared `db` and reaches it
+        # at an address of its own; `web` stays unshared.
+        session.command("project", "create", "default/below")
+        below = ["--project", "default/below"]
+        session.command("image", "share", "api", "--with", "subtree")
+        session.command(
+            "network", "share", "app", "--service", "db", "--with", "subtree"
+        )
+        session.refused(
+            *below,
+            "network",
+            "create",
+            "mine",
+            "--import",
+            "app/web",
+            contains="app/web",
+        )
+        mine = session.json(*below, "network", "create", "mine", "--import", "app/db")
+        assert [s["name"] for s in mine["services"]] == ["db"], mine
+        assert mine["services"][0]["source"]["network"] == network["id"], mine
+        imported = mine["services"][0]["address"]
+        session.command(
+            *below, "run", "-d", "--name", "importer", "--memory-mib", "256",
+            "--writable-mib", "128", "--egress", "none", "--network", "mine",
+            "--allow-service", "db:5432", "--entrypoint", "/bin/sleep", "api",
+            "--", "3600",
+            timeout=300,
+        )  # fmt: skip
+        session.wait(
+            lambda: (
+                session.json(*below, "inspect", "importer")["observed"]["kind"]
+                == "running"
+            ),
+            timeout=30,
+        )
+
+        def imported_probe(mode, address, expected=0):
+            return session.command(
+                *below, "exec", "importer", "--", "/app/private-network", mode,
+                address, expected=expected,
+            )  # fmt: skip
+
+        assert imported_probe("resolve", "db:5432").strip() == imported
+        assert imported_probe("query", "db:5432") == "capsid-private\n"
+        session.refused(
+            "network", "rm", "app", contains="networks below import its services"
+        )
+        session.command("network", "share", "app", "--service", "db", "--with", "none")
+        session.wait(
+            lambda: (
+                imported_probe("query", "db:5432", expected=None) != "capsid-private\n"
+            ),
+            timeout=30,
+        )
+        session.command(*below, "stop", "importer", timeout=120)
+        session.command(*below, "rm", "importer")
+        session.command(*below, "network", "rm", "mine")
+        session.command("project", "rm", "default/below")
+        report.check("a_network_below_reaches_a_shared_service_at_its_own_address")
         for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])

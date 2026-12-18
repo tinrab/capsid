@@ -860,6 +860,51 @@ def main():
         acme.refused("project", "set", "acme", "--profile", "rich", contains="may not")
         report.check("a_project_token_sees_its_own_subtree_and_nothing_above_or_beside")
 
+        # Developers of x create projects below it and administer only those;
+        # x's terms and records stay out of their reach.
+        ana = token("x", "x-ana", "developer")
+        bo = token("x", "x-bo", "developer")
+        ana.command("project", "create", "x/dev-ana")
+        bo.command("project", "create", "x/dev-bo")
+        ana.refused(
+            "project", "create", "x/dev-rich", "--profile", "customer",
+            contains="parent's terms",
+        )  # fmt: skip
+        ana.command(
+            "--project", "x/dev-ana", "volume", "create", "scratch", "--size", "32MiB"
+        )
+        ana.command("project", "create", "x/dev-ana/fork-1")
+        ana.refused("project", "set", "x/dev-ana", "--label", "a=b", contains="may not")
+        ana.refused(
+            "--project", "x/dev-bo", "volume", "create", "theirs", "--size", "32MiB",
+            contains="may not",
+        )  # fmt: skip
+        ana.refused("project", "rm", "x/dev-bo", contains="may not")
+        ana.refused("volume", "create", "team", "--size", "32MiB", contains="may not")
+        granted = platform.json("--project", "x/dev-ana", "access", "ls")
+        assert any(
+            entry["role"] == "admin" and entry["subject"]["kind"] == "token"
+            for entry in granted
+        ), granted
+        ana.command("project", "rm", "x/dev-ana/fork-1")
+        ana.command("--project", "x/dev-ana", "volume", "rm", "scratch")
+        ana.command("project", "rm", "x/dev-ana")
+        platform.command(
+            "access",
+            "revoke",
+            "admin",
+            "--on",
+            "project/x/dev-bo",
+            "--from",
+            "token/x-bo",
+        )
+        bo.refused(
+            "--project", "x/dev-bo", "volume", "create", "data", "--size", "32MiB",
+            contains="may not",
+        )  # fmt: skip
+        platform.command("project", "rm", "x/dev-bo")
+        report.check("a_developer_administers_the_projects_it_creates_and_nothing_else")
+
         # x's two vCPUs count its whole subtree: x runs one sandbox, so shop
         # gets one more, though acme's own profile sets no vCPU limit. acme's
         # token learns that a parent is full, not which or by how much.

@@ -12,6 +12,7 @@ You grant it to a person or a group of an OIDC provider, a token, a script, or a
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `caller`        | Call functions and durables, and read and cancel its own calls                                                                                        |
 | `viewer`        | See everything in a project, but no logs or other output                                                                                              |
+| `developer`     | What `viewer` can do, and create projects below, each of which it then administers                                                                    |
 | `member`        | Everything with a project's instances, workloads, volumes, secrets, and so on, including `exec`                                                       |
 | `admin`         | What `member` can do, and manage tokens, API keys, access, hooks, restrictions, and the projects, profiles, and roles below, and read activity        |
 | `operator`      | Manage projects, profiles, hooks, tokens, and access, and read roles, restrictions, usage, metrics, and activity. It can't see what's in the projects |
@@ -25,13 +26,13 @@ You can't change or remove these.
 
 An action is a kind and a verb, such as `instance.exec`.
 
-| Verb     | Allows                                                                                                                                                                                                                              |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`   | Listing and inspecting                                                                                                                                                                                                              |
-| `write`  | Creating, changing, and removing                                                                                                                                                                                                    |
-| `output` | Logs, results, and command output, which often contain secrets                                                                                                                                                                      |
-| `exec`   | Running commands, copying files, and forwarding ports                                                                                                                                                                               |
-| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function or a durable, claiming from a pool, using a [KMS key](/docs/reference/kms), or issuing from a [certificate authority](/docs/reference/ca) |
+| Verb     | Allows                                                                                                                                                                                                                                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`   | Listing and inspecting                                                                                                                                                                                                                                                             |
+| `write`  | Creating, changing, and removing                                                                                                                                                                                                                                                   |
+| `output` | Logs, results, and command output, which often contain secrets                                                                                                                                                                                                                     |
+| `exec`   | Running commands, copying files, and forwarding ports                                                                                                                                                                                                                              |
+| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function or a durable, claiming from a pool, using a [KMS key](/docs/reference/kms), or issuing from a [certificate authority](/docs/reference/ca), or, as `project.act`, creating projects below |
 
 `durable.act` lets a caller send requests to the keys of a durable class with `capsid durable fetch`, which starts an image class's sandbox if needed, without the rest of `durable.write`; the [class reference](/docs/reference/durable-class#access) lists what each verb allows.
 
@@ -78,6 +79,20 @@ A token with grants only on some objects sees only those in lists.
 
 You can't give away more than you have.
 Granting a role takes `access.write` on the object, and every action in the role.
+
+## Projects you create
+
+With `project.act` on a project, you create projects below it without being able to change it.
+Capsid then grants you `admin` on each project you create, and only on those.
+You do everything inside one, including creating projects below it, tokens, and grants, but its terms stay with the project above: you can't pick a profile when you create it, and you can't update or suspend it.
+You can remove it, as long as you still hold `project.act` above it.
+The admins of the project above see the grant with `capsid access ls` and can revoke it, and they can change or remove the project as they can any project below theirs.
+
+This is how a team gives each developer their own instance with `capsid dev up`:
+
+```sh
+capsid access grant developer --on project --to group/sso/engineers
+```
 
 ## Tokens
 

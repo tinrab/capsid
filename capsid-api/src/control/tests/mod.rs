@@ -377,6 +377,7 @@ impl World {
                 services: vec!["db:5432".parse()?],
                 ordinals: Default::default(),
                 addresses: Default::default(),
+                imports: Default::default(),
             })?,
         )?;
         let dataset = core.store.create_dataset(

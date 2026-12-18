@@ -9,7 +9,10 @@ use capsid_error::{Error, Result};
 use capsid_host::{net, secret};
 use capsid_model::{
     access::ObjectKind,
-    api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretInspection, SecretMetadata, route},
+    api::{
+        SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretInspection, SecretMetadata,
+        SecretShareRequest, route,
+    },
 };
 
 use crate::{
@@ -64,6 +67,19 @@ async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Secret
     state.reply(control::Remove { name }).await
 }
 
+async fn share(
+    state: ApiState,
+    Path(name): Path<String>,
+    Json(request): Json<SecretShareRequest>,
+) -> Result<Json<SecretMetadata>> {
+    state
+        .reply(control::Share {
+            name,
+            shared: request.shared,
+        })
+        .await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::SECRETS, collection(ObjectKind::Secret), get(list))
@@ -77,4 +93,5 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Secret),
             post(remove),
         )
+        .route(route::SECRET_SHARE, record(ObjectKind::Secret), post(share))
 }

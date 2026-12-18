@@ -252,6 +252,8 @@ pub const MAX_SERVICES: usize = 64;
 
 pub const MAX_ORDINALS: u16 = 16;
 
+pub const MAX_IMPORTS: usize = 16;
+
 pub const MAX_NETWORKS: u64 = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +272,55 @@ pub struct NetworkSpec {
     // network copies, so the copy's guests reach the same addresses.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub addresses: BTreeMap<DnsLabel, ServiceAddresses>,
+
+    // Services that networks above share with this project's subtree, each
+    // under its own name, with this network's addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<Import>,
+}
+
+// A service of a network above, `NETWORK/SERVICE`, which a network below
+// imports under the service's name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Import {
+    pub network: DnsLabel,
+
+    pub service: DnsLabel,
+}
+
+impl FromStr for Import {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (network, service) = value
+            .split_once('/')
+            .ok_or_else(|| Error::invalid("expected an imported service as NETWORK/SERVICE"))?;
+        Ok(Self {
+            network: network.parse()?,
+            service: service.parse()?,
+        })
+    }
+}
+
+impl fmt::Display for Import {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.network, self.service)
+    }
+}
+
+impl TryFrom<String> for Import {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+impl From<Import> for String {
+    fn from(value: Import) -> Self {
+        value.to_string()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,8 +357,21 @@ impl NetworkSpec {
             services: Vec::new(),
             ordinals: BTreeMap::new(),
             addresses: BTreeMap::new(),
+            imports: Vec::new(),
         };
         for service in &network.services {
+            spec.addresses.insert(
+                service.name.clone(),
+                ServiceAddresses {
+                    address: service.address,
+                    ordinals: service.ordinals.clone(),
+                },
+            );
+            if let Some(source) = &service.source {
+                spec.imports.push(source.import.clone());
+                continue;
+            }
+
             spec.services
                 .extend(service.ports.iter().map(|port| ServicePort {
                     service: service.name.clone(),
@@ -318,14 +382,6 @@ impl NetworkSpec {
             {
                 spec.ordinals.insert(service.name.clone(), count);
             }
-
-            spec.addresses.insert(
-                service.name.clone(),
-                ServiceAddresses {
-                    address: service.address,
-                    ordinals: service.ordinals.clone(),
-                },
-            );
         }
         spec
     }
@@ -333,10 +389,31 @@ impl NetworkSpec {
 
 impl Validate for NetworkSpec {
     fn validate(&self) -> Result<()> {
-        if self.services.is_empty() || self.services.len() > MAX_SERVICES {
+        if self.services.len() + self.imports.len() == 0 || self.services.len() > MAX_SERVICES {
             return Err(Error::invalid(
-                "private network requires between 1 and 64 service ports",
+                "private network requires between 1 and 64 service ports, or an imported service",
             ));
+        }
+
+        if self.imports.len() > MAX_IMPORTS {
+            return Err(Error::invalid(format!(
+                "a private network imports at most {MAX_IMPORTS} services"
+            )));
+        }
+
+        let mut imported = BTreeSet::new();
+        for import in &self.imports {
+            if !imported.insert(&import.service)
+                || self
+                    .services
+                    .iter()
+                    .any(|port| port.service == import.service)
+            {
+                return Err(Error::invalid(format!(
+                    "service {} is declared more than once in the network",
+                    import.service
+                )));
+            }
         }
 
         for (service, count) in &self.ordinals {
@@ -351,14 +428,17 @@ impl Validate for NetworkSpec {
 
         let mut taken = BTreeSet::new();
         for (service, addresses) in &self.addresses {
-            if !self.services.iter().any(|port| port.service == *service) {
+            let declared = self.services.iter().any(|port| port.service == *service);
+            if !declared && !imported.contains(service) {
                 return Err(Error::invalid(
-                    "service addresses need a service the network declares",
+                    "service addresses need a service the network declares or imports",
                 ));
             }
 
+            // An imported service's ordinal names are its source's, which
+            // the network's creation checks.
             let count = self.ordinals.get(service).copied().unwrap_or(0);
-            if addresses.ordinals.len() != usize::from(count) {
+            if declared && addresses.ordinals.len() != usize::from(count) {
                 return Err(Error::invalid(
                     "a service's ordinal addresses must match its ordinal name count",
                 ));
@@ -418,6 +498,18 @@ pub struct Service {
     // The address of each ordinal name, by ordinal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordinals: Vec<Ipv4Addr>,
+
+    // The network above this one imports it from, whose providers serve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ServiceSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSource {
+    pub network: NetworkId,
+
+    pub import: Import,
 }
 
 // A private service as one caller sees it: where it is, and how many of the
@@ -493,6 +585,10 @@ pub struct Network {
     pub name: DnsLabel,
 
     pub services: Vec<Service>,
+
+    // The services that networks in the projects below may import.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub shared: BTreeSet<DnsLabel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -542,6 +638,9 @@ pub enum Denial {
 
     // Every ready backend has broader egress than this caller.
     BroaderEgress,
+
+    // The service is imported, and the network above no longer shares it.
+    NotShared,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -571,8 +670,17 @@ impl Network {
             ));
         }
 
-        for port in attachment.provide.iter().chain(&attachment.allow) {
+        for port in &attachment.allow {
             self.service(port)?;
+        }
+
+        for port in &attachment.provide {
+            if self.service(port)?.source.is_some() {
+                return Err(Error::invalid(format!(
+                    "service {} is imported from a network above, whose members provide it",
+                    port.service
+                )));
+            }
         }
         Ok(())
     }
@@ -584,6 +692,14 @@ pub struct CreateRequest {
     pub request_id: RequestId,
 
     pub spec: NetworkSpec,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareRequest {
+    pub service: DnsLabel,
+
+    pub shared: bool,
 }
 
 pub fn tcp_ports(
@@ -968,6 +1084,7 @@ mod tests {
                 services: vec![port.clone(), port],
                 ordinals: Default::default(),
                 addresses: Default::default(),
+                imports: Default::default(),
             }
             .validate()
             .is_err()
@@ -984,6 +1101,7 @@ mod tests {
                 services: vec!["db:5432".parse()?],
                 ordinals: [(names.service, names.count)].into(),
                 addresses: Default::default(),
+                imports: Default::default(),
             })
         };
         spec("db=3")?.validate()?;
@@ -998,6 +1116,7 @@ mod tests {
             address: Ipv4Addr::new(198, 19, 0, 1),
             ports: vec![5432.try_into()?],
             ordinals: vec![Ipv4Addr::new(198, 19, 0, 2), Ipv4Addr::new(198, 19, 0, 3)],
+            source: None,
         };
         assert_eq!(
             service.addressed(Ipv4Addr::new(198, 19, 0, 1)),
@@ -1020,12 +1139,14 @@ mod tests {
             address: Ipv4Addr::new(198, 19, 0, 1),
             ports: vec![5432.try_into()?],
             ordinals: vec![],
+            source: None,
         };
         let network = Network {
             project: ProjectId::DEFAULT,
             id,
             name: "app".parse()?,
             services: vec![service],
+            shared: BTreeSet::new(),
         };
         let mut attachment = Attachment {
             network: id,

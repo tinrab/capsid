@@ -345,6 +345,7 @@ mod tests {
                     .collect::<capsid_model::Result<_>>()?,
                 ordinals: Default::default(),
                 addresses: Default::default(),
+                imports: Default::default(),
             })?)
         };
         let source = store

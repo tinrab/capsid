@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     iter,
     net::Ipv4Addr,
+    num::NonZeroU16,
 };
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
@@ -9,9 +10,9 @@ use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
     RequestId, RevisionId, ServiceId, Valid, WorkloadId,
     private_network::{
-        self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, Endpoint,
-        Identity, Inspection, Member, Network, NetworkSpec, OrdinalView, Routes, ServeRoute,
-        Service, ServicePort, ServiceView,
+        self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, DnsLabel,
+        Endpoint, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView, Routes,
+        ServeRoute, Service, ServicePort, ServiceSource, ServiceView,
     },
     project::Limit,
     publication::Split,
@@ -22,7 +23,10 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, durables, ledgers, projects::quota},
+    controller::{
+        ControllerStore, durables, ledgers,
+        projects::{path_ids, quota},
+    },
     conversion::to_u16,
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -69,6 +73,16 @@ const INSERT_PRIVATE_NETWORK: &str = "
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
 
 const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
+
+const UPDATE_PRIVATE_NETWORK: &str = "UPDATE private_networks SET record = ?2 WHERE id = ?1";
+
+// The names of the live networks that import a service of the network ?1.
+const IMPORTERS: &str = "
+    SELECT n.name FROM private_networks n
+    WHERE n.name IS NOT NULL AND EXISTS (
+        SELECT 1 FROM json_each(n.record, '$.services') s
+        WHERE json_extract(s.value, '$.source.network') = ?1)
+    ORDER BY n.name";
 
 impl Named for Network {
     type Id = NetworkId;
@@ -196,15 +210,6 @@ impl Party {
             .is_some_and(|a| a.network == network && a.provide.contains(binding))
     }
 
-    fn allows(&self, network: NetworkId, binding: &ServicePort) -> bool {
-        self.attachment()
-            .is_some_and(|a| a.network == network && a.allow.contains(binding))
-    }
-
-    fn refusal(&self, caller: &Self) -> Option<Refusal> {
-        refusal(caller, &self.instance.spec.egress, self.attachment())
-    }
-
     fn identity(&self) -> Identity {
         Identity {
             instance: self.instance.spec.name.clone(),
@@ -244,22 +249,84 @@ struct Wakeable {
 }
 
 impl Wakeable {
-    fn admits(&self, caller: &Party, network: NetworkId, binding: &ServicePort) -> bool {
-        self.attachment.network == network
+    fn admits(&self, caller: &Party, serving: Serving, binding: &ServicePort) -> bool {
+        self.attachment.network == serving.network
             && self.attachment.provide.contains(binding)
-            && refusal(caller, &self.egress, Some(&self.attachment)).is_none()
+            && serving
+                .refusal(caller, &self.egress, Some(&self.attachment))
+                .is_none()
+    }
+}
+
+// Whose providers serve calls to a service of a network: the network's own,
+// or for an imported service, those of the network above that it imports
+// from, while that network still shares it.
+#[derive(Clone, Copy)]
+struct Serving {
+    network: NetworkId,
+
+    service: ServiceId,
+
+    imported: bool,
+}
+
+impl Serving {
+    // `None` for an imported service that its network no longer shares.
+    fn of(
+        networks: &BTreeMap<NetworkId, Network>,
+        network: &Network,
+        binding: &ServicePort,
+    ) -> Option<Self> {
+        let service = network.service(binding).ok()?;
+        let Some(source) = &service.source else {
+            return Some(Self {
+                network: network.id,
+                service: service.id,
+                imported: false,
+            });
+        };
+        let above = networks
+            .get(&source.network)
+            .filter(|above| above.shared.contains(&source.import.service))?;
+        Some(Self {
+            network: above.id,
+            service: above.service(binding).ok()?.id,
+            imported: true,
+        })
+    }
+
+    // Why a backend with `egress` and `attachment` refuses `caller`. A shared
+    // service admits its importers by the share; its callers list names only
+    // callers of its own network.
+    fn refusal(
+        self,
+        caller: &Party,
+        egress: &EgressPolicy,
+        attachment: Option<&Attachment>,
+    ) -> Option<Refusal> {
+        if self.imported {
+            return (!caller.instance.spec.egress.covers(egress)).then_some(Refusal::BroaderEgress);
+        }
+
+        refusal(caller, egress, attachment)
+    }
+
+    fn admits(self, backend: &Party, caller: &Party) -> bool {
+        self.refusal(caller, &backend.instance.spec.egress, backend.attachment())
+            .is_none()
     }
 }
 
 // The backends that admit `caller`, and why the first of the others refused it.
 fn admitted<'a>(
     caller: &Party,
+    serving: Serving,
     backends: impl Iterator<Item = &'a Party>,
 ) -> (Vec<&'a Party>, Option<Refusal>) {
     let mut refusal = None;
     let mut admitted = Vec::new();
     for backend in backends {
-        match backend.refusal(caller) {
+        match serving.refusal(caller, &backend.instance.spec.egress, backend.attachment()) {
             Some(reason) => {
                 refusal.get_or_insert(reason);
             }
@@ -333,9 +400,10 @@ impl ControllerStore {
         })
     }
 
-    // Every attached instance that is not removed, in a stable order.
+    // Every attached instance that is not removed, in a stable order, in
+    // every project, since a backend of an imported service is in another.
     fn parties(&self) -> Result<Vec<Party>> {
-        let mut instances = self.list_instances()?;
+        let mut instances = self.all_instances()?;
         instances.sort_by_key(|instance| instance.id);
         instances
             .into_iter()
@@ -347,12 +415,21 @@ impl ControllerStore {
             .collect()
     }
 
+    fn networks(&self) -> Result<BTreeMap<NetworkId, Network>> {
+        Ok(self
+            .all_private_networks()?
+            .into_iter()
+            .map(|network| (network.id, network))
+            .collect())
+    }
+
     pub fn inspect_private_network(
         &self,
         target: impl Into<Target<NetworkId>>,
     ) -> Result<Inspection> {
         let target = target.into();
         let network = self.find_private_network(&target)?;
+        let networks = self.networks()?;
         let parties = self.parties()?;
         let members = parties
             .iter()
@@ -363,16 +440,24 @@ impl ControllerStore {
                     .allow
                     .iter()
                     .map(|destination| {
-                        let (backends, refusal) = admitted(
-                            member,
-                            parties.iter().filter(|backend| {
-                                backend.serving() && backend.provides(network.id, destination)
-                            }),
-                        );
+                        let serving = Serving::of(&networks, &network, destination);
+                        let (backends, refusal) = match serving {
+                            Some(serving) => admitted(
+                                member,
+                                serving,
+                                parties.iter().filter(|backend| {
+                                    backend.serving()
+                                        && backend.provides(serving.network, destination)
+                                }),
+                            ),
+                            None => (Vec::new(), None),
+                        };
                         let ready_backends: Vec<_> =
                             backends.iter().map(|backend| backend.instance.id).collect();
                         let denial = if !active {
                             Some(Denial::CallerInactive)
+                        } else if serving.is_none() {
+                            Some(Denial::NotShared)
                         } else if ready_backends.is_empty() {
                             Some(refusal.map_or(Denial::NoReadyBackend, Refusal::denial))
                         } else {
@@ -431,15 +516,18 @@ impl ControllerStore {
             return Err(missing());
         }
 
+        let networks = self.networks()?;
         let parties = self.parties()?;
         let ready: Vec<&Party> = parties
             .iter()
             .filter(|backend| {
                 backend.serving()
-                    && backend.refusal(&caller).is_none()
-                    && bindings
-                        .iter()
-                        .any(|binding| backend.provides(network.id, binding))
+                    && bindings.iter().any(|binding| {
+                        Serving::of(&networks, &network, binding).is_some_and(|serving| {
+                            backend.provides(serving.network, binding)
+                                && serving.admits(backend, &caller)
+                        })
+                    })
             })
             .collect();
         let ordinals: Vec<OrdinalView> = service
@@ -504,11 +592,7 @@ impl ControllerStore {
     // keeps.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
         let parties = self.parties()?;
-        let networks: BTreeMap<NetworkId, Network> = self
-            .list_private_networks()?
-            .into_iter()
-            .map(|network| (network.id, network))
-            .collect();
+        let networks = self.networks()?;
         let wakeable = self.wakeable()?;
         let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
@@ -524,28 +608,35 @@ impl ControllerStore {
                 let Ok(service) = network.service(binding) else {
                     continue;
                 };
+                // An unshared import keeps its addresses, which reach nothing.
+                let serving = Serving::of(&networks, network, binding);
                 for (address, addressed) in service.addresses() {
-                    let backends: Vec<&Party> = parties
-                        .iter()
-                        .filter(|backend| {
-                            backend.serving()
-                                && backend.provides(network.id, binding)
-                                && backend.addressed(addressed)
-                                && backend.refusal(caller).is_none()
-                        })
-                        .collect();
+                    let backends: Vec<&Party> = serving.map_or_else(Vec::new, |serving| {
+                        parties
+                            .iter()
+                            .filter(|backend| {
+                                backend.serving()
+                                    && backend.provides(serving.network, binding)
+                                    && backend.addressed(addressed)
+                                    && serving.admits(backend, caller)
+                            })
+                            .collect()
+                    });
                     routes.calls.push(CallRoute {
                         caller: endpoint,
                         address,
                         port: binding.port,
-                        service: service.id,
+                        service: serving.map_or(service.id, |serving| serving.service),
                         backends: backends.iter().map(|backend| backend.endpoint()).collect(),
                         canary: canary(&backends),
                         // An ordinal name is for a replica that is always there.
-                        wakes: wakeable
-                            .iter()
+                        wakes: serving
                             .filter(|_| addressed == Addressed::Service)
-                            .find(|service| service.admits(caller, network.id, binding))
+                            .and_then(|serving| {
+                                wakeable
+                                    .iter()
+                                    .find(|service| service.admits(caller, serving, binding))
+                            })
                             .map(|service| service.workload),
                     });
                 }
@@ -564,12 +655,22 @@ impl ControllerStore {
                 let Ok(service) = network.service(binding) else {
                     continue;
                 };
+                // Its own network's callers, and those of the networks below
+                // that import the service.
                 let callers: Vec<&Party> = parties
                     .iter()
                     .filter(|caller| {
                         caller.calling()
-                            && caller.allows(network.id, binding)
-                            && backend.refusal(caller).is_none()
+                            && caller.attachment().is_some_and(|called| {
+                                called.allow.contains(binding)
+                                    && networks
+                                        .get(&called.network)
+                                        .and_then(|own| Serving::of(&networks, own, binding))
+                                        .is_some_and(|serving| {
+                                            serving.network == network.id
+                                                && serving.admits(backend, caller)
+                                        })
+                            })
                     })
                     .collect();
                 let http = attachment.rules(binding);
@@ -653,7 +754,8 @@ impl ControllerStore {
             project,
             id: NetworkId::new(),
             name: spec.name.clone(),
-            services: allocate_services(&spec)?,
+            services: allocate_services(&spec, &imported(&tx, project, &spec)?)?,
+            shared: BTreeSet::new(),
         };
         records::execute(
             &tx,
@@ -670,6 +772,42 @@ impl ControllerStore {
             RequestKind::PrivateNetwork,
             request,
             &receipt,
+        )?;
+        tx.commit()?;
+        Ok(network)
+    }
+
+    // Lets networks in the projects below import `service`, or no longer. An
+    // import that is no longer shared stays, and reaches nothing.
+    pub fn share_private_service(
+        &mut self,
+        target: impl Into<Target<NetworkId>>,
+        service: &DnsLabel,
+        shared: bool,
+    ) -> Result<Network> {
+        let tx = self.connection.write()?;
+        let mut network: Network = named::find_named(&tx, self.scope, target)?;
+        let declared = network
+            .services
+            .iter()
+            .find(|declared| declared.name == *service)
+            .ok_or_else(|| StoreError::missing(Resource::PrivateService, service.to_string()))?;
+        if declared.source.is_some() {
+            return Err(StoreError::conflict(format!(
+                "service {service} is imported; share it from the network it comes from"
+            )));
+        }
+
+        if shared {
+            network.shared.insert(service.clone());
+        } else {
+            network.shared.remove(service);
+        }
+
+        records::execute(
+            &tx,
+            UPDATE_PRIVATE_NETWORK,
+            params![network.id, records::encode(&network)?],
         )?;
         tx.commit()?;
         Ok(network)
@@ -699,6 +837,14 @@ impl ControllerStore {
         }
 
         let network: Network = named::find_named(&tx, self.scope, &target)?;
+        let importers: Vec<String> = records::values(&tx, IMPORTERS, [network.id])?;
+        if !importers.is_empty() {
+            return Err(StoreError::conflict(format!(
+                "networks below import its services: {}",
+                importers.join(", ")
+            )));
+        }
+
         let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
         let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
         let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;
@@ -725,14 +871,71 @@ impl ControllerStore {
     }
 }
 
-// Gives each declared service its ports, an address, and one for each of its
-// ordinal names: the addresses the spec names, then the lowest numbers no
-// other service of the network holds. The numbers are unique only within the
-// network, since a guest reaches only its own network's services.
-fn allocate_services(spec: &NetworkSpec) -> Result<Vec<Service>> {
-    let mut ports = BTreeMap::<_, Vec<_>>::new();
+// A service a network imports, as its source network declares it.
+struct Imported {
+    source: ServiceSource,
+
+    ports: Vec<NonZeroU16>,
+
+    ordinals: usize,
+}
+
+// The services `spec` imports, each from the nearest network of its name in
+// a project above that shares it.
+fn imported(
+    connection: &Connection,
+    project: ProjectId,
+    spec: &NetworkSpec,
+) -> Result<Vec<Imported>> {
+    let path = path_ids(connection, project)?;
+    let above = path.split_last().map_or(&[][..], |(_, above)| above);
+    spec.imports
+        .iter()
+        .map(|import| {
+            for level in above.iter().rev() {
+                let found: Option<Network> = named::get_named(
+                    connection,
+                    Scope::Project(*level),
+                    &Target::Name(import.network.to_string()),
+                )?;
+                let Some(network) =
+                    found.filter(|network| network.shared.contains(&import.service))
+                else {
+                    continue;
+                };
+                let service = network
+                    .services
+                    .iter()
+                    .find(|service| service.name == import.service)
+                    .ok_or_else(|| {
+                        StoreError::corrupt("a shared private service is not declared")
+                    })?;
+                return Ok(Imported {
+                    source: ServiceSource {
+                        network: network.id,
+                        import: import.clone(),
+                    },
+                    ports: service.ports.clone(),
+                    ordinals: service.ordinals.len(),
+                });
+            }
+            Err(StoreError::missing(
+                Resource::PrivateService,
+                import.to_string(),
+            ))
+        })
+        .collect()
+}
+
+// Gives each declared and imported service its ports, an address, and one
+// for each of its ordinal names: the addresses the spec names, then the
+// lowest numbers no other service of the network holds. The numbers are
+// unique only within the network, since a guest reaches only its own
+// network's services.
+fn allocate_services(spec: &NetworkSpec, imported: &[Imported]) -> Result<Vec<Service>> {
+    let mut declared = BTreeMap::<_, Vec<_>>::new();
     for port in &spec.services {
-        ports
+        declared
             .entry(port.service.clone())
             .or_default()
             .push(port.port);
@@ -754,15 +957,33 @@ fn allocate_services(spec: &NetworkSpec) -> Result<Vec<Service>> {
         }
     };
 
+    let declared = declared.into_iter().map(|(name, ports)| {
+        let count = usize::from(spec.ordinals.get(&name).copied().unwrap_or(0));
+        (name, ports, count, None)
+    });
+    let imported = imported.iter().map(|imported| {
+        (
+            imported.source.import.service.clone(),
+            imported.ports.clone(),
+            imported.ordinals,
+            Some(imported.source.clone()),
+        )
+    });
     let mut services = Vec::new();
-    for (name, mut ports) in ports {
-        let (address, ordinals) = if let Some(addresses) = spec.addresses.get(&name) {
-            (addresses.address, addresses.ordinals.clone())
-        } else {
-            let count = spec.ordinals.get(&name).copied().unwrap_or(0);
-            let address = allocate()?;
-            let ordinals = (0..count).map(|_| allocate()).collect::<Result<_>>()?;
-            (address, ordinals)
+    for (name, mut ports, count, source) in declared.chain(imported) {
+        let (address, ordinals) = match spec.addresses.get(&name) {
+            Some(addresses) if addresses.ordinals.len() != count => {
+                return Err(StoreError::conflict(format!(
+                    "service {name} has {count} ordinal names, not {}",
+                    addresses.ordinals.len()
+                )));
+            }
+            Some(addresses) => (addresses.address, addresses.ordinals.clone()),
+            None => {
+                let address = allocate()?;
+                let ordinals = (0..count).map(|_| allocate()).collect::<Result<_>>()?;
+                (address, ordinals)
+            }
         };
         ports.sort();
         services.push(Service {
@@ -771,6 +992,7 @@ fn allocate_services(spec: &NetworkSpec) -> Result<Vec<Service>> {
             ports,
             address,
             ordinals,
+            source,
         });
     }
     Ok(services)

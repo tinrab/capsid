@@ -22,6 +22,8 @@ const READ: Action = Action::new(ObjectKind::Project, Verb::Read);
 
 const WRITE: Action = Action::new(ObjectKind::Project, Verb::Write);
 
+const ACT: Action = Action::new(ObjectKind::Project, Verb::Act);
+
 // A project is changed from its parent, or for a top-level project from the
 // cluster: a project cannot raise its own terms.
 pub(crate) fn require_parent(
@@ -49,6 +51,27 @@ pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> R
     let parent = context.store.parent_of(project.id)?;
     require_parent(context, caller, parent)?;
     Ok(project)
+}
+
+// The project a removal takes, after checking the caller may remove it: from
+// its parent, or as its creator, which holds `project.act` on the parent and
+// `project.write` on the project its grant gave it.
+fn removed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
+    let project = context.store.find_project(target)?;
+    if !readable(context, caller, &project)? {
+        return Err(hidden(target));
+    }
+
+    let parent = context.store.parent_of(project.id)?;
+    let own = Some(project.id);
+    if writes_parent(context, caller, parent)?
+        || acts_on_parent(context, caller, parent)?
+            && caller.holds(context.store, WRITE, &Object::scope(own), own, context.wall)?
+    {
+        return Ok(project);
+    }
+
+    Err(caller.denied(WRITE, &Object::scope(parent)))
 }
 
 // The project that owns the profiles or roles a request names: a named
@@ -182,9 +205,57 @@ impl Request for Create {
             Some((parent, _)) => Some(context.store.find_project(parent)?.id),
             None => None,
         };
-        require_parent(&context, &self.caller, parent)?;
-        Ok(context.store.create_project(&self.request, context.wall)?)
+        if writes_parent(&context, &self.caller, parent)? {
+            return Ok(context.store.create_project(&self.request, context.wall)?);
+        }
+
+        // With `project.act`, the creator administers what it creates, under
+        // its parent's terms.
+        let subject = match &self.caller.subject {
+            Some(subject) if acts_on_parent(&context, &self.caller, parent)? => subject,
+            _ => return Err(self.caller.denied(WRITE, &Object::scope(parent))),
+        };
+        if self.request.profile.is_some() {
+            return Err(Error::denied(
+                "a project created with project.act takes its parent's terms; leave out the profile",
+            ));
+        }
+
+        Ok(context.store.create_owned_project(
+            &self.request,
+            context.wall,
+            subject,
+            &self.caller.principal,
+        )?)
     }
+}
+
+fn writes_parent(
+    context: &Context<'_>,
+    caller: &Caller,
+    parent: Option<ProjectId>,
+) -> Result<bool> {
+    caller.holds(
+        context.store,
+        WRITE,
+        &Object::scope(parent),
+        parent,
+        context.wall,
+    )
+}
+
+fn acts_on_parent(
+    context: &Context<'_>,
+    caller: &Caller,
+    parent: Option<ProjectId>,
+) -> Result<bool> {
+    caller.holds(
+        context.store,
+        ACT,
+        &Object::scope(parent),
+        parent,
+        context.wall,
+    )
 }
 
 pub(crate) struct Update {
@@ -222,7 +293,7 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Project> {
-        let project = changed(&context, &self.caller, &self.target)?;
+        let project = removed(&context, &self.caller, &self.target)?;
         if self.request.purge {
             return Ok(context.store.begin_project_removal(
                 project.id,

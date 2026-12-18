@@ -3,7 +3,7 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, secret::MAX_SECRET_BYTES};
-use capsid_model::ProjectId;
+use capsid_model::{ProjectId, project::CreateRequest};
 use rusqlite::ToSql;
 
 use crate::{
@@ -830,5 +830,96 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
             .expose(),
         b"kept-credential"
     );
+    Ok(())
+}
+
+fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
+    Ok(store
+        .create_project(
+            &CreateRequest {
+                request_id: RequestId::new(),
+                path: path.into(),
+                kind: None,
+                profile: None,
+                labels: Default::default(),
+            },
+            UnixMillis::now(),
+        )?
+        .id)
+}
+
+#[test]
+fn test_a_shared_secret_reaches_the_projects_below_that_have_none_of_their_own() -> Result {
+    let mut store = testing::store()?;
+    let key = keyring(&mut store)?;
+    let team = project(&mut store, "team")?;
+    let app = project(&mut store, "team/app")?;
+    let own = project(&mut store, "team/own")?;
+    store.set_scope(Scope::Project(team));
+    let shared = store.put_secret(
+        RequestId::new(),
+        &key,
+        "api-key",
+        None,
+        b"team-value",
+        UnixMillis::now(),
+    )?;
+    store.set_scope(Scope::Project(app));
+    let early = bound_instance(&mut store, "early", &[("KEY", "api-key")], &[])?;
+    assert!(
+        store
+            .deliver_secrets(&key, &early, &SecretsRequest::default())
+            .is_err()
+    );
+
+    store.set_scope(Scope::Project(team));
+    store.share_secret("api-key", true)?;
+    store.set_scope(Scope::Project(own));
+    store.put_secret(
+        RequestId::new(),
+        &key,
+        "api-key",
+        None,
+        b"own-value",
+        UnixMillis::now(),
+    )?;
+    let mine = bound_instance(&mut store, "mine", &[("KEY", "api-key")], &[])?;
+    let delivered = store.deliver_secrets(&key, &mine, &SecretsRequest::default())?;
+    assert_eq!(delivered.values["api-key"].value, b"own-value");
+
+    store.set_scope(Scope::Project(app));
+    let heir = bound_instance(&mut store, "heir", &[("KEY", "api-key")], &[])?;
+    let delivered = store.deliver_secrets(&key, &heir, &SecretsRequest::default())?;
+    assert_eq!(delivered.values["api-key"].value, b"team-value");
+
+    // The team can't remove or unshare it while a binding below takes it.
+    store.set_scope(Scope::Project(team));
+    let users = store.inspect_secret("api-key")?.users;
+    assert!(
+        users
+            .iter()
+            .any(|used| used.names.iter().any(|name| name == "team/app/heir")),
+        "{users:?}"
+    );
+    assert!(store.inspect_secret("api-key")?.metadata.shared);
+    assert_eq!(
+        store
+            .share_secret("api-key", false)
+            .err()
+            .map(|error| error.category()),
+        Some(Category::Conflict)
+    );
+    assert!(store.remove_secret("api-key").is_err());
+    let next = store.put_secret(
+        RequestId::new(),
+        &key,
+        "api-key",
+        Some(shared.reference),
+        b"rotated",
+        UnixMillis::now(),
+    )?;
+    assert!(next.shared);
+    let delivered = store.deliver_secrets(&key, &heir, &SecretsRequest::default())?;
+    assert_eq!(delivered.values["api-key"].value, b"rotated");
     Ok(())
 }

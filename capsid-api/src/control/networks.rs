@@ -2,7 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
-    private_network::{Inspection, Network, NetworkSpec},
+    private_network::{Inspection, Network, NetworkSpec, ShareRequest},
 };
 
 pub(crate) struct Create {
@@ -75,5 +75,23 @@ impl Request for Remove {
         Ok(context
             .store
             .remove_private_network(&self.target, self.request_id)?)
+    }
+}
+
+pub(crate) struct Share {
+    pub target: String,
+
+    pub request: ShareRequest,
+}
+
+impl Request for Share {
+    type Reply = Network;
+
+    fn run(self, context: Context<'_>) -> Result<Network> {
+        Ok(context.store.share_private_service(
+            &self.target,
+            &self.request.service,
+            self.request.shared,
+        )?)
     }
 }

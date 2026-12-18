@@ -74,6 +74,21 @@ impl Request for Remove {
     }
 }
 
+pub(crate) struct Share {
+    pub name: String,
+
+    pub shared: bool,
+}
+
+impl Request for Share {
+    type Reply = SecretMetadata;
+
+    fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
+        SECRET_NAME.validate(&self.name)?;
+        Ok(context.store.share_secret(&self.name, self.shared)?)
+    }
+}
+
 // Only a service's replicas restart one at a time when a secret changes; a
 // lone instance or a job run has nothing to replace it.
 pub(crate) fn require_no_restart(secrets: &Delivery) -> Result<()> {

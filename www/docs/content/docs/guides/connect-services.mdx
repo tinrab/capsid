@@ -113,6 +113,33 @@ A service can have up to 16 of these.
 
 A program can also look them up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
 
+## Share with projects below
+
+A team can run a service once and let the projects below its own reach it.
+Share the service by name from the team's network:
+
+```sh
+capsid network share app --service db --with subtree
+```
+
+A network in a project below then imports it when it's created:
+
+```sh
+capsid --project team/ana network create dev --import app/db
+```
+
+Capsid looks for a network called `app` that shares `db` in the projects above, starting with the nearest.
+The import gets the source's ports and numbered names, and an address of its own in `dev`.
+Members of `dev` allow it like any other service, with `--allow-service db:5432`, and call it as `db`.
+They can't provide it; the replicas stay in the team's network.
+
+The backend's `callers` list applies only to callers in its own network.
+A caller from below still has to meet the network access rule.
+
+`--with none` stops sharing.
+The import stays, and reaches nothing until the service is shared again; `capsid network inspect` gives the reason as not shared.
+The team can't remove its network while a network below imports from it.
+
 ## When a call doesn't work
 
 ```sh

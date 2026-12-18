@@ -191,6 +191,7 @@ routes! {
         NETWORK, network = "/v1/networks/{target}" (target);
         NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
         NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
+        NETWORK_SHARE, network_share = "/v1/networks/{target}/share" (target);
 
         IMAGE_PULL, image_pull = "/v1/image-pulls/{id}" (id);
         IMAGE_PREPARATION, image_preparation = "/v1/image-preparations/{id}" (id);
@@ -275,6 +276,7 @@ routes! {
 
         SECRET, secret = "/v1/secrets/{name}" (name);
         SECRET_REMOVE, secret_remove = "/v1/secrets/{name}/remove" (name);
+        SECRET_SHARE, secret_share = "/v1/secrets/{name}/share" (name);
 
         ISSUER, issuer = "/v1/issuers/{name}" (name);
         ISSUER_REMOVE, issuer_remove = "/v1/issuers/{name}/remove" (name);

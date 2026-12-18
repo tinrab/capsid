@@ -1,7 +1,7 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     Valid,
-    access::{ADMIN, CLUSTER_ADMIN, MEMBER, OPERATOR, Principal, Token, VIEWER},
+    access::{ADMIN, CLUSTER_ADMIN, DEVELOPER, MEMBER, OPERATOR, Principal, Token, VIEWER},
     private_network::{Network, NetworkSpec},
     project::CreateRequest,
 };
@@ -132,6 +132,7 @@ fn network(store: &mut ControllerStore, name: &str) -> Result<Network> {
             services: vec!["db:5432".parse()?],
             ordinals: Default::default(),
             addresses: Default::default(),
+            imports: Default::default(),
         })?,
     )?)
 }
@@ -333,5 +334,80 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
         store.remove_role(Some(x), "reader"),
         Err(ref error) if error.category() == Category::Conflict
     ));
+    Ok(())
+}
+
+#[test]
+fn test_a_project_created_with_act_is_administered_by_its_creator_alone() -> Result {
+    let mut store = testing::store()?;
+    let team = team(&mut store, "team")?;
+    let developer = token(&mut store, "developer", Some(team))?;
+    grant(
+        &mut store,
+        Object::project(team),
+        Some(team),
+        DEVELOPER,
+        &developer,
+    )?;
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        path: "team/dev-ana".into(),
+        kind: None,
+        profile: None,
+        labels: Default::default(),
+    };
+    let created_by = Principal::Root;
+    let own = store
+        .create_owned_project(&request, NOW, &developer, &created_by)?
+        .id;
+    // A repeated request finds the project and writes no second grant.
+    store.create_owned_project(&request, NOW, &developer, &created_by)?;
+    let sibling = store
+        .create_project(
+            &CreateRequest {
+                request_id: RequestId::new(),
+                path: "team/dev-bo".into(),
+                kind: None,
+                profile: None,
+                labels: Default::default(),
+            },
+            NOW,
+        )?
+        .id;
+
+    let holder = Some(Holder::of(&developer));
+    let project_write = Action::new(ObjectKind::Project, Verb::Write);
+    assert!(store.holds(
+        holder,
+        INSTANCE_WRITE,
+        &Object::project(own),
+        Some(own),
+        NOW
+    )?);
+    assert!(store.holds(holder, project_write, &Object::project(own), Some(own), NOW)?);
+    assert!(!store.holds(
+        holder,
+        INSTANCE_WRITE,
+        &Object::project(team),
+        Some(team),
+        NOW
+    )?);
+    assert!(!store.holds(
+        holder,
+        INSTANCE_WRITE,
+        &Object::project(sibling),
+        Some(sibling),
+        NOW
+    )?);
+    assert!(store.holds(
+        holder,
+        INSTANCE_READ,
+        &Object::project(sibling),
+        Some(sibling),
+        NOW
+    )?);
+    let granted = store.relationships_on(&Object::project(own), NOW)?;
+    assert_eq!(granted.len(), 1);
+    assert_eq!(granted[0].role, ADMIN);
     Ok(())
 }

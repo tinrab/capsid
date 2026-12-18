@@ -9,13 +9,14 @@ use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_model::{
     SecretBindings, SecretName, SecretReference,
-    api::{Health, SecretInspection, SecretMetadata, route},
+    api::{Health, SecretInspection, SecretMetadata, SecretShareRequest, route},
 };
 use capsid_protocol::secrets::CredentialBinding;
 use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, parse},
+    dataset::Audience,
     output::{Output, Table},
 };
 
@@ -39,6 +40,16 @@ pub(crate) enum Command {
 
     Rm {
         name: SecretName,
+    },
+
+    #[command(
+        about = "Let the projects below bind a secret by its name, or no longer; any code they run that binds it reads its value"
+    )]
+    Share {
+        name: SecretName,
+
+        #[arg(long, value_enum)]
+        with: Audience,
     },
 }
 
@@ -73,11 +84,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
-            let mut table = Table::listing(client, "NAME\tREFERENCE").await?;
+            let mut table = Table::listing(client, "NAME\tREFERENCE\tSHARED").await?;
             for item in &metadata {
                 table.project_row(
                     item.project,
-                    format_args!("{}\t{}", item.name, item.reference),
+                    format_args!("{}\t{}\t{}", item.name, item.reference, item.shared),
                 );
             }
 
@@ -89,6 +100,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { name } => {
             let metadata: SecretMetadata = client.post_empty(&route::secret_remove(&name)).await?;
+            output.describe(&metadata)?;
+        }
+        Command::Share { name, with } => {
+            let request = SecretShareRequest {
+                shared: with == Audience::Subtree,
+            };
+            let metadata: SecretMetadata =
+                client.post(&route::secret_share(&name), &request).await?;
             output.describe(&metadata)?;
         }
     }

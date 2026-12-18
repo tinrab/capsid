@@ -574,6 +574,7 @@ async fn ensure_network(client: &Client, provided: &[ServicePort]) -> Result<Sel
         services: provided.to_vec(),
         ordinals: BTreeMap::new(),
         addresses: BTreeMap::new(),
+        imports: Vec::new(),
     };
     match client.get::<Network>(&route::network(&selector)).await {
         Ok(network) if same_services(&network, provided) => return Ok(selector),

@@ -497,6 +497,7 @@ CREATE TABLE IF NOT EXISTS managed_secrets (
     project TEXT NOT NULL,
     name TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK(revision > 0),
+    shared INTEGER NOT NULL DEFAULT 0,
     UNIQUE(project, name)
 );
 CREATE TABLE IF NOT EXISTS managed_secret_revisions (

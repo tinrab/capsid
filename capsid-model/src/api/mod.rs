@@ -420,6 +420,17 @@ pub struct SecretMetadata {
     pub name: String,
 
     pub reference: SecretReference,
+
+    // The projects below bind it by name when they have no secret of their own
+    // by that name.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretShareRequest {
+    pub shared: bool,
 }
 
 // Flattened, so it cannot deny unknown fields.

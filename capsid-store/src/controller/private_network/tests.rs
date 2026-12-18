@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, num};
+use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
     private_network::ConnectRequest,
+    project::CreateRequest,
     time::UnixMillis,
     workload::{AcquisitionState, Spec, State, UpdatePhase},
 };
@@ -71,7 +72,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         State::Bound { instance: old.id },
         UnixMillis::now(),
     )?;
-    let port: num::NonZeroU16 = 5432.try_into()?;
+    let port: NonZeroU16 = 5432.try_into()?;
     let request = |instance: &Instance| ConnectRequest {
         instance: instance.id,
         attempt: instance.attempt,
@@ -309,6 +310,7 @@ fn spec() -> Result<NetworkSpec> {
         services: vec!["db:5432".parse()?],
         ordinals: Default::default(),
         addresses: Default::default(),
+        imports: Default::default(),
     })
 }
 
@@ -831,4 +833,157 @@ fn test_service_addresses_are_numbered_within_each_network() -> Result {
     }
     assert_eq!(copy.services.len(), first.services.len());
     Ok(())
+}
+
+#[test]
+fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result {
+    let mut store = testing::store()?;
+    let team = project(&mut store, "team")?;
+    let app = project(&mut store, "team/app")?;
+    store.set_scope(Scope::Project(team));
+    let mut definition = spec()?;
+    definition.name = "team".parse()?;
+    definition.services.push("admin:80".parse()?);
+    let source = store.create_private_network(RequestId::new(), Valid::create(definition)?)?;
+    let db = source
+        .services
+        .iter()
+        .find(|service| service.name.as_str() == "db")
+        .ok_or("missing db")?;
+    store.share_private_service("team", &"db".parse()?, true)?;
+    let backend_node = NodeId::new();
+    let backend = store
+        .create_instance(
+            new_instance(
+                RequestId::new(),
+                attached(
+                    source.id,
+                    "database",
+                    serde_json::json!({"provide":["db:5432"],"callers":["workload/web"]}),
+                )?,
+            )
+            .on(backend_node),
+        )?
+        .instance;
+    store.observe_instance(
+        backend.id,
+        backend.attempt,
+        ObservedState::Running {
+            readiness: None,
+            application_ready: true,
+            sidecars: Vec::new(),
+        },
+    )?;
+
+    store.set_scope(Scope::Project(app));
+    let mut importing = spec()?;
+    importing.services.clear();
+    importing.imports = vec!["team/admin".parse()?];
+    assert!(
+        store
+            .create_private_network(RequestId::new(), Valid::create(importing.clone())?)
+            .is_err()
+    );
+    importing.imports = vec!["team/db".parse()?];
+    let network = store.create_private_network(RequestId::new(), Valid::create(importing)?)?;
+    let imported = &network.services[0];
+    assert_eq!(imported.name, db.name);
+    assert_eq!(imported.ports, db.ports);
+    assert_eq!(
+        imported.source.as_ref().map(|source| source.network),
+        Some(source.id)
+    );
+    assert!(
+        store
+            .share_private_service("app", &"db".parse()?, true)
+            .is_err()
+    );
+
+    let caller_node = NodeId::new();
+    let caller = store
+        .create_instance(
+            new_instance(
+                RequestId::new(),
+                attached(
+                    network.id,
+                    "caller",
+                    serde_json::json!({"allow":["db:5432"]}),
+                )?,
+            )
+            .on(caller_node),
+        )?
+        .instance;
+    store.observe_instance(
+        caller.id,
+        caller.attempt,
+        ObservedState::Running {
+            readiness: None,
+            application_ready: true,
+            sidecars: Vec::new(),
+        },
+    )?;
+    let providing = attached(
+        network.id,
+        "provider",
+        serde_json::json!({"provide":["db:5432"]}),
+    )?;
+    assert!(
+        store
+            .create_instance(new_instance(RequestId::new(), providing))
+            .is_err()
+    );
+    let request = ConnectRequest {
+        instance: caller.id,
+        attempt: caller.attempt,
+        address: imported.address,
+        port: 5432.try_into()?,
+    };
+    let routes = store.private_routes(caller_node)?;
+    let call = routes.call(&request).ok_or("missing the caller's route")?;
+    // The worker matches a call to a backend by the source's service ID.
+    assert_eq!(call.service, db.id);
+    assert_eq!(backends(&store, &request)?, [backend.id]);
+    // The backend's callers list applies only within its own network.
+    let serve = store
+        .private_routes(backend_node)?
+        .serve(backend.id, backend.attempt, db.id, request.port)
+        .ok_or("missing the backend's route")?
+        .clone();
+    assert_eq!(serve.callers.len(), 1);
+
+    store.set_scope(Scope::Project(team));
+    assert!(
+        store
+            .remove_private_network("team", RequestId::new())
+            .is_err()
+    );
+    store.share_private_service("team", &"db".parse()?, false)?;
+    store.set_scope(Scope::Project(app));
+    assert_eq!(backends(&store, &request)?, []);
+    let inspection = store.inspect_private_network("app")?;
+    let member = inspection
+        .members
+        .iter()
+        .find(|member| member.instance == caller.id)
+        .ok_or("missing the caller")?;
+    assert!(matches!(
+        member.connections[0].denial,
+        Some(Denial::NotShared)
+    ));
+    Ok(())
+}
+
+fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
+    Ok(store
+        .create_project(
+            &CreateRequest {
+                request_id: RequestId::new(),
+                path: path.into(),
+                kind: None,
+                profile: None,
+                labels: Default::default(),
+            },
+            UnixMillis::now(),
+        )?
+        .id)
 }

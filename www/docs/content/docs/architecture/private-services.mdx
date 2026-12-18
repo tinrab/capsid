@@ -72,6 +72,16 @@ It's the backend's worker, and not the caller's, so that a compromised worker ca
 On such a port, the worker also tells the backend who's calling, in a `capsid-caller` header.
 It replaces any header of that name that the caller sent.
 
+## Imported services
+
+A network in a project below can [import](/docs/guides/connect-services#share-with-projects-below) a service that a network above shares.
+The controller resolves the import once, when the network is created, and records the source network on the service.
+The import has its own address, which the caller's DNS server and firewall rule handle like any other.
+
+The workers match a call to a backend by the service's ID, so the controller gives the caller's route the source service's ID and the source network's ready replicas.
+The backend's worker admits a caller from another network on the network access rule alone; the backend's `callers` list is for its own network.
+When the source stops sharing, the route keeps its address and lists no backends.
+
 ## On one host
 
 A single daemon is the worker at both ends.
