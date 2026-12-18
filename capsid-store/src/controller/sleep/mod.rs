@@ -198,6 +198,12 @@ impl ControllerStore {
         self.service_request(instance.id, boot, OperationKind::Start)
     }
 
+    pub fn list_asleep(&self) -> Result<Vec<Instance>> {
+        let mut sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;
+        sleepers.retain(Instance::asleep);
+        Ok(sleepers)
+    }
+
     // The sandboxes on `node` whose published ports it holds while they sleep.
     // One that wakes is among them until its restore settles.
     pub(crate) fn sleeping_publishers(&self, node: NodeId) -> Result<Vec<InstanceId>> {
@@ -211,12 +217,6 @@ impl ControllerStore {
             })
             .map(|instance| instance.id)
             .collect())
-    }
-
-    pub fn list_asleep(&self) -> Result<Vec<Instance>> {
-        let mut sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;
-        sleepers.retain(Instance::asleep);
-        Ok(sleepers)
     }
 
     // Wakes a sandbox that no caller of its own waits for, and keeps why it

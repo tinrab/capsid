@@ -231,7 +231,7 @@ impl File {
         self.services
             .get(name)
             .and_then(|table| table.get(SLEEP_AFTER)?.as_integer())
-            == Some(0)
+            .is_some_and(|after| after == NEVER_SLEEP.cast_signed())
     }
 
     // A service's manifest, as `capsid deploy` takes it.

@@ -504,6 +504,13 @@ def main():
             description="the sandbox's ports",
         )
 
+        def accepts(port):
+            listeners = Path("/proc/net/tcp").read_text().splitlines()[1:]
+            return any(
+                line.split()[1].endswith(f":{port:04X}") and line.split()[3] == "0A"
+                for line in listeners
+            )
+
         def put_box_to_sleep():
             session.command("sleep", "box", timeout=WAKE_WAIT)
 
@@ -517,13 +524,6 @@ def main():
 
             return session.wait(
                 asleep, SLEEP_WAIT, 0.5, description="the sandbox's sleep"
-            )
-
-        def accepts(port):
-            listeners = Path("/proc/net/tcp").read_text().splitlines()[1:]
-            return any(
-                line.split()[1].endswith(f":{port:04X}") and line.split()[3] == "0A"
-                for line in listeners
             )
 
         def box_woke_once(slept):

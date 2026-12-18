@@ -47,13 +47,6 @@ pub(crate) struct Forwarding {
     server: Server,
 }
 
-// The guest API answers on its port as the sandbox itself, so nobody outside
-// reaches it.
-fn admits(declared: &BTreeSet<NonZeroU16>, request: &Request) -> bool {
-    let attached = request.attached && request.port.get() != guest::LOOPBACK.port();
-    attached || declared.contains(&request.port)
-}
-
 impl Forwarding {
     pub(crate) fn start(
         transport: &Transport,
@@ -71,40 +64,39 @@ impl Forwarding {
 
         let enabled = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
-        let (opened, reached) = (Arc::clone(&enabled), Arc::clone(&ready));
-        let server = Server::start(
-            transport.listen(ports::FORWARDING)?,
-            "tcp-forwarding",
-            move |mut stream, stop| {
-                let open = || {
-                    opened.load(Ordering::Acquire)
-                        && reached.load(Ordering::Acquire)
-                        && !stop.is_stopped()
-                };
-                let request: Request = read_frame(&mut stream)?;
-                let _entered = carried.enter();
-                let target = if request.is_for(attempt) && admits(&declared, &request) && open() {
-                    TcpStream::connect_timeout(
-                        &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
-                        stream.remaining()?,
-                    )
-                    .ok()
-                } else {
-                    None
-                };
-                let accepted = target.is_some() && open();
-                write_frame(&mut stream, &Response::new(attempt, accepted))?;
-                if let Some(target) = target.filter(|_| accepted) {
-                    target.set_nodelay(true)?;
-                    capsid_relay::relay(target.into(), stream.into_socket(), stop)?;
-                }
-                Ok(())
-            },
-        )?;
         Ok(Self {
-            enabled,
-            ready,
-            server,
+            enabled: Arc::clone(&enabled),
+            ready: Arc::clone(&ready),
+            server: Server::start(
+                transport.listen(ports::FORWARDING)?,
+                "tcp-forwarding",
+                move |mut stream, stop| {
+                    let open = || {
+                        enabled.load(Ordering::Acquire)
+                            && ready.load(Ordering::Acquire)
+                            && !stop.is_stopped()
+                    };
+                    let request: Request = read_frame(&mut stream)?;
+                    let _entered = carried.enter();
+                    let target = if request.is_for(attempt) && admits(&declared, &request) && open()
+                    {
+                        TcpStream::connect_timeout(
+                            &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
+                            stream.remaining()?,
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+                    let accepted = target.is_some() && open();
+                    write_frame(&mut stream, &Response::new(attempt, accepted))?;
+                    if let Some(target) = target.filter(|_| accepted) {
+                        target.set_nodelay(true)?;
+                        capsid_relay::relay(target.into(), stream.into_socket(), stop)?;
+                    }
+                    Ok(())
+                },
+            )?,
         })
     }
 
@@ -123,6 +115,13 @@ impl Forwarding {
     pub(crate) fn check(&mut self) -> Result<()> {
         self.server.check()
     }
+}
+
+// The guest API answers on its port as the sandbox itself, so nobody outside
+// reaches it.
+fn admits(declared: &BTreeSet<NonZeroU16>, request: &Request) -> bool {
+    let attached = request.attached && request.port.get() != guest::LOOPBACK.port();
+    attached || declared.contains(&request.port)
 }
 
 #[cfg(test)]

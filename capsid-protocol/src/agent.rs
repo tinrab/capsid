@@ -280,8 +280,8 @@ pub enum GuestResult {
         state: GuestState,
     },
 
-    // A command or exec session runs, or a connection into a listening port
-    // is open.
+    // A command or exec session runs, a program holds the guest awake, or a
+    // connection from outside is open.
     Activity {
         busy: bool,
     },

@@ -20,9 +20,10 @@ On the host side it's a Unix socket that only Capsid can open.
 In a container, a Unix socket in a shared directory does the same job.
 
 There are separate vsock ports for separate jobs, such as control, terminal sessions, file copies, and forwarded connections.
+So a large `capsid cp` doesn't hold up a stop request.
+
 A request for a forwarded connection says whether it comes from someone who may run commands in the sandbox, through `capsid forward` or SSH.
 For them the agent connects to any loopback port but the guest API's; for an edge, a private call, or a published port it takes only the ports the sandbox declares.
-So a large `capsid cp` doesn't hold up a stop request.
 
 ## Control messages
 

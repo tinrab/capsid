@@ -117,9 +117,9 @@ named_enum! {
         Exec = "exec",
         // The commands a workload's manifest declares, calls of a function,
         // claims from a pool, requests to durables, uses of a KMS key,
-        // certificates from an authority, and projects created below one,
-        // which their creator administers, pages behind a route for people,
-        // and nothing else.
+        // certificates from an authority, pages behind a route for people, and
+        // projects created below one, which their creator administers, and
+        // nothing else.
         Act = "act",
     }
 }

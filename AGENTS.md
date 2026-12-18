@@ -91,7 +91,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
-  It tells the supervisor whether the guest is busy, a command running or a TCP connection into a listening port, for a sandbox that may sleep.
+  It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
@@ -189,14 +189,14 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
 - `capsid-job`: jobs, job groups, and `capsid run` requests.
 - `capsid-relocation`: checkpoint capture, automatic restarts, and sandbox moves.
-- `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, and service publication.
+- `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, service publication, and in `wake` the sleeping sandboxes that callers wait for.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, uses of KMS keys, certificates of project authorities, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, and the gateway each worker runs.
   A script host's call acts for the script it names, checked against that script's active version, and `api` forwards a script's requests to the project API.
   Its `durables` module has the `Owners` trait that reaches a shard's owner, which `capsid-cluster` implements.
 - `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `controllers::blobs` the copies of bucket blobs that a write waits for on a majority of controllers, in `script_api` the `ScriptApi` trait through which the leader serves scripts' requests to the project API, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, in `checkpoint_reads` the reads of a checkpoint from the worker that holds it by the workers that restore it, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization, and the same router for scripts' forwarded requests, which act as the script with the roles granted to it.
-  Its `ssh` module is the SSH gateway a controller serves at `--ssh-listen`: certificates from projects' SSH authorities sign in as the `ssh/AUTHORITY/PRINCIPAL` subject, with the cluster's host key from the controller store, and the login names the sandbox; shells and commands run as exec sessions, the `sftp` subsystem as `capsid fs` operations, and `direct-tcpip` as TCP attachments to a declared port.
+  Its `ssh` module is the SSH gateway a controller serves at `--ssh-listen`: certificates from projects' SSH authorities sign in as the `ssh/AUTHORITY/PRINCIPAL` subject, with the cluster's host key from the controller store, and the login names the sandbox; shells and commands run as exec sessions, the `sftp` subsystem as `capsid fs` operations, and `direct-tcpip` as TCP attachments to any port on the sandbox's loopback but the guest API's.
   Its `sign_in` module runs a person's sign-in on the leader as one streamed request: the device code, then the session once the provider vouches for a person who holds a role.
   A session's bearer acts as the person with the groups they signed in with, through the API and, with a certificate of the session, the SSH gateway.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.

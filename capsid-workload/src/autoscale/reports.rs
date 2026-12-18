@@ -36,19 +36,14 @@ impl Reports {
         let commits = store.commits();
         let revision = store.find_workload_revision(round.workload.revision)?;
         let mut missing = Vec::new();
-        let published = publishes(round.workload, &revision);
-        // Before it follows the current policy, it may turn requests away that
-        // the last replica would have taken.
-        if published
-            && publishers::read_load(
-                round.root,
-                &commits,
-                round.workload.id,
-                round.wall,
-                round.now,
-            )? != Some(round.control.generation)
-        {
-            missing.push(Reporter::Publisher);
+        if publishes(round.workload, &revision) {
+            let id = round.workload.id;
+            let admission = publishers::read_load(round.root, &commits, id, round.wall, round.now)?;
+            // Before it follows the current policy, it may turn requests away
+            // that the last replica would have taken.
+            if admission != Some(round.control.generation) {
+                missing.push(Reporter::Publisher);
+            }
         }
 
         let reports = commits.loads().of(round.workload.id);

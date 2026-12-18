@@ -560,7 +560,6 @@ fn check_replica(connection: &Connection, instance: &Instance) -> Result<()> {
     check_running(instance)
 }
 
-// Records a checkpoint of a running instance and the stop that captures it.
 // What a capture is for, which decides what its checkpoint may become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Use {
@@ -574,6 +573,7 @@ pub(crate) enum Use {
     Idle,
 }
 
+// Records a checkpoint of a running instance and the stop that captures it.
 pub(crate) fn insert(
     tx: &Connection,
     request: &CreateRequest,

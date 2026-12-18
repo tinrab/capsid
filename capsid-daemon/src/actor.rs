@@ -290,7 +290,7 @@ impl Actor {
                 "sleeping sandboxes",
                 context.store.advance_sleep(context.wall, context.now),
             );
-            report("waking services", wake::poll(&mut context));
+            report("waking sandboxes", wake::poll(&mut context));
         }
 
         if purged.due() {
