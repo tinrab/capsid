@@ -265,8 +265,8 @@ async fn function(pages: Vec<Value>) -> Result<(SocketAddr, Asked)> {
 async fn test_a_function_streams_the_values_it_yields() -> Result {
     let error = json!({ "format": "json", "data": encoded("\"boom\"") });
     let (address, asked) = function(vec![
-        json!({ "attempt": "at-1", "offset": 10, "data": encoded("{\"value\": {\"n\"") }),
-        json!({ "attempt": "at-1", "offset": 20, "data": encoded(": 1}}\n{\"value\": \"é\"}\n") }),
+        json!({ "attempt": "at-1", "offset": 10, "data": encoded("{\"n\"") }),
+        json!({ "attempt": "at-1", "offset": 20, "data": encoded(": 1}\n\"é\"\n") }),
         json!({
             "attempt": "at-1", "offset": 20,
             "ended": { "call": "c", "outcome": { "kind": "raised", "error": error } },
@@ -298,7 +298,7 @@ async fn test_a_function_streams_the_values_it_yields() -> Result {
 #[tokio::test]
 async fn test_leaving_a_function_s_stream_cancels_the_call() -> Result {
     let (address, asked) = function(vec![
-        json!({ "attempt": "at-1", "offset": 10, "data": encoded("{\"value\": 1}\n") }),
+        json!({ "attempt": "at-1", "offset": 10, "data": encoded("1\n") }),
     ])
     .await?;
     let (text, _pool) = run(

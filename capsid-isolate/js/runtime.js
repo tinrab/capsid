@@ -1850,9 +1850,7 @@
           );
           rest = lines.pop();
           for (const line of lines) {
-            const { value, pickle } = JSON.parse(line);
-            if (pickle !== undefined) throw new Error(`${what} yielded a value that isn't JSON`);
-            controller.enqueue(value);
+            controller.enqueue(JSON.parse(line));
             yielded = true;
           }
           if (page.ended != null) {
