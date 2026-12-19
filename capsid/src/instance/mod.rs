@@ -32,6 +32,9 @@ use crate::{
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
 
+// A worker copies the image before the instance boots.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(300);
+
 const MOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
@@ -503,7 +506,12 @@ pub(crate) async fn wait_operation(
     operation: Operation,
     output: Output,
 ) -> Result<Operation> {
-    wait_operation_for(client, operation, OPERATION_TIMEOUT, output).await
+    let timeout = match operation.action {
+        OperationKind::Create | OperationKind::Start => LAUNCH_TIMEOUT,
+        OperationKind::Stop | OperationKind::Remove => OPERATION_TIMEOUT,
+    };
+
+    wait_operation_for(client, operation, timeout, output).await
 }
 
 // Progress goes to stderr, except under --json.
