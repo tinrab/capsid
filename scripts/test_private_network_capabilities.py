@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Hold work that needs private networking on a node without network privileges, and say why."""
+"""Hold work that needs private networking on a node without the network tools, and say why."""
 
 import json
+import os
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
@@ -9,24 +10,26 @@ from acceptance_suite import suite
 from cli_session import CliSession
 
 
-def network_privileges():
-    caps = next(
-        line.split()[1]
-        for line in Path("/proc/self/status").read_text().splitlines()
-        if line.startswith("CapEff:")
+def path_without(tool):
+    """The search path without the directories that have `tool`."""
+    return os.pathsep.join(
+        directory
+        for directory in os.environ["PATH"].split(os.pathsep)
+        if not (Path(directory) / tool).exists()
     )
-    if int(caps, 16) & ((1 << 12) | (1 << 21)) == (1 << 12) | (1 << 21):
-        return "run this check without CAP_NET_ADMIN and CAP_SYS_ADMIN"
-    return None
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-pnc-", requires=network_privileges) as report:
+    with suite(args, "capsid-pnc-") as report:
         root = report.root
         session = CliSession(
-            args.capsid.resolve(), root, report.directory, args.assets.resolve()
+            args.capsid.resolve(),
+            root,
+            report.directory,
+            args.assets.resolve(),
+            environment={"PATH": path_without("dnsmasq")},
         )
         report.defer(session.stop_daemon)
         session.start()
@@ -53,10 +56,10 @@ def main():
 
         report["pending"] = session.wait(held, 30)
         for entry in report["pending"]:
-            assert "CAP_NET_ADMIN" in entry["blocked"]["reason"], json.dumps(entry)
+            assert "dnsmasq" in entry["blocked"]["reason"], json.dumps(entry)
         assert session.json("ps") == []
         assert not list((root / "attempts").iterdir())
-        report.check("work_waits_for_a_worker_with_network_privileges_and_says_so")
+        report.check("work_waits_for_a_worker_with_network_tools_and_says_so")
 
         for kind in ("service", "job"):
             session.command("workload", "rm", f"private-{kind}", timeout=60)

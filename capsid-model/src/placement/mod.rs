@@ -233,7 +233,7 @@ impl fmt::Display for Refusal {
                 formatter.write_str("placement blocked: no online worker permits public egress")
             }
             Rejection::PrivateNetwork => formatter.write_str(
-                "placement blocked: no online worker supports private networks, which need CAP_NET_ADMIN and CAP_SYS_ADMIN",
+                "placement blocked: no online worker supports private networks, which need ip, nft, dnsmasq, and sysctl on the worker",
             ),
             Rejection::Ingress => {
                 formatter.write_str("placement blocked: no online worker supports published ports")
