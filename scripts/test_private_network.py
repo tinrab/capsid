@@ -244,7 +244,11 @@ def lab(args):
                         lease = json.loads((directory / "network.json").read_bytes())
                         owned = [
                             lease["supervisor"],
-                            *[p for key in ("dns", "gateway") if (p := lease.get(key))],
+                            *[
+                                p
+                                for key in ("dns", "gateway", "uplink_helper")
+                                if (p := lease.get(key))
+                            ],
                         ]
                         snapshot = json.loads((directory / "status.json").read_bytes())
                         assert snapshot["runtime"]["kind"] == "not_started"
@@ -255,10 +259,12 @@ def lab(args):
                         session.wait(
                             lambda: all(not process(identity) for identity in owned)
                         )
-                        with socket.socket(socket.AF_UNIX) as reservation:
-                            reservation.bind(
-                                "\0" + f"capsid-egress-slot-{lease['slot']}"
-                            )
+                        # A confined attempt reserves nothing on the node.
+                        if jailed():
+                            with socket.socket(socket.AF_UNIX) as reservation:
+                                reservation.bind(
+                                    "\0" + f"capsid-egress-slot-{lease['slot']}"
+                                )
                         report.setdefault("failed_setup", []).append(
                             {"checkpoint": point, "snapshot": snapshot, "lease": lease}
                         )

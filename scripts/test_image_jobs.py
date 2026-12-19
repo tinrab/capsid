@@ -165,7 +165,7 @@ def main():
             args.assets.resolve(),
         )
         observer = NodeObserver(session)
-        limits = ResourceLimits()
+        limits = ResourceLimits(root)
         lab = Jobs(session)
         groups = []
 

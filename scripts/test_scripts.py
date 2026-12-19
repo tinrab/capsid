@@ -468,17 +468,23 @@ def main():
         slow = script(
             "slow",
             """export default {
-                async fetch() {
+                async fetch(request, env) {
+                    await env.FILES.put("slow/arrived", "");
                     await new Promise((resolve) => setTimeout(resolve, 15000));
                     return new Response("first");
                 },
             };""",
+            settings='[buckets]\nFILES = "assets"\n',
         )
         deploy(slow)
         known("slow")
         pending = background("script", "fetch", "slow", "/")
-        # Give the request time to reach a host before the next version.
-        time.sleep(2)
+        session.wait(
+            lambda: session.json("bucket", "objects", "assets", "--prefix", "slow/")[
+                "objects"
+            ],
+            timeout=30,
+        )
         deploy(
             script(
                 "slow",

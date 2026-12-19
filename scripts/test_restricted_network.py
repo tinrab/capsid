@@ -1286,7 +1286,8 @@ def inside(report, options):
             enter(upstream.pid, ["ip", "link", "set", "lo", "up"])
             for address in ["1.2.3.4/32", "1.2.3.53/32"]:
                 enter(upstream.pid, ["ip", "addr", "add", address, "dev", "lo"])
-            fixture.command(["ip", "route", "add", "1.2.3.0/24", "via", "10.44.0.2"])
+            # A confined attempt's uplink is ready once it has copied this route.
+            fixture.command(["ip", "route", "add", "default", "via", "10.44.0.2"])
             (root / "configured").touch()
             fixture.wait_for(lambda: (root / "serving").exists())
             if agents:
@@ -1675,23 +1676,18 @@ def main():
             parser.error("--report-dir is required")
         if args.runtime == "docker" and os.geteuid() != 0:
             parser.error("--runtime docker needs real root, as in the test VM")
-        # Jailed supervisors are systemd units: they share the host's PID and
-        # mount namespaces, so a jailed run keeps only the network private. A
-        # container's namespace belongs to the host's user namespace, which must
-        # own the interface the supervisor moves into it.
+        # Supervisors are systemd units: they share the host's PID namespace, and
+        # jailed ones its mount namespace. A container's init lives in the host's
+        # PID namespace too, and its network namespace belongs to the host's user
+        # namespace, which must own the interface the supervisor moves into it.
         host_user = jailed() or args.runtime == "docker"
         private = [] if host_user else ["--user", "--map-root-user", "--mount"]
-        separate_pids = not jailed() and args.runtime != "docker"
         return subprocess.run(
             [
                 "unshare",
                 *private,
                 "--net",
-                # A container's init lives in the host PID namespace, where
-                # the supervisor must see it.
-                *(["--pid"] if separate_pids else []),
                 "--fork",
-                *(["--mount-proc"] if separate_pids else []),
                 "--kill-child=SIGKILL",
                 sys.executable,
                 __file__,

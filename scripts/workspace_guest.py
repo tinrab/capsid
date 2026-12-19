@@ -285,7 +285,9 @@ def storage_guest(work, prepared, disk, guests):
     mounted = storage.request(
         {
             "kind": "mount_volumes",
-            "mounts": [{"device": 0, "target": "/storage", "read_only": False}],
+            "layout": {
+                "mounts": [{"device": 0, "target": "/storage", "read_only": False}]
+            },
         }
     )
     assert mounted == {"kind": "state", "state": {"kind": "ready"}}, mounted

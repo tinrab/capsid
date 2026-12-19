@@ -3,11 +3,13 @@ the pinned wheel, the base image import, the commit step, a host resource watch,
 and the run requests and CLI arguments that start clones of a committed image."""
 
 import json
+import os
 import shutil
 import threading
 import time
 from pathlib import Path
 
+from acceptance_process import stat
 from acceptance_suite import REPO
 from guest_images import STATE_RECORD_VERSION
 
@@ -47,9 +49,11 @@ def commit(session, sandbox, name, written=None):
 
 
 class ResourceLimits:
-    """Sample all host VMMs, including guests still stopping, every 50 ms."""
+    """Sample the VMMs whose supervisors keep their state under `root`, guests
+    still stopping included, every 50 ms."""
 
-    def __init__(self):
+    def __init__(self, root):
+        self.marker = os.fsencode(root) + b"/"
         self.peak_vmm_count = 0
         self.minimum_disk_free_bytes = shutil.disk_usage(REPO).free
         self.error = None
@@ -60,26 +64,26 @@ class ResourceLimits:
     def _run(self):
         try:
             while not self.stopped.is_set():
-                count = 0
-                for path in Path("/proc").glob("[0-9]*/comm"):
-                    try:
-                        if path.read_text().strip() == "firecracker":
-                            fields = (
-                                (path.parent / "stat")
-                                .read_text()
-                                .rsplit(")", 1)[1]
-                                .split()
-                            )
-                            count += fields[0] not in ("Z", "X")
-                    except (FileNotFoundError, ProcessLookupError):
-                        pass
-                self.peak_vmm_count = max(self.peak_vmm_count, count)
+                self.peak_vmm_count = max(self.peak_vmm_count, self._count())
                 self.minimum_disk_free_bytes = min(
                     self.minimum_disk_free_bytes, shutil.disk_usage(REPO).free
                 )
                 self.stopped.wait(0.05)
         except Exception as error:
             self.error = str(error)
+
+    def _count(self):
+        count = 0
+        for path in Path("/proc").glob("[0-9]*/comm"):
+            try:
+                if path.read_text().strip() != "firecracker":
+                    continue
+                state, parent = stat(path.parent.name)[:2]
+                supervisor = Path(f"/proc/{parent}/cmdline").read_bytes()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            count += state not in ("Z", "X") and self.marker in supervisor
+        return count
 
     def valid(self):
         return (

@@ -98,7 +98,7 @@ def main():
         )
         lab = Fixture(session)
         observer = NodeObserver(session)
-        limits = ResourceLimits()
+        limits = ResourceLimits(root)
 
         @report.defer
         def end_owned_processes():

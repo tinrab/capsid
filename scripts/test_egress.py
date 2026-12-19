@@ -659,8 +659,7 @@ def main():
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
-    docker = args.runtime == "docker"
-    if docker and os.geteuid() != 0:
+    if args.runtime == "docker" and os.geteuid() != 0:
         print("BLOCKED: --runtime docker needs real root, as in the test VM")
         return 77
     if not args.inside:
@@ -681,7 +680,7 @@ def main():
                 "--docker-socket",
                 args.docker_socket,
             ],
-            map_root=not docker,
+            map_root=not jailed(),
         )
         return subprocess.run(argv, env=env).returncode
     return lab(args)

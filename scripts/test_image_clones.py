@@ -76,7 +76,7 @@ def main():
             args.assets.resolve(),
         )
         observer = NodeObserver(session)
-        limits = ResourceLimits()
+        limits = ResourceLimits(root)
         fixture = Fixture(session)
         capacity_flag = root / "faults/run_capacity"
 

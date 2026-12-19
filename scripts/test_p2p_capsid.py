@@ -123,7 +123,7 @@ def main():
     ) as report:
         root, output = report.root, report.directory
         started = time.monotonic()
-        limits = ResourceLimits()
+        limits = ResourceLimits(root)
 
         @report.defer
         def resources_used():

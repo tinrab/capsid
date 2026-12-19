@@ -7,6 +7,8 @@ import subprocess
 import threading
 import uuid
 
+from host_prerequisites import jailed
+
 PROBE = """
 probe() {{ name=$1; shift; "$@" >/dev/null 2>&1; echo "$name=$?"; }}
 dev=$(ls /sys/class/net | grep -vx lo | head -n 1)
@@ -41,6 +43,9 @@ probe fixture_link_listener /bin/busybox nc -w 2 10.44.0.1 {port} </dev/null
 
 
 def peer(lease, suffix):
+    # The uplink of a confined attempt copies the node's own address.
+    if not jailed():
+        return "10.44.0.1"
     base = int(ipaddress.IPv4Address("100.127.0.0"))
     return str(ipaddress.IPv4Address(base + lease["slot"] * 4 + suffix))
 

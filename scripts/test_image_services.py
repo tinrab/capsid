@@ -68,7 +68,7 @@ def main():
             args.assets.resolve(),
         )
         observer = NodeObserver(session)
-        limits = ResourceLimits()
+        limits = ResourceLimits(root)
         lab = Fixture(session)
         queue = PreparedQueue(session, root)
 

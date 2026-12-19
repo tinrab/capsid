@@ -6,6 +6,41 @@ import subprocess
 import uuid
 
 from acceptance_http import unused_port
+from host_prerequisites import jailed
+
+
+def node_table(attempt, target):
+    """An attempt's table on the node, which must keep its guest from `target`."""
+    table = "capsid_" + attempt.replace("-", "")
+    kernel = json.loads(
+        subprocess.run(
+            ["nft", "-json", "list", "table", "inet", table],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        ).stdout
+    )
+    elements = next(
+        row["set"]["elem"]
+        for row in kernel["nftables"]
+        if row.get("set", {}).get("name") == "protected4"
+    )
+    assert target in elements, kernel
+    assert any(
+        any(
+            expr.get("match", {}).get("left", {}).get("meta", {}).get("key")
+            == "oifname"
+            for expr in row.get("rule", {}).get("expr", [])
+        )
+        and any(
+            expr.get("match", {}).get("left", {}).get("payload", {}).get("field")
+            == "saddr"
+            and expr["match"].get("right") == "@protected4"
+            for expr in row.get("rule", {}).get("expr", [])
+        )
+        for row in kernel["nftables"]
+    ), kernel
+    return kernel
 
 
 def run(session, root, report, instance, definition):
@@ -134,35 +169,9 @@ def run(session, root, report, instance, definition):
     after = json.loads((session.root / "network-protected.json").read_text())
     assert target in after["addresses"]
     attempt = instance["attempt"]
-    table = "capsid_" + attempt.replace("-", "")
-    kernel = json.loads(
-        subprocess.run(
-            ["nft", "-json", "list", "table", "inet", table],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        ).stdout
-    )
-    elements = next(
-        row["set"]["elem"]
-        for row in kernel["nftables"]
-        if row.get("set", {}).get("name") == "protected4"
-    )
-    assert target in elements, kernel
-    assert any(
-        any(
-            expr.get("match", {}).get("left", {}).get("meta", {}).get("key")
-            == "oifname"
-            for expr in row.get("rule", {}).get("expr", [])
-        )
-        and any(
-            expr.get("match", {}).get("left", {}).get("payload", {}).get("field")
-            == "saddr"
-            and expr["match"].get("right") == "@protected4"
-            for expr in row.get("rule", {}).get("expr", [])
-        )
-        for row in kernel["nftables"]
-    ), kernel
+    # A confined node has no table of its own: a running guest keeps the protected
+    # addresses it started with, and only the proxy sees new ones.
+    kernel = node_table(attempt, target) if jailed() else None
 
     # Opening the cluster made the worker reconnect, and its gateway answers 503
     # until it can ask the controller again.
@@ -175,8 +184,8 @@ def run(session, root, report, instance, definition):
     assert "allowed-page" in session.command(
         "exec", instance["id"], "--", "/bin/cat", "/state/result"
     )
-    direct_denied = session.execute(*direct, expected=1)
-    assert "allowed-page" not in direct_denied.stdout
+    direct_after = session.execute(*direct, expected=1 if jailed() else 0)
+    assert ("allowed-page" in direct_after.stdout) != jailed()
     assert b"PUBLIC-MANAGEMENT" in publication()
     assert "PUBLIC-READY" in session.command("logs", public["id"])
     copied = report / "protected-public-result"
@@ -218,16 +227,22 @@ def run(session, root, report, instance, definition):
                 "denied": denied.stderr,
                 "public_instance": public["id"],
                 "public_attempt": public["attempt"],
-                "direct_denied": direct_denied.stderr,
+                "direct_after": direct_after.stderr,
                 "broker_denied": broker_denied.stderr,
                 "broker_requests": broker_count,
                 "published_port": published_port,
                 "checks": [
                     "public_destination_reachable_before_peer_configuration",
-                    "running_guest_node_firewall_updated_before_cluster_activation_returns",
+                    *(
+                        [
+                            "running_guest_node_firewall_updated_before_cluster_activation_returns",
+                            "public_guest_direct_connection_is_denied_after_peer_configuration",
+                        ]
+                        if jailed()
+                        else []
+                    ),
                     "existing_proxy_rejects_newly_protected_peer_destination",
                     "same_attempt_preserves_management_and_saved_result",
-                    "public_guest_direct_connection_is_denied_after_peer_configuration",
                     "published_port_logs_and_file_copy_survive_protection_update",
                     "broker_rejects_protected_destination_without_upstream_dispatch",
                 ],
@@ -236,4 +251,5 @@ def run(session, root, report, instance, definition):
         )
         + "\n"
     )
-    return "running_guests_protect_new_peer_endpoint_for_direct_proxy_and_broker_without_replacement"
+    reach = "direct_proxy_and_broker" if jailed() else "proxy_and_broker"
+    return f"running_guests_protect_new_peer_endpoint_for_{reach}_without_replacement"

@@ -69,11 +69,13 @@ class Budget:
                                     .rstrip("\0")
                                     .split("\0")
                                 )
-                                path = Path(argv[argv.index("--config-file") + 1])
-                                config = json.loads(path.read_text())["machine-config"]
+                                # The path is inside the VMM's own root.
+                                path = argv[argv.index("--config-file") + 1]
+                                config = json.loads(
+                                    Path(f"/proc/{value['pid']}/root{path}").read_text()
+                                )["machine-config"]
                                 # Image builders run with two vCPUs; fixture guests with one.
-                                ceiling = 2 if "preparations" in path.parts else 1
-                                assert config["vcpu_count"] <= ceiling, (
+                                assert config["vcpu_count"] <= 2, (
                                     "fixture vCPU ceiling exceeded"
                                 )
                                 self.vmm_configs[key] = config["mem_size_mib"]

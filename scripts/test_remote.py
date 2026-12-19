@@ -461,7 +461,6 @@ def main():
         )
         node.wait(lambda: fetch(node_port) == b"forwarded\n")
         remember(node.root, identities, ("attempts",))
-        remote("forward", "http", "0:2222", expected=FAILURE)
         forwarding_log = directory / "forward.err"
         with forwarding_log.open("wb") as error:
             forwarding = subprocess.Popen(
@@ -493,16 +492,18 @@ def main():
             while part := stream.recv(65536):
                 response += part
             assert response.split(b"\r\n\r\n", 1)[1] == payload
+        # Any port may be forwarded but the guest API's.
         old_http = node.inspect("http")
         connection = UnixHTTP(node.socket_path)
         try:
             connection.request(
                 "GET",
-                f"/v1/instances/{old_http['id']}/tcp/2222",
+                f"/v1/instances/{old_http['id']}/tcp/7377",
                 headers={"Connection": "upgrade", "Upgrade": "capsid-tcp-v1"},
             )
             response = connection.getresponse()
-            assert response.status == 403 and b"not declared" in response.read()
+            refusal = response.read()
+            assert b"rejected the forwarding" in refusal, (response.status, refusal)
         finally:
             connection.close()
         remote("stop", "http")

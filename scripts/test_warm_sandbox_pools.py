@@ -94,7 +94,7 @@ def main():
             output,
             args.assets.resolve(),
         )
-        observer, limits = NodeObserver(session), ResourceLimits()
+        observer, limits = NodeObserver(session), ResourceLimits(root)
         lab = Fixture(session)
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
         command_completion = {}

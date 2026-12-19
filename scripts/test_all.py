@@ -247,6 +247,12 @@ ROOT = [
     ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
     ("ingress-jailed", "jailed", "test_remote_ingress.py", []),
     ("private-network-jailed", "jailed", "test_private_network.py", []),
+    (
+        "restricted-workloads-jailed",
+        "jailed",
+        "test_restricted_network.py",
+        ["--vm", "--broker", "--workloads", "--scripts"],
+    ),
 ]
 
 
