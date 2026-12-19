@@ -512,7 +512,8 @@ def main():
                     return new Response("fine");
                 },
             };""",
-            settings="[limits]\ncpu_ms = 100\nmemory_mib = 32\n",
+            # Enough CPU time to reach the memory limit on a busy host.
+            settings="[limits]\ncpu_ms = 1000\nmemory_mib = 32\n",
         )
         deploy(limited)
         known("limited")

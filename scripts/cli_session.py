@@ -33,6 +33,10 @@ EXIT_CODES = {
 FAILURE = frozenset(EXIT_CODES.values())
 
 
+# Longer than the CLI waits for a launch, so that its own failure shows.
+COMMAND_TIMEOUT = 330
+
+
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path, timeout=5):
         super().__init__("capsid", timeout=timeout)
@@ -94,7 +98,7 @@ class CliSession:
         view.environment = {**self.environment, "CAPSID_CREDENTIALS": str(credentials)}
         return view
 
-    def command(self, *argv, expected=0, timeout=60, input=None):
+    def command(self, *argv, expected=0, timeout=COMMAND_TIMEOUT, input=None):
         return self.execute(
             *argv, expected=expected, timeout=timeout, input=input
         ).stdout
@@ -105,7 +109,7 @@ class CliSession:
         self.command(*scope, "image", "import", archive, "--name", name, timeout=300)
         return name
 
-    def json(self, *argv, expected=0, timeout=60, input=None):
+    def json(self, *argv, expected=0, timeout=COMMAND_TIMEOUT, input=None):
         """Runs a command with --json and parses its output."""
         return json.loads(
             self.command(
@@ -113,7 +117,7 @@ class CliSession:
             )
         )
 
-    def execute(self, *argv, expected=0, timeout=60, input=None):
+    def execute(self, *argv, expected=0, timeout=COMMAND_TIMEOUT, input=None):
         """Retain both output streams when the diagnostic itself is under test.
 
         `expected` is an exit code, a set of them such as `FAILURE`, or None to
