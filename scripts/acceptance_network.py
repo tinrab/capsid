@@ -5,9 +5,11 @@ import json
 import os
 import select
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 # The namespace a suite re-executed itself from, so the inner run can tell it is
@@ -137,42 +139,58 @@ def serve_http(log, ipv6=False):
         server.serve_forever()
 
 
+def dns_reply(request):
+    """The reply to one query, or None for what is not one. Deliberately gives a
+    private A record, proving that packet filtering still applies after resolution."""
+    if len(request) < 17 or request[4:6] != b"\x00\x01":
+        return None
+    cursor, labels = 12, []
+    while cursor < len(request) and request[cursor]:
+        size = request[cursor]
+        if size > 63 or cursor + size + 1 >= len(request):
+            return None
+        labels.append(request[cursor + 1 : cursor + 1 + size])
+        cursor += size + 1
+    if cursor + 5 > len(request):
+        return None
+    address = {
+        b"public.capsid.test": "93.184.216.34",
+        b"private.capsid.test": "10.0.0.1",
+    }.get(b".".join(labels).lower())
+    ipv4 = request[cursor + 1 : cursor + 5] == b"\x00\x01\x00\x01"
+    count = 1 if address and ipv4 else 0
+    header = request[:2] + struct.pack("!5H", 0x8180, 1, count, 0, 0)
+    answer = b""
+    if count:
+        answer = (
+            b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 5, 4) + socket.inet_aton(address)
+        )
+    return header + request[12 : cursor + 5] + answer
+
+
+class DnsStream(socketserver.StreamRequestHandler):
+    def handle(self):
+        while len(size := self.rfile.read(2)) == 2:
+            reply = dns_reply(self.rfile.read(int.from_bytes(size)))
+            if reply is None:
+                return
+            self.wfile.write(struct.pack("!H", len(reply)) + reply)
+
+
 def serve_dns(address="172.30.0.1"):
-    # A bounded deterministic DNS fixture. Deliberately returns a private A
-    # record, proving that packet filtering still applies after resolution.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+    """A deterministic DNS fixture. A resolver forwards a query over the transport
+    it arrived on, so this answers over UDP and TCP."""
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server,
+        socketserver.ThreadingTCPServer((address, 53), DnsStream) as streams,
+    ):
         server.bind((address, 53))
+        threading.Thread(target=streams.serve_forever, daemon=True).start()
         print("READY", flush=True)
         while True:
             request, peer = server.recvfrom(512)
-            if len(request) < 17 or request[4:6] != b"\x00\x01":
-                continue
-            cursor, labels = 12, []
-            while cursor < len(request) and request[cursor]:
-                size = request[cursor]
-                if size > 63 or cursor + size + 1 >= len(request):
-                    break
-                labels.append(request[cursor + 1 : cursor + 1 + size])
-                cursor += size + 1
-            else:
-                if cursor + 5 > len(request):
-                    continue
-                name = b".".join(labels).lower()
-                address = {
-                    b"public.capsid.test": "93.184.216.34",
-                    b"private.capsid.test": "10.0.0.1",
-                }.get(name)
-                ipv4 = request[cursor + 1 : cursor + 5] == b"\x00\x01\x00\x01"
-                count = 1 if address and ipv4 else 0
-                header = request[:2] + struct.pack("!5H", 0x8180, 1, count, 0, 0)
-                answer = b""
-                if count:
-                    answer = (
-                        b"\xc0\x0c"
-                        + struct.pack("!HHIH", 1, 1, 5, 4)
-                        + socket.inet_aton(address)
-                    )
-                server.sendto(header + request[12 : cursor + 5] + answer, peer)
+            if (reply := dns_reply(request)) is not None:
+                server.sendto(reply, peer)
 
 
 def ready(process):
