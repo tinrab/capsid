@@ -1,0 +1,169 @@
+---
+title: Build an operator
+description: Declare a kind of your own, reconcile its objects with a script that starts sandboxes for them, and let a tenant create objects without any other rights.
+---
+
+In this guide, a platform project declares a kind, `counter`, and a script that reconciles it: for each `counter` object, the script starts a job that prints the object's `count`, and reports back in the object's status.
+A tenant in a project below creates `counter` objects with a token that can do nothing else.
+
+You need a cluster with the [network API](/docs/installation#use-capsid-from-another-machine) on, since the tenant's token reaches it over the network, and two projects, `platform` and `platform/acme` below it:
+
+```sh
+capsid project create platform
+capsid project create platform/acme
+```
+
+## Write the script
+
+The script starts two jobs for each object, and removes one of them itself when the object goes.
+It names the object as the owner of both, so Capsid removes the other one.
+
+```toml title="counter/script.toml"
+name = "counter"
+
+[sandboxes]
+max = 2
+vcpus = 2
+memory_mib = 512
+images = ["docker.io/library/python:3.13-slim"]
+```
+
+```js title="counter/index.js"
+export default {
+  async reconcile(object, env, ctx) {
+    const job = (name) => ({
+      name,
+      kind: 'job',
+      image: 'docker.io/library/python:3.13-slim',
+      egress: 'none',
+      argv: ['python3', '-c', `print(${object.spec.count})`],
+      resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
+    });
+    const exists = async (name) => {
+      try {
+        await env.SANDBOXES.get(name);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const counted = `counter-${object.name}`;
+    const kept = `${counted}-kept`;
+
+    if (object.removing_since !== null) {
+      if (await exists(counted)) {
+        await env.SANDBOXES.remove(counted);
+        return { after_ms: 1000 };
+      }
+      ctx.release('counter');
+      return;
+    }
+
+    ctx.finalize('counter');
+    for (const name of [counted, kept]) {
+      if (!(await exists(name))) {
+        await env.SANDBOXES.create(name, job(name), { owner: object.id });
+      }
+    }
+    ctx.status({ ready: true, observed_generation: object.generation });
+  },
+};
+```
+
+The handler gets the whole object each time and checks what exists before it creates anything, so running it twice for the same object does no harm.
+`ctx.finalize('counter')` holds the object's removal until the handler calls `ctx.release('counter')`, after it has removed its job.
+[Reconcile](/docs/reference/script#reconcile) lists when the handler runs.
+
+Deploy it:
+
+```sh
+capsid --project platform script deploy counter
+```
+
+## Declare the kind
+
+```toml title="counter.toml"
+name = "counter"
+script = "counter"
+
+[schema]
+type = "object"
+required = ["count"]
+properties.count = { type = "integer", minimum = 0 }
+```
+
+```sh
+capsid --project platform kind deploy counter.toml
+```
+
+`platform` and every project below it can now create `counter` objects, and the script gets each one.
+
+## Give a tenant the kind
+
+Make a role that writes objects and nothing else, and a token for `platform/acme` that holds it on the kind:
+
+```sh
+capsid --project platform role create counter-writer --action object.read --action object.write
+capsid --project platform/acme token create acme \
+  --role counter-writer --on kind/counter --credentials acme.json
+```
+
+The tenant adds the credentials as a context:
+
+```sh
+capsid context add acme --credentials acme.json
+```
+
+The token can't list workloads or start sandboxes: `capsid --context acme workload ls` is refused.
+
+## Create an object
+
+```toml title="one.toml"
+kind = "counter"
+name = "one"
+
+[spec]
+count = 3
+```
+
+```sh
+capsid --context acme object apply one.toml
+```
+
+A spec that the schema refuses, such as `count = "three"`, fails with the reason, `/count` and what it should be, and nothing is created.
+
+Within a few seconds, the script has run:
+
+```sh
+capsid --context acme --json object get counter one
+```
+
+The object now has a `status` of `{"ready": true, "observed_generation": 1}` and `finalizers` of `["counter"]`.
+The script now has two sandboxes, `counter-one` and `counter-one-kept`, which `env.SANDBOXES.list()` returns.
+
+Change `count` and apply the file again: `generation` grows to 2, and the handler runs for the object again.
+
+## Remove it
+
+```sh
+capsid --context acme object rm counter one
+```
+
+The object stays with a `removing_since` while the script removes `counter-one`, then goes once the script releases its finalizer.
+Capsid then removes `counter-one-kept`, which the object owned.
+
+If the script were gone, the object would wait forever; `capsid object rm counter one --force`, run by someone who holds `kind.write` on `platform`, drops its finalizers.
+
+## Clean up
+
+A script can't go while a kind names it, and a kind can't go while it has objects:
+
+```sh
+capsid --project platform kind rm counter
+capsid --project platform script rm counter
+```
+
+## Next
+
+- [Kinds](/docs/reference/kinds) lists every field, limit, and route, and which records an object can own.
+- `capsid.objects("counter")` in the [Python SDK](/docs/reference/python-sdk#objects-of-kinds) applies, reads, and watches objects from Python.

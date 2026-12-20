@@ -11,6 +11,7 @@ use capsid_model::{
         Subject, SubjectKind, SubjectTarget, Verb,
     },
     ca::Kind,
+    kind::kind_of_access_id,
     time::UnixMillis,
 };
 use rusqlite::{Connection, params, types::FromSql};
@@ -111,6 +112,10 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.id = r.object_id))
             OR (r.object_kind = 'workspace' AND NOT EXISTS (SELECT 1 FROM workspaces o
                 WHERE o.id = r.object_id AND o.state <> 'removed'))
+            OR (r.object_kind = 'kind' AND NOT EXISTS (SELECT 1 FROM kinds o
+                WHERE o.id = r.object_id))
+            OR (r.object_kind = 'object' AND NOT EXISTS (SELECT 1 FROM custom_objects o
+                WHERE o.kind || '/' || o.id = r.object_id))
             OR (r.object_kind = 'secret' AND NOT EXISTS (SELECT 1 FROM managed_secrets o
                 WHERE o.name = r.object_id AND o.project = r.project))
             OR (r.subject_kind = 'token' AND NOT EXISTS (SELECT 1 FROM api_tokens t
@@ -520,6 +525,16 @@ fn reaches(relationship: &Relationship, object: &Object, path: &[ProjectId]) -> 
         ObjectKind::Project => path
             .iter()
             .any(|project| relationship.object == Object::project(*project)),
+        // A grant on a kind is made in a project, and reaches the kind and
+        // its objects there and below.
+        ObjectKind::Kind => {
+            let within = relationship
+                .project
+                .is_none_or(|project| path.contains(&project));
+            let of_kind = object.kind == ObjectKind::Object
+                && kind_of_access_id(&object.id) == Some(relationship.object.id.as_str());
+            within && (relationship.object == *object || of_kind)
+        }
         _ => relationship.object == *object,
     }
 }
@@ -750,6 +765,31 @@ impl ControllerStore {
                     name: project.name,
                 })
             }
+            (ObjectKind::Kind, Some(name)) => {
+                let kind = self.find_kind(name)?;
+                Ok(Resolved {
+                    object: Object {
+                        kind: ObjectKind::Kind,
+                        id: kind.id.to_string(),
+                    },
+                    project: Some(self.project()),
+                    name: kind.name,
+                })
+            }
+            (ObjectKind::Object, Some(name)) => {
+                let (kind, name) = name.split_once('/').ok_or_else(|| {
+                    StoreError::invalid(format!("an object is named KIND/NAME: {name}"))
+                })?;
+                let object = self.find_custom_object(kind, name)?;
+                Ok(Resolved {
+                    object: Object {
+                        kind: ObjectKind::Object,
+                        id: object.access_id(),
+                    },
+                    project: Some(object.project),
+                    name: format!("{}/{}", object.kind_name, object.name),
+                })
+            }
             (kind, Some(name)) => {
                 let (resource, query) = record_query(kind).ok_or_else(|| {
                     StoreError::invalid(format!("roles are not granted on one {kind}"))
@@ -757,6 +797,25 @@ impl ControllerStore {
                 self.resolve_record(kind, resource, query, name)
             }
             (kind, None) => Err(StoreError::invalid(format!("name the {kind}"))),
+        }
+    }
+
+    // An object of a kind, or its kind when no object has the name yet, since
+    // a write then creates it.
+    pub fn resolve_custom_object(&self, target: &str) -> Result<Resolved> {
+        let object = ObjectTarget {
+            kind: ObjectKind::Object,
+            name: Some(target.to_owned()),
+        };
+        match self.resolve_object(&object) {
+            Err(error) if error.is_not_found() => {
+                let kind = target.split_once('/').map_or(target, |(kind, _)| kind);
+                self.resolve_object(&ObjectTarget {
+                    kind: ObjectKind::Kind,
+                    name: Some(kind.to_owned()),
+                })
+            }
+            resolved => resolved,
         }
     }
 

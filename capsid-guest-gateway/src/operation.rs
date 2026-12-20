@@ -5,7 +5,7 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, CallId, CheckpointId, FunctionId, InstanceId, Name, RequestId,
+    AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, Name, RequestId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
     ca::SignRequest,
     event,
@@ -13,6 +13,7 @@ use capsid_model::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
+    kind::{PutFinalizer, PutStatus, WorkClaim},
     kms,
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
@@ -223,6 +224,36 @@ pub enum ScriptOperation {
     Caller {
         script: String,
     },
+
+    // The objects of a kind of the host's project that the script reconciles,
+    // waiting while none changed.
+    Work {
+        script: String,
+
+        kind: String,
+
+        claim: WorkClaim,
+    },
+
+    Status {
+        script: String,
+
+        kind: String,
+
+        object: CustomObjectId,
+
+        status: PutStatus,
+    },
+
+    Finalizer {
+        script: String,
+
+        kind: String,
+
+        object: CustomObjectId,
+
+        finalizer: PutFinalizer,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +367,10 @@ impl GuestOperation {
                 Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
             }
             Self::Service { wait_ms, .. }
+            | Self::Script(ScriptOperation::Work {
+                claim: WorkClaim { wait_ms, .. },
+                ..
+            })
             | Self::Function(
                 FunctionOperation::Next { wait_ms, .. }
                 | FunctionOperation::Stream {
@@ -377,6 +412,10 @@ pub enum ChildOperation {
         request: RequestId,
 
         spec: Box<Spec>,
+
+        // The object of a kind that owns the child, which a script names.
+        #[serde(default)]
+        owner: Option<CustomObjectId>,
     },
 
     List,

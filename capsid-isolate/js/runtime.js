@@ -1394,6 +1394,7 @@
 
   const METADATA_PREFIX = guest.metadataPrefix;
   const REQUEST_HEADER = guest.requestHeader;
+  const OWNER_HEADER = guest.ownerHeader;
 
   const quoteEtag = (etag) => {
     const text = String(etag);
@@ -1641,12 +1642,20 @@
     const path = (name) => `/children/${encodeURIComponent(String(name))}`;
     const read = (target) => guestJson("GET", target, undefined, binding);
     // A change carries a request ID, so the gateway answers a retry once.
-    const change = (method, target, value) =>
+    const change = (method, target, value, headers = {}) =>
       guestJson(method, target, value, binding, {
-        headers: { [REQUEST_HEADER]: randomUUID() },
+        headers: { [REQUEST_HEADER]: randomUUID(), ...headers },
       });
     return Object.freeze({
-      create: (name, manifest) => change("POST", "/children", { ...manifest, name: String(name) }),
+      // A kind's script names the object that owns the sandbox, which goes
+      // once the object is gone.
+      create: (name, manifest, { owner } = {}) =>
+        change(
+          "POST",
+          "/children",
+          { ...manifest, name: String(name) },
+          owner === undefined ? {} : { [OWNER_HEADER]: String(owner) },
+        ),
       get: (name, { waitMs } = {}) => read(`${path(name)}${query({ wait_ms: waitMs })}`),
       list: () => read("/children"),
       remove: (name) => change("DELETE", path(name)),
@@ -2257,6 +2266,43 @@
     run.answer?.cancel(reason).catch(ignored);
   };
 
+  // Runs `reconcile` for an object and answers with what it asked for, which
+  // the host writes back once the handler returns.
+  const reconcile = async (id, event, handler, ctx) => {
+    if (typeof handler?.reconcile !== "function")
+      throw new TypeError("the script exports no reconcile handler");
+    const asked = { finalize: [], release: [] };
+    const object = Object.freeze({
+      ...event,
+      status: event.status ?? null,
+      finalizers: Object.freeze(event.finalizers ?? []),
+      removing_since: event.removing_since ?? null,
+    });
+    const result = await handler.reconcile(
+      object,
+      env,
+      Object.freeze({
+        ...ctx,
+        status(status) {
+          asked.status = status;
+        },
+        finalize(name) {
+          asked.finalize.push(String(name));
+        },
+        release(name) {
+          asked.release.push(String(name));
+        },
+      }),
+    );
+    const again = result?.after_ms;
+    if (again !== undefined && again !== null) {
+      if (!Number.isSafeInteger(again) || again < 0)
+        throw new TypeError("after_ms is a whole number of milliseconds");
+      asked.after_ms = again;
+    }
+    await respond(id, event, new Response(JSON.stringify(asked)));
+  };
+
   // Runs one event for invocation `id` and reports through the ops: the
   // response or the failure, then the end of its `waitUntil` work. `body` is
   // null, bytes, or the number of a body to read. An eviction belongs to no
@@ -2301,6 +2347,8 @@
           if (typeof handler?.event !== "function")
             throw new TypeError("the script exports no event handler");
           await handler.event(Object.freeze(event), env, ctx);
+        } else if (kind === "reconcile") {
+          await reconcile(id, event, handler, ctx);
         } else {
           if (typeof handler?.scheduled !== "function")
             throw new TypeError("the script exports no scheduled handler");

@@ -38,7 +38,7 @@ An action is a kind and a verb, such as `instance.exec`.
 
 The kinds are:
 
-- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, `egress`, `route`
+- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, `egress`, `route`
 - **To manage it:** `project`, `token`, `oidc`, `session`, `api_key`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
 - **For the whole cluster:** `cluster`, `metrics`
 
@@ -74,7 +74,7 @@ It belongs to the project you create it in, and you can grant it there and below
 | `project` or `project/NAME` | That project, and the ones below it |
 | `instance/web`, for example | That one object                     |
 
-You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, and `ca`.
+You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, and `ca`.
 A token with grants only on some objects sees only those in lists.
 
 You can't give away more than you have.
@@ -115,6 +115,23 @@ People of a project's provider see that project and the ones below; those of the
 Removing a provider removes the grants to its people and groups.
 
 `admin` and `operator` include `oidc.*` and `session.*`, to manage providers and end anyone's session.
+
+## Kinds and objects
+
+`kind.read` and `kind.write` cover declaring and removing [kinds](/docs/reference/kinds), and `object.read` and `object.write` cover the objects of every kind.
+`viewer` reads both, and `member` and `admin` write both.
+
+A grant on `kind/NAME` applies to the kind and to its objects in the project you grant it in and the projects below.
+A grant on `object/KIND/NAME` applies to that one object.
+To let a tenant write the objects of one kind and nothing else:
+
+```sh
+capsid --project platform role create counter-writer --action object.read --action object.write
+capsid --project platform/acme access grant counter-writer --on kind/counter --to token/acme
+```
+
+The kind's script writes an object's status and finalizers through its script host, without a grant.
+`capsid object rm --force`, which drops finalizers, also takes `kind.write` on the kind in the project that declares it.
 
 ## Scripts
 

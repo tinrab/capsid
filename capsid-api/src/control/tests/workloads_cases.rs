@@ -14,6 +14,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     spec: world.service.clone(),
                     expect: None,
                 },
+                owner: None,
             },
             &mut world.core,
         ),

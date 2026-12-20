@@ -29,6 +29,8 @@ If you need those, use a [service](/docs/concepts/workloads) or a [function](/do
 A script can also export classes whose objects keep state per key, such as one object per chat room with its own SQLite database.
 Those are [durables](/docs/concepts/durables), and the same script hosts run them.
 
+A script can reconcile the objects of a [kind](/docs/concepts/kinds) that your project declares: Capsid calls it with each object, and it builds what the object asks for.
+
 ## Deploying
 
 `capsid script deploy` uploads your files.
@@ -51,4 +53,5 @@ Scripts of different projects never share a host.
 ## Next
 
 - [Run JavaScript handlers](/docs/guides/run-javascript-handlers) deploys a script, routes requests to it, and sizes its host.
+- [Build an operator](/docs/guides/build-an-operator) reconciles the objects of a kind with a script.
 - The [reference](/docs/reference/script) lists the APIs and limits.

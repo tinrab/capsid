@@ -46,22 +46,23 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field         | Meaning                                                                                                         |
-| ------------- | --------------------------------------------------------------------------------------------------------------- |
-| `name`        | Required                                                                                                        |
-| `main`        | The module that exports the handlers, `index.js` by default                                                     |
-| `modules`     | The module files to deploy, relative to `script.toml`; by default every module file in the folder               |
-| `crons`       | Up to 4 cron expressions, in UTC                                                                                |
-| `events`      | The kinds of the project's [events](#events) that the `event` handler gets                                      |
-| `[vars]`      | Plain values for `env`, up to 5 KiB each                                                                        |
-| `[secrets]`   | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                              |
-| `[durables]`  | [Durable classes](#durables) for `env`, by class name                                                           |
-| `[buckets]`   | [Buckets](#buckets) for `env`, by bucket name                                                                   |
-| `[kms]`       | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` for only what reveals no plaintext and signs nothing |
-| `[ca]`        | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots   |
-| `[functions]` | [Functions](#functions) for `env`, by function name                                                             |
-| `[sandboxes]` | A budget for the script's [sandboxes](#sandboxes)                                                               |
-| `[limits]`    | See [Limits](#limits)                                                                                           |
+| Field          | Meaning                                                                                                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------- |
+| `name`         | Required                                                                                                        |
+| `main`         | The module that exports the handlers, `index.js` by default                                                     |
+| `modules`      | The module files to deploy, relative to `script.toml`; by default every module file in the folder               |
+| `crons`        | Up to 4 cron expressions, in UTC                                                                                |
+| `events`       | The kinds of the project's [events](#events) that the `event` handler gets                                      |
+| `events_below` | Whether the `event` handler also gets those kinds from the projects below, `false` by default                   |
+| `[vars]`       | Plain values for `env`, up to 5 KiB each                                                                        |
+| `[secrets]`    | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                              |
+| `[durables]`   | [Durable classes](#durables) for `env`, by class name                                                           |
+| `[buckets]`    | [Buckets](#buckets) for `env`, by bucket name                                                                   |
+| `[kms]`        | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` for only what reveals no plaintext and signs nothing |
+| `[ca]`         | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots   |
+| `[functions]`  | [Functions](#functions) for `env`, by function name                                                             |
+| `[sandboxes]`  | A budget for the script's [sandboxes](#sandboxes)                                                               |
+| `[limits]`     | See [Limits](#limits)                                                                                           |
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
@@ -118,6 +119,7 @@ export default {
 `scheduled` runs for each cron, once, on one of the host's replicas.
 If no replica was up for a while, only the latest missed time runs.
 `event` gets the project's [events](#events) of the kinds `events` lists.
+`reconcile` gets the objects of the [kinds](/docs/reference/kinds) whose `script` names this one, as [Reconcile](#reconcile) describes.
 
 `ctx.waitUntil(promise)` lets work go on after the response is sent, with its body.
 `request.signal` aborts when the client leaves.
@@ -430,6 +432,8 @@ capsid role create tenants --action project.write --action profile.read --action
 capsid access grant tenants --to script/backend
 ```
 
+A kind's script sends `x-capsid-owner: OBJECT_ID` when it creates a workload, a volume, or a bucket, so that the record goes with the object, as [Owners](/docs/reference/kinds#owners) describes.
+
 Like a token of its project, a script sees that project and the ones below it.
 The [activity log](/docs/concepts/usage-and-events) names it as `script NAME (ID)`.
 A grant belongs to the script, not a version, so a deploy or a rollback keeps it, and removing the script removes its grants.
@@ -465,7 +469,7 @@ export default {
 
 | Method                                      | What it does                                                                  |
 | ------------------------------------------- | ----------------------------------------------------------------------------- |
-| `create(name, manifest)`                    | Starts a sandbox from a [manifest](/docs/reference/manifest) as JSON          |
+| `create(name, manifest, {owner})`           | Starts a sandbox from a [manifest](/docs/reference/manifest) as JSON          |
 | `get(name, {waitMs})`                       | Its inspection; for a job, waits up to `waitMs` for it to finish              |
 | `list()`                                    | The script's sandboxes                                                        |
 | `logs(name, {offset, waitMs})`              | `text` and `next_offset` of its output from `offset`                          |
@@ -476,6 +480,7 @@ export default {
 These are the [guest API's children](/docs/reference/guest-api#child-sandboxes), and the same rules hold, except that a script's sandboxes belong to the script, not to a replica of the host: every replica sees the same ones, the budget counts them all, and they stay when a replica restarts.
 They can bind only the buckets and functions the script binds, read only the event kinds it lists, and reach no further than the host's egress.
 Removing the script removes its sandboxes.
+A kind's script can pass `owner`, the ID of one of the kind's objects, and the sandbox then also goes when the object goes, as [Owners](/docs/reference/kinds#owners) describes.
 
 ## Events
 
@@ -496,6 +501,57 @@ An event has `sequence`, `at`, `kind`, `object`, `name`, `change`, `state`, and 
 One replica of the host delivers a script's events at a time; another takes over 30 seconds after it stops asking.
 A handler that throws gets the same event again, up to 5 times, a second longer each time, and then the host skips it and logs a warning.
 A handler can get an event twice when its replica stops after the handler and before it reports how far it got, so write handlers that can run again.
+
+With `events_below = true`, the handler also gets those kinds of events from the projects below the script's own.
+It then gets only the kinds whose records the script's [roles](#the-project-api) let it read in its own project, such as `instance` events with `instance.read`, and that holds for its own project's events too.
+`events_below` needs `events`.
+
+## Reconcile
+
+A [kind](/docs/reference/kinds) names the script that reconciles its objects, and the script exports `reconcile`:
+
+```js title="index.js"
+export default {
+  async reconcile(object, env, ctx) {
+    if (object.removing_since !== null) {
+      await env.SANDBOXES.remove(`counter-${object.name}`).catch(() => {});
+      ctx.release('counter');
+      return;
+    }
+    ctx.finalize('counter');
+    // Start or change what the object's spec asks for here.
+    ctx.status({ ready: true, observed_generation: object.generation });
+    return { after_ms: 60000 };
+  },
+};
+```
+
+`object` has the fields of an [object](/docs/reference/kinds#an-objects-fields) as it is now, with `status` and `removing_since` set to `null` and `finalizers` to `[]` when it has none.
+Reconciling is level-triggered: the handler gets the whole object, not what changed, and does whatever it takes to make the cluster match its spec.
+It should do nothing when the cluster matches already, since it runs again for the same object.
+
+| On `ctx`         | Does                                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
+| `status(value)`  | Sets the object's status, any JSON up to 64 KiB                        |
+| `finalize(name)` | Holds the object's removal under `name` until the script releases it   |
+| `release(name)`  | Lets go of the removal under `name`; the object goes with the last one |
+| `waitUntil`      | As for the other handlers                                              |
+
+The host writes the status and the finalizers once the handler returns, and only if it returns without throwing.
+It writes the status only if it differs, and with the object's revision as the handler saw it, so a status written for an object that changed in the meantime fails, and the handler runs again.
+Returning `{ after_ms }` asks for the handler to run for the object again after that many milliseconds.
+
+The handler runs for an object:
+
+- after its spec changes, after it's created, and after someone removes it, but not after its own status or finalizer writes;
+- for every object of the kind when a replica of the host takes the kind over, and again every `resync_every_ms` of the kind;
+- when the `after_ms` it returned has passed;
+- after it threw: a second later, then two, doubling up to five minutes, separately for each object, until it returns or the object changes.
+
+One replica of the host reconciles a kind at a time, and holds it for 30 seconds after it last asked for objects; another takes over after that.
+The replica gets up to 100 changed objects at once and starts each handler on its own, so a handler that takes long holds up only its own object.
+The handler runs for one object at a time: a change that arrives while it runs waits for it to end.
+While a [budget](/docs/reference/profiles#budgets) of the project's scripts is used up, no handler runs.
 
 ## Durable objects
 

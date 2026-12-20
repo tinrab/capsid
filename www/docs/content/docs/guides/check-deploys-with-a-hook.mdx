@@ -35,7 +35,7 @@ The request has these fields:
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |
-| `operation`  | `deploy`, `create`, `run`, `function`, or `pool`                     |
+| `operation`  | `deploy`, `create`, `run`, `function`, `pool`, or `object`           |
 | `project`    | The project it's for, such as `platform/team`                        |
 | `principal`  | Who's asking                                                         |
 | `request_id` | The request's ID                                                     |
@@ -50,7 +50,7 @@ capsid --project platform script deploy policy
 capsid --project platform hook set image-policy --script image-policy
 ```
 
-It now sees every deploy, create, and run, and every [function](/docs/reference/function) and [pool](/docs/reference/pool) that someone deploys.
+It now sees every deploy, create, and run, every [function](/docs/reference/function) and [pool](/docs/reference/pool) that someone deploys, and every [object](/docs/reference/kinds) that someone applies, whose `spec` is the object's.
 To ask it about some of them only, list them, such as `--on deploy,run`.
 
 ## Try it

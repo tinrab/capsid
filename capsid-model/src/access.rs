@@ -38,6 +38,11 @@ named_enum! {
         Script = "script",
         // A project's admission hooks, and the events they record.
         Hook = "hook",
+        // The kinds a project declares, which its scripts reconcile.
+        Kind = "kind",
+        // The objects of those kinds; a grant on a kind reaches its objects in
+        // the project it was made in and below.
+        Object = "object",
         Volume = "volume",
         Backup = "backup",
         Checkpoint = "checkpoint",
@@ -90,6 +95,8 @@ impl ObjectKind {
                 | Self::Function
                 | Self::Durable
                 | Self::Script
+                | Self::Kind
+                | Self::Object
                 | Self::Volume
                 | Self::Backup
                 | Self::Checkpoint
@@ -255,7 +262,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 23] = [
+const PROJECT_KINDS: [ObjectKind; 25] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -263,6 +270,8 @@ const PROJECT_KINDS: [ObjectKind; 23] = [
     ObjectKind::Function,
     ObjectKind::Durable,
     ObjectKind::Script,
+    ObjectKind::Kind,
+    ObjectKind::Object,
     ObjectKind::Volume,
     ObjectKind::Backup,
     ObjectKind::Checkpoint,

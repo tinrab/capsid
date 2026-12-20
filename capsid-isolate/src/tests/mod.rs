@@ -15,7 +15,8 @@ use std::{
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    ProjectId, event,
+    CustomObjectId, KindId, ProjectId, event,
+    kind::CustomObject,
     script::{Limits, LoadedVersion, Module, ModuleKind},
     time::UnixMillis,
 };
@@ -792,6 +793,73 @@ async fn test_an_event_runs_the_event_handler_and_fails_without_one() -> Result 
         Limits::default(),
     )?;
     let answer = invoke(&pool, &unhandled, Event::Delivered(Box::new(event))).await?;
+    assert!(matches!(answer, Answer::Failed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_reconcile_answers_with_the_status_finalizers_and_wait_it_asked_for() -> Result {
+    let pool = pool()?;
+    let reconciler = version(
+        vec![esm(
+            "index.js",
+            r#"export default { reconcile(object, env, ctx) {
+                if (object.removing_since !== null) {
+                    ctx.release("counter");
+                    return;
+                }
+                ctx.status({ observed_generation: object.generation, count: object.spec.count });
+                ctx.finalize("counter");
+                return { after_ms: 5000 };
+            } };"#,
+        )],
+        Limits::default(),
+    )?;
+    let object: CustomObject = serde_json::from_value(serde_json::json!({
+        "id": CustomObjectId::new(),
+        "kind": KindId::new(),
+        "kind_name": "counter",
+        "project": ProjectId::DEFAULT,
+        "name": "one",
+        "spec": { "count": 3 },
+        "generation": 2,
+        "revision": 4,
+        "created_at": 1,
+        "updated_at": 1,
+    }))?;
+    let answer = invoke(
+        &pool,
+        &reconciler,
+        Event::Reconcile(Box::new(object.clone())),
+    )
+    .await?;
+    let asked: serde_json::Value = serde_json::from_str(&body(&response(answer)?))?;
+    assert_eq!(
+        asked,
+        serde_json::json!({
+            "status": { "observed_generation": 2, "count": 3 },
+            "finalize": ["counter"],
+            "release": [],
+            "after_ms": 5000,
+        })
+    );
+
+    let removing = CustomObject {
+        removing_since: Some(UnixMillis::from_ms(2)),
+        ..object.clone()
+    };
+    let answer = invoke(&pool, &reconciler, Event::Reconcile(Box::new(removing))).await?;
+    let asked: serde_json::Value = serde_json::from_str(&body(&response(answer)?))?;
+    assert_eq!(
+        asked,
+        serde_json::json!({ "finalize": [], "release": ["counter"] })
+    );
+
+    let unhandled = version(
+        vec![esm("index.js", "export default {};")],
+        Limits::default(),
+    )?;
+    let answer = invoke(&pool, &unhandled, Event::Reconcile(Box::new(object))).await?;
     assert!(matches!(answer, Answer::Failed));
     Ok(())
 }

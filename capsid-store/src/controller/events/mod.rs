@@ -586,6 +586,27 @@ pub(crate) fn record<T: Evented>(
     )
 }
 
+// The event of a record that is gone.
+pub(crate) fn removed<T: Evented>(
+    connection: &Connection,
+    record: &T,
+    at: UnixMillis,
+) -> Result<()> {
+    append(
+        connection,
+        Some(record.state()),
+        Draft {
+            project: record.project(),
+            kind: T::KIND,
+            object: record.object(),
+            name: record.name(),
+            state: REMOVED.to_owned(),
+            details: Vec::new(),
+        },
+        at,
+    )
+}
+
 // Something done to a record that changes no field of it, such as a
 // preemption or one of a workload's actions.
 pub(crate) fn noted<T: Evented>(

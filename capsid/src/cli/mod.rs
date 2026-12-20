@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
     daemon, dataset, dev, doctor, durable, egress, events, function, hook, identity, image,
-    instance, issuer, job_group, keyring, kms, ledger, limits, log_sink, mcp, node, oidc,
+    instance, issuer, job_group, keyring, kind, kms, ledger, limits, log_sink, mcp, node, oidc,
     output::Output, peer, pending, pool, price, private_network, profile, project, proxy, recovery,
     registry, route, script, secret, service, session, sign_in, ssh, token, top, usage, volume,
     workload, workspace,
@@ -25,7 +25,7 @@ Commands are listed by concept:
   Images               image pull commit build pool bundle
   Repositories         dev
   Resources            volume dataset bucket network route key certificate secret kms ca issuer
-                       keyring identity egress workspace ledger hook log-sink
+                       keyring identity egress workspace ledger hook kind object log-sink
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        top pending doctor version
   People               login logout whoami session oidc token access role
@@ -233,6 +233,18 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
+        about = "Kinds that a project declares, with a schema and the script that reconciles their objects"
+    )]
+    Kind(kind::Command),
+
+    #[command(
+        subcommand,
+        about = "Objects of the kinds that this project or a project above declares"
+    )]
+    Object(kind::ObjectCommand),
+
+    #[command(
+        subcommand,
         about = "Workload identity: the keys that sign each attempt's tokens and certificates, and the documents verifiers read"
     )]
     Identity(identity::Command),
@@ -354,6 +366,8 @@ impl DaemonCommands {
             Self::Key(command) => route::run_key(command, client, output).await,
             Self::Certificate(command) => certificate::run(command, client, output).await,
             Self::Hook(command) => hook::run(command, client, output).await,
+            Self::Kind(command) => kind::run(command, client, output).await,
+            Self::Object(command) => kind::run_object(command, client, output).await,
             Self::Identity(command) => identity::run(command, client, output).await,
             Self::LogSink(command) => log_sink::run(command, client, output).await,
             Self::Registry(command) => registry::run(command, client, output).await,

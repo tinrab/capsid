@@ -49,6 +49,8 @@ capsid_core::uuid_id!(
     SessionId,
     PassId,
     SharedAddressId,
+    KindId,
+    CustomObjectId,
 );
 
 #[cfg(feature = "sql")]
@@ -98,6 +100,8 @@ capsid_core::sql_text!(
     SessionId,
     PassId,
     SharedAddressId,
+    KindId,
+    CustomObjectId,
 );
 
 impl ProjectId {

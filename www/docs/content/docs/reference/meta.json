@@ -13,6 +13,7 @@
     "pool",
     "function",
     "script",
+    "kinds",
     "route",
     "edge-address",
     "egress-policy",

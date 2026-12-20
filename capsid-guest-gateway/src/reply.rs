@@ -6,6 +6,7 @@ use capsid_model::{
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
+    kind::{CustomObject, Work},
     kms,
     private_network::ServiceView,
     script::{Claimed, EventLease, HostView, LoadedVersion},
@@ -49,6 +50,10 @@ pub enum GuestReply {
 
     // A script of the host's project, which acts with its own roles.
     Script(ScriptId),
+
+    Work(Work),
+
+    CustomObject(Box<CustomObject>),
 
     Token(Token),
 
@@ -157,6 +162,8 @@ replies! {
     ScriptVersion(version) => LoadedVersion = *version;
     Claimed(claimed) => Claimed = claimed;
     EventLease(lease) => EventLease = lease;
+    Work(work) => Work = work;
+    CustomObject(object) => CustomObject = *object;
     Token(token) => Token = token;
     Certificate(certificate) => Certificate = *certificate;
     Secrets(secrets) => SecretValues = secrets;

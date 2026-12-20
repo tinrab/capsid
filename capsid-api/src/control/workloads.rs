@@ -7,6 +7,7 @@ use capsid_model::{
     InstanceId, JobRunId, Name, RequestId, Valid,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
+    kind::Owned,
     workload::{
         DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest, RemoveRequest,
         RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest, Workload,
@@ -15,7 +16,7 @@ use capsid_model::{
 use capsid_store::{ActionRun, ControllerStore};
 use capsid_workload::{inspect, reconcile_system};
 
-use crate::control::secrets::require_no_restart;
+use crate::control::{kinds::Owner, secrets::require_no_restart};
 
 // The inspection a mutation answers with, carrying what its request selected.
 fn submission(
@@ -43,6 +44,8 @@ fn job_submission(
 
 pub(crate) struct Deploy {
     pub request: DeployRequest,
+
+    pub owner: Option<Owner>,
 }
 
 impl Request for Deploy {
@@ -55,30 +58,40 @@ impl Request for Deploy {
     }
 
     fn run(self, mut context: Context<'_>) -> Result<Inspection> {
-        let request = self.request;
-        let spec = Valid::create(request.spec)?;
-        if let Some(workload) = context
-            .store
-            .replay_deploy_workload(request.request_id, &spec)?
-        {
-            return submission(context.root, context.store, workload, request.request_id);
-        }
-
-        admit(&mut context, &spec)?;
-        let mut workload = context.store.deploy_workload_expecting(
-            request.request_id,
-            spec,
-            request.expect,
-            context.wall,
+        Owner::check(self.owner, context.store)?;
+        let inspection = deploy(&mut context, self.request)?;
+        Owner::own(
+            self.owner,
+            context.store,
+            Owned::Workload(inspection.workload.id),
         )?;
-        // A new system workload answers with its workers' replicas, so the
-        // deploy follows them instead of an empty workload.
-        if workload.system {
-            reconcile_system(&mut context, &workload)?;
-            workload = context.store.find_workload(workload.id)?;
-        }
-        submission(context.root, context.store, workload, request.request_id)
+        Ok(inspection)
     }
+}
+
+fn deploy(context: &mut Context<'_>, request: DeployRequest) -> Result<Inspection> {
+    let spec = Valid::create(request.spec)?;
+    if let Some(workload) = context
+        .store
+        .replay_deploy_workload(request.request_id, &spec)?
+    {
+        return submission(context.root, context.store, workload, request.request_id);
+    }
+
+    admit(context, &spec)?;
+    let mut workload = context.store.deploy_workload_expecting(
+        request.request_id,
+        spec,
+        request.expect,
+        context.wall,
+    )?;
+    // A new system workload answers with its workers' replicas, so the
+    // deploy follows them instead of an empty workload.
+    if workload.system {
+        reconcile_system(context, &workload)?;
+        workload = context.store.find_workload(workload.id)?;
+    }
+    submission(context.root, context.store, workload, request.request_id)
 }
 
 // What a deploy checks before the store accepts it; a plan checks the same.

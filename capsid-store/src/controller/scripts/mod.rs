@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, access, authorities, durables, events, functions, kms,
+        ControllerStore, access, authorities, durables, events, functions, kinds, kms,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -492,6 +492,13 @@ impl ControllerStore {
             )));
         }
 
+        if let Some(kind) = kinds::kind_of_script(&tx, script.project, script.name.as_str())? {
+            return Err(StoreError::conflict(format!(
+                "kind {kind} is reconciled by script {}; remove the kind first",
+                script.name
+            )));
+        }
+
         if script.state != ScriptState::Removed {
             script.state = ScriptState::Removed;
             script.active = None;
@@ -538,6 +545,7 @@ impl ControllerStore {
                 crons: active.map_or_default(|version| version.spec.crons.clone()),
                 cron_slots: script.cron_slots.clone(),
                 events: active.map_or_default(|version| version.spec.events.clone()),
+                kinds: kinds::kinds_of_script(&self.connection, project, script.name.as_str())?,
                 validating: all
                     .iter()
                     .filter(|version| version.state == VersionState::Validating)

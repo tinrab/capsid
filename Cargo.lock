@@ -2059,6 +2059,7 @@ dependencies = [
  "capsid-placement",
  "capsid-protocol",
  "capsid-worker-journal",
+ "jsonschema",
  "rusqlite",
  "serde",
  "serde_json",

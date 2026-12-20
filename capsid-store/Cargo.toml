@@ -27,6 +27,7 @@ capsid-model = { workspace = true, features = ["sql"] }
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-worker-journal.workspace = true
+jsonschema.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

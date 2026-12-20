@@ -1,0 +1,147 @@
+---
+title: Kinds
+description: The files for capsid kind deploy and capsid object apply, the fields of an object, how objects are removed, and how a kind's script owns what it creates.
+---
+
+A kind is a type of record that a project declares, with a JSON Schema for its specs and the [script](/docs/reference/script#reconcile) that reconciles them.
+Its records are objects: a member writes an object's `spec`, and the kind's script brings the cluster to match it and writes the object's `status`.
+
+## The kind file
+
+```toml title="counter.toml"
+name = "counter"
+script = "counter"
+resync_every_ms = 600000
+
+[schema]
+type = "object"
+required = ["count"]
+properties.count = { type = "integer", minimum = 0 }
+```
+
+```sh
+capsid kind deploy counter.toml
+```
+
+| Field             | Meaning                                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------------------- |
+| `name`            | Required; a name in lowercase that isn't one of Capsid's own [kinds of records](/docs/reference/roles#actions) |
+| `script`          | Required; a script of the same project, whose `reconcile` handler gets the objects                             |
+| `resync_every_ms` | How often the script gets every object again: 60,000 (a minute) to 86,400,000 (a day), 600,000 by default      |
+| `[schema]`        | Required; the JSON Schema, draft 2020-12, that each object's `spec` must match                                 |
+
+`capsid kind deploy` with the name of a kind that exists changes its script, its resync, or its schema.
+A new schema doesn't check the objects that exist: the script gets them as they are.
+A schema can `$ref` only its own parts; a reference to anything outside it fails, and so does a schema that doesn't compile.
+
+A kind is usable in its project and in every project below it.
+A project can't declare a kind that a project above or below it declares already, so a name means one kind along a path of projects.
+`capsid kind ls` lists the kinds the project can use: its own and those of the projects above.
+
+`capsid kind rm NAME` removes a kind of this project once it has no objects.
+A script that a kind names can't be removed until the kind is gone.
+
+## The object file
+
+```toml title="one.toml"
+kind = "counter"
+name = "one"
+
+[spec]
+count = 3
+```
+
+```sh
+capsid object apply one.toml
+capsid object get counter one
+capsid object ls counter
+capsid object rm counter one
+```
+
+`capsid object apply` creates the object in the selected project, or changes its spec.
+The spec goes through the project's [admission hooks](/docs/guides/check-deploys-with-a-hook), as the operation `object`, and then the kind's schema, which refuses a spec that doesn't match with the first three reasons.
+`--if-revision N` refuses the change with `conflict` if the object is at another revision; `--if-revision 0` creates it only if it doesn't exist.
+`capsid object ls KIND` lists the kind's objects in the selected project.
+
+## An object's fields
+
+| Field                      | Meaning                                                                                   |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
+| `id`                       | The object's ID                                                                           |
+| `kind`, `kind_name`        | The kind's ID and name                                                                    |
+| `project`                  | The project the object is in                                                              |
+| `name`                     | Its name, unique among the kind's objects in the project                                  |
+| `spec`                     | What the caller wants                                                                     |
+| `status`                   | What the kind's script wrote; only the script writes it                                   |
+| `generation`               | Starts at 1 and grows each time the spec changes                                          |
+| `revision`                 | Starts at 1 and grows with every write: spec, status, finalizers, or removal              |
+| `finalizers`               | Names under which the kind's script holds the object's removal; only the script sets them |
+| `removing_since`           | When someone removed it; the object stays until its finalizers are gone                   |
+| `created_at`, `updated_at` | Milliseconds since the Unix epoch                                                         |
+
+Applying the same spec again changes nothing and returns the object as it is.
+Each change is an event of the kind `object`, named `KIND/NAME`, which `capsid events --kind object` shows.
+
+## Removal
+
+`capsid object rm KIND NAME` sets `removing_since`.
+An object without finalizers goes at once.
+One with finalizers stays, refusing changes to its spec, until the kind's script lets go of each of them; then it goes, and so does everything it [owns](#owners).
+
+`--force` drops the finalizers, so the object goes at once.
+It is for an object whose script is gone or broken: the script gets no chance to clean up what it made outside Capsid.
+It takes `kind.write` on the kind in the project that declares it, so a tenant who writes objects can't force one.
+
+`capsid project purge` starts removing every object of the project and waits for their finalizers, as it waits for anything else it can't remove yet.
+Then it removes the project's kinds, then its scripts.
+
+## Owners
+
+A kind's script can name one of the kind's objects as the owner of a record it creates.
+Capsid removes owned records once their owner is gone.
+
+| Record   | How the script names the owner                                                      |
+| -------- | ----------------------------------------------------------------------------------- |
+| Sandbox  | `env.SANDBOXES.create(name, manifest, { owner: object.id })`                        |
+| Workload | The `x-capsid-owner: OBJECT_ID` header on `POST /v1/workloads` through `env.CAPSID` |
+| Volume   | The same header on `POST /v1/volumes`                                               |
+| Bucket   | The same header on `POST /v1/buckets`                                               |
+
+The header is refused unless the request comes from a script, and the owner is refused unless:
+
+- the script is the one that reconciles the object's kind, in the kind's own project;
+- the record is created in the object's project or a project below it;
+- the object isn't being removed.
+
+The inspection of an owned workload, volume, or bucket shows its owner as `owner`.
+The leader looks for owned records whose owner is gone every second, and removes workloads first, then volumes, then buckets.
+A record that can't be removed yet, such as a volume that something still mounts, is tried again on the next pass.
+
+## Limits
+
+| Limit                                 | Value  |
+| ------------------------------------- | ------ |
+| Kinds a project declares              | 64     |
+| Objects of one kind in one project    | 1,000  |
+| A kind's schema                       | 64 KiB |
+| An object's spec                      | 64 KiB |
+| An object's status                    | 64 KiB |
+| Finalizers on one object              | 16     |
+| Objects the script gets in one answer | 100    |
+
+## Access
+
+Kinds take the actions `kind.read` and `kind.write`, and objects `object.read` and `object.write`; [Roles](/docs/reference/roles#kinds-and-objects) says where a grant on them applies.
+
+## API
+
+| Method and route                              | Does                                            |
+| --------------------------------------------- | ----------------------------------------------- |
+| `GET /v1/kinds`                               | Lists the kinds the project can use             |
+| `GET /v1/kinds/{name}`                        | Returns a kind                                  |
+| `POST /v1/kinds/{name}`                       | Declares or changes a kind: `{"spec": …}`       |
+| `POST /v1/kinds/{name}/remove`                | Removes a kind                                  |
+| `GET /v1/kinds/{kind}/objects`                | Lists the kind's objects                        |
+| `GET /v1/kinds/{kind}/objects/{name}`         | Returns an object                               |
+| `POST /v1/kinds/{kind}/objects/{name}`        | Applies `{"request_id", "spec", "if_revision"}` |
+| `POST /v1/kinds/{kind}/objects/{name}/remove` | Removes an object: `{"force": false}`           |

@@ -56,7 +56,7 @@ const RUNNING: &str = concat!(
 
 // What a project still holds, by kind: a query for up to ten live records,
 // by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 22] = [
+const CONTENTS: [(&str, &str); 24] = [
     (
         "projects",
         "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
@@ -100,6 +100,15 @@ const CONTENTS: [(&str, &str); 22] = [
         "durable sandboxes",
         "SELECT key FROM durables
         WHERE project = ?1 AND key IS NOT NULL ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "objects",
+        "SELECT kind_name FROM (SELECT json_extract(record, '$.kind_name') || '/' || name AS kind_name
+        FROM custom_objects WHERE project = ?1) ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "kinds",
+        "SELECT name FROM kinds WHERE project = ?1 ORDER BY 1 LIMIT 10",
     ),
     (
         "functions",
@@ -166,7 +175,7 @@ const CONTENTS: [(&str, &str); 22] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 15] = [
+const LEFTOVERS: [&str; 16] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM route_passes WHERE project = ?1",
     "DELETE FROM counters WHERE project = ?1",
@@ -184,6 +193,7 @@ const LEFTOVERS: [&str; 15] = [
     "DELETE FROM bundles WHERE project = ?1",
     "DELETE FROM checkpoint_keys WHERE project = ?1",
     "DELETE FROM project_keys WHERE project = ?1",
+    "DELETE FROM owned WHERE project = ?1",
 ];
 
 // Deepest first, so that one pass deletes a purged subtree from the bottom up.

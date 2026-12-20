@@ -11,6 +11,7 @@ use capsid_model::{
     AttemptId, Instance, RequestId,
     function::{Place, StreamPage, StreamRequest},
     job::State,
+    kind::Owned,
     logs::LogStream,
     time::UnixMillis,
     workload::{Inspection, Workload},
@@ -56,9 +57,26 @@ pub fn execute(
     now: UnixMillis,
 ) -> Result<GuestReply> {
     match operation {
-        ChildOperation::Spawn { request, spec } => {
+        ChildOperation::Spawn {
+            request,
+            spec,
+            owner,
+        } => {
+            let owner = match (owner, parent) {
+                (None, _) => None,
+                (Some(object), Parent::Script { script, .. }) => {
+                    store.check_owner(script, *object)?;
+                    Some((script, *object))
+                }
+                (Some(_), Parent::Instance(_)) => {
+                    return Err(Error::denied("only the script of a kind names an owner"));
+                }
+            };
             let child = ChildDefinition::create(parent, (**spec).clone())?;
             let child = store.spawn_child(parent, *request, child, now)?;
+            if let Some((script, object)) = owner {
+                store.own(script, object, Owned::Workload(child.workload.id))?;
+            }
             describe(root, store, &child.name, child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(

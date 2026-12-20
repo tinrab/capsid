@@ -89,9 +89,10 @@ use crate::{
     access::Rule,
     control::{
         access, authorities, buckets, bundles, checkpoints, commits, datasets, durables, egress,
-        events, functions, groups, hooks, images, instances, issuers, kms as kms_keys, ledgers,
-        log_sinks, networks, oidc as oidc_providers, pools, profiles, projects, registry_logins,
-        relocations, scripts, secrets, tokens, top, usage, volumes, workloads, workspaces,
+        events, functions, groups, hooks, images, instances, issuers, kinds, kms as kms_keys,
+        ledgers, log_sinks, networks, oidc as oidc_providers, pools, profiles, projects,
+        registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes, workloads,
+        workspaces,
     },
     server,
     testing::{caller, root},

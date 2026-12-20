@@ -85,6 +85,7 @@ routes! {
         ACME_ACCOUNT_REMOVE = "/v1/certificates/acme/remove";
         API_KEYS = "/v1/api-keys";
         HOOKS = "/v1/hooks";
+        KINDS = "/v1/kinds";
         LOG_SINK = "/v1/log-sink";
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
@@ -309,6 +310,12 @@ routes! {
 
         HOOK, hook = "/v1/hooks/{name}" (name);
         HOOK_REMOVE, hook_remove = "/v1/hooks/{name}/remove" (name);
+
+        KIND, kind = "/v1/kinds/{name}" (name);
+        KIND_REMOVE, kind_remove = "/v1/kinds/{name}/remove" (name);
+        KIND_OBJECTS, kind_objects = "/v1/kinds/{kind}/objects" (kind);
+        KIND_OBJECT, kind_object = "/v1/kinds/{kind}/objects/{name}" (kind, name);
+        KIND_OBJECT_REMOVE, kind_object_remove = "/v1/kinds/{kind}/objects/{name}/remove" (kind, name);
 
         BUCKET, bucket = "/v1/buckets/{target}" (target);
         BUCKET_REMOVE, bucket_remove = "/v1/buckets/{target}/remove" (target);

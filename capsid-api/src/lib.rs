@@ -27,6 +27,7 @@ mod images;
 mod instances;
 mod issuers;
 mod keyring;
+mod kinds;
 mod kms;
 mod layers;
 mod ledgers;

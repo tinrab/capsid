@@ -2,7 +2,7 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Instance, InstanceSpec, RequestId, RevisionId, autoscale,
+    CustomObjectId, Instance, InstanceSpec, RequestId, RevisionId, autoscale,
     job::Run,
     publication::Publication,
     run::{RunSource, RunStage},
@@ -84,6 +84,10 @@ pub struct Inspection {
     pub acquisition: Option<Acquisition>,
 
     pub instance: Option<Instance>,
+
+    // The object of a kind that owns it, which it goes with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<CustomObjectId>,
 }
 
 #[derive(Serialize, Deserialize)]
