@@ -32,7 +32,6 @@ EXIT_CODES = {
 # Any failure of Capsid itself, for a command whose category the check leaves open.
 FAILURE = frozenset(EXIT_CODES.values())
 
-
 # Longer than the CLI waits for a launch, so that its own failure shows.
 COMMAND_TIMEOUT = 330
 

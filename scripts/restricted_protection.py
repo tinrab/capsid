@@ -185,7 +185,7 @@ def run(session, root, report, instance, definition):
         "exec", instance["id"], "--", "/bin/cat", "/state/result"
     )
     direct_after = session.execute(*direct, expected=1 if jailed() else 0)
-    assert ("allowed-page" in direct_after.stdout) != jailed()
+    assert ("allowed-page" in direct_after.stdout) == (not jailed())
     assert b"PUBLIC-MANAGEMENT" in publication()
     assert "PUBLIC-READY" in session.command("logs", public["id"])
     copied = report / "protected-public-result"

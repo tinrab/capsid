@@ -80,7 +80,7 @@ impl Transport for Router {
             let delay = match &request {
                 Request::InstallSnapshot(_) => members.snapshot_delay,
                 Request::AppendEntries(append) => {
-                    members.entry_delay * u32::try_from(append.entries.len()).unwrap_or(u32::MAX)
+                    append.entries.iter().map(|_| members.entry_delay).sum()
                 }
                 Request::Vote(_) | Request::ReadIndex => Duration::ZERO,
             };

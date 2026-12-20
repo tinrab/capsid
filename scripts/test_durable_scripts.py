@@ -274,14 +274,11 @@ def cluster_suite(args):
             )
             return current if whole else None
 
+        # The host that is ready first owns every shard until the other is.
         def spread():
-            # The host that is ready first owns every shard until the other is.
-            current = replicated()
-            return (
-                current
-                if current and len({shard["owner"]["node"] for shard in current}) > 1
-                else None
-            )
+            current = replicated() or []
+            owners = {shard["owner"]["node"] for shard in current}
+            return current if len(owners) > 1 else None
 
         placed = session.wait(spread, timeout=300)
         alpha = shard_of("alpha", SHARDS)

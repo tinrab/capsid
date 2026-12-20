@@ -50,8 +50,6 @@ async fn test_a_follower_refuses_a_proposal_and_names_the_leader() -> Result {
     Ok(())
 }
 
-// A follower that has not applied the leader's latest change, such as a token
-// revocation, waits for it before a read instead of answering from its replica.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_follower_far_behind_catches_up_over_a_slow_connection() -> Result {
     let cluster = Cluster::create(Timing {
@@ -70,6 +68,8 @@ async fn test_a_follower_far_behind_catches_up_over_a_slow_connection() -> Resul
     cluster.converge(&[lagging], &expected).await
 }
 
+// A follower that has not applied the leader's latest change, such as a token
+// revocation, waits for it before a read instead of answering from its replica.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_lagging_follower_reads_after_the_leaders_latest_change() -> Result {
     let cluster = Cluster::create(TIMING)?;
