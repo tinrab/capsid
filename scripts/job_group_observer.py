@@ -1,7 +1,6 @@
 """Correlate group reservations with actual application VMM process identities."""
 
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -9,7 +8,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-from acceptance_process import identity, process
+from acceptance_process import identity, process, stat
 
 
 class GroupObserver:
@@ -34,23 +33,21 @@ class GroupObserver:
         actual = []
         for entry in Path("/proc").glob("[0-9]*"):
             try:
-                if Path(os.readlink(entry / "exe")).name != "firecracker":
+                if (entry / "comm").read_text().strip() != "firecracker":
                     continue
-                arguments = (entry / "cmdline").read_bytes().split(b"\0")
-                if b"--api-sock" not in arguments:
+                # A VMM's own arguments name paths in its root; the task that
+                # supervises it names the worker's state directory.
+                parent = Path("/proc", stat(entry.name)[1])
+                arguments = (parent / "cmdline").read_text().split("\0")
+                if not {"--state-dir", "--attempt"} <= set(arguments):
                     continue
-                endpoint = Path(
-                    os.fsdecode(arguments[arguments.index(b"--api-sock") + 1])
-                )
+                state = arguments[arguments.index("--state-dir") + 1]
+                attempt = arguments[arguments.index("--attempt") + 1]
                 for worker in self.workers:
-                    try:
-                        relative = endpoint.relative_to(worker.root / "attempts")
-                    except ValueError:
-                        continue
-                    actual.append(
-                        (relative.parts[0], identity(int(entry.name)), worker.root)
-                    )
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    if state == str(worker.root):
+                        record = identity(int(entry.name))
+                        actual.append((attempt, record, worker.root))
+            except (FileNotFoundError, ProcessLookupError):
                 continue
         # Creation commits before fork. Refresh after enumerating processes so a
         # newly accepted VM cannot be mistaken for an unowned process.
