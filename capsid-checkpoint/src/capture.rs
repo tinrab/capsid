@@ -6,12 +6,18 @@ use std::{
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{files, units::mib};
+use capsid_core::{
+    files,
+    units::{GIB, MIB, mib},
+};
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, secret::sealed_length};
+use capsid_host::{
+    StateRoot,
+    secret::{SealingKey, sealed_length},
+};
 use capsid_model::{
     CheckpointId, RuntimeMode,
-    checkpoint::{Artifact, Compatibility, Manifest},
+    checkpoint::{Artifact, Compatibility, Manifest, Modified, Purpose},
     versions,
 };
 use capsid_protocol::{
@@ -22,13 +28,13 @@ use capsid_runtime::{
     Channel,
     firecracker::{
         self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
-        VmState,
     },
     label,
 };
 use capsid_transfer::{MANIFEST, inspect_artifact, modified, open_file};
 
 use crate::{
+    gate::Gate,
     keys,
     ledger::{self, Reservation},
     manifest::{CaptureIntent, compatibility, validate},
@@ -38,6 +44,10 @@ use crate::{
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 
 const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;
+
+// The most that a save copies while its sandbox stands still, where files can't
+// share blocks.
+const MAX_COPIED_BYTES: u64 = GIB;
 
 struct Sources {
     compatibility: Compatibility,
@@ -64,9 +74,12 @@ pub fn reserve(
         ));
     }
 
-    let private_bytes = open_file(&root.instance(config.instance).private_disk())?
-        .metadata()?
-        .len();
+    let private = root.instance(config.instance).private_disk();
+    if intent.purpose == Purpose::Save {
+        check_copied(config, vm, &private)?;
+    }
+
+    let private_bytes = open_file(&private)?.metadata()?.len();
     // The plain memory in the stage, the sealed copies, and, unless the
     // checkpoint stays in place, the clones of the disk and the volumes that
     // the opened copy keeps with the memory.
@@ -75,7 +88,7 @@ pub fn reserve(
         .saturating_add(sealed_length(memory))
         .saturating_add(sealed_length(private_bytes))
         .saturating_add(RESERVE_SLACK_BYTES);
-    if !intent.in_place {
+    if !intent.purpose.in_place() {
         needed = needed.saturating_add(private_bytes);
         for index in 0..config.spec.mounts.len() {
             let volume = open_file(&vm.join(firecracker::volume_disk(index)))?
@@ -98,15 +111,44 @@ pub fn reserve(
     )
 }
 
-// Captures the VM into the space that `reserve` promised, sealed under the
-// key the worker handed over.
-pub fn capture(
+// Refuses a save that would keep its sandbox from running for long, every time.
+fn check_copied(config: &SupervisorConfig, vm: &Path, private: &Path) -> Result<()> {
+    let mut copied = capsid_host::cloned_bytes(private, vm)?;
+    for index in 0..config.spec.mounts.len() {
+        copied += capsid_host::cloned_bytes(&vm.join(firecracker::volume_disk(index)), vm)?;
+    }
+
+    if copied > MAX_COPIED_BYTES {
+        return Err(Error::unsupported(format!(
+            "files can't share blocks on the filesystem of the worker's state directory, so the \
+             sandbox would stand still while {} MiB of its disks are copied; Btrfs and XFS can",
+            copied.div_ceil(MIB)
+        )));
+    }
+    Ok(())
+}
+
+// What a capture took from the VM, which needs that no longer to finish.
+pub struct Staged {
+    key: SealingKey,
+    sources: Sources,
+    stage: PathBuf,
+
+    // The files to seal, with their names in the checkpoint.
+    files: Vec<(PathBuf, String)>,
+
+    left_volumes: Vec<Modified>,
+}
+
+// Captures the VM into the space that `reserve` promised. One that keeps running
+// does so from here on.
+pub fn stage(
     root: &StateRoot,
     config: &SupervisorConfig,
     vm: &Path,
     intent: &CaptureIntent,
-    _reserved: &Reservation,
-) -> Result<Manifest> {
+    gate: &Gate,
+) -> Result<Staged> {
     let disk = root.instance(config.instance).private_disk();
     let destination = root.checkpoint(intent.id);
     if destination.try_exists()? {
@@ -117,97 +159,124 @@ pub fn capture(
     let sources = inspect_sources(root, config)?;
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
-    quiesce(config, vm, intent.id)?;
-    pause_and_snapshot(vm, CHECKPOINT_STAGE)?;
+    let announced = intent.purpose != Purpose::Save;
+    let status = prepare(config, vm, intent.id, announced, gate)?;
+    confirm_quiesced(config, &status, intent.id)?;
+    pause_and_snapshot(vm, CHECKPOINT_STAGE, gate)?;
+    let mounted: Vec<_> = (0..config.spec.mounts.len())
+        .map(firecracker::volume_disk)
+        .collect();
     // The paused guest's memory expects the volumes as they are now; they
     // must reach the disk with it.
-    for index in 0..config.spec.mounts.len() {
-        open_file(&vm.join(firecracker::volume_disk(index)))?.sync_all()?;
+    for name in &mounted {
+        open_file(&vm.join(name))?.sync_all()?;
     }
 
     // The guest stays paused, so its disks hold still while they are cloned
     // for the opened copy. An idle checkpoint seals its private disk in place
     // and leaves its volumes where they are.
-    let mut sealed = vec![
+    let mut files = vec![
         (stage.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
         (stage.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE.to_owned()),
     ];
-    if intent.in_place {
-        sealed.push((disk, PRIVATE_DISK.to_owned()));
+    let mut left_volumes = Vec::new();
+    if intent.purpose.in_place() {
+        files.push((disk, PRIVATE_DISK.to_owned()));
+        for name in &mounted {
+            left_volumes.push(modified(&vm.join(name))?);
+        }
     } else {
         let mut disks = vec![(disk, PRIVATE_DISK.to_owned())];
-        disks.extend((0..config.spec.mounts.len()).map(|index| {
-            let name = firecracker::volume_disk(index);
-            (vm.join(&name), name)
-        }));
+        disks.extend(mounted.into_iter().map(|name| (vm.join(&name), name)));
         for (source, name) in disks {
             let clone = stage.join(&name);
             capsid_host::clone_private(&source, &clone, None)?.sync_all()?;
-            sealed.push((clone, name));
+            files.push((clone, name));
         }
     }
 
     // What the checkpoint keeps is staged, so a sandbox that goes on can run
     // while it is sealed.
     if intent.keep_running {
-        release(config, vm, intent.id, true)?;
+        release(config, vm, intent.id, true, gate)?;
     }
-
-    for (source, name) in &sealed {
-        keys::seal(
-            &key,
-            keys::binding(intent.id, name)?,
-            source,
-            &destination.join(name),
-        )?;
-    }
-
-    let mounted = (0..config.spec.mounts.len()).map(firecracker::volume_disk);
-    let (mut volumes, mut left_volumes) = (Vec::new(), Vec::new());
-    if intent.in_place {
-        left_volumes = mounted
-            .map(|name| modified(&vm.join(name)))
-            .collect::<Result<_>>()?;
-    } else {
-        volumes = mounted
-            .map(|name| inspect_artifact(&destination.join(name)))
-            .collect::<Result<_, _>>()?;
-    }
-
-    let manifest = Manifest {
-        mode: config.mode,
-        version: versions::CHECKPOINT,
-        id: intent.id,
-        project: config.project,
-        instance: config.instance,
-        source_attempt: config.attempt,
-        spec: config.spec.clone(),
-        compatibility: sources.compatibility,
-        memory: inspect_artifact(&destination.join(SNAPSHOT_MEMORY))?,
-        machine_state: inspect_artifact(&destination.join(SNAPSHOT_MACHINE))?,
-        private_disk: inspect_artifact(&destination.join(PRIVATE_DISK))?,
-        kernel: sources.kernel,
-        runtime: sources.runtime,
-        application: sources.application,
-        volumes,
+    Ok(Staged {
+        key,
+        sources,
+        stage,
+        files,
         left_volumes,
-    };
-    capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
-    capsid_host::sync_directory(&destination)?;
-    capsid_host::sync_directory(root.checkpoints())?;
-    // An idle checkpoint gives the sandbox's resources up, so it keeps no
-    // plaintext; any other keeps it for the restores and forks that follow.
-    if intent.in_place {
-        for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-            fs::remove_file(stage.join(name))?;
-        }
-    } else {
-        opened::keep(root, &manifest, &stage)?;
-    }
+    })
+}
 
-    capsid_host::sync_directory(&stage)?;
-    keys::forget(root, config.attempt, intent.id)?;
-    Ok(manifest)
+impl Staged {
+    // Makes the checkpoint of what was captured, sealed under the key the worker
+    // handed over.
+    pub fn seal(
+        self,
+        root: &StateRoot,
+        config: &SupervisorConfig,
+        intent: &CaptureIntent,
+        _reserved: &Reservation,
+    ) -> Result<()> {
+        let Self {
+            key,
+            sources,
+            stage,
+            files,
+            left_volumes,
+        } = self;
+        let destination = root.checkpoint(intent.id);
+        for (source, name) in &files {
+            keys::seal(
+                &key,
+                keys::binding(intent.id, name)?,
+                source,
+                &destination.join(name),
+            )?;
+        }
+
+        let volumes = if intent.purpose.in_place() {
+            Vec::new()
+        } else {
+            (0..config.spec.mounts.len())
+                .map(|index| inspect_artifact(&destination.join(firecracker::volume_disk(index))))
+                .collect::<Result<_, _>>()?
+        };
+        let manifest = Manifest {
+            mode: config.mode,
+            version: versions::CHECKPOINT,
+            id: intent.id,
+            project: config.project,
+            instance: config.instance,
+            source_attempt: config.attempt,
+            spec: config.spec.clone(),
+            compatibility: sources.compatibility,
+            memory: inspect_artifact(&destination.join(SNAPSHOT_MEMORY))?,
+            machine_state: inspect_artifact(&destination.join(SNAPSHOT_MACHINE))?,
+            private_disk: inspect_artifact(&destination.join(PRIVATE_DISK))?,
+            kernel: sources.kernel,
+            runtime: sources.runtime,
+            application: sources.application,
+            volumes,
+            left_volumes,
+        };
+        capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
+        capsid_host::sync_directory(&destination)?;
+        capsid_host::sync_directory(root.checkpoints())?;
+        // Only restores and forks of a kept checkpoint follow soon, so no other
+        // keeps its plaintext.
+        if intent.purpose == Purpose::Kept {
+            opened::keep(root, &manifest, &stage)?;
+        } else {
+            for (file, _) in files.iter().filter(|(file, _)| file.starts_with(&stage)) {
+                fs::remove_file(file)?;
+            }
+        }
+
+        capsid_host::sync_directory(&stage)?;
+        keys::forget(root, config.attempt, intent.id)
+    }
 }
 
 fn inspect_sources(root: &StateRoot, config: &SupervisorConfig) -> Result<Sources> {
@@ -240,16 +309,23 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
     Ok(stage)
 }
 
-fn quiesce(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Result<()> {
-    confirm_quiesced(config, &prepare(config, vm, checkpoint)?, checkpoint)
-}
-
-// Asks the guest to stop its applications at a barrier for `checkpoint`.
-pub fn prepare(config: &SupervisorConfig, vm: &Path, checkpoint: CheckpointId) -> Result<Status> {
+// Asks the guest to stop its applications at a barrier for `checkpoint`, and to
+// tell them first if it is `announced`.
+pub fn prepare(
+    config: &SupervisorConfig,
+    vm: &Path,
+    checkpoint: CheckpointId,
+    announced: bool,
+    gate: &Gate,
+) -> Result<Status> {
     guest(
         config,
         &Channel::in_directory(vm),
-        Action::Prepare { checkpoint },
+        Action::Prepare {
+            checkpoint,
+            announced,
+        },
+        gate,
     )
 }
 
@@ -271,11 +347,14 @@ pub fn confirm_quiesced(
 
 // Pauses the VM and writes its memory and machine state into the directory
 // `stage` of the VM root.
-pub fn pause_and_snapshot(vm: &Path, stage: &str) -> Result<()> {
+pub fn pause_and_snapshot(vm: &Path, stage: &str, gate: &Gate) -> Result<()> {
     let path = |name| firecracker::guest_path(&format!("{stage}/{name}"));
-    let api = vm.join(API_SOCKET);
-    firecracker::set_state(&api, VmState::Paused)?;
-    firecracker::create_snapshot(&api, &path(SNAPSHOT_MACHINE), &path(SNAPSHOT_MEMORY))?;
+    gate.hold()?;
+    firecracker::create_snapshot(
+        &vm.join(API_SOCKET),
+        &path(SNAPSHOT_MACHINE),
+        &path(SNAPSHOT_MEMORY),
+    )?;
     Ok(())
 }
 
@@ -285,12 +364,9 @@ pub fn release(
     vm: &Path,
     checkpoint: CheckpointId,
     captured: bool,
+    gate: &Gate,
 ) -> Result<()> {
-    let api = vm.join(API_SOCKET);
-    if firecracker::state(&api)? == Some(VmState::Paused) {
-        firecracker::set_state(&api, VmState::Resumed)?;
-    }
-
+    gate.release()?;
     let status = guest(
         config,
         &Channel::in_directory(vm),
@@ -298,6 +374,7 @@ pub fn release(
             checkpoint,
             captured,
         },
+        gate,
     )?;
     if status.phase != Phase::Running {
         return Err(Error::invalid(
@@ -307,7 +384,24 @@ pub fn release(
     Ok(())
 }
 
-pub fn guest(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<Status> {
+// Asks the guest for a step of its barrier. One that has no lease answers once
+// it has one again, and takes the same step twice for one.
+pub fn guest(
+    config: &SupervisorConfig,
+    channel: &Channel,
+    action: Action,
+    gate: &Gate,
+) -> Result<Status> {
+    loop {
+        gate.wait();
+        match ask(config, channel, action.clone()) {
+            Err(_) if gate.lapsed() => {}
+            answered => return answered,
+        }
+    }
+}
+
+fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<Status> {
     match channel.request_timeout(
         config.attempt,
         label::CHECKPOINT_BARRIER,
@@ -327,11 +421,16 @@ pub fn guest(config: &SupervisorConfig, channel: &Channel, action: Action) -> Re
     }
 }
 
-pub fn cancel_capture(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Result<()> {
+pub fn cancel_capture(
+    config: &SupervisorConfig,
+    vm: &Path,
+    intent: &CaptureIntent,
+    gate: &Gate,
+) -> Result<()> {
     // No guest barrier or VMM mutation can precede this directory.
     if !vm.join(CHECKPOINT_STAGE).try_exists()? {
         return Ok(());
     }
 
-    release(config, vm, intent.id, false)
+    release(config, vm, intent.id, false, gate)
 }

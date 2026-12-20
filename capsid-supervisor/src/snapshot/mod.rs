@@ -13,7 +13,7 @@ use std::{
 
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{
-    self as checkpoint, compatibility,
+    self as checkpoint, Gate, compatibility,
     keys::{self, host_key},
     opened, restore,
 };
@@ -501,6 +501,7 @@ pub(crate) fn resume(
     config: &SupervisorConfig,
     vm: &Path,
     restore: &Restore,
+    gate: &Gate,
 ) -> Result<()> {
     if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
         return restore::rebind(
@@ -510,6 +511,7 @@ pub(crate) fn resume(
             restore.source_attempt,
             restore.after_setup,
             Instant::now() + restore::LOAD_TIMEOUT,
+            gate,
         );
     }
 
@@ -520,6 +522,7 @@ pub(crate) fn resume(
         restore.source_attempt,
         restore.after_setup,
         false,
+        gate,
     )
 }
 
@@ -534,6 +537,7 @@ pub(crate) fn capture(
     plan: &Plan,
     vm: &Path,
     disk: &Path,
+    gate: &Gate,
 ) -> result::Result<bool, Failure> {
     let snapshots = state.snapshots();
     files::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
@@ -557,7 +561,7 @@ pub(crate) fn capture(
             .saturating_add(mib(u64::from(resources.writable_mib)));
         make_room(state, most, capsid_host::available_disk_bytes(&snapshots)?)?;
         if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
-            let mut manifest = gvisor::freeze(state, config, process, disk, staging.path())?;
+            let mut manifest = gvisor::freeze(state, config, process, disk, staging.path(), gate)?;
             manifest.key = plan.key.clone();
             capsid_host::atomic_json(&staging.path().join(MANIFEST), &manifest)?;
             return Ok(true);
@@ -587,11 +591,11 @@ pub(crate) fn capture(
         let mut manifest = freeze(
             config,
             vm,
-            &stage,
             disk,
             directory,
             compatibility,
             key.as_ref(),
+            gate,
         )?;
         manifest.key = plan.key.clone();
         manifest.after_setup = plan.after_setup;
@@ -665,19 +669,20 @@ impl From<io::Error> for Failure {
 fn freeze(
     config: &SupervisorConfig,
     vm: &Path,
-    stage: &Path,
     disk: &Path,
     staging: &Path,
     compatibility: Compatibility,
     key: Option<&SealingKey>,
+    gate: &Gate,
 ) -> result::Result<Manifest, Failure> {
     let checkpoint = CheckpointId::new();
+    let stage = vm.join(STAGE);
     let mut prepared = false;
     let snapshot = (|| {
-        let status = checkpoint::prepare(config, vm, checkpoint)?;
+        let status = checkpoint::prepare(config, vm, checkpoint, true, gate)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
-        checkpoint::pause_and_snapshot(vm, STAGE)?;
+        checkpoint::pause_and_snapshot(vm, STAGE, gate)?;
         // The disk must be copied while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
         let target = staging.join(PRIVATE_DISK);
@@ -703,7 +708,7 @@ fn freeze(
         })
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
-    let release = match checkpoint::release(config, vm, checkpoint, false) {
+    let release = match checkpoint::release(config, vm, checkpoint, false, gate) {
         // A Prepare the guest refused left no barrier to cancel.
         Err(_) if !prepared => Ok(()),
         released => released,

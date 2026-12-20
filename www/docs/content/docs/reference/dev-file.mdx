@@ -112,13 +112,14 @@ Its `sleep_after_ms` may also be `0`, which keeps the service awake whatever `[d
 
 ## `[dev]`
 
-| Field            | Default               | Meaning                                                                                                                                                 |
-| ---------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forward`        | none                  | At most 16 ports of the box that get a [URL](/docs/guides/set-up-a-development-environment#open-it-in-a-browser) and that `capsid dev forward` forwards |
-| `prebuild`       | none                  | At most 32 shell commands the box runs in its working directory at its first start, after the copy of the tree                                          |
-| `import`         | none                  | At most 16 services of networks above, as `NETWORK/SERVICE`, which the instance's network imports                                                       |
-| `sleep_after_ms` | 1,800,000, 30 minutes | How long the box, and each service that doesn't say itself, stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services); 0 for never  |
-| `sleep_standby`  | `false`               | Keeps a [copy of the box on a second worker](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host) while it sleeps                        |
+| Field              | Default               | Meaning                                                                                                                                                                                                                                                              |
+| ------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forward`          | none                  | At most 16 ports of the box that get a [URL](/docs/guides/set-up-a-development-environment#open-it-in-a-browser) and that `capsid dev forward` forwards                                                                                                              |
+| `prebuild`         | none                  | At most 32 shell commands the box runs in its working directory at its first start, after the copy of the tree                                                                                                                                                       |
+| `import`           | none                  | At most 16 services of networks above, as `NETWORK/SERVICE`, which the instance's network imports                                                                                                                                                                    |
+| `sleep_after_ms`   | 1,800,000, 30 minutes | How long the box, and each service that doesn't say itself, stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services); 0 for never                                                                                                               |
+| `standby`          | `"none"`              | When a second worker keeps a copy of the box, and of each service that doesn't say itself: `"asleep"` [while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host), `"always"` [while it runs too](/docs/guides/survive-the-loss-of-a-host) |
+| `standby_every_ms` | 300,000, 5 minutes    | With `standby = "always"`, how long after one save the next one starts, 1 minute to 1 day                                                                                                                                                                            |
 
 ## `capsid.lock`
 

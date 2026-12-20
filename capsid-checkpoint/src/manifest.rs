@@ -6,7 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, outer_uid};
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
-    checkpoint::{Artifact, Compatibility, Manifest},
+    checkpoint::{self, Artifact, Compatibility, Manifest},
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -51,12 +51,9 @@ pub struct CaptureIntent {
     pub instance: InstanceId,
     pub source_attempt: AttemptId,
 
-    pub in_place: bool,
+    pub purpose: checkpoint::Purpose,
 
     pub keep_running: bool,
-
-    // Only if the guest is still idle.
-    pub idle: bool,
 }
 
 // A capture that left its sandbox running, which the worker can't tell from

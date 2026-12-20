@@ -1,3 +1,5 @@
+use capsid_model::Standby;
+
 use super::*;
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
@@ -76,7 +78,8 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                         name: valid_name("app"),
                         auto_remove: false,
                         sleep_after_ms: None,
-                        sleep_standby: false,
+                        standby: Standby::None,
+                        standby_every_ms: None,
                         launch: Launch::new("local".to_owned()),
                     },
                 },

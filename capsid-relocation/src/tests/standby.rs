@@ -2,7 +2,7 @@ use capsid_cluster_protocol::sessions::{FRESH_MS, LIVE_MS};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
-    Standby,
+    SleepCopy, Standby,
     drain::DrainRequest,
     project::Limit,
     relocation::{MoveRequest, State},
@@ -19,17 +19,18 @@ use crate::wake::wake;
 
 fn guarded(name: &str) -> InstanceSpec {
     InstanceSpec {
-        sleep_standby: true,
+        standby: Standby::Asleep,
+        standby_every_ms: None,
         ..small_spec(name)
     }
 }
 
 impl World {
-    fn standby(&self, id: InstanceId) -> Result<Option<Standby>> {
+    fn standby(&self, id: InstanceId) -> Result<Option<SleepCopy>> {
         Ok(self.find(id)?.sleep.and_then(|sleep| sleep.standby))
     }
 
-    fn whole_standby(&self, id: InstanceId) -> Result<Standby> {
+    fn whole_standby(&self, id: InstanceId) -> Result<SleepCopy> {
         let sleep = self.find(id)?.sleep.ok_or("the sandbox is awake")?;
         Ok(sleep.whole_standby().ok_or("no whole standby")?.clone())
     }

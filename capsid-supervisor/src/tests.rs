@@ -2,7 +2,7 @@ use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{files::private_directory, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, ObservedState, ProjectId, Runtime, RuntimeMode,
+    AttemptId, InstanceId, InstanceSpec, ObservedState, ProjectId, Runtime, RuntimeMode, Standby,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -38,7 +38,8 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

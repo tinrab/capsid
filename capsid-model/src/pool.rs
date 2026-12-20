@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId,
-    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
+    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Standby, Validate,
     access::Principal,
     cluster::Labels,
     dataset,
@@ -184,7 +184,8 @@ impl Spec {
             name: self.name.clone(),
             auto_remove: false,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),

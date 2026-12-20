@@ -314,11 +314,10 @@ fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_r
         reported: true,
     };
     for millis in [1000, 31000] {
-        fixture.core.store.observe_worker_availability(
-            1,
-            boot_at(millis),
-            slice::from_ref(&report),
-        )?;
+        fixture
+            .core
+            .store
+            .observe_worker_availability(1, millis, slice::from_ref(&report))?;
     }
 
     fixture.poll(31000)?;
@@ -362,11 +361,11 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     fixture
         .core
         .store
-        .observe_worker_availability(1, boot_at(1000), slice::from_ref(&report))?;
+        .observe_worker_availability(1, 1000, slice::from_ref(&report))?;
     fixture
         .core
         .store
-        .observe_worker_availability(1, boot_at(31000), slice::from_ref(&report))?;
+        .observe_worker_availability(1, 31000, slice::from_ref(&report))?;
     fixture.poll(31000)?;
     let unknown = fixture.run()?;
     assert_eq!(unknown.attempts, 1);
@@ -376,7 +375,7 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     fixture
         .core
         .store
-        .observe_worker_availability(1, boot_at(32000), &[report])?;
+        .observe_worker_availability(1, 32000, &[report])?;
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(

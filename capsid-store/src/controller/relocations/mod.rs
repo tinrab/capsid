@@ -1,4 +1,4 @@
-mod steps;
+pub(crate) mod steps;
 
 use std::collections::BTreeMap;
 
@@ -56,7 +56,7 @@ fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
     records::find(connection, BY_ID, [id], Resource::Relocation, id)
 }
 
-fn insert(
+pub(crate) fn insert(
     tx: &Connection,
     instance: &Instance,
     request_id: RequestId,
@@ -78,6 +78,7 @@ fn insert(
         checkpoint: None,
         volumes: Vec::new(),
         wake: false,
+        saved_at: None,
         state: State::Placing,
         blocked: None,
     };
@@ -94,7 +95,7 @@ fn insert(
     Ok(record)
 }
 
-fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
+pub(crate) fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
     records::update(
         connection,
         UPDATE_RELOCATION,

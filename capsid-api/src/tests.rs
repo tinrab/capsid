@@ -9,7 +9,7 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Launch, NamedCreation, ObservedState, OperationKind, RequestId,
-    RunSpec, Valid, access,
+    RunSpec, Standby, Valid, access,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
     time,
@@ -138,7 +138,8 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
         name: valid_name("named-retry"),
         auto_remove: false,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         launch: Launch::new("alias-no-longer-present".to_owned()),
     };
     let original = core.store.create_instance(

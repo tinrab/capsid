@@ -7,11 +7,12 @@ use std::{
 use capsid_core::testing::Result;
 use capsid_model::{
     Attempt, AttemptId, ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, Name,
-    ObservedState, OperationId, ProjectId, Resources, Runtime, StartupStage,
+    ObservedState, OperationId, ProjectId, Resources, Runtime, Standby, StartupStage,
     cluster::{Role, WorkerSession},
     execution::{Command, Delivery},
     project::DEFAULT_NETWORK_MIB,
     restart::Control,
+    standby::Saves,
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -23,7 +24,8 @@ pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -123,6 +125,7 @@ impl Fixture {
             observed: pending.clone(),
             operation: OperationId::new(),
             sleep: None,
+            saves: Saves::default(),
             sleep_error: None,
             lifetime_ends: None,
         };

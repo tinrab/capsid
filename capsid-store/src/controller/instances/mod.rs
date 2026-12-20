@@ -24,7 +24,7 @@ use crate::{
         ControllerStore, PoolAccess, checkpoints, events, jobs, kept_logs, management, placement,
         pools,
         projects::{self, quota},
-        retention, workloads, workspaces,
+        retention, saves, workloads, workspaces,
     },
     named::{self, Named},
     scope::{Scope, in_projects, in_scope},
@@ -690,6 +690,14 @@ pub(crate) fn request_in_transaction(
     }
 
     let mut instance = find(tx, id)?;
+    // A capture, a move, and a restore are for going on; anything else starts
+    // the sandbox afresh or ends it.
+    if action == OperationKind::Remove || !matches!(origin, Origin::Rollout) {
+        saves::discard(tx, &mut instance)?;
+    } else {
+        saves::give_way(tx, &mut instance)?;
+    }
+
     admit_owners(tx, &instance, action, origin)?;
     admit_execution(tx, home, &instance, action, origin)?;
     let stopped = check_lifecycle(&instance, action)?;

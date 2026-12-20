@@ -140,6 +140,7 @@ Capsid now treats everything there as lost:
 - Services get new replicas.
 - Jobs run again, if they may be retried.
 - Sandboxes with a restart policy start elsewhere.
+- Sandboxes with `--standby always` go on from their [last save](/docs/guides/survive-the-loss-of-a-host), as they do without this command once the worker has been silent for 40 seconds.
 - Sleeping sandboxes with a standby go on sleeping there, with their memory and volumes. The others lose their memory.
 - The other volumes are restored from their latest backup. Without one, the data is gone.
 - Ledgers drop the worker from their replicas, and another worker gets a copy.

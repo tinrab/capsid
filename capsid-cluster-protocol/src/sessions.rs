@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use capsid_core::is_default;
 use capsid_model::{
-    AgentTag, NodeId,
+    AgentTag, AttemptId, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
     failure::Loss,
     time::BootId,
@@ -69,6 +69,11 @@ pub struct Ack {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Endpoint>,
+
+    // The attempts that may run on, since the leader would hear that they don't.
+    // Only an answer that a majority of controllers stored names any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leases: Vec<AttemptId>,
 }
 
 impl Ack {
@@ -78,6 +83,7 @@ impl Ack {
             session,
             sequence,
             controllers,
+            leases: Vec::new(),
         }
     }
 

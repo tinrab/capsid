@@ -4,12 +4,13 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Runtime,
+    EgressPolicy, Runtime, Standby,
     cluster::Labels,
     edge::Hosts,
     error::{Error, Result},
     gpu::Kinds,
     placement::Tolerations,
+    standby::MIN_EVERY_MS,
 };
 
 named_enum! {
@@ -89,6 +90,12 @@ pub struct Policy {
     // How much one instance may send, and how much receive, in a second.
     pub network_mib: u32,
 
+    // The most that its sandboxes may ask for, and the shortest time between
+    // two saves of one.
+    pub standby: Standby,
+
+    pub standby_every_ms: u64,
+
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub placement: Labels,
 
@@ -149,6 +156,8 @@ impl Default for Policy {
             public_routes: true,
             egress: EgressMode::Public,
             network_mib: DEFAULT_NETWORK_MIB,
+            standby: Standby::Always,
+            standby_every_ms: MIN_EVERY_MS,
             placement: Labels::default(),
             tolerations: Tolerations::default(),
             destinations: BTreeSet::new(),
@@ -182,6 +191,8 @@ impl Policy {
             public_routes: self.public_routes && child.public_routes,
             egress: self.egress.min(child.egress),
             network_mib: self.network_mib.min(child.network_mib),
+            standby: self.standby.min(child.standby),
+            standby_every_ms: self.standby_every_ms.max(child.standby_every_ms),
             placement: self.placement.under(&child.placement),
             tolerations: self.tolerations.narrow(&child.tolerations),
             destinations: child
@@ -221,6 +232,8 @@ impl Policy {
             public_routes: true,
             egress: EgressMode::Public,
             network_mib: MAX_NETWORK_MIB,
+            standby: Standby::Always,
+            standby_every_ms: MIN_EVERY_MS,
             placement: Labels::default(),
             tolerations: Tolerations::Any,
             destinations: BTreeSet::from([ANY_DESTINATION.to_owned()]),
@@ -231,6 +244,28 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_a_child_gets_the_stricter_standby_and_the_longer_interval() {
+        let policy = |standby, standby_every_ms| Policy {
+            standby,
+            standby_every_ms,
+            ..Policy::default()
+        };
+        let parent = policy(Standby::Asleep, 3 * MIN_EVERY_MS);
+        for child in [
+            policy(Standby::Always, MIN_EVERY_MS),
+            policy(Standby::Asleep, 2 * MIN_EVERY_MS),
+        ] {
+            let both = parent.narrow(&child);
+            assert_eq!(both.standby, Standby::Asleep);
+            assert_eq!(both.standby_every_ms, 3 * MIN_EVERY_MS);
+        }
+        assert_eq!(
+            parent.narrow(&policy(Standby::None, MIN_EVERY_MS)).standby,
+            Standby::None
+        );
+    }
 
     #[test]
     fn test_egress_modes_and_port_ranges() {

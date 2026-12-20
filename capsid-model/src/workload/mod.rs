@@ -23,7 +23,7 @@ pub use self::{
 };
 use crate::{
     CheckpointId, InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId,
-    RevisionId, RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    RevisionId, RunSpec, Standby, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
     error::{Error, Result},
@@ -149,9 +149,12 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after_ms: Option<u64>,
 
-    // Keeps a copy of what the replica sleeps in on a second worker.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub sleep_standby: bool,
+    // `none` unless set, which leaves it to `[dev]` in a `capsid.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<Standby>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_every_ms: Option<u64>,
 
     #[serde(flatten)]
     pub launch: Launch,
@@ -175,6 +178,14 @@ impl Validate for Spec {
         {
             return Err(Error::invalid(
                 "replace_unreachable failover requires a service",
+            ));
+        }
+
+        if self.failover == FailoverPolicy::ReplaceUnreachable
+            && self.template.standby() == Standby::Always
+        {
+            return Err(Error::invalid(
+                "a service with standby = \"always\" goes on from its standby when its worker is unreachable; leave failover unset",
             ));
         }
 
@@ -219,7 +230,7 @@ impl Validate for Spec {
 
         if self.replicas > 1 && self.template.sleeps() {
             return Err(Error::invalid(
-                "sleep_after_ms and sleep_standby require a service with one replica",
+                "sleep_after_ms and standby require a service with one replica",
             ));
         }
         self.template.validate()
@@ -228,14 +239,18 @@ impl Validate for Spec {
 
 impl Template {
     pub fn sleeps(&self) -> bool {
-        self.sleep_after_ms.is_some() || self.sleep_standby
+        self.sleep_after_ms.is_some() || self.standby() != Standby::None
+    }
+
+    pub fn standby(&self) -> Standby {
+        self.standby.unwrap_or_default()
     }
 
     pub fn validate_autoscale(&self, policy: &autoscale::Policy) -> Result<()> {
         policy.validate()?;
         if self.sleeps() {
             return Err(Error::invalid(
-                "a service that sleeps can't autoscale; min_replicas = 0 stops an idle service",
+                "a service that sleeps or has a standby can't autoscale; min_replicas = 0 stops an idle service",
             ));
         }
 
@@ -401,7 +416,8 @@ impl Template {
             name,
             auto_remove: false,
             sleep_after_ms: self.sleep_after_ms,
-            sleep_standby: self.sleep_standby,
+            standby: self.standby(),
+            standby_every_ms: self.standby_every_ms,
             launch: self.launch.clone(),
         }
     }
@@ -462,7 +478,7 @@ impl Validate for Template {
 
         if self.sleeps() && self.kind != Kind::Service {
             return Err(Error::invalid(
-                "only a service takes sleep_after_ms and sleep_standby",
+                "only a service takes sleep_after_ms and standby",
             ));
         }
 

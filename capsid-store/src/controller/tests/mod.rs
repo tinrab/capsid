@@ -5,7 +5,7 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     Launch, NamedCreation, NodeId, ObservedState, OperationKind, PreparationId, RequestId, RunSpec,
-    VolumeMount, VolumeMountRequest,
+    Standby, VolumeMount, VolumeMountRequest,
     run::RunSource,
     volume::{self},
 };
@@ -21,7 +21,8 @@ fn named(name: &str) -> Result<NamedCreation> {
             name: valid_name(name),
             auto_remove: false,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             launch: Launch::new("local-name".to_owned()),
         },
         manifest: capsid_protocol::ContentDigest::read(b"original manifest".as_slice())?,

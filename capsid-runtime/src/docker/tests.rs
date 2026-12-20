@@ -3,7 +3,7 @@ use std::path::Path;
 use bollard::models::MountType;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode};
+use capsid_model::{AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode, Standby};
 use capsid_protocol::boot::Network;
 
 use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, holder_spec, spec};
@@ -19,7 +19,8 @@ fn instance_spec() -> InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Docker,
         workspaces: Vec::new(),
         private_network: None,

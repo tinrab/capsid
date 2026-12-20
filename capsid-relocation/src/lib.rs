@@ -2,6 +2,7 @@ pub mod capture;
 mod moves;
 pub mod restart;
 mod round;
+mod saves;
 mod standby;
 mod volumes;
 pub mod wake;

@@ -1,9 +1,10 @@
-use std::process::ExitCode;
+use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Runtime,
+    Runtime, Standby,
     api::route,
     cluster::Labels,
     edge::Hosts,
@@ -247,6 +248,19 @@ pub(crate) struct PolicyArgs {
     )]
     network_speed: Option<u64>,
 
+    #[arg(
+        long,
+        help = "The most standby a sandbox may ask for: `none`, `asleep`, or `always`"
+    )]
+    standby: Option<Standby>,
+
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        help = "The shortest time between two saves of a sandbox with `--standby always`, such as 10m"
+    )]
+    standby_every: Option<Duration>,
+
     #[arg(long = "placement", value_parser = parse::label, help = "Labels every placement in a project must match")]
     placement: Vec<(String, String)>,
 
@@ -302,6 +316,8 @@ impl PolicyArgs {
                 .network_speed
                 .map(|mib| to_u32(mib, "--network-speed"))
                 .transpose()?,
+            standby: self.standby,
+            standby_every_ms: self.standby_every.map(millis),
             placement,
             tolerations: self.tolerations,
             destinations,

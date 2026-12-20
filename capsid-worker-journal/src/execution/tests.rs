@@ -1,6 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     CheckpointId, LeaseId, RequestId,
+    checkpoint::Purpose,
     pool::{Arm, Lease, LeaseState},
 };
 use capsid_protocol::claim::Settings;
@@ -23,8 +24,8 @@ fn record(state: State, export: Option<Export>) -> Checkpoint {
         restores: Vec::new(),
         export,
         copy: None,
-        in_place: false,
-        idle: false,
+        filled_by: None,
+        purpose: Purpose::Kept,
         keep_running: false,
         volumes: Vec::new(),
         replica: None,
@@ -43,6 +44,10 @@ fn test_a_failed_capture_holds_its_running_source_until_the_next_command() {
     assert!(holds_source(&record(failed(true), None)));
     assert!(!holds_source(&record(failed(false), None)));
     assert!(!holds_source(&record(State::Captured, None)));
+    assert!(!holds_source(&Checkpoint {
+        purpose: Purpose::Save,
+        ..record(State::Creating, None)
+    }));
     // A command sent again before the controller heard of the failure keeps it.
     assert!(continues(
         &record(State::Creating, None),

@@ -105,7 +105,30 @@ fn capture_or_explain(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint
     }
 }
 
+// Whether a supervisor still writes the checkpoint, which takes no notice of a
+// deletion.
+fn being_written(root: &StateRoot, record: &Checkpoint) -> Result<bool> {
+    let attempt = root.attempt(record.source_attempt);
+    let intent = capsid_host::read_json_optional::<CaptureIntent>(&attempt.checkpoint_intent())?;
+    if intent.is_none_or(|intent| intent.id != record.id) {
+        return Ok(false);
+    }
+
+    let snapshot = capsid_host::read_json_optional::<Snapshot>(&attempt.status())?;
+    Ok(match snapshot {
+        Some(snapshot) => {
+            snapshot.host_boot_id == capsid_host::boot_id()?
+                && capsid_host::process_is_live(&snapshot.supervisor)?
+        }
+        None => false,
+    })
+}
+
 fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
+    if being_written(root, record)? {
+        return Ok(());
+    }
+
     opened::remove(root, record.id)?;
     fs::remove_dir_all(root.checkpoint(record.id)).ignore_not_found()?;
     if root.checkpoints().try_exists()? {
@@ -235,9 +258,8 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
                 id: record.id,
                 instance: record.instance,
                 source_attempt: record.source_attempt,
-                in_place: record.in_place,
+                purpose: record.purpose,
                 keep_running: record.keep_running,
-                idle: record.idle,
             },
         )?;
     }

@@ -4,7 +4,8 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage,
+    AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, Standby,
+    StartupStage,
     private_network::ConnectRequest,
     project::CreateRequest,
     time::UnixMillis,
@@ -553,7 +554,8 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: Some(Attachment {

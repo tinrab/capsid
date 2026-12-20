@@ -156,6 +156,35 @@ impl State {
     }
 }
 
+named_enum! {
+    // What a checkpoint is for, which decides what may become of it. All but
+    // an operator's restore only into their own instance.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Purpose {
+        // An operator's, which keeps its sandbox's volumes as they were.
+        #[default]
+        Kept = "kept",
+        // A sandbox sleeps in it, or a durable one is idle in it.
+        Sleep = "sleep",
+        // The same, for idleness alone: a guest that is busy again by then
+        // refuses the capture.
+        Idle = "idle",
+        // It takes its sandbox to another worker.
+        Move = "move",
+        // Its sandbox runs on, and goes on from it elsewhere if its worker is
+        // gone.
+        Save = "save",
+    }
+}
+
+impl Purpose {
+    // Whether the sandbox stops in it, to go on from it before it runs again.
+    // It leaves the volumes where they are.
+    pub fn in_place(self) -> bool {
+        matches!(self, Self::Sleep | Self::Idle | Self::Move)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
@@ -187,6 +216,10 @@ pub struct Checkpoint {
 
     pub restores: Vec<AttemptId>,
 
+    // The restore that fills new volumes on the worker its sandbox went to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled_by: Option<AttemptId>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<Export>,
 
@@ -195,16 +228,8 @@ pub struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<Copied>,
 
-    // The checkpoint a sandbox sleeps in, or a durable one is idle in: it
-    // restores only into its own instance before that instance runs again,
-    // is never forked or shared, and leaves its worker only with its sandbox.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub in_place: bool,
-
-    // The capture is for idleness alone, so a guest that is busy again by then
-    // refuses it.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub idle: bool,
+    pub purpose: Purpose,
 
     // The capture paused the sandbox and let it go on, so it never stopped.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -223,6 +248,17 @@ pub struct Checkpoint {
     // replica itself is never rolled back under its workload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica: Option<ReplicaOf>,
+}
+
+impl Checkpoint {
+    // How many workers keep its files.
+    pub fn places(&self) -> u64 {
+        let copied = self
+            .copy
+            .as_ref()
+            .is_some_and(|copy| copy.node != self.holder);
+        if copied { 2 } else { 1 }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -327,8 +363,9 @@ pub struct RestoreSource {
 
     pub source_attempt: AttemptId,
 
-    // A fork's new volumes, in the order of its mounts, which its restore
-    // fills from the checkpoint and publishes.
+    // The new volumes of a fork, or of a sandbox that went to another worker,
+    // in the order of its mounts, which the restore fills from the checkpoint
+    // and publishes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fills: Vec<Fill>,
 }

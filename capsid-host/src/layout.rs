@@ -112,6 +112,8 @@ directory! {
         durables = "durables";
         // The entries of the ledgers this worker keeps, a directory each.
         ledgers = "ledgers";
+        // The attempts that run on only while the leader hears from this worker.
+        leases = "leases.json";
         storage_options = "storage.json";
         snapshots = "snapshots";
         disk_leases = "disk-leases";

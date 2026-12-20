@@ -48,13 +48,13 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
         kernel: artifact(),
         runtime: artifact(),
         application: artifact(),
-        volumes: vec![artifact(); if record.in_place { 0 } else { mounts }],
+        volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],
         left_volumes: vec![
             Modified {
                 seconds: 1,
                 nanoseconds: 0,
             };
-            if record.in_place { mounts } else { 0 }
+            if record.purpose.in_place() { mounts } else { 0 }
         ],
     })
 }
@@ -276,7 +276,7 @@ fn settle_checkpoints(store: &mut ControllerStore) -> Result {
             _ => None,
         };
         let settled = match record.state {
-            State::Captured => ended,
+            State::Captured => record.keep_running || ended,
             State::Restoring { .. } => instance.observed_ready() || failed.is_some(),
             _ => false,
         };

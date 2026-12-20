@@ -65,7 +65,8 @@ A Firecracker sandbox started with `--sleep-after 10m` **sleeps** after ten minu
 A service with one replica does it with `sleep_after_ms` in its manifest.
 
 The next `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH session, connection to one of its published ports, or `capsid start` wakes it where it left off, as a new attempt.
-With `--sleep-standby`, a second worker keeps a copy of the sleeping sandbox, which wakes there if its own worker is gone.
+With `--standby asleep`, a second worker keeps a copy of the sleeping sandbox, which wakes there if its own worker is gone.
+With `--standby always`, the same goes for a sandbox that runs: it is saved every few minutes, and [goes on from its last save](/docs/guides/survive-the-loss-of-a-host) on the second worker.
 `capsid stop` throws the saved memory away instead, and the next start boots it afresh.
 See [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep).
 

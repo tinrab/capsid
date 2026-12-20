@@ -8,6 +8,10 @@ use crate::{AttemptId, CheckpointId};
 pub enum Action {
     Prepare {
         checkpoint: CheckpointId,
+
+        // Whether the guest's programs are told. They aren't of a save, which
+        // would otherwise fill the events they read.
+        announced: bool,
     },
 
     // A restored guest keeps the clock of its capture until the host sets it.

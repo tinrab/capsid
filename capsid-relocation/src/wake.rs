@@ -45,11 +45,16 @@ fn leave(context: &mut Context<'_>, instance: &Instance, candidates: &[Candidate
         return moves::leave_to_wake(context, instance, None);
     }
 
-    let standby = instance
-        .sleep
-        .as_ref()
-        .and_then(Sleep::whole_standby)
-        .ok_or_else(|| Error::busy("the sandbox's memory is only on that worker"))?;
+    let Some(standby) = instance.sleep.as_ref().and_then(Sleep::whole_standby) else {
+        // It fell asleep a moment before its worker went away, and has the save
+        // from when it ran.
+        if instance.saves.latest.is_some() && context.store.worker_unavailable(worker)?.is_some() {
+            return Ok(context
+                .store
+                .resume_saved(instance.id, candidates, context.wall)?);
+        }
+        return Err(Error::busy("the sandbox's memory is only on that worker"));
+    };
     // A worker that comes back within seconds wakes it sooner.
     if context.store.worker_unavailable(worker)?.is_none() {
         return Err(Error::busy(format!(

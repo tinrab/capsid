@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    CheckpointId, Instance, InstanceId, NodeId, RequestId, STANDBY_AFTER_MS, Standby, checkpoint,
-    relocation::VolumeMove, time::UnixMillis, volume,
+    CheckpointId, Instance, InstanceId, NodeId, RequestId, SleepCopy, Standby, checkpoint,
+    relocation::VolumeMove, standby::STANDBY_AFTER_MS, time::UnixMillis, volume,
 };
 use rusqlite::Connection;
 
@@ -36,7 +36,7 @@ impl ControllerStore {
     pub fn standbys_wanted(&self, now: UnixMillis) -> Result<Vec<Instance>> {
         let mut wanted = Vec::new();
         for instance in self.list_asleep()? {
-            let due = instance.spec.sleep_standby
+            let due = instance.spec.standby != Standby::None
                 && instance.sleep.as_ref().is_some_and(|sleep| {
                     sleep.standby.is_none() && sleep.since.after(STANDBY_AFTER_MS).reached_by(now)
                 });
@@ -98,7 +98,7 @@ impl ControllerStore {
         }
 
         sleep.standby_error = None;
-        sleep.standby = Some(Standby {
+        sleep.standby = Some(SleepCopy {
             node,
             volumes: moves,
             whole_since: None,
@@ -161,7 +161,7 @@ impl ControllerStore {
         &self,
         instance: &Instance,
         checkpoint: CheckpointId,
-        standby: &Standby,
+        standby: &SleepCopy,
     ) -> Result<bool> {
         let node = standby.node;
         if failure::lost(&self.connection, node)? {

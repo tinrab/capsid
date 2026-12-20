@@ -101,10 +101,10 @@ Its clock is set again, and its kernel gets fresh random bytes.
 ## Survive the loss of its host
 
 A sleeping sandbox is a set of files on one worker, so while that worker is down, nobody can wake it.
-With `--sleep-standby`, a second worker keeps a copy of those files, a **standby**:
+With `--standby asleep`, a second worker keeps a copy of those files, a **standby**:
 
 ```sh
-capsid run -d --name box --sleep-after 10m --sleep-standby docker.io/library/python:3.13-slim -- sleep infinity
+capsid run -d --name box --sleep-after 10m --standby asleep docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
 Capsid makes the copy once the sandbox has slept for a minute, so one that naps between two calls costs nothing extra.
@@ -120,7 +120,7 @@ The worker needs the same kind of CPU.
 If the sandbox's [placement rules](/docs/reference/manifest#placement) spread by a label, such as `zone`, a worker with another value of it is preferred.
 
 The standby is gone as soon as the sandbox wakes.
-A sandbox that is awake when its host dies loses its memory, with or without `--sleep-standby`.
+A sandbox that is awake when its host dies loses its memory, unless it has `--standby always`, which [saves it while it runs](/docs/guides/survive-the-loss-of-a-host) as well.
 
 ## Know when it slept
 
@@ -145,7 +145,7 @@ name = "db"
 kind = "service"
 image = "docker.io/library/postgres:17"
 sleep_after_ms = 600000 # ten minutes
-sleep_standby = true # optional: a copy on a second worker
+standby = "asleep" # optional: a copy on a second worker
 ```
 
 The replica keeps its place in the service while it sleeps, with its volumes and its instance ID, and nothing starts another one for it.

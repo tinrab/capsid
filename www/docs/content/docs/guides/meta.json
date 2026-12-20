@@ -18,6 +18,7 @@
     "checkpoint-and-fork",
     "keep-sandboxes-warm",
     "let-idle-sandboxes-sleep",
+    "survive-the-loss-of-a-host",
     "start-sandboxes-from-an-agent",
     "connect-an-agent-over-mcp",
     "connect-to-a-sandbox-over-ssh",

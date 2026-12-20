@@ -20,7 +20,9 @@ pub struct Loss {
 
     pub controller_epoch: u64,
 
-    pub deadline: UnixMillis,
+    // By the clock since boot of the leader whose epoch this is, which no
+    // change of the time moves.
+    pub deadline_boot_ms: u64,
 
     pub phase: Phase,
 }

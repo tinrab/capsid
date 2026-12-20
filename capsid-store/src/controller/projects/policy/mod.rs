@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
-    Runtime,
+    Runtime, Standby,
     cluster::Labels,
     gpu::Kinds,
     placement::Priority,
@@ -23,6 +23,7 @@ pub(crate) struct Shape<'a> {
     egress: &'a EgressPolicy,
     priority: Priority,
     tolerate: Option<&'a Labels>,
+    standby: Standby,
     // Zero before the image is known.
     image_mib: u64,
 }
@@ -36,6 +37,7 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
             egress: &spec.egress,
             priority: spec.priority,
             tolerate: Some(&spec.placement.tolerate),
+            standby: spec.standby,
             image_mib: spec.image_mib,
         }
     }
@@ -50,6 +52,7 @@ impl<'a> From<&'a Launch> for Shape<'a> {
             egress: &launch.egress,
             priority: launch.priority,
             tolerate: Some(&launch.placement.tolerate),
+            standby: Standby::None,
             image_mib: 0,
         }
     }
@@ -57,7 +60,10 @@ impl<'a> From<&'a Launch> for Shape<'a> {
 
 impl<'a> From<&'a Template> for Shape<'a> {
     fn from(template: &'a Template) -> Self {
-        Shape::from(&template.launch)
+        Self {
+            standby: template.standby(),
+            ..Self::from(&template.launch)
+        }
     }
 }
 
@@ -195,6 +201,17 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
         }
     }
 
+    if shape.standby > policy.standby {
+        return Err(refuse(
+            terms,
+            &format!(
+                "allows the standby {}, not {}",
+                policy.standby, shape.standby
+            ),
+            &format!("--standby {}", shape.standby),
+        ));
+    }
+
     if let Some(tolerate) = shape.tolerate
         && !policy.tolerations.allows(tolerate)
     {
@@ -221,6 +238,12 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
 
 pub(crate) fn network_mib(connection: &Connection, project: ProjectId) -> Result<u32> {
     Ok(terms(connection, project)?.policy().network_mib)
+}
+
+// The most standby that a project allows, and the shortest time between saves.
+pub(crate) fn standby(connection: &Connection, project: ProjectId) -> Result<(Standby, u64)> {
+    let policy = terms(connection, project)?.policy();
+    Ok((policy.standby, policy.standby_every_ms))
 }
 
 // The kinds of GPU that a project may use now: those its policy allows, without

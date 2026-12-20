@@ -24,6 +24,9 @@ use crate::{
     error::{Error, Result},
 };
 
+// The unit of `st_blocks`.
+const BLOCK_BYTES: u64 = 512;
+
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
 // The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
@@ -121,10 +124,8 @@ pub fn present(path: &Path) -> io::Result<bool> {
 // Shares the source's extents where the filesystem supports reflinks, and
 // otherwise copies only its data extents, so holes stay holes.
 pub fn clone_file(source: &File, target: &File) -> Result<()> {
-    match ioctl_ficlone(target, source) {
-        Ok(()) => return Ok(()),
-        Err(Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::PERM) => {}
-        Err(error) => return Err(error.into()),
+    if share_extents(source, target)? {
+        return Ok(());
     }
 
     let size = source.metadata()?.len();
@@ -150,6 +151,32 @@ pub fn clone_file(source: &File, target: &File) -> Result<()> {
         offset = end;
     }
     Ok(())
+}
+
+// Has `target` share the blocks of `source`, if the filesystem can.
+fn share_extents(source: &File, target: &File) -> Result<bool> {
+    match ioctl_ficlone(target, source) {
+        Ok(()) => Ok(true),
+        Err(Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::PERM) => {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+// The bytes that a clone of `source` in `directory` copies, which are none on a
+// filesystem whose files can share blocks.
+pub fn cloned_bytes(source: &Path, directory: &Path) -> Result<u64> {
+    let source = File::open(source)?;
+    let probe = File::from(open(
+        directory,
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    if share_extents(&source, &probe)? {
+        return Ok(0);
+    }
+    Ok(source.metadata()?.blocks() * BLOCK_BYTES)
 }
 
 pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {

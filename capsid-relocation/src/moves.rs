@@ -14,7 +14,7 @@ use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
 
-const NOWHERE: &str = "no other online worker can restore this sandbox; its memory needs the CPU, the kernel, and the Firecracker it was running on";
+pub(crate) const NOWHERE: &str = "no other online worker can restore this sandbox; its memory needs the CPU, the kernel, and the Firecracker it was running on";
 
 // The state a move takes after a step fails: before it has found a worker,
 // nothing happened to the sandbox, and later it goes back to where it was.
@@ -263,7 +263,10 @@ fn set_out(record: &mut Relocation, instance: &Instance, node: NodeId) {
 }
 
 // The other workers that could restore the sandbox if it were captured now.
-fn capturing_candidates(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
+pub(crate) fn capturing_candidates(
+    context: &Context<'_>,
+    instance: &Instance,
+) -> Result<Vec<Candidate>> {
     let (root, store) = (context.root, &*context.store);
     let own = require_worker(root, store, instance.worker, &[])?.restore;
     let resources = &instance.spec.resources;
@@ -356,6 +359,10 @@ fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
 }
 
 fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
+    if context.store.stranded(record, instance)? {
+        return Err(Error::conflict("its new worker can't be reached"));
+    }
+
     match &instance.observed {
         // It may have finished already.
         ObservedState::Stopped { outcome: Some(_) } => {}

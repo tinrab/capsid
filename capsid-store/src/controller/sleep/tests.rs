@@ -37,7 +37,10 @@ fn test_a_sandbox_sleeps_in_an_in_place_checkpoint_and_one_restore_wakes_it() ->
         store.sleep_instance(before.id, request, SleepReason::Requested, NOW)?,
         asleep
     );
-    assert!(store.find_checkpoint(sleep.checkpoint)?.in_place);
+    assert_eq!(
+        store.find_checkpoint(sleep.checkpoint)?.purpose,
+        Purpose::Sleep
+    );
 
     // Asleep until the capture is ready, then one restore for every caller.
     assert!(matches!(

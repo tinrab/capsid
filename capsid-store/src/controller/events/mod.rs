@@ -166,6 +166,15 @@ impl Evented for Instance {
             });
         }
 
+        if let Some(save) = after.saves.latest
+            && after.saves.restored == Some(save.checkpoint)
+            && before.is_some_and(|before| before.saves.restored != after.saves.restored)
+        {
+            details.push(Detail::Restored {
+                taken_at: save.taken_at,
+            });
+        }
+
         // How the application ended, once, when the instance stops or fails.
         if before.is_none_or(|before| before.observed != after.observed) {
             let reason = match &after.observed {

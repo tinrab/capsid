@@ -292,6 +292,8 @@ pub(crate) async fn up(
             let_sleep(found, &mut spec, output);
         }
 
+        keep_standby(found, &mut spec, output);
+
         deploy_awake(&target.client, spec, output).await?;
         services.push(name.to_string());
     }
@@ -360,6 +362,7 @@ pub(crate) async fn up(
     let mut spec = box_spec(BOX, found, launch)?;
     spec.template.seed = prebuild.as_ref().map(|(record, _)| record.id.to_string());
     let_sleep(found, &mut spec, output);
+    keep_standby(found, &mut spec, output);
     deploy_awake(&target.client, spec, output).await?;
     if prebuild.is_some() {
         push_to_box(&target, found, output).await?;
@@ -689,6 +692,14 @@ fn let_sleep(found: &Found, spec: &mut Spec, output: Output) {
     let name = spec.template.name.clone();
     if let Err(reason) = found.file.dev.let_sleep(spec) {
         output.progress(format_args!("up: {name} stays awake when idle: {reason}"));
+    }
+}
+
+// Gives it the file's standby, or says why it has none.
+fn keep_standby(found: &Found, spec: &mut Spec, output: Output) {
+    let name = spec.template.name.clone();
+    if let Err(reason) = found.file.dev.keep_standby(spec) {
+        output.progress(format_args!("up: {name} has no standby: {reason}"));
     }
 }
 

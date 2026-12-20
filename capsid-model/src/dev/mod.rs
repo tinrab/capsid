@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    Error, Name, Result, Runtime, Validate,
+    Error, Name, Result, Runtime, Standby, Validate,
     image::steps::{Step, validate_steps},
     private_network::{Import, MAX_IMPORTS},
     secrets::{SecretBindings, validate_secret_bindings},
@@ -172,9 +172,12 @@ pub struct Dev {
     #[serde(default = "default_sleep_after_ms")]
     pub sleep_after_ms: u64,
 
-    // Whether they keep a copy of what they sleep in on a second worker.
+    // The same for their standby.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub sleep_standby: bool,
+    pub standby: Standby,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_every_ms: Option<u64>,
 }
 
 impl Default for Dev {
@@ -184,7 +187,8 @@ impl Default for Dev {
             prebuild: Vec::new(),
             import: Vec::new(),
             sleep_after_ms: default_sleep_after_ms(),
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
         }
     }
 }
@@ -199,9 +203,23 @@ impl Dev {
 
         let mut sleeping = spec.clone();
         sleeping.template.sleep_after_ms = Some(self.sleep_after_ms);
-        sleeping.template.sleep_standby |= self.sleep_standby;
         sleeping.validate()?;
         *spec = sleeping;
+        Ok(())
+    }
+
+    // Gives the one replica of `spec` a standby; an error says why it can't
+    // have one, and leaves `spec` as it is.
+    pub fn keep_standby(&self, spec: &mut Spec) -> Result<()> {
+        if self.standby == Standby::None || spec.template.standby.is_some() {
+            return Ok(());
+        }
+
+        let mut kept = spec.clone();
+        kept.template.standby = Some(self.standby);
+        kept.template.standby_every_ms = self.standby_every_ms;
+        kept.validate()?;
+        *spec = kept;
         Ok(())
     }
 }
@@ -384,6 +402,8 @@ impl Validate for File {
         if self.dev.sleep_after_ms != NEVER_SLEEP {
             validate_sleep_after(self.dev.sleep_after_ms)?;
         }
+
+        self.dev.standby.validate(self.dev.standby_every_ms)?;
 
         if self.sync.exclude.len() > MAX_EXCLUDES {
             return Err(Error::invalid(format!(

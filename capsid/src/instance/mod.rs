@@ -18,7 +18,7 @@ use capsid_model::{
     RequestId, Selector, StartupStage,
     api::{InstanceRequest, route},
     issuer::Credential,
-    relocation::{MoveRequest, Relocation, State, VolumeMove},
+    relocation::{MoveRequest, Relocation, State},
     run::{RunIntent, RunResponse, State as RunState},
     time::UnixMillis,
 };
@@ -262,7 +262,7 @@ async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
             record
                 .node
                 .map_or_else(|| "-".to_owned(), |id| id.to_string()),
-            restored_from(&record.volumes, now),
+            restored_from(record, now),
         ));
     }
 
@@ -309,18 +309,20 @@ async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
     .await
 }
 
-// The backups a move restored lost volumes from, with how old each was when
-// listed.
-fn restored_from(volumes: &[VolumeMove], now: UnixMillis) -> String {
-    let restored: Vec<String> = volumes
+// The save that a sandbox went on from, or the backups a move restored lost
+// volumes from, with how old each was when listed.
+fn restored_from(record: &Relocation, now: UnixMillis) -> String {
+    let age = |taken_at| now.duration_since(taken_at).as_secs();
+    if let Some(taken_at) = record.saved_at {
+        return format!("save ({}s old)", age(taken_at));
+    }
+
+    let restored: Vec<String> = record
+        .volumes
         .iter()
         .filter_map(|volume| volume.restored.as_ref())
         .map(|restored| match restored.taken_at {
-            Some(taken_at) => format!(
-                "{} ({}s old)",
-                restored.backup,
-                now.duration_since(taken_at).as_secs()
-            ),
+            Some(taken_at) => format!("{} ({}s old)", restored.backup, age(taken_at)),
             None => restored.backup.to_string(),
         })
         .collect();

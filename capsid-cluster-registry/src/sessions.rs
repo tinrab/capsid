@@ -9,7 +9,7 @@ use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
-    AgentTag, NodeId, Validate,
+    AgentTag, AttemptId, NodeId, Validate,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
@@ -280,6 +280,9 @@ impl Registry {
         Ok(connected)
     }
 
+    // `leases` are the attempts that may run on, read before this. A leader that
+    // was replaced since fails to commit and renews none, and neither does the
+    // answer to a repeated heartbeat, which has no commit behind it.
     pub fn heartbeat(
         &mut self,
         peer: &PeerDigest,
@@ -287,6 +290,7 @@ impl Registry {
         epoch: NonZeroU64,
         current: UnixMillis,
         seen_ms: u64,
+        leases: Vec<AttemptId>,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
@@ -331,7 +335,10 @@ impl Registry {
         save(&tx, member.node, &stored)?;
         let controllers = controllers(&tx)?;
         tx.commit()?;
-        Ok(Ack::new(request.session, request.sequence, controllers))
+        Ok(Ack {
+            leases,
+            ..Ack::new(request.session, request.sequence, controllers)
+        })
     }
 
     fn check_report(

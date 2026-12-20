@@ -6,7 +6,7 @@ use std::{
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, ProjectId, Runtime, RuntimeMode,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, ProjectId, Runtime, RuntimeMode, Standby,
     checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
@@ -21,7 +21,8 @@ pub(crate) fn spec() -> InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

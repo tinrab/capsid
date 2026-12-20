@@ -39,7 +39,7 @@ fn test_a_replica_sleeps_and_wakes_in_its_place() -> Result {
     let sleeping = store.find_instance(before.id)?;
     assert!(sleeping.asleep(), "{:?}", sleeping.sleep_error);
     let checkpoint = captured(&mut store, checkpoint_of(&sleeping)?)?;
-    assert!(checkpoint.idle);
+    assert_eq!(checkpoint.purpose, Purpose::Idle);
     assert_eq!(checkpoint.replica, None);
     assert!(!store.manually_stopped(&store.find_instance(before.id)?)?);
 

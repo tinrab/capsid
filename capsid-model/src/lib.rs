@@ -57,6 +57,7 @@ pub mod script;
 mod secrets;
 pub mod snapshot;
 mod spec;
+pub mod standby;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod time;
@@ -87,7 +88,7 @@ pub use ids::{
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,
-    SleepReason, Standby, StartupStage,
+    SleepCopy, SleepReason, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};
@@ -99,9 +100,10 @@ pub use secrets::{
     SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
 };
 pub use spec::{
-    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, STANDBY_AFTER_MS,
-    WAKE_WAIT_MS, process_defaults,
+    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, WAKE_WAIT_MS,
+    process_defaults,
 };
+pub use standby::Standby;
 pub use valid::{Valid, Validate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, Runtime, Validate,
+    ProjectId, Runtime, Standby, Validate,
     cluster::Labels,
     conversion::{to_u16, to_u32},
     durable,
@@ -22,7 +22,9 @@ use crate::{
         Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
         validate_destinations,
     },
-    runtime, script, workload,
+    runtime, script,
+    standby::validate_every,
+    workload,
 };
 
 // What a project gets when it names no other profile; providers change it to
@@ -360,6 +362,7 @@ impl Validate for Profile {
             )));
         }
 
+        validate_every(self.policy.standby_every_ms)?;
         self.quota.validate_budgets()?;
         self.ceilings.validate()?;
         for (ceiling, value) in self.defaults.iter() {
@@ -482,6 +485,12 @@ pub struct PolicyUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_mib: Option<u32>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby: Option<Standby>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby_every_ms: Option<u64>,
+
     // `Some(None)` closes host ports.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub host_ports: Option<Option<PortRange>>,
@@ -525,6 +534,14 @@ impl PolicyUpdate {
 
         if let Some(speed) = self.network_mib {
             policy.network_mib = speed;
+        }
+
+        if let Some(standby) = self.standby {
+            policy.standby = standby;
+        }
+
+        if let Some(every) = self.standby_every_ms {
+            policy.standby_every_ms = every;
         }
 
         if let Some(host_ports) = self.host_ports {
@@ -1127,6 +1144,8 @@ impl Terms {
                 .collect(),
             gpu_kinds: self.policy().gpu_kinds,
             network_mib: self.policy().network_mib,
+            standby: self.policy().standby,
+            standby_every_ms: self.policy().standby_every_ms,
             gpu_limits: self.gpu_kind_limits(),
             ceilings: Ceiling::ALL
                 .iter()
@@ -1187,6 +1206,10 @@ pub struct Summary {
 
     // MiB a second, each way, for one instance.
     pub network_mib: u32,
+
+    pub standby: Standby,
+
+    pub standby_every_ms: u64,
 
     // The kinds of GPU that the project may use, and how many of one kind.
     pub gpu_kinds: Kinds,

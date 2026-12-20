@@ -1,5 +1,6 @@
 mod capture;
 mod conversion;
+mod gate;
 pub mod keys;
 pub mod ledger;
 mod manifest;
@@ -12,8 +13,10 @@ pub mod transfer;
 mod fixtures;
 
 pub use capture::{
-    cancel_capture, capture, confirm_quiesced, guest, pause_and_snapshot, prepare, release, reserve,
+    Staged, cancel_capture, confirm_quiesced, guest, pause_and_snapshot, prepare, release, reserve,
+    stage,
 };
+pub use gate::{Gate, LeaseWatch};
 pub use manifest::{
     CaptureDone, CaptureFailure, CaptureIntent, compatibility, files, verify_manifest,
 };

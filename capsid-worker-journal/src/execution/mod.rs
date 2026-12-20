@@ -7,7 +7,7 @@ use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_host::BootTime;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
-    checkpoint::{Checkpoint, Export, RestoreSource, State},
+    checkpoint::{Checkpoint, Export, Purpose, RestoreSource, State},
     execution::{
         self, COLLECTION_BATCH, Completion, Delivery, HISTORY_CAPACITY, Observation, Receipt,
     },
@@ -809,15 +809,17 @@ fn next_intent(
     })
 }
 
+// A save gives way to whatever comes for its sandbox.
 fn holds_source(checkpoint: &Checkpoint) -> bool {
-    matches!(
-        checkpoint.state,
-        State::Creating
-            | State::Failed {
-                source_running: true,
-                ..
-            }
-    )
+    checkpoint.purpose != Purpose::Save
+        && matches!(
+            checkpoint.state,
+            State::Creating
+                | State::Failed {
+                    source_running: true,
+                    ..
+                }
+        )
 }
 
 fn continues(incoming: &Checkpoint, old: &Checkpoint) -> bool {

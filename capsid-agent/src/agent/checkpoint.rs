@@ -45,9 +45,12 @@ impl Agent {
 
                 self.bind_checkpoint(checkpoint, attempt, realtime_ns, fork, &entropy)
             }
-            Action::Prepare { checkpoint } => {
+            Action::Prepare {
+                checkpoint,
+                announced,
+            } => {
                 self.check_envelope(envelope)?;
-                self.prepare_checkpoint(checkpoint)
+                self.prepare_checkpoint(checkpoint, announced)
             }
             Action::Resume { checkpoint } => {
                 self.check_envelope(envelope)?;
@@ -59,9 +62,9 @@ impl Agent {
             } => {
                 self.check_envelope(envelope)?;
                 // A release the host asks for again finds the barrier gone.
-                let held = self.checkpoint.is_some();
+                let announced = self.checkpoint.as_ref().is_some_and(Barrier::announced);
                 let status = self.release_checkpoint(checkpoint, true)?;
-                if captured && held {
+                if captured && announced {
                     self.wakefulness.record(EventKind::Resumed, None);
                 }
                 Ok(status)
@@ -92,13 +95,13 @@ impl Agent {
             .ok_or_else(|| Error::not_found("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
         // gVisor takes the time and its randomness from the host.
-        let mut slept_ms = None;
+        let mut missed_ms = None;
         if platform::current() == Platform::Vm {
             // The guest's clock stopped at the capture.
             let captured =
                 Duration::try_from(time::clock_gettime(ClockId::Realtime)).unwrap_or_default();
             set_realtime(realtime_ns)?;
-            slept_ms = Some(millis(
+            missed_ms = Some(millis(
                 Duration::from_nanos(realtime_ns).saturating_sub(captured),
             ));
             fs::OpenOptions::new()
@@ -113,7 +116,7 @@ impl Agent {
             self.root.write_machine_id(attempt)?;
         }
 
-        let status = barrier.status().clone();
+        let (status, announced) = (barrier.status().clone(), barrier.announced());
         if attempt != self.attempt
             && let Some(credentials) = &self.credentials
         {
@@ -122,20 +125,21 @@ impl Agent {
 
         // A bind the host asks for again finds the attempt already bound.
         if attempt != self.attempt {
-            if fork {
-                self.wakefulness.record(EventKind::Forked, None);
-            } else {
-                self.wakefulness.record(EventKind::Woke, slept_ms);
-            }
+            let (kind, missed_ms) = match (fork, announced) {
+                (true, _) => (EventKind::Forked, None),
+                (false, true) => (EventKind::Woke, missed_ms),
+                (false, false) => (EventKind::Restored, missed_ms),
+            };
+            self.wakefulness.record(kind, missed_ms);
         }
 
         self.attempt = attempt;
         Ok(status)
     }
 
-    fn prepare_checkpoint(&mut self, checkpoint: CheckpointId) -> Result<Status> {
+    fn prepare_checkpoint(&mut self, checkpoint: CheckpointId, announced: bool) -> Result<Status> {
         if self.checkpoint.is_none() {
-            self.begin_checkpoint(checkpoint)?;
+            self.begin_checkpoint(checkpoint, announced)?;
         }
 
         let barrier = self
@@ -159,7 +163,7 @@ impl Agent {
         Ok(barrier.status().clone())
     }
 
-    fn begin_checkpoint(&mut self, checkpoint: CheckpointId) -> Result<()> {
+    fn begin_checkpoint(&mut self, checkpoint: CheckpointId, announced: bool) -> Result<()> {
         if self
             .checkpoint_receipt
             .as_ref()
@@ -178,8 +182,13 @@ impl Agent {
             ));
         }
 
-        self.checkpoint = Some(Barrier::new(checkpoint, self.attempt, before_launch));
-        if !before_launch {
+        self.checkpoint = Some(Barrier::new(
+            checkpoint,
+            self.attempt,
+            before_launch,
+            announced,
+        ));
+        if announced && !before_launch {
             self.wakefulness.notify_sleeping();
         }
         Ok(())

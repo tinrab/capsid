@@ -4,7 +4,7 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
-    RunSpec, Runtime,
+    RunSpec, Runtime, Standby,
     run::{self, RunSource, RunStage},
 };
 
@@ -18,7 +18,8 @@ fn input(name: &str) -> RunSpec {
         name: valid_name(name),
         auto_remove: false,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         launch: Launch::new("registry.example/team/app:latest".to_owned()),
     }
 }
@@ -36,7 +37,8 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

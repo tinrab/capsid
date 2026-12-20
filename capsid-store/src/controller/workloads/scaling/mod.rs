@@ -57,7 +57,7 @@ pub(crate) fn validate_count(count: u16, template: &Template) -> Result<()> {
 
     if count > 1 && template.sleeps() {
         return Err(StoreError::conflict(
-            "a service with sleep_after_ms or sleep_standby has at most one replica",
+            "a service with sleep_after_ms or a standby has at most one replica",
         ));
     }
     Ok(())
