@@ -1,9 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::Duration,
-};
+use std::{fs, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::{Client, Credentials, Server, SignIn};
 use capsid_core::millis;
@@ -17,6 +12,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::parse,
+    definition::read_secret,
     output::{self, Output, Table},
     token,
 };
@@ -141,12 +137,6 @@ enum Command {
         #[arg(long = "server", value_parser = token::parse_server, help = "A controller's network API as NODE=HOST:PORT; by default the controllers that answer")]
         servers: Vec<Server>,
     },
-}
-
-fn read_secret(path: &Path) -> Result<String> {
-    let mut secret = fs::read_to_string(path)?;
-    secret.truncate(secret.trim_end_matches(['\r', '\n']).len());
-    Ok(secret)
 }
 
 pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Result<ExitCode> {

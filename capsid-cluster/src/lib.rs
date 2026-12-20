@@ -24,7 +24,12 @@ pub mod script_api;
 mod transport;
 pub mod workspaces;
 
-pub use crate::{controllers::join_controller, dispatch::ConfigurePeer, transport::Service};
+pub use crate::{
+    controllers::join_controller,
+    dispatch::ConfigurePeer,
+    edge::addresses::{AddressView, Reported},
+    transport::Service,
+};
 
 #[cfg(test)]
 mod testing;

@@ -2,7 +2,7 @@ use capsid_core::range;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
-    drain::{self, Blocker, Mode, Phase, Policy},
+    drain::{self, Blocker, Mode, Policy},
     function::RunnerState,
     job::State,
     pool::MemberState,
@@ -167,41 +167,18 @@ impl ControllerStore {
 
     pub fn node_drain(&self, node: NodeId, now: UnixMillis) -> Result<drain::Inspection> {
         let policy = policy(&self.connection, node)?;
-        let Some(Policy {
-            mode: Mode::Draining { deadline },
-            request_id,
-            ..
-        }) = &policy
-        else {
-            return Ok(drain::Inspection {
+        let blockers = match &policy {
+            Some(Policy {
+                mode: Mode::Draining { .. },
+                request_id,
+                ..
+            }) => self.drain_blockers(&Drain {
                 node,
-                policy,
-                submission: None,
-                phase: Phase::Enabled,
-                blockers: Vec::new(),
-            });
+                request: *request_id,
+            })?,
+            _ => Vec::new(),
         };
-        let drain = Drain {
-            node,
-            request: *request_id,
-        };
-        let blockers = self.drain_blockers(&drain)?;
-        let phase = if blockers.is_empty() {
-            Phase::Drained
-        } else if now >= *deadline {
-            Phase::DeadlineExceeded
-        } else if blockers.iter().any(Blocker::requires_operator) {
-            Phase::Blocked
-        } else {
-            Phase::Draining
-        };
-        Ok(drain::Inspection {
-            node,
-            policy,
-            submission: None,
-            phase,
-            blockers,
-        })
+        Ok(drain::Inspection::create(node, policy, blockers, now))
     }
 
     fn drain_blockers(&self, drain: &Drain) -> Result<Vec<Blocker>> {

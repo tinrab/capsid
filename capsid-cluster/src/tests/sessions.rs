@@ -96,6 +96,7 @@ impl Fixture {
                 peer_network: None,
                 edge: None,
                 edge_tls: None,
+                edge_addresses: None,
                 ingress: None,
                 scheduling: None,
                 capabilities: [Capability::Execution].into(),

@@ -18,6 +18,8 @@ use capsid_model::{
     versions,
 };
 
+use crate::control::addresses;
+
 pub(crate) struct Controllers;
 
 impl Request for Controllers {
@@ -167,7 +169,9 @@ impl Request for DrainStatus {
     type Reply = Drain;
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
-        Ok(context.store.node_drain(self.node, context.wall)?)
+        let mut drain = context.store.node_drain(self.node, context.wall)?;
+        addresses::block(&context, &mut drain)?;
+        Ok(drain)
     }
 }
 
@@ -181,9 +185,11 @@ impl Request for StartDrain {
     type Reply = Drain;
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
-        Ok(context
+        let mut drain = context
             .store
-            .drain_node(self.node, self.request, context.wall)?)
+            .drain_node(self.node, self.request, context.wall)?;
+        addresses::block(&context, &mut drain)?;
+        Ok(drain)
     }
 }
 

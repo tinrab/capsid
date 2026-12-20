@@ -1,5 +1,5 @@
 mod cleanup;
-mod command;
+pub mod command;
 mod control_addresses;
 mod daemons;
 mod lease;

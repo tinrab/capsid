@@ -70,6 +70,7 @@ impl Fixture {
             peer_network: None,
             edge: None,
             edge_tls: None,
+            edge_addresses: None,
             ingress: None,
             capabilities: [
                 Capability::Management,

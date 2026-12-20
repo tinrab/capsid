@@ -1,3 +1,4 @@
+mod addresses;
 mod passes;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};

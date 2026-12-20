@@ -1,0 +1,39 @@
+table ip capsid_edge_address {}
+delete table ip capsid_edge_address
+table ip capsid_edge_address {
+  counter passed_203_0_113_10 {
+    packets 7 bytes 0
+  }
+  chain pass {
+    type filter hook prerouting priority mangle; policy accept;
+    ip daddr 203.0.113.10 tcp dport 443 tcp flags & (syn | ack) == syn accept
+    ip daddr 203.0.113.10 tcp dport 443 ct state established,related accept
+    ip daddr 203.0.113.10 tcp dport 443 socket wildcard 0 accept
+    ip daddr 203.0.113.10 tcp dport 443 ether saddr { 02:00:00:00:00:02 } accept
+    ip daddr 203.0.113.10 tcp dport 443 counter name passed_203_0_113_10 dup to 10.8.0.2 device "priv0" drop
+  }
+  chain guard {
+    type filter hook input priority filter; policy accept;
+    iif lo accept
+    ip daddr 203.0.113.10 tcp dport 443 accept
+    ip daddr 203.0.113.10 meta l4proto icmp accept
+    ip daddr 203.0.113.10 drop
+  }
+}
+table ip6 capsid_edge_address {}
+delete table ip6 capsid_edge_address
+table ip6 capsid_edge_address {
+  counter passed_2001_db8_ff__10 {
+    packets 0 bytes 0
+  }
+  chain pass {
+    type filter hook prerouting priority mangle; policy accept;
+  }
+  chain guard {
+    type filter hook input priority filter; policy accept;
+    iif lo accept
+    ip6 daddr 2001:db8:ff::10 tcp dport 443 accept
+    ip6 daddr 2001:db8:ff::10 meta l4proto ipv6-icmp accept
+    ip6 daddr 2001:db8:ff::10 drop
+  }
+}

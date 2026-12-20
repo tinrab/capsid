@@ -1,4 +1,4 @@
-pub const CLUSTER_PROTOCOL: u32 = 3;
+pub const CLUSTER_PROTOCOL: u32 = 4;
 
 pub const STATE_RECORD: u32 = 3;
 
@@ -9,7 +9,7 @@ pub const DOCTOR_REPORT: u32 = 1;
 
 pub const ARTIFACT_CACHE: u32 = 1;
 
-pub const STORE_SCHEMA: u32 = 28;
+pub const STORE_SCHEMA: u32 = 29;
 
 pub const PREPARATION_STORAGE: u32 = 1;
 

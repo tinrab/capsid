@@ -103,6 +103,7 @@ routes! {
         CLUSTER_NODES = "/v1/cluster/nodes";
         CLUSTER_GPUS = "/v1/cluster/gpus";
         CLUSTER_EDGES = "/v1/cluster/edges";
+        CLUSTER_ADDRESSES = "/v1/cluster/addresses";
         CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
         CLUSTER_TOKENS = "/v1/cluster/tokens";
         CLUSTER_RECOVER = "/v1/cluster/recover";
@@ -341,6 +342,8 @@ routes! {
 
         PEER_DATA, peer_data = "/v1/peer-data/{node}/{peer}" (node, peer);
         CLUSTER_CONTROLLER_REMOVE, cluster_controller_remove = "/v1/cluster/controllers/{member}/remove" (member);
+        CLUSTER_ADDRESS, cluster_address = "/v1/cluster/addresses/{name}" (name);
+        CLUSTER_ADDRESS_REMOVE, cluster_address_remove = "/v1/cluster/addresses/{name}/remove" (name);
         CLUSTER_NODE_DRAIN, cluster_node_drain = "/v1/cluster/nodes/{node}/drain" (node);
         CLUSTER_NODE_RESUME, cluster_node_resume = "/v1/cluster/nodes/{node}/resume" (node);
         CLUSTER_NODE_REVOKE, cluster_node_revoke = "/v1/cluster/nodes/{node}/revoke" (node);

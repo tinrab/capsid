@@ -72,6 +72,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
         peer_network: None,
         edge: None,
         edge_tls: None,
+        edge_addresses: None,
         ingress: None,
         scheduling: None,
         capabilities: [Capability::Execution].into(),

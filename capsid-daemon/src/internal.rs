@@ -2,6 +2,7 @@ use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
 
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::ProcessIdentity;
 use capsid_preparation as preparation;
 use capsid_proxy::ingress::Remotes;
@@ -10,8 +11,9 @@ use capsid_runtime::firecracker;
 use capsid_supervisor::{gvisor, host};
 use capsid_task::{Invocation, Task};
 use capsid_volume as volume;
+use tokio::signal::unix::{SignalKind, signal};
 
-use crate::helper_process;
+use crate::{helper_process, runtime};
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let Invocation { state_dir, task } = Invocation::parse(args)
@@ -48,8 +50,26 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
             devices,
             program,
         } => match firecracker::confine(&root, &devices, &program)? {},
+        Task::EdgeAddress => edge_address(state),
         Task::Join { owner, program } => join(&owner, &program),
     }
+}
+
+fn edge_address(state: &StateRoot) -> Result<()> {
+    // A service manager stops every process of the daemon at once, and the
+    // helper still has to clean up then. Its children would inherit signals
+    // that it blocks or ignores, but not those that it catches.
+    runtime::block_on(async {
+        for kind in [
+            SignalKind::terminate(),
+            SignalKind::interrupt(),
+            SignalKind::hangup(),
+        ] {
+            drop(signal(kind)?);
+        }
+        Ok(())
+    })?;
+    capsid_announce::run(state)
 }
 
 fn join(owner: &ProcessIdentity, program: &[OsString]) -> Result<()> {

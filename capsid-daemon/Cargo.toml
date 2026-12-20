@@ -18,6 +18,7 @@ fault-injection = ["capsid-cluster/fault-injection", "capsid-job/fault-injection
 [dependencies]
 capsid-core.workspace = true
 capsid-acme.workspace = true
+capsid-announce.workspace = true
 capsid-api.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
@@ -68,6 +69,7 @@ tokio = { workspace = true, features = [
     "net",
     "fs",
     "io-util",
+    "signal",
     "sync",
     "time",
     "io-std",

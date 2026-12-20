@@ -128,7 +128,7 @@ impl Admission {
                 return Err(Refusal::Unavailable);
             }
 
-            let order = self.order(backends, canary.as_ref(), sticky);
+            let order = self.order(upstream, backends, canary.as_ref(), sticky);
             if let Some(admitted) = self.connect(upstream, order, port, limits).await {
                 return Ok(admitted);
             }
@@ -200,10 +200,11 @@ impl Admission {
     }
 
     // The replicas in the order to try them: those with the fewest requests
-    // first, after the one that a conversation belongs to. An update's share of
-    // requests comes before both.
+    // first, after the one that a conversation belongs to. Those in the edge's
+    // region come before both, and an update's share of requests before all.
     fn order(
         &self,
+        upstream: &dyn Upstream,
         backends: Vec<Endpoint>,
         canary: Option<&Canary>,
         sticky: Option<&[u8]>,
@@ -221,11 +222,13 @@ impl Admission {
                 // goes takes only its own conversations with it.
                 let mut hasher = DefaultHasher::new();
                 (value, backend.attempt).hash(&mut hasher);
-                hasher.finish()
+                (!upstream.is_far(backend.node), hasher.finish())
             })
         {
             order.sort_by_key(|backend| *backend != home);
         }
+
+        order.sort_by_key(|backend| upstream.is_far(backend.node));
 
         if let Some(Canary { percent, backends }) = canary {
             let tried = publication::random_turn() % 100 < usize::from(*percent);

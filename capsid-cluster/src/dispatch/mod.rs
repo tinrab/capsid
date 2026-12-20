@@ -397,8 +397,8 @@ worker_calls! {
 impl WorkerCall for WorkerPoll {
     type Reply = Held;
 
-    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Held> {
-        poll(worker, &self)
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Held> {
+        poll(worker, &self, keyring)
     }
 }
 
@@ -662,7 +662,7 @@ fn direct_attachment(
     )
 }
 
-fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
+fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<Held> {
     let Worker {
         registry,
         store,
@@ -713,7 +713,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll) -> Result<Held> {
             Err(error) => polled.private_routes_error = Some(reason::of(&error)),
         }
 
-        let share = Share::compile(store, &nodes, &controllers, node, now.wall)?;
+        let share = Share::compile(store, keyring, &nodes, &controllers, node, now.wall)?;
         routed |= report.edge.is_some() || report.serves_ingress();
         match share.digest() {
             Ok(digest) if request.edge.as_ref() == Some(&digest) => {}

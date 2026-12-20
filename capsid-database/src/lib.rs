@@ -229,6 +229,7 @@ named_enum! {
         Secret = "secret",
         Issuer = "issuer",
         Route = "route",
+        SharedAddress = "shared address",
         KmsKey = "KMS key",
         Authority = "certificate authority",
         OidcProvider = "OIDC provider",

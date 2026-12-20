@@ -1,4 +1,7 @@
-use std::{convert::Infallible, io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible, future, io, net::SocketAddr, path::PathBuf, pin::pin, sync::Arc,
+    time::Duration,
+};
 
 use capsid_client::Stream;
 use capsid_core::{ErrorReport as _, diagnostic};
@@ -20,11 +23,7 @@ use rustls::{
     server::{Acceptor, ClientHello},
     sign::{CertifiedKey, SingleCertAndKey},
 };
-use tokio::{
-    io::AsyncWriteExt as _,
-    net::{TcpListener, TcpStream},
-    time,
-};
+use tokio::{io::AsyncWriteExt as _, net::TcpListener, sync::watch, time};
 use tokio_rustls::{LazyConfigAcceptor, server::TlsStream};
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +34,7 @@ use crate::{
     certificates::Certificates,
     memory::Memory,
     request::{self, Client, Context, MAX_HEADER_BYTES},
+    shared::{SharedAddresses, Visit, Visiting},
     upstream::Upstream,
 };
 
@@ -73,6 +73,9 @@ pub struct Listen {
     // A load balancer takes the clients' connections and ends TLS, so it says
     // who they are.
     pub behind_tls: bool,
+
+    // The worker may have addresses that it shares with other edges.
+    pub shared: bool,
 }
 
 // The HTTP entrance for the routes of every project.
@@ -81,16 +84,22 @@ pub struct Edge {
     entrance: Entrance,
     acme: bool,
     certificates: Option<Arc<Certificates>>,
+    shared: SharedAddresses,
     task: ServiceTask<Error>,
 }
 
-struct Listener(TcpListener);
+struct Listener {
+    listener: TcpListener,
+    shared: SharedAddresses,
+}
 
 impl Accept for Listener {
-    type Stream = (TcpStream, SocketAddr);
+    type Stream = (Visiting, SocketAddr);
 
     async fn accept(&mut self) -> io::Result<Self::Stream> {
-        self.0.accept().await
+        let (stream, address) = self.shared.accept(&self.listener).await?;
+        let visit = self.shared.enter(&stream);
+        Ok((Visiting { stream, visit }, address))
     }
 }
 
@@ -118,6 +127,7 @@ impl Edge {
         let listener = TcpListener::bind(listen.address).await?;
         let address = listener.local_addr()?;
         let behind_tls = listen.behind_tls;
+        let shared = SharedAddresses::new(address.port(), listen.acme, Arc::clone(&upstream));
         let context = Arc::new(Context {
             upstream,
             admission: Admission::default(),
@@ -126,10 +136,14 @@ impl Edge {
         });
         let refreshed = certificates.clone();
         let acme = listen.acme;
+        let listener = Listener {
+            listener,
+            shared: shared.clone(),
+        };
         let task = ServiceTask::spawn("edge", move |stop| async move {
             let refreshing = refresh(Arc::clone(&context), refreshed, acme, stop.clone());
             let serving = net::serve_connections(
-                Listener(listener),
+                listener,
                 MAX_CONNECTIONS,
                 stop,
                 "edge connection",
@@ -161,6 +175,7 @@ impl Edge {
             entrance,
             acme,
             certificates,
+            shared,
             task,
         })
     }
@@ -171,6 +186,10 @@ impl Edge {
 
     pub fn entrance(&self) -> Entrance {
         self.entrance
+    }
+
+    pub fn shared(&self) -> SharedAddresses {
+        self.shared.clone()
     }
 
     // What the edge tells the leader about its certificates.
@@ -224,21 +243,22 @@ async fn refresh(
 }
 
 async fn accept(
-    stream: TcpStream,
+    stream: Visiting,
     client: Client,
     tls: Option<Tls>,
     context: Arc<Context>,
 ) -> Result<()> {
-    net::configure_socket(&stream)?;
+    net::configure_socket(&stream.stream)?;
+    let leaving = stream.visit.as_ref().map(Visit::leaving);
     match tls {
         Some(tls) => {
             // Anyone can connect and say nothing, or something else.
             let handshake = handshake(stream, &tls, &context);
             if let Ok(Ok(Some(stream))) = time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-                serve(stream, client, context).await;
+                serve(stream, client, leaving, context).await;
             }
         }
-        None => serve(stream, client, context).await,
+        None => serve(stream, client, leaving, context).await,
     }
     Ok(())
 }
@@ -246,10 +266,10 @@ async fn accept(
 // Reads the client's hello first: a CA that checks a TLS-ALPN-01 challenge
 // gets the challenge's certificate and nothing else.
 async fn handshake(
-    stream: TcpStream,
+    stream: Visiting,
     tls: &Tls,
     context: &Context,
-) -> Result<Option<TlsStream<TcpStream>>> {
+) -> Result<Option<TlsStream<Visiting>>> {
     let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
     let hello = start.client_hello();
     if !(tls.acme && is_challenge(&hello)) {
@@ -288,7 +308,14 @@ fn is_challenge(hello: &ClientHello<'_>) -> bool {
     })
 }
 
-async fn serve(stream: impl Stream + 'static, client: Client, context: Arc<Context>) {
+// `leaving` says when the clients of the address that the connection came to
+// are to go to another edge.
+async fn serve(
+    stream: impl Stream + 'static,
+    client: Client,
+    leaving: Option<watch::Receiver<bool>>,
+    context: Arc<Context>,
+) {
     let activity = Activity::start();
     let requests = activity.clone();
     let service = service_fn(move |request| {
@@ -314,11 +341,43 @@ async fn serve(stream: impl Stream + 'static, client: Client, context: Arc<Conte
         .max_concurrent_streams(MAX_STREAMS)
         .keep_alive_interval(KEEP_ALIVE_INTERVAL);
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+    let mut connection = pin!(connection);
+    let ended = async {
+        tokio::select! {
+            () = activity.ended() => Ending::Idle,
+            () = left(leaving, &activity) => Ending::Leaving,
+        }
+    };
     tokio::select! {
         // A client that goes away or sends nonsense is no failure of the edge.
+        _ = connection.as_mut() => return,
+        ending = ended => match ending {
+            Ending::Idle => return,
+            Ending::Leaving => connection.as_mut().graceful_shutdown(),
+        },
+    }
+    tokio::select! {
         _ = connection => {}
         () = activity.ended() => {}
     }
+}
+
+enum Ending {
+    Idle,
+    Leaving,
+}
+
+// Returns once the client is to go. One that has just connected first gets an
+// answer.
+async fn left(leaving: Option<watch::Receiver<bool>>, activity: &Activity) {
+    let Some(mut leaving) = leaving else {
+        return future::pending().await;
+    };
+    if leaving.wait_for(|leaving| *leaving).await.is_err() {
+        return future::pending().await;
+    }
+
+    activity.used().await;
 }
 
 #[cfg(test)]

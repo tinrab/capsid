@@ -536,6 +536,11 @@ test-remote *args:
 test-edge *args:
     {{ python }} scripts/test_edge.py "$@"
 
+# Share one address between two edges by BGP, or with `--floating` by VRRP: failover, drains, and what stays on a host.
+[positional-arguments]
+test-edge-address *args:
+    {{ python }} scripts/test_edge_address.py "$@"
+
 # Certificates for route hosts from Pebble, a test ACME CA: issue, renewal, failures, and edges without a leader.
 [positional-arguments]
 test-acme *args:

@@ -1,3 +1,4 @@
+pub(crate) mod addresses;
 pub(crate) mod calls;
 pub(crate) mod certificates;
 pub(crate) mod passes;
@@ -22,11 +23,12 @@ use capsid_guest_gateway::durables::Sender;
 use capsid_host::{
     StateRoot,
     net::{self, read_frame, write_frame},
+    secret::Keyring,
 };
 use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
     NodeId, ProjectId, RouteId, WorkloadId,
-    cluster::{Role, WorkerSession},
+    cluster::{REGION_LABEL, Role, WorkerSession},
     durable::ObjectCall,
     edge::{Destination, Exposed, Table, Used, calls::RouteCall},
     private_network::Endpoint,
@@ -43,13 +45,20 @@ use tokio_rustls::server;
 use crate::{
     durables,
     edge::{
-        calls::RouteCallRequest, certificates::Keeper, passes::EnterRequest, traffic::Uncounted,
+        addresses::{AddressView, Credential, Order},
+        calls::RouteCallRequest,
+        certificates::Keeper,
+        passes::EnterRequest,
+        traffic::Uncounted,
     },
     private_calls::CallCounter,
 };
 
 // How long a replica's worker may take before the edge tries another replica.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
+
+// For a worker in another region: connecting takes three round trips.
+const FAR_BACKEND_TIMEOUT: Duration = Duration::from_secs(3);
 
 // The leader holds a question for at most `MAX_DECISION_WAIT` of it.
 const LEADER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -85,42 +94,81 @@ pub(crate) struct Serving {
     pub table: Table,
 
     pub ingress: BTreeMap<NodeId, Ingress>,
+
+    // The workers in `ingress` that are in another region than the edge.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub far: BTreeSet<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<Order>,
+}
+
+// Workers that are on their way to a new leader keep their part.
+fn present(store: &ControllerStore, node: &Node, required: &[Capability]) -> bool {
+    node.serves(required)
+        || store.commits().workers_returning() && node.returning && node.reported(required)
+}
+
+fn region(nodes: &[Node], node: NodeId) -> Option<&str> {
+    let node = nodes.iter().find(|known| known.id == node)?;
+    let scheduling = node.report.as_ref()?.scheduling.as_ref()?;
+    scheduling.labels.get(REGION_LABEL)
+}
+
+// Those of `workers` in another region than `node`. One that doesn't say where
+// it is counts as near.
+pub(crate) fn far_from(
+    nodes: &[Node],
+    node: NodeId,
+    workers: impl Iterator<Item = NodeId>,
+) -> BTreeSet<NodeId> {
+    let Some(here) = region(nodes, node) else {
+        return BTreeSet::new();
+    };
+    workers
+        .filter(|id| region(nodes, *id).is_some_and(|region| region != here))
+        .collect()
+}
+
+// The workers that run an edge and may. `controllers` are the nodes that hold
+// everything anyway. Any other worker gets the routes and keys of every project
+// only if an operator allowed it.
+fn serving_nodes(
+    store: &ControllerStore,
+    nodes: &[Node],
+    controllers: &BTreeSet<NodeId>,
+) -> Result<BTreeSet<NodeId>> {
+    let allowed = store.edge_nodes()?;
+    Ok(nodes
+        .iter()
+        .filter(|node| present(store, node, &[]))
+        .filter(|node| {
+            node.report
+                .as_ref()
+                .is_some_and(|report| report.edge.is_some())
+        })
+        .map(|node| node.id)
+        .filter(|id| allowed.contains(id) || controllers.contains(id))
+        .collect())
 }
 
 impl Share {
-    // `controllers` are the nodes that hold everything anyway. Any other worker
-    // gets the routes and keys of every project only if an operator allowed it.
     pub(crate) fn compile(
         store: &ControllerStore,
+        keyring: &Keyring,
         nodes: &[Node],
         controllers: &BTreeSet<NodeId>,
         node: NodeId,
         now: UnixMillis,
     ) -> Result<Self> {
-        let allowed = store.edge_nodes()?;
-        // Workers that are on their way to a new leader keep their part.
-        let returning = store.commits().workers_returning();
-        let present = |node: &&Node, required: &[Capability]| {
-            node.serves(required) || returning && node.returning && node.reported(required)
-        };
-        let edges: BTreeSet<NodeId> = nodes
-            .iter()
-            .filter(|node| present(node, &[]))
-            .filter(|node| {
-                node.report
-                    .as_ref()
-                    .is_some_and(|report| report.edge.is_some())
-            })
-            .map(|node| node.id)
-            .filter(|id| allowed.contains(id) || controllers.contains(id))
-            .collect();
+        let edges = serving_nodes(store, nodes, controllers)?;
         let ports = store.edge_ports(node)?;
         let serving = edges
             .contains(&node)
             .then(|| -> Result<Serving> {
                 let reachable: BTreeMap<_, _> = nodes
                     .iter()
-                    .filter(|node| present(node, &[]))
+                    .filter(|node| present(store, node, &[]))
                     .filter_map(|node| {
                         let report = node.report.as_ref().filter(|r| r.serves_ingress())?;
                         Some((node.id, report.ingress?))
@@ -160,7 +208,15 @@ impl Share {
                         Destination::Function { .. } | Destination::Missing => {}
                     }
                 }
-                Ok(Serving { table, ingress })
+
+                let addresses =
+                    AddressView::create(store, nodes, controllers)?.orders(store, keyring, node)?;
+                Ok(Serving {
+                    table,
+                    far: far_from(nodes, node, ingress.keys().copied()),
+                    ingress,
+                    addresses,
+                })
             })
             .transpose()?;
         // Edges reach this worker for its ports and for the shards that its
@@ -192,6 +248,20 @@ impl Share {
 
     pub(crate) fn store(&self, root: &StateRoot) -> Result<()> {
         Ok(capsid_host::atomic_json(&root.edge_share(), self)?)
+    }
+
+    // A leader whose keyring is sealed can't tell the passwords again.
+    fn keep_passwords(&mut self, held: &Self) {
+        let (Some(serving), Some(held)) = (&mut self.serving, &held.serving) else {
+            return;
+        };
+        for order in &mut serving.addresses {
+            if order.credential == Credential::Sealed
+                && let Some(held) = held.addresses.iter().find(|held| held.id == order.id)
+            {
+                order.credential = held.credential.clone();
+            }
+        }
     }
 
     fn port(&self, backend: Endpoint, port: NonZeroU16) -> Option<&Exposed> {
@@ -273,7 +343,8 @@ impl Shares {
         })
     }
 
-    pub(crate) fn replace(&self, share: Share) -> Result<()> {
+    pub(crate) fn replace(&self, mut share: Share) -> Result<()> {
+        share.keep_passwords(&self.current());
         share.store(&self.root)?;
         self.table.send_replace(table(&share));
         self.current.send_replace(Arc::new(share));
@@ -340,6 +411,14 @@ impl Replicas {
         }
     }
 
+    fn patience(&self, node: NodeId) -> Duration {
+        if self.is_far(node) {
+            FAR_BACKEND_TIMEOUT
+        } else {
+            BACKEND_TIMEOUT
+        }
+    }
+
     async fn dial(&self, node: NodeId, call: Call) -> Result<Connected> {
         let root = &self.shares.root;
         let member = load_membership(root, Role::Worker)?;
@@ -376,7 +455,7 @@ impl Upstream for Replicas {
     fn connect(&self, backend: Endpoint, port: NonZeroU16) -> Connecting<'_> {
         Box::pin(async move {
             capsid_host::with_deadline(
-                BACKEND_TIMEOUT,
+                self.patience(backend.node),
                 "connection to a replica",
                 self.dial(backend.node, Call::Replica { backend, port }),
             )
@@ -384,10 +463,19 @@ impl Upstream for Replicas {
         })
     }
 
+    fn is_far(&self, node: NodeId) -> bool {
+        self.shares
+            .current
+            .borrow()
+            .serving
+            .as_ref()
+            .is_some_and(|serving| serving.far.contains(&node))
+    }
+
     fn connect_durable(&self, owner: Endpoint, call: ObjectCall) -> Connecting<'_> {
         Box::pin(async move {
             capsid_host::with_deadline(
-                BACKEND_TIMEOUT,
+                self.patience(owner.node),
                 "connection to a durable's owner",
                 self.dial(owner.node, Call::Durable { call }),
             )

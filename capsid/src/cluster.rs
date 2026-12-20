@@ -33,6 +33,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::time;
 
 use crate::{
+    address,
     cli::{RequestArgs, Scope, parse},
     conversion::to_u32,
     output::{JsonFile, Output},
@@ -73,6 +74,9 @@ pub(crate) enum Command {
     },
 
     Relays,
+
+    #[command(subcommand, about = "Addresses that several edges serve")]
+    Address(address::Command),
 
     #[command(about = "The SSH gateway's host key as a line of OpenSSH's known_hosts")]
     SshHostKey(SshHostKeyArgs),
@@ -249,6 +253,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Relays => {
             describe::<Vec<relay::Inspection>>(client, route::CLUSTER_RELAYS, output).await
         }
+        Command::Address(command) => address::run(command, client, output).await,
         Command::SshHostKey(args) => ssh_host_key(client, args, output).await,
         Command::Peers => describe::<Vec<Binding>>(client, route::CLUSTER_PEERS, output).await,
         Command::ReplacePeer { expected, proof } => {
@@ -495,6 +500,12 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
                 format!("run request {request} remains assigned to this node")
             }
             Blocker::Ledger { name, reason, .. } => format!("ledger {name}: {reason}"),
+            Blocker::Edge {
+                address,
+                connections,
+                reason,
+                ..
+            } => format!("shared address {address}, {connections} connections: {reason}"),
             Blocker::Budget {
                 workload,
                 instance,

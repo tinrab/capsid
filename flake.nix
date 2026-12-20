@@ -238,6 +238,10 @@
             dnsmasq
             passt # pasta: the uplink of a confined sandbox.
 
+            # BGP and VRRP for the addresses that edges share.
+            bird2
+            keepalived
+
             # A test ACME CA and its mock DNS, for the edge's certificates.
             pebble
 

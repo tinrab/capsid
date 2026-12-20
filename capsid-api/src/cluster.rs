@@ -13,11 +13,14 @@ use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
-    ClusterId, IdempotentRequest, NodeId, Validate,
+    ClusterId, IdempotentRequest, Name, NodeId, Validate,
     api::{Revocation, SshHostKey, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
-    edge::AllowEdge,
+    edge::{
+        AllowEdge,
+        addresses::{AddressInspection, PutAddress, SharedAddress},
+    },
     failure::LostWorker,
     gpu::Withdrawal,
 };
@@ -29,7 +32,7 @@ use tokio::task;
 use crate::{
     ApiState,
     access::{Access, CLUSTER_WIDE, Routes},
-    control::{cluster as control, ssh::HostPublicKey},
+    control::{addresses, cluster as control, ssh::HostPublicKey},
     octet_stream, peer,
 };
 
@@ -126,6 +129,29 @@ async fn nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
 
 async fn allow_edge(state: ApiState, Json(request): Json<AllowEdge>) -> Result<Json<AllowEdge>> {
     state.reply(control::AllowEdge { request }).await
+}
+
+async fn addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
+    state.reply(addresses::List).await
+}
+
+async fn address(state: ApiState, Path(target): Path<String>) -> Result<Json<AddressInspection>> {
+    state.reply(addresses::Inspect { target }).await
+}
+
+async fn put_address(
+    state: ApiState,
+    Path(name): Path<Name>,
+    Json(wanted): Json<PutAddress>,
+) -> Result<Json<SharedAddress>> {
+    state.reply(addresses::Put { name, wanted }).await
+}
+
+async fn remove_address(
+    state: ApiState,
+    Path(target): Path<String>,
+) -> Result<Json<SharedAddress>> {
+    state.reply(addresses::Remove { target }).await
 }
 
 async fn withdraw_gpu(
@@ -312,6 +338,17 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::CLUSTER_GPUS, CLUSTER_WIDE, post(withdraw_gpu))
         .route(route::CLUSTER_EDGES, CLUSTER_WIDE, post(allow_edge))
+        .route(route::CLUSTER_ADDRESSES, CLUSTER_WIDE, get(addresses))
+        .route(
+            route::CLUSTER_ADDRESS,
+            CLUSTER_WIDE,
+            get(address).post(put_address),
+        )
+        .route(
+            route::CLUSTER_ADDRESS_REMOVE,
+            CLUSTER_WIDE,
+            post(remove_address),
+        )
         .route(
             route::CLUSTER_NODE_DRAIN,
             CLUSTER_WIDE,

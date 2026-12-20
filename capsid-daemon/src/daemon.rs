@@ -262,6 +262,7 @@ impl Controllers {
             contacts: Default::default(),
             issuers: Default::default(),
             certificates: Default::default(),
+            addresses: Default::default(),
         }
     }
 }

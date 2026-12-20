@@ -2,6 +2,7 @@
 compile_error!("Capsid builds for Linux only");
 
 mod actor;
+mod addresses;
 mod certificates;
 mod contacts;
 mod conversion;

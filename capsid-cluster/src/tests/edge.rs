@@ -1,24 +1,26 @@
-use std::{collections::BTreeSet, num::NonZeroU16, result};
+use std::{array, collections::BTreeSet, num::NonZeroU16, result};
 
 use capsid_cluster_protocol::sessions::Node;
 use capsid_core::testing::Result;
 use capsid_model::{
     ApiKeyId, AttemptId, InstanceId, NodeId, ProjectId, RequestId, Valid,
+    cluster::Labels,
     edge::{ApiKey, Entrance, Exposed, KeyGrant, RouteSpec, Table, TableKey},
     private_network::Endpoint,
     time::UnixMillis,
 };
+use capsid_placement::node::Scheduling;
 use capsid_store::testing;
 
 use crate::{
-    edge::{Share, Shares, fit},
+    edge::{Share, Shares, far_from, fit},
     private_calls::CallCounter,
     tests::private_routes::node,
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
-fn serving(id: NodeId, port: u16) -> Node {
+pub(crate) fn serving(id: NodeId, port: u16) -> Node {
     let mut node = node(id, port, &[]);
     if let Some(report) = &mut node.report {
         report.edge = Some(Entrance {
@@ -29,9 +31,39 @@ fn serving(id: NodeId, port: u16) -> Node {
     node
 }
 
+pub(crate) fn label(node: &mut Node, key: &str, value: &str) -> Result {
+    if let Some(report) = &mut node.report {
+        report.scheduling = Some(Scheduling {
+            labels: Labels::from_pairs([(key.to_owned(), value.to_owned())])?,
+            taints: Default::default(),
+            public_egress: false,
+            overhead_mib: 0,
+            public_egress_mib: 0,
+            gpu_headroom_percent: 0,
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn test_only_workers_of_another_region_are_far() -> Result {
+    let ids: [NodeId; 4] = array::from_fn(|_| NodeId::new());
+    let mut nodes: Vec<Node> = ids.iter().map(|id| node(*id, 1, &[])).collect();
+    let far = |nodes: &[Node], at: usize| far_from(nodes, ids[at], ids.into_iter());
+    label(&mut nodes[1], "region", "eu")?;
+    label(&mut nodes[2], "region", "eu")?;
+    label(&mut nodes[3], "region", "us")?;
+    assert_eq!(far(&nodes, 1), [ids[3]].into());
+    assert_eq!(far(&nodes, 3), [ids[1], ids[2]].into());
+    // It doesn't say where it is itself.
+    assert!(far(&nodes, 0).is_empty());
+    Ok(())
+}
+
 #[test]
 fn test_only_an_allowed_worker_gets_the_routes_and_keys_of_every_project() -> Result {
     let mut store = testing::store()?;
+    let keyring = testing::keyring(&mut store)?;
     let spec: RouteSpec = serde_json::from_value(serde_json::json!({
         "host": "web.example",
         "target": {"kind": "service", "service": "web", "port": 80},
@@ -54,7 +86,7 @@ fn test_only_an_allowed_worker_gets_the_routes_and_keys_of_every_project() -> Re
     ];
     let controllers = BTreeSet::from([controller]);
     let keys = |store: &_, at| -> Result<Option<usize>> {
-        let share = Share::compile(store, &nodes, &controllers, at, NOW)?;
+        let share = Share::compile(store, &keyring, &nodes, &controllers, at, NOW)?;
         Ok(share.serving.map(|serving| serving.table.keys.len()))
     };
     // It says that it is one, which is not enough.

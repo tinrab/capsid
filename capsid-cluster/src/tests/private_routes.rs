@@ -31,6 +31,7 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             peer_network: None,
             edge: None,
             edge_tls: None,
+            edge_addresses: None,
             capabilities: capabilities.iter().copied().collect(),
             ingress: Some(Ingress::Direct {
                 version: versions::CLUSTER_PROTOCOL,

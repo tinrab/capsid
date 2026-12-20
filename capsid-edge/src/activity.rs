@@ -26,6 +26,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 #[derive(Debug, Clone, Copy)]
 struct State {
     requests: usize,
+    // Whether there ever was one.
+    used: bool,
     // When the connection ends if it stays without a request.
     until: Instant,
 }
@@ -38,13 +40,23 @@ impl Activity {
     pub(crate) fn start() -> Self {
         Self(watch::Sender::new(State {
             requests: 0,
+            used: false,
             until: Instant::now() + FIRST_REQUEST_TIMEOUT,
         }))
     }
 
     pub(crate) fn request(&self) -> Busy {
-        self.0.send_modify(|state| state.requests += 1);
+        self.0.send_modify(|state| {
+            state.requests += 1;
+            state.used = true;
+        });
         Busy(self.clone())
+    }
+
+    // Returns once a request has come.
+    pub(crate) async fn used(&self) {
+        // The sender is here, so this only returns for a request.
+        let _ = self.0.subscribe().wait_for(|state| state.used).await;
     }
 
     // Returns once the connection was without a request for too long.

@@ -21,6 +21,7 @@ capsid-core.workspace = true
 capsid-oci-spec = { workspace = true, features = ["distribution"] }
 capsid-protocol.workspace = true
 croner.workspace = true
+ipnet = { workspace = true, features = ["serde"] }
 jiff.workspace = true
 percent-encoding.workspace = true
 rusqlite = { workspace = true, optional = true }

@@ -5,6 +5,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, NamedCreation, OperationKind, Valid,
+    drain::Phase,
     job::{self, Outcome, RetryRequest},
     time::UnixMillis,
     volume,

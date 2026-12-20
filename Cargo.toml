@@ -5,6 +5,7 @@ members = [
     "capsid",
     "capsid-acme",
     "capsid-agent",
+    "capsid-announce",
     "capsid-api",
     "capsid-artifact",
     "capsid-attachment",
@@ -78,6 +79,7 @@ default-members = [
     "capsid",
     "capsid-acme",
     "capsid-agent",
+    "capsid-announce",
     "capsid-api",
     "capsid-artifact",
     "capsid-attachment",
@@ -166,6 +168,7 @@ capsid-guest-gateway = { version = "0.1.0-alpha.3", path = "capsid-guest-gateway
 capsid-workload = { version = "0.1.0-alpha.3", path = "capsid-workload" }
 capsid-relocation = { version = "0.1.0-alpha.3", path = "capsid-relocation" }
 capsid-acme = { version = "0.1.0-alpha.3", path = "capsid-acme" }
+capsid-announce = { version = "0.1.0-alpha.3", path = "capsid-announce" }
 capsid-oidc = { version = "0.1.0-alpha.3", path = "capsid-oidc" }
 capsid-issuer = { version = "0.1.0-alpha.3", path = "capsid-issuer" }
 capsid-kms = { version = "0.1.0-alpha.3", path = "capsid-kms" }

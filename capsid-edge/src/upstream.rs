@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU16, pin::Pin, sync::Arc, time::Dur
 use capsid_client::Attachment;
 use capsid_error::Result;
 use capsid_model::{
-    RouteId, WorkloadId,
+    NodeId, RouteId, WorkloadId,
     certificate::IssuedCertificate,
     durable::ObjectCall,
     edge::{
@@ -53,6 +53,9 @@ pub trait Upstream: Send + Sync + 'static {
     fn table(&self) -> watch::Receiver<Arc<Table>>;
 
     fn connect(&self, backend: Endpoint, port: NonZeroU16) -> Connecting<'_>;
+
+    // Whether a worker is in another region than the edge.
+    fn is_far(&self, node: NodeId) -> bool;
 
     // A stream for one request to the object `call` names, at the worker of
     // `owner`, which holds its shard.

@@ -1,3 +1,4 @@
+pub mod addresses;
 pub mod calls;
 pub mod passes;
 

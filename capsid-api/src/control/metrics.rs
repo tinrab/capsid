@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
+use capsid_cluster::Reported;
 use capsid_cluster_protocol::sessions::Availability;
 use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::{NodeId, cluster::Role, gpu::Gpu, time::UnixMillis};
+use capsid_model::{
+    NodeId, cluster::Role, edge::addresses::AddressInspection, gpu::Gpu, time::UnixMillis,
+};
 use capsid_store::{Measures, Scope};
 
 // What the selected project and those below it did and have.
@@ -26,6 +29,8 @@ pub(crate) struct Gauges {
 
     // Whether each worker can be reached.
     pub workers: BTreeMap<NodeId, bool>,
+
+    pub addresses: Vec<AddressInspection>,
 
     pub gpus: Vec<(NodeId, Gpu)>,
 
@@ -54,6 +59,9 @@ impl Request for MeasureCluster {
         Ok(Gauges {
             measures: context.store.measures(Scope::All)?,
             workers,
+            addresses: Reported::load(context.root, context.store)?
+                .addresses(context.store)?
+                .inspections(),
             gpus,
             gpu_waits: context.store.gpu_waits(context.wall),
         })

@@ -1,5 +1,6 @@
 mod access;
 mod activity;
+mod address;
 mod api;
 mod bucket;
 mod build;

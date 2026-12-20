@@ -32,6 +32,12 @@ pub(crate) struct DoctorArgs {
 
     #[arg(
         long,
+        help = "Checks what addresses shared between edges need, as `daemon --edge-shared`"
+    )]
+    edge_shared: bool,
+
+    #[arg(
+        long,
         env = "CAPSID_GUEST_ASSETS",
         help = "The guest asset bundle to verify and fingerprint, as the daemon's --guest-assets"
     )]
@@ -45,6 +51,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
         docker_socket: args.docker_socket,
         runsc: args.runsc,
         host_runtime: args.host_runtime,
+        edge_shared: args.edge_shared,
         guest_assets: args.guest_assets,
     });
     output.show(&report, |out| {

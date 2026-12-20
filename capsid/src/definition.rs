@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{fs, path::Path};
 
 use capsid_error::Result;
 use capsid_model::Validate;
@@ -16,10 +16,14 @@ where
     Ok(spec)
 }
 
+pub(crate) fn read_secret(path: &Path) -> Result<String> {
+    let mut secret = fs::read_to_string(path)?;
+    secret.truncate(secret.trim_end_matches(['\r', '\n']).len());
+    Ok(secret)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use capsid_core::testing::Result;
     use capsid_model::{
         durable::ClassSpec,

@@ -37,6 +37,8 @@ pub struct DoctorOptions {
 
     pub host_runtime: bool,
 
+    pub edge_shared: bool,
+
     pub guest_assets: Option<PathBuf>,
 }
 
@@ -197,6 +199,17 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
                 })
                 .map_err(failed("host runtime")),
             "Allow unprivileged user namespaces: set kernel.unprivileged_userns_clone=1 and kernel.apparmor_restrict_unprivileged_userns=0 where they exist.",
+        ));
+    }
+
+    if options.edge_shared {
+        report.checks.push(Check::from_result(
+            "edge_shared",
+            capsid_announce::check_tools()
+                .and_then(|()| capsid_announce::check_capabilities())
+                .map(|()| "bird and keepalived are here, and this process may configure the network".to_owned())
+                .map_err(failed("shared addresses")),
+            "Install BIRD 2, keepalived, iproute2, nftables, and util-linux, and run the worker as root or with CAP_NET_ADMIN, CAP_NET_RAW, and CAP_NET_BIND_SERVICE.",
         ));
     }
 

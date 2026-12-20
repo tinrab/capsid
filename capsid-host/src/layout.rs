@@ -123,6 +123,9 @@ directory! {
         edge_share = "edge.json";
         // The certificates an edge got from the leader, one file each.
         edge_certificates = "edge-certificates";
+        // What the helper of shared addresses gives its daemons and did to the
+        // host.
+        edge_address = "edge-address";
         network_protection = "network-protected.json";
         network_protection_lock = "network-protected.lock";
         faults = "faults";

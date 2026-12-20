@@ -25,7 +25,10 @@ use capsid_workload::{
 };
 use capsid_workspace_host as workspace;
 
-use crate::{certificates::Certificates, contacts::Contacts, issuers::Issuers, keyring::Sealing};
+use crate::{
+    addresses::Addresses, certificates::Certificates, contacts::Contacts, issuers::Issuers,
+    keyring::Sealing,
+};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -64,6 +67,7 @@ pub(crate) struct Actor {
     pub(crate) contacts: Contacts,
     pub(crate) issuers: Issuers,
     pub(crate) certificates: Certificates,
+    pub(crate) addresses: Addresses,
 }
 
 // Logs a failed step of the control loop, which goes on with the next one.
@@ -161,6 +165,7 @@ impl Actor {
         if !leader {
             self.leading = false;
             self.contacts.clear();
+            self.addresses.clear();
             self.core.pool_claims.clear();
             report("service publications", self.publishers.withdraw());
             // Builds and pulls it started as a leader may still run beside
@@ -205,6 +210,7 @@ impl Actor {
             contacts,
             issuers,
             certificates,
+            addresses,
             ..
         } = self;
         report("controller promotion", core.store.promote_controllers());
@@ -234,6 +240,7 @@ impl Actor {
                 "worker availability",
                 workload::observe_workers(&mut context),
             );
+            report("shared edge addresses", addresses.observe(&context));
         }
 
         report("cache pruning", context.pruner.poll(context.images));

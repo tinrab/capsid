@@ -18,7 +18,7 @@ pub(crate) const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
 // The namespace a command runs in: the calling thread's, the node namespace
 // that the supervisor left after unsharing its own, or a container's.
 #[derive(Clone, Copy)]
-pub(crate) enum Namespace<'a> {
+pub enum Namespace<'a> {
     Current,
     Node(&'a File),
     Container(&'a File),
@@ -41,24 +41,21 @@ pub(crate) fn descriptor_path(file: &File) -> String {
     format!("/proc/{}/fd/{}", process::id(), file.as_raw_fd())
 }
 
-pub(crate) fn ip(namespace: Namespace<'_>, args: &[&str]) -> Result<()> {
+pub fn ip(namespace: Namespace<'_>, args: &[&str]) -> Result<()> {
     run(namespace, "ip", args, None).map(drop)
 }
 
-pub(crate) fn ip_json<T: DeserializeOwned>(
-    namespace: Namespace<'_>,
-    args: &[&str],
-) -> Result<Vec<T>> {
+pub fn ip_json<T: DeserializeOwned>(namespace: Namespace<'_>, args: &[&str]) -> Result<Vec<T>> {
     let mut all = vec!["-json"];
     all.extend_from_slice(args);
     parse(&run(namespace, "ip", &all, None)?, "ip")
 }
 
-pub(crate) fn nft(namespace: Namespace<'_>, script: &str) -> Result<()> {
+pub fn nft(namespace: Namespace<'_>, script: &str) -> Result<()> {
     run(namespace, "nft", &["-f", "-"], Some(script)).map(drop)
 }
 
-pub(crate) fn nft_list(namespace: Namespace<'_>, args: &[&str]) -> Result<Ruleset> {
+pub fn nft_list(namespace: Namespace<'_>, args: &[&str]) -> Result<Ruleset> {
     let mut all = vec!["-json", "list"];
     all.extend_from_slice(args);
     parse(&run(namespace, "nft", &all, None)?, "nft")
@@ -221,22 +218,34 @@ pub(crate) struct InterfaceAddress {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct Ruleset {
+pub struct Ruleset {
     pub nftables: Vec<Object>,
 }
 
 // Each object in `nft -json` output has exactly one key naming its kind.
 #[derive(Debug, Deserialize)]
-pub(crate) struct Object {
+pub struct Object {
     #[serde(default)]
     pub table: Option<Table>,
 
     #[serde(default)]
     pub set: Option<Set>,
+
+    #[serde(default)]
+    pub counter: Option<Counter>,
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct Table {
+pub struct Counter {
+    pub table: String,
+
+    pub name: String,
+
+    pub packets: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Table {
     pub family: String,
 
     pub name: String,
@@ -246,7 +255,7 @@ pub(crate) struct Table {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct Set {
+pub struct Set {
     pub family: String,
 
     pub table: String,
@@ -257,9 +266,9 @@ pub(crate) struct Set {
     pub elem: Option<Vec<Element>>,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum Element {
+pub enum Element {
     Address(Ipv4Addr),
 
     Other(serde_json::Value),
@@ -272,6 +281,12 @@ impl Ruleset {
         self.nftables
             .iter()
             .filter_map(|object| object.table.as_ref())
+    }
+
+    pub fn counters(&self) -> impl Iterator<Item = &Counter> {
+        self.nftables
+            .iter()
+            .filter_map(|object| object.counter.as_ref())
     }
 
     pub(crate) fn sets(&self) -> impl Iterator<Item = &Set> {

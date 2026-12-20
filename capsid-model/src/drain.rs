@@ -1,7 +1,9 @@
 use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
-use crate::{InstanceId, LedgerId, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis};
+use crate::{
+    InstanceId, LedgerId, Name, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +100,18 @@ pub enum Blocker {
         reason: String,
     },
 
+    // An edge that clients still reach at a shared address.
+    Edge {
+        address: Name,
+
+        connections: u64,
+
+        // No other edge has the address, so this one keeps it.
+        alone: bool,
+
+        reason: String,
+    },
+
     Service {
         workload: WorkloadId,
 
@@ -121,6 +135,7 @@ impl Blocker {
                     ..
                 }
                 | Self::Job { active: false, .. }
+                | Self::Edge { alone: true, .. }
         )
     }
 }
@@ -147,4 +162,45 @@ pub struct Inspection {
     pub phase: Phase,
 
     pub blockers: Vec<Blocker>,
+}
+
+impl Inspection {
+    pub fn create(
+        node: NodeId,
+        policy: Option<Policy>,
+        blockers: Vec<Blocker>,
+        now: UnixMillis,
+    ) -> Self {
+        let mut inspection = Self {
+            node,
+            policy,
+            submission: None,
+            phase: Phase::Enabled,
+            blockers: Vec::new(),
+        };
+        inspection.block(blockers, now);
+        inspection
+    }
+
+    // Adds blockers that a drain of this node waits for. Nothing blocks a node
+    // that isn't drained.
+    pub fn block(&mut self, blockers: Vec<Blocker>, now: UnixMillis) {
+        let Some(Policy {
+            mode: Mode::Draining { deadline },
+            ..
+        }) = &self.policy
+        else {
+            return;
+        };
+        self.blockers.extend(blockers);
+        self.phase = if self.blockers.is_empty() {
+            Phase::Drained
+        } else if now >= *deadline {
+            Phase::DeadlineExceeded
+        } else if self.blockers.iter().any(Blocker::requires_operator) {
+            Phase::Blocked
+        } else {
+            Phase::Draining
+        };
+    }
 }

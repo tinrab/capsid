@@ -73,6 +73,7 @@ enum Purpose {
     SshHostKey = 16,
     OidcClientSecret = 17,
     SignInSshKey = 18,
+    BgpPassword = 19,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -200,6 +201,18 @@ impl Context {
             authority,
             Uuid::nil(),
             provider,
+            [0, 0],
+        )
+    }
+
+    // The password of a shared address's BGP sessions, sealed by the root key.
+    pub fn bgp_password(authority: Uuid, address: Uuid) -> Result<Self> {
+        identity(address)?;
+        Self::create(
+            Purpose::BgpPassword,
+            authority,
+            Uuid::nil(),
+            address,
             [0, 0],
         )
     }

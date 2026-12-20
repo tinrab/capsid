@@ -199,10 +199,27 @@ struct LabelArgs {
         help = "A load balancer ends TLS on port 443 and passes requests to the edge; only it may reach the edge"
     )]
     edge_behind_tls: bool,
+
+    #[arg(
+        long,
+        requires = "edge",
+        help = "Take the addresses that the cluster's edges share, which changes this host's network; --edge is then 0.0.0.0 or [::] and a port"
+    )]
+    edge_shared: bool,
 }
 
 impl LabelArgs {
     fn settings(self) -> Result<Settings> {
+        if self.edge_shared
+            && let Some(address) = self.edge
+            && !address.ip().is_unspecified()
+        {
+            return Err(Error::invalid(format!(
+                "an edge with shared addresses listens at all of the host's: --edge 0.0.0.0:{0} or [::]:{0}",
+                address.port()
+            )));
+        }
+
         Ok(Settings {
             labels: Labels::from_pairs(self.labels)?,
             taints: Labels::from_pairs(self.taints)?,
@@ -211,6 +228,7 @@ impl LabelArgs {
                 certificates: self.edge_certificates,
                 acme: self.edge_acme,
                 behind_tls: self.edge_behind_tls,
+                shared: self.edge_shared,
             }),
         })
     }

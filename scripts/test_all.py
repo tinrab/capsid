@@ -142,6 +142,8 @@ HOST = [
         ["--fault-injection"],
     ),
     ("private-workers", "network", "test_private_workers.py", []),
+    ("edge-address", "network", "test_edge_address.py", []),
+    ("edge-address-floating", "network", "test_edge_address.py", ["--floating"]),
     ("capabilities", "network", "test_private_network_capabilities.py", []),
     ("claim-egress", "network", "test_claim_egress.py", []),
     ("egress", "network", "test_egress.py", []),

@@ -244,6 +244,7 @@ impl Worker {
             peer_network: self.budget.peer_network(),
             edge: None,
             edge_tls: None,
+            edge_addresses: None,
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(Scheduling {

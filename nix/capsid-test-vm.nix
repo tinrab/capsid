@@ -73,6 +73,8 @@
     conntrack-tools
     dnsmasq
     passt
+    bird2
+    keepalived
     e2fsprogs
     util-linux
     curl

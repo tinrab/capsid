@@ -17,6 +17,7 @@ fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
 capsid-core.workspace = true
+capsid-announce.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
@@ -54,6 +55,7 @@ capsid-relocation.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
+capsid-task.workspace = true
 capsid-transfer.workspace = true
 capsid-volume.workspace = true
 capsid-worker.workspace = true
@@ -64,6 +66,7 @@ futures-util.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
+ipnet.workspace = true
 kvm-ioctls.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }

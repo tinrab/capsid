@@ -47,7 +47,7 @@ use crate::{
     checkpoint_keys::LeaderKeys,
     delivery::{Delivery, Routed, TransferOptions},
     durables::ShardOwners,
-    edge::{Replicas, Shares},
+    edge::{Replicas, Shares, addresses::Announcer},
     enrolled::Enrolled,
     ingress_server,
     ledgers::{LedgerClient, SegmentPeers},
@@ -535,6 +535,7 @@ impl Agent {
 
         report.edge = services.edge.as_ref().map(Edge::entrance);
         report.edge_tls = services.edge.as_ref().and_then(Edge::tls);
+        report.edge_addresses = services.announcer.as_ref().map(Announcer::report);
 
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&self.settings.labels);
@@ -579,6 +580,7 @@ impl Agent {
 // The worker's long-running services, each following the current controller session.
 struct Services {
     edge: Option<Edge>,
+    announcer: Option<Announcer>,
     logs: ServiceTask<Error>,
     // For the edge and the log export, which ask the leader on their own.
     session: watch::Sender<Option<WorkerSession>>,
@@ -716,15 +718,22 @@ impl Services {
             })
             .transpose()?;
         let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
-        let edge = match edge {
+        let (edge, announcer) = match edge {
             Some(listen) => {
-                let replicas = Replicas::new(shares, calls, link.clone(), session.subscribe());
-                Some(Edge::start(listen, Arc::new(replicas)).await?)
+                let replicas =
+                    Replicas::new(shares.clone(), calls, link.clone(), session.subscribe());
+                let edge = Edge::start(listen, Arc::new(replicas)).await?;
+                let announcer = listen
+                    .shared
+                    .then(|| Announcer::start(root.clone(), &shares, edge.shared()))
+                    .transpose()?;
+                (Some(edge), announcer)
             }
-            None => None,
+            None => (None, None),
         };
         Ok(Self {
             edge,
+            announcer,
             logs,
             session,
             link,
@@ -755,6 +764,10 @@ impl Services {
             edge.check()?;
         }
 
+        if let Some(announcer) = &self.announcer {
+            announcer.check()?;
+        }
+
         if let Some(peer) = &self.peer {
             peer.check()?;
         }
@@ -779,7 +792,12 @@ impl Services {
     }
 
     async fn shutdown(self) -> Result<()> {
-        // First, so that its requests still find what they need.
+        // Before the edge closes its listener, so that clients go elsewhere.
+        let announcer = match self.announcer {
+            Some(announcer) => announcer.shutdown().await,
+            None => Ok(()),
+        };
+        // Before the rest, so that its requests still find what they need.
         let edge = match self.edge {
             Some(edge) => edge.shutdown().await,
             None => Ok(()),
@@ -802,7 +820,8 @@ impl Services {
             Some(peer) => peer.shutdown().await,
             None => Ok(()),
         };
-        edge.and(delivery)
+        edge.and(announcer)
+            .and(delivery)
             .and(attachments)
             .and(ingress)
             .and(self.egress.shutdown().await)

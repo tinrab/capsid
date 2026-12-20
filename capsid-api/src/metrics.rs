@@ -15,6 +15,7 @@ use capsid_model::{
     NodeId,
     access::ObjectKind,
     api::route,
+    edge::addresses::{AddressInspection, AddressState},
     gpu::{Gpu, State, Use},
     metrics::{BOUNDS_MS, Times},
     time::UnixMillis,
@@ -481,6 +482,26 @@ fn render_cluster(
         text.sample("capsid_worker_online", &labels, u8::from(*online));
     }
 
+    text.family(
+        "capsid_edge_address_announced",
+        "gauge",
+        "Whether an edge has a shared address.",
+    );
+    for AddressInspection { address, edges } in &gauges.addresses {
+        for (node, status) in edges {
+            let labels = vec![
+                ("address", address.name.to_string()),
+                ("node", node.to_string()),
+            ];
+            let announced = status.state == AddressState::Announced;
+            text.sample(
+                "capsid_edge_address_announced",
+                &labels,
+                u8::from(announced),
+            );
+        }
+    }
+
     gpu_families(text, &gauges.gpus);
     text.family(
         "capsid_gpu_waiting",
@@ -613,6 +634,7 @@ mod tests {
         let gauges = Gauges {
             measures,
             workers: [(NodeId::new(), true)].into(),
+            addresses: Vec::new(),
             gpus: vec![(NodeId::new(), gpu)],
             gpu_waits: [("any".to_owned(), (4, UnixMillis::from_secs(5)))].into(),
         };

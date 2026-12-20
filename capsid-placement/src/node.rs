@@ -6,7 +6,10 @@ use capsid_model::{
     certificate::{EdgeTls, MAX_COVERED_NAMES},
     checkpoint::Compatibility,
     cluster::{Endpoint, Labels},
-    edge::Entrance,
+    edge::{
+        Entrance,
+        addresses::{AddressReport, MAX_ADDRESSES},
+    },
     gpu::Gpu,
     time::{BootId, UnixMillis},
     versions,
@@ -69,6 +72,10 @@ pub struct Report {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_tls: Option<EdgeTls>,
+
+    // Of an edge that may have shared addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_addresses: Option<AddressReport>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<Scheduling>,
@@ -140,6 +147,18 @@ impl Report {
             if tls.covered.len() > MAX_COVERED_NAMES {
                 return Err(Error::invalid(format!(
                     "an edge reports at most {MAX_COVERED_NAMES} names of its own certificates"
+                )));
+            }
+        }
+
+        if let Some(addresses) = &self.edge_addresses {
+            if self.edge.is_none() {
+                return Err(Error::invalid("only an edge reports shared addresses"));
+            }
+
+            if len_u64(addresses.len()) > MAX_ADDRESSES {
+                return Err(Error::invalid(format!(
+                    "an edge reports at most {MAX_ADDRESSES} shared addresses"
                 )));
             }
         }

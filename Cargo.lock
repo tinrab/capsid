@@ -758,6 +758,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-announce"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "capsid-network",
+ "ipnet",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "capsid-api"
 version = "0.1.0-alpha.3"
 dependencies = [
@@ -985,6 +1001,7 @@ dependencies = [
 name = "capsid-cluster"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "capsid-announce",
  "capsid-artifact",
  "capsid-attachment",
  "capsid-attempt",
@@ -1024,6 +1041,7 @@ dependencies = [
  "capsid-segment-log",
  "capsid-store",
  "capsid-supervisor",
+ "capsid-task",
  "capsid-transfer",
  "capsid-volume",
  "capsid-worker",
@@ -1034,6 +1052,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ipnet",
  "kvm-ioctls",
  "reqwest",
  "rusqlite",
@@ -1140,6 +1159,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "axum",
  "capsid-acme",
+ "capsid-announce",
  "capsid-api",
  "capsid-artifact",
  "capsid-attempt",
@@ -1668,6 +1688,7 @@ dependencies = [
  "capsid-oci-spec",
  "capsid-protocol",
  "croner",
+ "ipnet",
  "jiff",
  "percent-encoding",
  "rusqlite",

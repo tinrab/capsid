@@ -537,6 +537,12 @@ CREATE TABLE IF NOT EXISTS edge_routes (
     UNIQUE(host, path)
 );
 CREATE TABLE IF NOT EXISTS edge_nodes (node TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS shared_addresses (
+    id TEXT PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    record TEXT NOT NULL,
+    password BLOB
+);
 CREATE TABLE IF NOT EXISTS route_passes (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

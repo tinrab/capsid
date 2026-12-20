@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     num::NonZeroU16,
     sync::{
@@ -29,7 +29,7 @@ use capsid_model::{
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
     identity::{AttemptClaims, Claims, Jwks},
-    private_network::Endpoint,
+    private_network::{Canary, Endpoint},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -46,6 +46,7 @@ use rustls::{
 };
 use tokio::{
     io::{self, AsyncReadExt as _},
+    net::TcpStream,
     sync::{Notify, watch},
     time::Instant,
 };
@@ -66,6 +67,8 @@ struct Fake {
     waiting: Arc<AtomicU32>,
     // Replicas whose slots other edges have taken.
     full: Mutex<Vec<AttemptId>>,
+    // Workers in another region.
+    far: Mutex<BTreeSet<NodeId>>,
     steps: Mutex<Vec<RouteCall>>,
     used: Mutex<HashMap<RouteId, Used>>,
     answers: Mutex<BTreeMap<(RouteId, u16), u64>>,
@@ -182,6 +185,10 @@ impl Upstream for Fake {
             });
             Ok(Connected::Open(Box::new(near)))
         })
+    }
+
+    fn is_far(&self, node: NodeId) -> bool {
+        lock(&self.far).contains(&node)
     }
 
     fn connect_durable(&self, owner: Endpoint, call: ObjectCall) -> Connecting<'_> {
@@ -344,6 +351,7 @@ impl World {
             held: Arc::default(),
             waiting: Arc::default(),
             full: Mutex::default(),
+            far: Mutex::default(),
             steps: Mutex::default(),
             used: Mutex::default(),
             answers: Mutex::default(),
@@ -358,6 +366,7 @@ impl World {
             certificates,
             acme,
             behind_tls: false,
+            shared: true,
         };
         let upstream: Arc<dyn Upstream> = Arc::<Fake>::clone(&fake);
         Ok(Self {
@@ -385,6 +394,25 @@ impl World {
 
     async fn get(&self, host: &str, path: &str, headers: &str) -> Result<String> {
         self.send(&get(host, path, headers)).await
+    }
+
+    // The number of the replica that answers.
+    async fn reached(&self, headers: &str) -> Result<u32> {
+        let answer = self.get("open.example", "/", headers).await?;
+        let number = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("replica "))
+            .ok_or_else(|| answer.clone())?;
+        Ok(number.parse()?)
+    }
+
+    // Other edges take every slot of these replicas.
+    fn fill(&self, numbers: &[u32]) {
+        *lock(&self.fake.full) = lock(&self.fake.replicas)
+            .iter()
+            .filter(|(_, number)| numbers.contains(number))
+            .map(|(attempt, _)| *attempt)
+            .collect();
     }
 
     async fn until_held(&self, count: u32) {
@@ -836,34 +864,57 @@ async fn test_a_request_waits_for_a_replica_to_start() -> Result {
 #[tokio::test]
 async fn test_a_conversation_stays_at_its_replica_while_that_has_room() -> Result {
     let world = World::create(4, Limits::default()).await?;
-    let replica = |answer: &str| {
-        answer
-            .lines()
-            .find(|line| line.starts_with("replica "))
-            .map(str::to_owned)
-    };
     let header = "x-conversation: one\r\n";
-    let home = replica(&world.get("open.example", "/", header).await?);
+    let home = world.reached(header).await?;
     for _ in 0..10 {
-        let answer = world.get("open.example", "/", header).await?;
-        assert_eq!(replica(&answer), home);
+        assert_eq!(world.reached(header).await?, home);
     }
 
     // Another edge fills it.
-    let number: u32 = home
-        .as_deref()
-        .and_then(|line| line.strip_prefix("replica "))
-        .ok_or("no replica")?
-        .parse()?;
-    let taken: Vec<AttemptId> = lock(&world.fake.replicas)
-        .iter()
-        .filter(|(_, at)| **at == number)
-        .map(|(attempt, _)| *attempt)
-        .collect();
-    *lock(&world.fake.full) = taken;
-    let answer = world.get("open.example", "/", header).await?;
-    assert_eq!(status(&answer), "200");
-    assert_ne!(replica(&answer), home);
+    world.fill(&[home]);
+    assert_ne!(world.reached(header).await?, home);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_request_goes_to_another_region_only_if_it_must() -> Result {
+    let world = World::create(4, Limits::default()).await?;
+    let mut far = None;
+    world.change(|table| {
+        for route in &mut table.routes {
+            if let Destination::Service { backends, .. } = &mut route.to {
+                lock(&world.fake.far).extend(backends[2..].iter().map(|backend| backend.node));
+                far = Some(backends[3].instance);
+            }
+        }
+    });
+    let mut reached = BTreeSet::new();
+    for number in 0..20 {
+        let header = format!("x-conversation: {number}\r\n");
+        let home = world.reached(&header).await?;
+        assert_eq!(world.reached(&header).await?, home);
+        reached.extend([home, world.reached("").await?]);
+    }
+    assert_eq!(reached, [0, 1].into());
+
+    world.fill(&[0]);
+    assert_eq!(world.reached("").await?, 1);
+    world.fill(&[0, 1]);
+    assert!(world.reached("x-conversation: one\r\n").await? > 1);
+
+    // An update gets its share of requests from everywhere.
+    world.fill(&[]);
+    world.change(|table| {
+        for route in &mut table.routes {
+            if let Destination::Service { canary, .. } = &mut route.to {
+                *canary = Some(Canary {
+                    percent: 100,
+                    backends: far.into_iter().collect(),
+                });
+            }
+        }
+    });
+    assert_eq!(world.reached("").await?, 3);
     Ok(())
 }
 
@@ -1356,5 +1407,65 @@ async fn test_the_operators_certificate_wins_over_acme() -> Result {
     );
     let tls = world.edge.tls().ok_or("no TLS report")?;
     assert_eq!(tls.covered, ["web.example".to_owned()].into());
+    Ok(())
+}
+
+// Reads one answer off a connection that stays open.
+async fn answer(stream: &mut TcpStream) -> Result<String> {
+    let mut text = String::new();
+    while !text.contains("\nbody ") {
+        let mut bytes = [0; 4096];
+        let read = time::timeout(Duration::from_secs(10), stream.read(&mut bytes)).await??;
+        if read == 0 {
+            break;
+        }
+        text.push_str(&String::from_utf8_lossy(&bytes[..read]));
+    }
+    Ok(text)
+}
+
+#[tokio::test]
+async fn test_only_the_accept_loop_answers_a_probe() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let shared = world.edge.shared();
+    let here = world.edge.address().ip();
+    assert!(shared.accepts(here).await);
+
+    // The kernel takes a connection to this one.
+    let hanging = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream: Arc<dyn Upstream> = Arc::<Fake>::clone(&world.fake);
+    let shared = SharedAddresses::new(hanging.local_addr()?.port(), false, upstream);
+    assert!(!shared.accepts(here).await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_clients_of_an_address_leave_once_they_have_their_answers() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let shared = world.edge.shared();
+    let here = world.edge.address().ip();
+    shared.follow(&[(here, false)].into());
+    let ask = |path: &str| format!("GET {path} HTTP/1.1\r\nhost: open.example\r\n\r\n");
+    let mut idle = world.open(&ask("/")).await?;
+    assert_eq!(status(&answer(&mut idle).await?), "200");
+    let mut busy = world.open(&ask("/hold")).await?;
+    world.until_held(1).await;
+    assert_eq!(shared.connections(here), 2);
+    assert!(shared.accepts(here).await);
+
+    shared.follow(&[(here, true)].into());
+    assert_eq!(answer(&mut idle).await?, "");
+    world.fake.released.notify_one();
+    let last = answer(&mut busy).await?;
+    assert!(last.contains("connection: close"), "{last}");
+    assert_eq!(answer(&mut busy).await?, "");
+
+    // One that comes late still gets an answer.
+    let mut late = world.open(&ask("/")).await?;
+    assert_eq!(status(&answer(&mut late).await?), "200");
+    assert_eq!(answer(&mut late).await?, "");
+    while shared.connections(here) > 0 {
+        time::sleep(Duration::from_millis(2)).await;
+    }
     Ok(())
 }

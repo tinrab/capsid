@@ -1,0 +1,30 @@
+[package]
+name = "capsid-announce"
+description = "Addresses that several Capsid edges share: announcing them by BGP, holding them by VRRP, and passing packets on to the edge that knows a connection."
+version = "0.1.0-alpha.3"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-announce"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "bgp", "vrrp", "anycast"]
+categories = ["network-programming"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-network.workspace = true
+ipnet.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -94,6 +94,9 @@ impl fmt::Display for Endpoint {
     }
 }
 
+// The label whose value says which workers are near each other.
+pub const REGION_LABEL: &str = "region";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     try_from = "BTreeMap<String, String>",

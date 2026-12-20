@@ -68,6 +68,7 @@ named_enum! {
         GvisorSave = "gvisor-save",
         Confine = "confine",
         Join = "join",
+        EdgeAddress = "edge-address",
     }
 }
 
@@ -177,6 +178,10 @@ pub enum Task {
         owner: ProcessIdentity,
         program: Vec<OsString>,
     },
+
+    // Keeps the addresses that this host's edge shares with others, for as long
+    // as the daemon holds its standard input.
+    EdgeAddress,
 }
 
 impl Task {
@@ -201,6 +206,7 @@ impl Task {
             Self::GvisorSave { .. } => TaskKind::GvisorSave,
             Self::Confine { .. } => TaskKind::Confine,
             Self::Join { .. } => TaskKind::Join,
+            Self::EdgeAddress => TaskKind::EdgeAddress,
         }
     }
 
@@ -251,6 +257,7 @@ impl Task {
                 (DEVICES, devices.join(",").into()),
             ],
             Self::Join { owner: process, .. } => owner(process).to_vec(),
+            Self::EdgeAddress => Vec::new(),
         }
     }
 
@@ -331,6 +338,7 @@ impl Task {
                     .collect(),
                 program: mem::take(&mut flags.program),
             },
+            TaskKind::EdgeAddress => Self::EdgeAddress,
             TaskKind::Join => Self::Join {
                 owner: flags.owner()?,
                 program: mem::take(&mut flags.program),
@@ -516,6 +524,7 @@ mod tests {
                     OsString::from("--no-api"),
                 ],
             },
+            Task::EdgeAddress,
             Task::Join {
                 owner: owner.clone(),
                 program: vec![
